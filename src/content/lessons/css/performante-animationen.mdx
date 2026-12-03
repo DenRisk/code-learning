@@ -1,0 +1,703 @@
+---
+title: Performante und rücksichtsvolle Animationen
+navTitle: Performante Animationen
+topic: css
+group: animation
+summary: 'Warum transform und opacity flüssiger laufen als left, width oder box-shadow: die Schritte Style, Layout, Paint und Composite, Compositor-Thread, will-change, Ebenen und Speicher, die FLIP-Technik, Messen mit den DevTools, requestAnimationFrame und Animationen, die Rücksicht auf „Bewegung reduzieren“ nehmen.'
+level: Fortgeschritten
+tags: [Rendering-Pipeline, Compositor, will-change, FLIP, prefers-reduced-motion]
+wcag:
+  - { id: '2.2.2', name: 'Pausieren, Beenden, Ausblenden', level: 'A', slug: 'pause-stop-hide' }
+  - { id: '2.3.3', name: 'Animation durch Interaktionen', level: 'AAA', slug: 'animation-from-interactions' }
+cheatsheet:
+  - 'Pipeline pro Frame: **Style → Layout → Paint → Composite**. Eine Änderung startet ab dem Schritt, den sie betrifft, und alle späteren laufen mit.'
+  - '**Layout:** Geometrie ändert sich (`width`, `height`, `left`, `top`, auch `margin`, `padding`). **Paint:** nur Pixel ändern sich (`color`, `background-image`, `box-shadow`). **Nur Composite:** `transform`, `opacity`.'
+  - 'Bei 60 Hz hat ein Frame 16,7 ms. web.dev empfiehlt, mit deiner eigenen Arbeit unter etwa 10 ms zu bleiben.'
+  - 'CSS-Animationen und Web Animations von `transform` und `opacity` laufen in Chromium meist auf dem **Compositor-Thread** und ruckeln nicht, wenn der Hauptthread beschäftigt ist. Garantiert ist das nicht.'
+  - '`transform` ändert das gezeichnete Bild, nicht die Layout-Box: `offsetLeft` und `offsetWidth` bleiben, `getBoundingClientRect()` ändert sich, Nachbarn bleiben stehen.'
+  - '`will-change` ist laut MDN der **letzte Ausweg** bei gemessenen Problemen. Nicht auf viele Elemente, möglichst per Skript an- und wieder abschalten. Es erzeugt sofort einen Stacking Context.'
+  - 'Jede Ebene kostet Speicher und Verwaltung. Nie `* { will-change: transform }` oder `translateZ(0)` überall.'
+  - '**FLIP:** First, Last, Invert, Play. Teure Layout-Änderung einmal ausführen, dann mit `transform` vom alten zum neuen Platz animieren.'
+  - 'JavaScript-Animationen mit `requestAnimationFrame`, Fortschritt aus dem Zeitstempel berechnen, nicht pro Aufruf um feste Pixel.'
+  - 'Bewegung nur unter `@media (prefers-reduced-motion: no-preference)`. WCAG 2.3.3 (AAA): Bewegung durch Interaktion abschaltbar. 2.2.2 (A): Automatisches über 5 s pausierbar.'
+terms:
+  - { term: 'Rendering-Pipeline', definition: 'Die Schritte, mit denen der Browser aus DOM und CSS ein Bild macht: Style (welche Regeln gelten), Layout (Größe und Position), Paint (Pixel bzw. Zeichenbefehle), Composite (Ebenen zusammensetzen).' }
+  - { term: 'Hauptthread (main thread)', definition: 'Der Thread, auf dem JavaScript, Style, Layout und Paint laufen. Ist er durch ein langes Skript blockiert, kann er keine neuen Frames vorbereiten.' }
+  - { term: 'Compositor-Thread', definition: 'Ein eigener Thread, der fertig gerasterte Ebenen zu einem Frame zusammensetzt. Laut Chrome-Doku wartet er nicht auf Style-Berechnung oder JavaScript.' }
+  - { term: 'Ebene (Layer)', definition: 'Ein Teil der Seite, den der Browser getrennt rastert und beim Compositing verschiebt, skaliert oder durchsichtig macht, ohne ihn neu zu malen. Jede Ebene braucht Speicher.' }
+  - { term: 'Compositor-only', definition: 'Eine Änderung, die weder Layout noch Paint braucht. Laut web.dev gilt das nur für `transform` und `opacity` auf einer eigenen Ebene.' }
+  - { term: 'FLIP', definition: 'First, Last, Invert, Play. Technik von Paul Lewis: Start- und Endposition messen, den Unterschied mit `transform` umkehren und dann zur Endposition animieren.' }
+  - { term: 'Vestibuläre Störung', definition: 'Störung des Gleichgewichtssinns im Innenohr. Große Bewegung auf dem Bildschirm kann laut W3C Schwindel, Übelkeit und Kopfschmerzen auslösen.' }
+related:
+  - css/transitions
+  - css/keyframes
+  - css/transforms
+  - css/render-tree
+  - css/rendering-pipeline
+  - css/layout-thrashing
+  - css/containment
+  - css/stacking-context
+  - accessibility/bewegung
+interview:
+  - question: Warum gelten transform und opacity als die „billigen“ Eigenschaften für Animationen?
+    level: leicht
+    kind: Definition
+    short: |
+      Weil sie weder Layout noch Paint brauchen. Der Browser kann eine fertig gemalte Ebene beim Compositing verschieben, skalieren, drehen oder durchsichtiger machen. In Chromium laufen solche CSS-Animationen meist sogar auf dem Compositor-Thread, also unabhängig vom Hauptthread.
+    detail: |
+      Pro Frame durchläuft der Browser bis zu vier Schritte: Style, Layout, Paint, Composite. Eine Änderung startet ab dem Schritt, den sie betrifft:
+
+      - `width`, `left`, `top`: Layout, dann Paint, dann Composite.
+      - `color`, `background-image`, `box-shadow`: kein Layout, aber Paint und Composite.
+      - `transform`, `opacity`: nur Composite, wenn das Element eine eigene Ebene hat.
+
+      web.dev nennt `transform` und `opacity` die einzigen beiden Eigenschaften, die der Compositor allein erledigen kann. Die Chrome-Doku nennt zusätzlich `filter` als standardmäßig hardwarebeschleunigt.
+    pitfalls:
+      - '„Billig“ heißt nicht „kostenlos“. Jede zusätzliche Ebene braucht Speicher und GPU-Bandbreite.'
+      - 'Wird `transform` aus JavaScript in jedem Frame neu gesetzt, läuft Style trotzdem auf dem Hauptthread.'
+  - question: 'Was ist der Unterschied, ob du eine Box mit `left` oder mit `transform: translateX()` verschiebst?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `left` ändert die Position der Layout-Box: Layout, Paint und Composite pro Frame, `offsetLeft` ändert sich. `translateX` verschiebt nur das gezeichnete Bild: kein Layout, `offsetLeft` bleibt gleich, nur `getBoundingClientRect()` zeigt die neue Position.
+    detail: |
+      Bei `position: relative` und `left` bleibt der alte Platz im Fluss reserviert. Nachbarn bewegen sich also nicht, der Browser muss aber trotzdem Layout rechnen. Bei `margin-left` rücken auch die Nachbarn mit.
+
+      `transform` wirkt erst nach dem Layout. Die Box überlappt dann Nachbarn, statt sie zu verdrängen. Dazu kommt: Ein `transform` außer `none` erzeugt einen Stacking Context und einen Containing Block für `position: fixed` darin.
+
+      Wenn der Hauptthread beschäftigt ist, ruckelt die `left`-Animation sichtbar. Die `transform`-Animation läuft in Chromium meist weiter, weil der Compositor-Thread sie ohne Hauptthread abspielt.
+    example:
+      lang: css
+      code: |
+        /* Layout in jedem Frame */
+        @keyframes slide-bad {
+          from { left: 0; }
+          to   { left: 200px; }
+        }
+        /* nur Composite */
+        @keyframes slide-good {
+          from { transform: translateX(0); }
+          to   { transform: translateX(200px); }
+        }
+    pitfalls:
+      - 'Mit `transform` verschiebst du nichts im Layout. Brauchen Nachbarn wirklich den neuen Platz, ist FLIP der Weg.'
+  - question: 'Ein Kollege setzt `* { will-change: transform; }`, „damit alles flüssig läuft“. Was sagst du?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Das schadet eher. MDN nennt `will-change` einen letzten Ausweg für gemessene Probleme. Jede Ebene braucht Speicher und Verwaltung. Dazu bekommt jedes Element einen Stacking Context und einen Containing Block für fixierte Kinder, was Layouts brechen kann.
+    detail: |
+      Laut MDN und Spezifikation:
+
+      - Nicht auf viele Elemente anwenden. Starke Optimierungen kosten viele Ressourcen, die Seite kann langsamer werden.
+      - Sparsam einsetzen. Im Stylesheet bleibt die Optimierung dauerhaft aktiv. Besser kurz vor der Änderung per Skript setzen und danach wieder auf `auto`.
+      - Dem Browser Zeit geben: `will-change` vor der Änderung setzen, nicht im selben Moment.
+      - Würde ein Wert der Eigenschaft einen Stacking Context erzeugen, erzeugt ihn `will-change` sofort. Dasselbe gilt für den Containing Block.
+
+      Sinnvoll ist `will-change: transform` z.B. bei einem Element, das gleich per Drag bewegt wird, und nachdem du im Performance-Panel gesehen hast, dass sonst gemalt wird.
+    pitfalls:
+      - '`transform: translateZ(0)` als „Hack“ hat dieselben Kosten und dieselben Nebenwirkungen.'
+      - 'Ein plötzlich falsch positioniertes `position: fixed`-Element in einem Container mit `will-change: transform` ist ein Klassiker.'
+  - question: 'Ein Skript blockiert den Hauptthread für 300 ms. Gleichzeitig laufen zwei CSS-Animationen: eine mit `transform`, eine mit `width`. Was siehst du?'
+    level: schwer
+    kind: Vorhersage
+    short: |
+      In Chromium läuft die `transform`-Animation typischerweise flüssig weiter, weil sie auf dem Compositor-Thread läuft. Die `width`-Animation steht für 300 ms still und springt danach, weil sie für jeden Frame Layout auf dem Hauptthread braucht.
+    detail: |
+      web.dev schreibt: CSS-Animationen und Web Animations werden typischerweise auf dem Compositor-Thread abgespielt. Teure Aufgaben auf dem Hauptthread unterbrechen sie dann nicht. Das gilt aber nur für Eigenschaften, die der Compositor allein kann.
+
+      Einschränkungen:
+
+      - Es ist eine Optimierung der Browser, keine Garantie aus einer Spezifikation.
+      - Eine JavaScript-Animation, die in `requestAnimationFrame` selbst `style.transform` setzt, steht ebenfalls still: Ihr Code läuft auf dem Hauptthread.
+      - Die Animation muss vor der Blockade schon laufen. Startet sie im selben Task, beginnt sie erst danach.
+    pitfalls:
+      - '„transform läuft auf der GPU, also immer flüssig“ ist zu grob. Entscheidend ist, ob der Hauptthread für jeden Frame gebraucht wird.'
+  - question: 'Ein Akkordeon animiert `height` von 0 auf `auto` und ruckelt auf schwachen Geräten. Wie gehst du vor?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Erst messen: Performance-Panel mit CPU-Drosselung aufnehmen und schauen, ob pro Frame Layout und Paint laufen. Dann die Animation auf `transform` und `opacity` umbauen, z.B. mit FLIP, oder die Bewegung kleiner machen. `height` braucht in jedem Frame Layout für alles darunter.
+    detail: |
+      Vorgehen:
+
+      - **Aufnehmen:** Performance-Panel, unter „Capture settings“ die CPU drosseln, aufnehmen, Akkordeon öffnen. Im Main-Track siehst du lila Rendering-Blöcke (Layout, Paint) in jedem Frame, unter „Frames“ gelbe oder rote Frames.
+      - **Sichtbar machen:** Rendering-Tab, Paint flashing. Blitzt alles unter dem Akkordeon grün, wird alles neu gemalt.
+      - **Umbauen:** Endzustand einmal per Layout setzen und mit FLIP von der alten Position aus animieren (z.B. die folgenden Inhalte per `translateY`). Oder nur den Inhalt einblenden (`opacity`) und die Höhe sofort setzen.
+
+      Achte darauf, dass `scaleY` den Inhalt verzerrt. Dann brauchst du ein Gegen-Scale auf dem Inhalt oder eine andere Lösung.
+    pitfalls:
+      - 'Erst optimieren, dann messen ist die falsche Reihenfolge. Oft ist das Problem ein Skript, nicht die Animation.'
+  - question: Wie baust du Animationen in einem Designsystem so, dass sie „Bewegung reduzieren“ respektieren?
+    level: leicht
+    kind: Architektur
+    short: |
+      Bewegung nur innerhalb von `@media (prefers-reduced-motion: no-preference)` hinzufügen. In JavaScript dieselbe Media Query per `matchMedia` abfragen. Bei `reduce` nicht alles abschalten, sondern auf Überblenden oder sofortige Zustandswechsel ausweichen.
+    detail: |
+      Laut MDN meldet `reduce`, dass jemand im System weniger Bewegung eingestellt hat (unter Windows 11: Einstellungen > Barrierefreiheit > Visuelle Effekte > Animationseffekte).
+
+      - **Standard ohne Bewegung,** Bewegung als Erweiterung. Dann vergisst keine neue Komponente die Abfrage.
+      - **Reduzieren statt abschalten:** WCAG 2.3.3 zählt Farbe, Unschärfe und Deckkraft nicht als Bewegungsanimation.
+      - **Automatisches:** Alles, was von selbst startet, länger als 5 s läuft und neben anderem Inhalt steht, braucht laut WCAG 2.2.2 (Stufe A) eine Pause-Möglichkeit.
+
+      Details und Beispiele stehen in [Bewegung & Animation](/accessibility/bewegung/).
+    example:
+      lang: css
+      code: |
+        .toast {
+          opacity: 0;
+          transition: opacity 0.2s;
+        }
+        @media (prefers-reduced-motion: no-preference) {
+          .toast {
+            transform: translateY(16px);
+            transition: opacity 0.2s, transform 0.3s;
+          }
+        }
+    pitfalls:
+      - '`@media (prefers-reduced-motion: reduce) { * { animation: none !important } }` kann Code brechen, der auf `animationend` wartet.'
+exercises:
+  - title: Schublade ohne Layout pro Frame
+    task: |
+      Ein Menü fährt beim Öffnen von links herein. Es ruckelt auf schwachen Geräten. Baue die Animation so um, dass pro Frame weder Layout noch Paint nötig sind, und lass sie bei „Bewegung reduzieren“ weg.
+    start:
+      lang: css
+      code: |
+        .drawer {
+          position: fixed;
+          top: 0;
+          bottom: 0;
+          left: -300px;
+          width: 300px;
+          transition: left 0.3s ease-out;
+        }
+        .drawer.open {
+          left: 0;
+        }
+    goal: |
+      Das Menü fährt gleich weit und gleich schnell herein, animiert aber nur `transform`. Bei `prefers-reduced-motion: reduce` erscheint es sofort.
+    hint: |
+      Lass `left: 0` fest stehen und verschiebe das Menü im geschlossenen Zustand um seine eigene Breite. Welcher Prozentwert von `translateX` bezieht sich auf die eigene Breite?
+    solution:
+      lang: css
+      code: |
+        .drawer {
+          position: fixed;
+          top: 0;
+          bottom: 0;
+          left: 0;
+          width: 300px;
+          transform: translateX(-100%); /* eigene Breite */
+        }
+        .drawer.open {
+          transform: none;
+        }
+        @media (prefers-reduced-motion: no-preference) {
+          .drawer {
+            transition: transform 0.3s ease-out;
+          }
+        }
+    explanation: |
+      `left` ist eine geometrische Eigenschaft: In jedem Frame laufen Layout, Paint und Composite. `transform` verschiebt nur das gemalte Bild. Prozentwerte in `translateX()` beziehen sich auf die eigene Box, `-100%` sind also genau 300px.
+
+      Die Transition steht nur unter `no-preference`. Bei `reduce` wechselt das Menü sofort den Zustand.
+  - title: Schatten beim Hover ohne Paint pro Frame
+    task: |
+      Karten bekommen beim Hover einen großen Schatten. Die Transition auf `box-shadow` malt in jedem Frame neu. Baue sie so um, dass nur noch `opacity` animiert wird.
+    start:
+      lang: css
+      code: |
+        .card {
+          box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+          transition: box-shadow 0.3s;
+        }
+        .card:hover {
+          box-shadow: 0 14px 28px rgb(0 0 0 / 0.35);
+        }
+    goal: |
+      Beim Hover erscheint derselbe große Schatten weich. Animiert wird nur `opacity` eines Pseudo-Elements.
+    hint: |
+      Lege den großen Schatten schon fertig auf ein `::after`, das genau über der Karte liegt und unsichtbar ist.
+    solution:
+      lang: css
+      code: |
+        .card {
+          position: relative;
+          box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+        }
+        .card::after {
+          content: "";
+          position: absolute;
+          inset: 0;
+          border-radius: inherit;
+          box-shadow: 0 14px 28px rgb(0 0 0 / 0.35);
+          opacity: 0;
+          pointer-events: none;
+          transition: opacity 0.3s;
+        }
+        .card:hover::after {
+          opacity: 1;
+        }
+    explanation: |
+      Der große Schatten wird einmal gemalt. Danach ändert sich nur die Deckkraft des Pseudo-Elements, das kann der Compositor allein. Die Technik stammt von Tobias Ahlin. `pointer-events: none` sorgt dafür, dass das Pseudo-Element keine Klicks abfängt.
+
+      Ein Schatten-Wechsel ist keine Bewegung im Sinne von WCAG 2.3.3, eine Media Query ist hier nicht nötig.
+  - title: FLIP für einen Listeneintrag
+    task: |
+      Ein Klick verschiebt eine Karte per Klasse `.moved` an eine andere Stelle im Grid. Sie springt. Schreib eine Funktion, die die Karte mit FLIP vom alten zum neuen Platz gleiten lässt, nur mit `transform`, und bei „Bewegung reduzieren“ springt.
+    start:
+      lang: js
+      code: |
+        function move(card) {
+          card.classList.add('moved');
+        }
+    goal: |
+      Die Karte gleitet in 300 ms von ihrer alten zur neuen Position. Im Performance-Panel siehst du nur am Anfang einmal Layout, nicht in jedem Frame.
+    hint: |
+      Miss `getBoundingClientRect()` vor und nach dem Klassenwechsel. Der Unterschied ist das `translate`, mit dem die Animation beginnt.
+    solution:
+      lang: js
+      code: |
+        function move(card) {
+          const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+          const first = card.getBoundingClientRect(); // First
+          card.classList.add('moved');
+          if (reduce) return;
+          const last = card.getBoundingClientRect();  // Last (erzwingt Layout, einmal)
+          const dx = first.left - last.left;           // Invert
+          const dy = first.top - last.top;
+          card.animate(                                // Play
+            [
+              { transform: `translate(${dx}px, ${dy}px)` },
+              { transform: 'none' },
+            ],
+            { duration: 300, easing: 'ease-out' },
+          );
+        }
+    explanation: |
+      **First:** Position vorher. **Last:** Klasse setzen und neue Position messen. Das erzwingt einmal Layout, aber nur einmal. **Invert:** Die Differenz als `translate` setzen, damit die Karte optisch am alten Platz startet. **Play:** zu `transform: none` animieren.
+
+      Die Web Animations API (`element.animate`) kann eine `transform`-Animation laut web.dev wie eine CSS-Animation auf dem Compositor-Thread abspielen. Paul Lewis beschreibt die Technik in „FLIP Your Animations“.
+quiz:
+  - question: Welche Eigenschaften kann der Compositor laut web.dev allein animieren, ohne Layout und Paint?
+    options:
+      - '`transform`'
+      - '`opacity`'
+      - '`width`'
+      - '`box-shadow`'
+    answer: [0, 1]
+    explanation: |
+      web.dev nennt nur `transform` und `opacity`, und zwar wenn das Element eine eigene Ebene hat. `width` braucht Layout, `box-shadow` Paint. Die Chrome-Doku nennt zusätzlich `filter` als standardmäßig beschleunigt.
+  - question: 'Eine Box steht in einer Flex-Zeile vor einem Nachbarn. Sie wird mit `margin-left` von 0 auf 90px animiert. Was misst `getBoundingClientRect()` am Nachbarn?'
+    kind: Vorhersage
+    options:
+      - Der Nachbar bleibt stehen.
+      - Der Nachbar rückt um 90px nach rechts.
+      - Der Nachbar rückt um 45px nach rechts.
+    answer: 1
+    explanation: |
+      `margin-left` ändert den Platz, den die Box im Fluss belegt. Der Nachbar rückt in jedem Frame mit, am Ende um 90px. Mit `left` (bei `position: relative`) oder `transform` bliebe er stehen. Im Playground kannst du das messen.
+  - question: 'Eine 100px breite Box bekommt `transform: scaleX(2)`. Was melden `offsetWidth` und `getBoundingClientRect().width`?'
+    kind: Vorhersage
+    options:
+      - '100 und 100'
+      - '100 und 200'
+      - '200 und 200'
+      - '200 und 100'
+    answer: 1
+    explanation: |
+      `offsetWidth` ist die Breite der Layout-Box, die `transform` nicht ändert. `getBoundingClientRect()` liefert das Rechteck nach allen Transformationen, also 200px. Deshalb bleibt auch der Nachbar stehen.
+  - question: 'Richtig oder falsch: `* { will-change: transform; }` ist eine harmlose Optimierung, weil der Browser die Ebenen ohnehin braucht.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. MDN warnt ausdrücklich davor, `will-change` auf zu viele Elemente anzuwenden: Die Seite kann dadurch langsamer werden. Jede Ebene braucht Speicher. Außerdem erzeugt jedes Element einen Stacking Context und einen Containing Block für fixierte Nachfahren.
+  - question: Diese JavaScript-Animation läuft auf einem 120-Hz-Bildschirm zu schnell und auf schwachen Geräten ungleichmäßig. Was ist der Fehler?
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        let x = 0;
+        function step() {
+          x += 2;
+          box.style.transform = `translateX(${x}px)`;
+          if (x < 300) setTimeout(step, 16);
+        }
+        step();
+    options:
+      - '`transform` darf man aus JavaScript nicht setzen.'
+      - '`setTimeout` ist nicht an die Frames gekoppelt, und der Fortschritt hängt an der Zahl der Aufrufe statt an der vergangenen Zeit.'
+      - 'Die 16 ms sind zu kurz, 17 ms wären richtig.'
+    answer: 1
+    explanation: |
+      web.dev rät, für sichtbare Änderungen nie `setTimeout` zu nutzen: Der Callback kann irgendwo im Frame landen, auch am Ende, und dann wird ein Frame verpasst. Besser `requestAnimationFrame` und den Fortschritt aus dem Zeitstempel berechnen. MDN warnt: Sonst läuft die Animation auf Bildschirmen mit hoher Bildrate schneller. Noch einfacher: eine CSS-Animation oder `element.animate()`.
+  - question: 'Richtig oder falsch: WCAG 2.3.3 „Animation durch Interaktionen“ ist ein Kriterium der Stufe AA.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch, 2.3.3 ist Stufe AAA. Es verlangt, dass durch Interaktion ausgelöste Bewegungsanimationen abschaltbar sind, außer sie sind wesentlich. Stufe A ist dagegen 2.2.2 „Pausieren, Beenden, Ausblenden“ für automatisch startende Bewegung, die länger als 5 Sekunden dauert. Viele Teams setzen 2.3.3 trotzdem um, weil `prefers-reduced-motion` es einfach macht.
+  - question: Mit welcher Option in den Chrome-DevTools siehst du, welche Bereiche neu gemalt werden?
+    options:
+      - Rendering-Tab, Paint flashing
+      - Elements-Panel, Computed
+      - Network-Panel, Disable cache
+      - Rendering-Tab, Emulate a focused page
+    answer: 0
+    explanation: |
+      Paint flashing im Rendering-Tab lässt neu gemalte Bereiche grün aufblitzen. Den Tab öffnest du über das Command Menu (Strg+Umschalt+P bzw. Cmd+Umschalt+P) mit „Show Rendering“. Layer borders im selben Tab zeigt die Ebenen.
+sources:
+  - { title: 'web.dev: Rendering performance', url: 'https://web.dev/articles/rendering-performance' }
+  - { title: 'web.dev: Why are some animations slow?', url: 'https://web.dev/articles/animations-overview' }
+  - { title: 'web.dev: How to create high-performance CSS animations', url: 'https://web.dev/articles/animations-guide' }
+  - { title: 'web.dev: Stick to compositor-only properties and manage layer count', url: 'https://web.dev/articles/stick-to-compositor-only-properties-and-manage-layer-count' }
+  - { title: 'web.dev: Simplify paint complexity and reduce paint areas', url: 'https://web.dev/articles/simplify-paint-complexity-and-reduce-paint-areas' }
+  - { title: 'web.dev: Avoid large, complex layouts and layout thrashing', url: 'https://web.dev/articles/avoid-large-complex-layouts-and-layout-thrashing' }
+  - { title: 'web.dev: Optimize JavaScript execution', url: 'https://web.dev/articles/optimize-javascript-execution' }
+  - { title: 'Chrome for Developers: Inside look at modern web browser (part 3)', url: 'https://developer.chrome.com/blog/inside-browser-part3' }
+  - { title: 'Chrome for Developers: Updates in hardware-accelerated animation capabilities', url: 'https://developer.chrome.com/blog/hardware-accelerated-animations' }
+  - { title: 'Chrome DevTools: Analyze rendering performance (Rendering-Tab)', url: 'https://developer.chrome.com/docs/devtools/rendering/performance' }
+  - { title: 'Chrome DevTools: Performance features reference', url: 'https://developer.chrome.com/docs/devtools/performance/reference' }
+  - { title: 'W3C: CSS Will Change Module Level 1', url: 'https://www.w3.org/TR/css-will-change-1/' }
+  - { title: 'MDN: will-change', url: 'https://developer.mozilla.org/en-US/docs/Web/CSS/will-change' }
+  - { title: 'MDN: Stacking context', url: 'https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_positioned_layout/Stacking_context' }
+  - { title: 'MDN: requestAnimationFrame()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame' }
+  - { title: 'MDN: prefers-reduced-motion', url: 'https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-reduced-motion' }
+  - { title: 'Paul Lewis: FLIP Your Animations', url: 'https://aerotwist.com/blog/flip-your-animations/' }
+  - { title: 'Tobias Ahlin: How to animate box-shadow with silky smooth performance', url: 'https://tobiasahlin.com/blog/how-to-animate-box-shadow/' }
+  - { title: 'Mozilla Bug 1535532: background-color-Animationen auf dem Compositor', url: 'https://bugzilla.mozilla.org/show_bug.cgi?id=1535532' }
+  - { title: 'W3C: Understanding SC 2.3.3 Animation from Interactions', url: 'https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html' }
+  - { title: 'W3C: Understanding SC 2.2.2 Pause, Stop, Hide', url: 'https://www.w3.org/WAI/WCAG22/Understanding/pause-stop-hide.html' }
+  - { title: 'Angular: Animating your application with animate.enter and animate.leave', url: 'https://angular.dev/guide/animations' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import AnimPerfPlayground from '@/components/react/demos/css/AnimPerfPlayground';
+
+## Kurz gesagt
+
+Eine Animation ist eine Folge von Frames. Bei einem 60-Hz-Bildschirm hat der Browser laut web.dev 16,7 ms pro Frame. Schafft er einen Frame nicht rechtzeitig, fällt er aus, und die Bewegung ruckelt.
+
+Wie viel Arbeit ein Frame kostet, hängt von der animierten Eigenschaft ab. `width` oder `left` zwingen den Browser, in jedem Frame Größen und Positionen neu zu berechnen und neu zu malen. `transform` und `opacity` kann er dagegen an einer fertig gemalten Ebene ändern. In Chromium laufen solche CSS-Animationen meist sogar auf einem eigenen Thread weiter, wenn JavaScript den Hauptthread blockiert.
+
+Performant heißt aber nicht automatisch gut. Große Bewegung kann Menschen mit Gleichgewichtsstörungen schwindelig machen. Eine gute Animation ist deshalb billig **und** respektiert die Einstellung „Bewegung reduzieren“.
+
+Diese Lektion zeigt, welche Eigenschaften was kosten, wann `will-change` hilft, wie die FLIP-Technik teure Layout-Änderungen billig animiert und wie du das in den DevTools misst. Wie Transitions und Keyframes funktionieren, steht in [Transitions und Timing Functions](/css/transitions/) und [Keyframe-Animationen](/css/keyframes/).
+
+## Was pro Frame passiert
+
+Der Browser macht aus DOM und CSS in mehreren Schritten ein Bild. Für Animationen zählen vier davon. Die Chrome-Doku beschreibt sie so:
+
+1. **Style:** Welche CSS-Regeln gelten für welches Element? Ergebnis sind die berechneten Werte.
+2. **Layout:** Wie groß ist jedes Element und wo steht es? Ergebnis ist die Geometrie.
+3. **Paint:** In welcher Reihenfolge wird was gezeichnet? Ergebnis sind Zeichenbefehle für Pixel, Text, Rahmen und Schatten.
+4. **Composite:** Die Seite ist in Ebenen (Layer) aufgeteilt. Die Ebenen werden gerastert und zu einem Frame zusammengesetzt.
+
+Jeder Schritt baut auf dem Ergebnis des vorigen auf. Ändert sich etwas, beginnt die Arbeit bei dem Schritt, den die Änderung betrifft, und alle späteren laufen mit. Eine Layout-Änderung kostet also immer auch Paint und Composite. web.dev sagt dazu: Wer Layout auslöst, löst immer auch Paint aus.
+
+Style, Layout und Paint laufen auf dem **Hauptthread**, auf dem auch dein JavaScript läuft. Das Zusammensetzen der Ebenen erledigt ein eigener **Compositor-Thread**. Laut Chrome-Doku wartet er nicht auf Style-Berechnung oder JavaScript. Muss Layout oder Paint neu berechnet werden, braucht es dagegen den Hauptthread.
+
+Woher DOM, CSSOM und Render Tree kommen, erklärt [DOM, CSSOM und Render Tree](/css/render-tree/). Die Schritte im Detail stehen in [Style, Layout, Paint und Composite](/css/rendering-pipeline/).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 640 300" role="img" aria-labelledby="ap-fig-title">
+    <title id="ap-fig-title">Drei Wege durch die Rendering-Pipeline. Erstens: width, left, top oder margin ändern. Style, Layout, Paint und Composite laufen alle. Zweitens: color, background-image oder box-shadow ändern. Layout wird übersprungen, Style, Paint und Composite laufen. Drittens: transform oder opacity ändern. Layout und Paint werden übersprungen, nur Style und Composite laufen. Style, Layout und Paint laufen auf dem Hauptthread, das Zusammensetzen auf dem Compositor-Thread. Vereinfachtes Modell nach web.dev und Chrome-Doku.</title>
+    <defs>
+      <marker id="ap-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="190" y="22" fontSize="12" fill="#5b4a63" textAnchor="middle">Hauptthread</text>
+      <text x="560" y="22" fontSize="12" fill="#5b4a63" textAnchor="middle">Compositor-Thread</text>
+    </g>
+    <line x1="120" y1="30" x2="470" y2="30" stroke="#b9a5c4" strokeWidth="2" />
+    <line x1="500" y1="30" x2="620" y2="30" stroke="#b9a5c4" strokeWidth="2" />
+    <g fontFamily="system-ui, sans-serif">
+      <text x="10" y="70" fontSize="13" fontWeight="700" fill="#1e1226">Geometrie</text>
+      <text x="10" y="86" fontSize="11" fill="#5b4a63" fontFamily="ui-monospace, monospace">width, left, margin</text>
+      <text x="10" y="150" fontSize="13" fontWeight="700" fill="#1e1226">Nur Pixel</text>
+      <text x="10" y="166" fontSize="11" fill="#5b4a63" fontFamily="ui-monospace, monospace">color, box-shadow</text>
+      <text x="10" y="230" fontSize="13" fontWeight="700" fill="#1e1226">Nur Ebenen</text>
+      <text x="10" y="246" fontSize="11" fill="#5b4a63" fontFamily="ui-monospace, monospace">transform, opacity</text>
+    </g>
+    <g stroke="#7c3aed" strokeWidth="1.5" fill="#f1eafe">
+      <rect x="130" y="56" width="90" height="36" rx="8" />
+      <rect x="250" y="56" width="90" height="36" rx="8" />
+      <rect x="370" y="56" width="90" height="36" rx="8" />
+      <rect x="510" y="56" width="100" height="36" rx="8" />
+      <rect x="130" y="136" width="90" height="36" rx="8" />
+      <rect x="370" y="136" width="90" height="36" rx="8" />
+      <rect x="510" y="136" width="100" height="36" rx="8" />
+      <rect x="130" y="216" width="90" height="36" rx="8" />
+      <rect x="510" y="216" width="100" height="36" rx="8" />
+    </g>
+    <g stroke="#b9a5c4" strokeWidth="1.5" fill="#ffffff" strokeDasharray="5 4">
+      <rect x="250" y="136" width="90" height="36" rx="8" />
+      <rect x="250" y="216" width="90" height="36" rx="8" />
+      <rect x="370" y="216" width="90" height="36" rx="8" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" textAnchor="middle" fill="#1e1226" fontWeight="600">
+      <text x="175" y="79">Style</text>
+      <text x="295" y="79">Layout</text>
+      <text x="415" y="79">Paint</text>
+      <text x="560" y="79">Composite</text>
+      <text x="175" y="159">Style</text>
+      <text x="415" y="159">Paint</text>
+      <text x="560" y="159">Composite</text>
+      <text x="175" y="239">Style</text>
+      <text x="560" y="239">Composite</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" textAnchor="middle" fill="#6b5a73">
+      <text x="295" y="159">übersprungen</text>
+      <text x="295" y="239">übersprungen</text>
+      <text x="415" y="239">übersprungen</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" fill="none" markerEnd="url(#ap-arrow)">
+      <line x1="220" y1="74" x2="248" y2="74" />
+      <line x1="340" y1="74" x2="368" y2="74" />
+      <line x1="460" y1="74" x2="508" y2="74" />
+      <path d="M220 154 C 260 116, 330 116, 368 150" />
+      <line x1="460" y1="154" x2="508" y2="154" />
+      <path d="M220 234 C 300 190, 440 190, 508 230" />
+    </g>
+    <text x="10" y="288" fontSize="12" fill="#5b4a63" fontFamily="system-ui, sans-serif">Vereinfacht nach web.dev und Chrome-Doku. „Nur Ebenen“ gilt, wenn das Element eine eigene Ebene hat.</text>
+  </svg>
+  <figcaption>Je weiter rechts eine Änderung einsteigt, desto weniger Arbeit pro Frame. Gestrichelt: übersprungene Schritte. Nur der unterste Weg kommt ohne Layout und Paint auf dem Hauptthread aus.</figcaption>
+</figure>
+
+## Welche Eigenschaft löst was aus?
+
+Eine vollständige, aktuelle Liste für alle Browser gibt es nicht. Die oft zitierte Tabelle von csstriggers.com nennt weder Browserversionen noch ein Datum. Verlass dich auf die Regeln aus web.dev und miss im Zweifel selbst.
+
+| Änderung | Schritte pro Frame | Beispiele aus web.dev |
+|---|---|---|
+| Geometrie: Größe oder Position | Style → Layout → Paint → Composite | `width`, `height`, `left`, `top` |
+| Nur Aussehen, keine Geometrie | Style → Paint → Composite | `background-image`, `color`, `box-shadow` |
+| Nur Ebenen | Style → Composite | `transform`, `opacity` |
+
+Die Beispiele in der rechten Spalte stehen so in den web.dev-Artikeln „Rendering performance“ und „Avoid large, complex layouts“. Die Regel dahinter lässt sich übertragen: Alles, was Größe oder Position einer Box ändert, braucht Layout. Dazu gehören auch `margin`, `padding`, `border-width`, `font-size` oder der Textinhalt. web.dev formuliert die zweite Regel so: Jede Eigenschaft außer `transform` und `opacity` löst Paint aus.
+
+Wichtig für den Kontext: Layout ist nicht lokal. Ändert sich die Breite eines Elements, müssen oft Eltern, Geschwister und alles darunter neu berechnet werden. Wie du Layout aus JavaScript ungewollt erzwingst, steht in [Reflow und Layout Thrashing](/css/layout-thrashing/).
+
+<Callout type="info" title="Browser optimieren über die Regel hinaus">
+Die Tabelle ist das Modell, das web.dev beschreibt. Browser dürfen mehr optimieren. Die Chrome-Doku nennt `opacity`, `filter` und `transform` als standardmäßig hardwarebeschleunigt und kündigte `background-color` und `clip-path` als Nächstes an. Firefox animiert `background-color` laut Mozilla-Bug 1535532 seit Version 77 auf dem Compositor.
+
+Ein eigener Test in Chrome 156 (Dezember 2026) passt dazu: Während der Hauptthread 6 Sekunden lang blockiert war, wechselte eine CSS-Animation von `background-color` weiter ihre Farbe. Animationen von `box-shadow` und `left` standen im selben Test still. Auf solche Optimierungen verlässt du dich besser nicht, ohne in allen Zielbrowsern zu messen.
+</Callout>
+
+## Compositor-only: transform und opacity
+
+Laut web.dev gibt es nur zwei Eigenschaften, die der Compositor allein verändern kann: `transform` und `opacity`. Voraussetzung ist, dass das Element auf einer eigenen Ebene liegt. Chromium und WebKit legen laut web.dev für Elemente mit einer CSS-Transition oder -Animation auf `opacity` automatisch eine Ebene an.
+
+Dazu kommt der zweite Vorteil: **CSS-Animationen und Web Animations** laufen laut web.dev typischerweise auf dem Compositor-Thread. Ist der Hauptthread gerade mit einer teuren Aufgabe beschäftigt, laufen sie ohne Unterbrechung weiter. Eine Animation von `width` oder `left` braucht dagegen für jeden Frame Layout auf dem Hauptthread und bleibt stehen.
+
+Das lässt sich nachprüfen. In einem Test in Chrome 156 (Dezember 2026) lief eine CSS-Animation von `transform: translateX()` gleichmäßig weiter, während eine Schleife den Hauptthread 6 Sekunden lang komplett blockierte. Eine gleich lange Animation von `left` stand in derselben Zeit still.
+
+```css
+/* Teuer: Layout in jedem Frame */
+.toast-bad {
+  transition: top 0.3s;
+}
+
+/* Billig: nur Composite */
+.toast {
+  transition: transform 0.3s, opacity 0.3s;
+}
+```
+
+Drei Einschränkungen solltest du im Interview nennen:
+
+- **Keine Garantie.** web.dev schreibt „typischerweise“ und „in vielen Fällen“. Ob eine Animation wirklich auf dem Compositor läuft, entscheidet der Browser.
+- **JavaScript zählt nicht automatisch.** Setzt dein Code in jedem Frame `el.style.transform`, läuft dieser Code auf dem Hauptthread. Ist der blockiert, steht auch die Animation. Mit `element.animate()` (Web Animations) gibst du die Animation dagegen an den Browser ab.
+- **transform ist nicht dasselbe wie Layout.** `transform` verschiebt und skaliert das gemalte Bild. Die Layout-Box bleibt, wo sie war: `offsetLeft` und `offsetWidth` ändern sich nicht, Nachbarn rücken nicht. Mit `scale` wird außerdem Text verzerrt. Mehr zu den Funktionen in [Transformationen und 3D](/css/transforms/).
+
+`transform` außer `none` und `opacity` unter 1 erzeugen laut MDN einen Stacking Context. Ein Element mit `transform` wird außerdem zum Containing Block für `position: fixed` darin. Wenn nach dem Einbau einer Animation plötzlich `z-index` oder ein fixiertes Overlay nicht mehr stimmt, liegt es oft daran. Siehe [z-index und Stacking Contexts](/css/stacking-context/).
+
+## Ausprobieren: Was kostet diese Animation?
+
+Wähle eine Eigenschaft und spiel die Animation ab. Die Seite misst 2 Sekunden lang mit `requestAnimationFrame`:
+
+- **Frame-Abstände des Hauptthreads** dieser Seite. Das sind nicht die Frames, die du siehst: Was der Compositor allein erzeugt, kann JavaScript nicht zählen.
+- **Ob sich der Nachbar verschiebt** (`getBoundingClientRect()` am Nachbarn). Dann wirkt Layout auf andere Elemente.
+- **Ob sich die Layout-Box ändert** (`offsetLeft`, `offsetWidth`) oder nur das gezeichnete Rechteck (`getBoundingClientRect()` der Box).
+
+Mit dem Schalter „Hauptthread künstlich belasten“ läuft in jedem Frame eine Schleife von einigen Millisekunden. Die Vorschau ist ein iframe derselben Herkunft und teilt sich den Hauptthread mit dieser Seite. Die Last trifft also auch sie. Nichts startet von selbst. Hast du „Bewegung reduzieren“ eingestellt, startest du die Animation ausdrücklich mit „Trotzdem abspielen“.
+
+<div className="not-prose demo-island" data-pagefind-ignore><AnimPerfPlayground /></div>
+
+Probier diese Fälle:
+
+1. **transform, left, margin-left** ohne Last. Nur bei `margin-left` rückt der Nachbar mit. Bei `left` ändert sich `offsetLeft`, bei `transform` nur das Rechteck.
+2. **Dieselben drei mit 100 ms Last.** Die Hauptthread-Messung sinkt bei allen auf etwa 10 Frames pro Sekunde. Schau auf die Box: `left` und `margin-left` springen, `transform` gleitet in Chrome weiter.
+3. **width gegen scaleX.** Gleiche Endbreite im Bild, aber `scaleX` verzerrt die Schrift und lässt `offsetWidth` bei 72px.
+4. **box-shadow gegen ::after + opacity.** Die Messung zeigt bei beiden keine Geometrie-Änderung. Den Unterschied siehst du nur mit Paint flashing in den DevTools oder mit Last: Der `box-shadow` springt, die `opacity` des Pseudo-Elements läuft weiter.
+5. **background-color mit Last.** Nach dem web.dev-Modell müsste die Farbe springen. In aktuellem Chrome und Firefox wechselt sie trotzdem gleichmäßig, weil beide diese Animation auf dem Compositor abspielen.
+
+<Callout type="achtung" title="Was die Messung nicht kann">
+Aus JavaScript lassen sich weder Paint noch Compositor-Frames messen. Die Angabe „Pipeline pro Frame“ im Playground stammt aus web.dev und der Chrome-Doku, nicht aus einer Messung. Für eine echte Analyse nimmst du das Performance-Panel (siehe unten). Getestet wurde das Playground im Dezember 2026 in Chrome 156.
+</Callout>
+
+## will-change: Hinweis mit Nebenwirkungen
+
+`will-change` sagt dem Browser vorab, welche Eigenschaft sich gleich ändert. Er kann dann z.B. schon eine Ebene anlegen, bevor die Animation startet.
+
+```css
+.sheet {
+  will-change: transform;
+}
+```
+
+MDN nennt `will-change` ausdrücklich einen **letzten Ausweg**, um bestehende Performance-Probleme zu lösen. Du sollst damit keine Probleme vorwegnehmen. Die Regeln aus MDN und der Spezifikation:
+
+- **Nicht auf zu viele Elemente.** Der Browser optimiert ohnehin, so gut er kann. Starke Optimierungen kosten Ressourcen. Zu viel `will-change` kann die Seite langsamer machen, laut Spezifikation sogar zum Absturz bringen.
+- **Sparsam und zeitlich begrenzt.** Im Stylesheet bleibt die Optimierung dauerhaft aktiv. MDN empfiehlt, `will-change` per Skript kurz vorher zu setzen und danach auf `auto` zurückzusetzen.
+- **Rechtzeitig.** Der Hinweis muss etwas vor der Änderung kommen, damit der Browser Zeit für die Vorbereitung hat.
+- **Nebenwirkungen sofort.** Würde ein Wert der genannten Eigenschaft einen Stacking Context erzeugen, erzeugt ihn `will-change` laut Spezifikation sofort. Dasselbe gilt für den Containing Block von absolut und fest positionierten Elementen. `will-change: transform` macht ein Element also schon vor der Animation zum Bezugsrahmen für `position: fixed`.
+
+<CodeCompare
+  lang="css"
+  badNote="Alle Elemente bekommen dauerhaft eine eigene Ebene, einen Stacking Context und einen Containing Block für fixierte Kinder."
+  goodNote="Nur das Element, das gleich bewegt wird, und nur so lange wie nötig. Das Skript setzt die Klasse beim Hover und entfernt sie nach der Animation."
+  bad={`* {
+  will-change: transform;
+}`}
+  good={`.card.is-about-to-move {
+  will-change: transform;
+}`}
+/>
+
+Der ältere Weg, eine Ebene zu erzwingen, ist `transform: translateZ(0)`. web.dev nennt ihn für Browser ohne `will-change`. Er hat dieselben Kosten. Wie `will-change` mit Containment und `content-visibility` zusammenspielt, behandelt [will-change, Containment und content-visibility](/css/containment/).
+
+## Ebenen und Speicher
+
+Eine eigene Ebene ist kein Gratis-Turbo. web.dev beschreibt die Kosten so:
+
+- Jede Ebene braucht **Speicher und Verwaltung**.
+- Die Texturen der Ebenen müssen zur GPU hochgeladen werden. Das ist durch die Bandbreite zwischen CPU und GPU und durch den Grafikspeicher begrenzt.
+- Auf Geräten mit wenig Speicher können zusätzliche Ebenen mehr schaden als nützen.
+
+Die Chrome-Doku warnt ebenfalls: Zusammensetzen über zu viele Ebenen kann langsamer sein als ohne. web.dev rät deshalb: Elemente nicht unnötig auf eigene Ebenen heben, und die Ebenen in den DevTools prüfen. Wie das geht, steht unten unter „Messen mit den DevTools“.
+
+## FLIP: Layout-Änderungen billig animieren
+
+Oft willst du etwas animieren, das wirklich Layout ändert: Eine Karte wechselt die Position im Grid, ein Element wird größer. FLIP von Paul Lewis (2015) löst das so:
+
+1. **First:** Position und Größe des Elements messen (`getBoundingClientRect()`).
+2. **Last:** Den Endzustand sofort herstellen (Klasse setzen, Element verschieben) und neu messen. Das erzwingt einmal Layout.
+3. **Invert:** Den Unterschied mit `transform` umkehren. Das Element sieht wieder aus wie am Anfang, steht im Layout aber schon am Ziel.
+4. **Play:** Das `transform` zu `none` animieren.
+
+```js
+const first = el.getBoundingClientRect();     // First
+el.classList.add('expanded');                  // Endzustand
+const last = el.getBoundingClientRect();       // Last
+const dx = first.left - last.left;             // Invert
+const dy = first.top - last.top;
+const sx = first.width / last.width;
+const sy = first.height / last.height;
+el.animate(                                    // Play
+  [
+    { transformOrigin: 'top left', transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` },
+    { transformOrigin: 'top left', transform: 'none' },
+  ],
+  { duration: 300, easing: 'ease-out' },
+);
+```
+
+Die Idee laut Paul Lewis: Nach einer Interaktion gibt es ein Fenster von etwa 100 ms, in dem Arbeit nicht auffällt. Dort passieren die teuren Messungen. Die Animation selbst ist dann nur noch `transform` und eignet sich für den Compositor. Bei Größenänderungen per `scale` verzerrt sich der Inhalt, dafür brauchst du ein Gegen-Scale auf dem Inhalt oder ein Überblenden.
+
+## Messen mit den DevTools
+
+Nicht raten, messen. Die Chrome-DevTools haben zwei Werkzeuge dafür.
+
+**Rendering-Tab.** Öffne das Command Menu mit Strg+Umschalt+P (Mac: Cmd+Umschalt+P), tippe „Rendering“ und wähle „Show Rendering“. Dort laut Chrome-Doku:
+
+- **Paint flashing:** Neu gemalte Bereiche blitzen grün auf. Blitzt bei einer `transform`-Animation nichts, wird nicht gemalt.
+- **Layer borders:** Ebenengrenzen erscheinen orange und olivgrün, Kacheln cyan.
+- **Frame Rendering Stats:** Ein Overlay oben rechts mit geschätzten Frames pro Sekunde. Blaue Linien sind fertige, gelbe teilweise dargestellte und rote ausgefallene Frames.
+
+**Performance-Panel.** Klicke „Record“, löse die Animation aus und stoppe die Aufnahme. Laut Chrome-Doku:
+
+- Unter „Capture settings“ kannst du die **CPU drosseln** (z.B. „2x slowdown“). So siehst du, wie es auf schwachen Geräten läuft.
+- Im **Main-Track** steht die Arbeit des Hauptthreads. Lila Blöcke sind Rendering, also z.B. Layout und Paint. Siehst du sie in jedem Frame, triggert deine Animation Layout oder Paint.
+- Die Zeile **Frames** zeigt grüne (rechtzeitig), gelbe (teilweise) und rote (ausgefallene) Frames.
+- **Lange Tasks** über 50 ms sind mit einem roten Dreieck markiert.
+- Mit „Enable advanced paint instrumentation“ in den Capture settings bekommst du beim Klick auf einen Frame den Tab **Layers** mit allen Ebenen.
+
+Der Gegencheck zur Rendering-Pipeline: Läuft eine `transform`-Animation, sollte der Main-Track zwischen den Frames weitgehend leer sein.
+
+## JavaScript-Animationen: requestAnimationFrame statt setTimeout
+
+Wenn du in JavaScript animierst, nimm `requestAnimationFrame`. MDN beschreibt es so: Der Browser ruft deinen Callback vor dem nächsten Neuzeichnen auf, in der Regel so oft, wie der Bildschirm aktualisiert. In Hintergrund-Tabs und versteckten iframes pausieren die meisten Browser die Aufrufe.
+
+web.dev rät, `setTimeout` und `setInterval` für sichtbare Änderungen nie zu verwenden. Ihr Callback läuft irgendwann im Frame, womöglich ganz am Ende. Dann verpasst du einen Frame und es ruckelt.
+
+<CodeCompare
+  lang="js"
+  badNote="Nicht an Frames gekoppelt. Der Fortschritt hängt an der Zahl der Aufrufe, nicht an der Zeit."
+  goodNote="Ein Callback pro Frame. Der Fortschritt kommt aus dem Zeitstempel und ist auf 60 Hz und 120 Hz gleich schnell."
+  bad={`let x = 0;
+function step() {
+  x += 2;
+  box.style.transform = \`translateX(\${x}px)\`;
+  if (x < 300) setTimeout(step, 16);
+}
+step();`}
+  good={`const duration = 1000;
+let start;
+function step(now) {
+  start ??= now;
+  const p = Math.min((now - start) / duration, 1);
+  box.style.transform = \`translateX(\${p * 300}px)\`;
+  if (p < 1) requestAnimationFrame(step);
+}
+requestAnimationFrame(step);`}
+/>
+
+MDN warnt ausdrücklich: Berechne den Fortschritt aus dem Zeitstempel. Sonst läuft die Animation auf Bildschirmen mit hoher Bildrate schneller.
+
+Auch mit `requestAnimationFrame` läuft dein Code auf dem Hauptthread. Ist der blockiert, steht die Animation. Für einfache Abläufe von A nach B sind CSS-Transitions, Keyframes oder `element.animate()` deshalb oft die bessere Wahl. Angular bietet `animate.enter` und `animate.leave`, die mit CSS-Klassen arbeiten. Für sie gelten dieselben Regeln: `transform` und `opacity` bevorzugen.
+
+## Rücksichtsvoll animieren
+
+Bewegung kann Menschen krank machen. Laut W3C lösen Bewegungsanimationen bei vestibulären Störungen (Gleichgewichtssinn im Innenohr) Schwindel, Übelkeit und Kopfschmerzen aus. Deshalb gibt es die Systemeinstellung „Bewegung reduzieren“. CSS fragt sie mit `prefers-reduced-motion` ab, laut MDN seit Januar 2020 in allen großen Browsern verfügbar.
+
+Der robuste Weg: Bewegung nur hinzufügen, wenn niemand etwas dagegen hat.
+
+```css
+.dialog {
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dialog {
+    transform: scale(0.96);
+    transition: opacity 0.2s, transform 0.2s;
+  }
+}
+```
+
+Zwei WCAG-Kriterien sind wichtig:
+
+- **2.3.3 Animation durch Interaktionen (AAA):** Bewegungsanimation, die durch eine Interaktion ausgelöst wird, muss sich abschalten lassen, außer sie ist wesentlich. Farbe, Unschärfe und Deckkraft zählen laut W3C nicht als Bewegungsanimation. Ein Überblenden ist also eine gute Alternative.
+- **2.2.2 Pausieren, Beenden, Ausblenden (A):** Bewegt, blinkt oder scrollt etwas, das automatisch startet, länger als 5 Sekunden dauert und neben anderem Inhalt steht, braucht es eine Möglichkeit, es zu pausieren, zu beenden oder auszublenden.
+
+Performance und Rücksicht hängen zusammen: Eine ruckelnde Animation ist auch für Menschen ohne Einschränkung unangenehm. Alles Weitere zu `matchMedia`, Karussells und Blitzen steht in [Bewegung & Animation](/accessibility/bewegung/).
+
+## Typische Fehler
+
+- **`left`, `top`, `width` oder `height` animieren, obwohl `transform` reicht.** Pro Frame laufen Layout und Paint. Für Verschieben `translate`, für sichtbares Vergrößern ggf. `scale` oder FLIP.
+- **`will-change` überall.** Im Stylesheet für viele Elemente kostet es Speicher, erzeugt Stacking Contexts und Containing Blocks und kann die Seite verlangsamen.
+- **Schatten oder Filter mit großem Radius animieren.** Lieber die fertige Variante auf ein Pseudo-Element legen und nur `opacity` animieren.
+- **Erwarten, dass `transform` die Nachbarn verschiebt.** Die Layout-Box bleibt. Wer Platz schaffen muss, braucht Layout, also einmal den Endzustand setzen und mit FLIP animieren.
+- **Mit `setTimeout` animieren oder pro Aufruf feste Pixel addieren.** Nimm `requestAnimationFrame` und den Zeitstempel, oder gleich CSS bzw. `element.animate()`.
+- **In jedem Frame lesen und schreiben.** `getBoundingClientRect()` nach einer Stiländerung erzwingt synchrones Layout. Lesen bündeln, dann schreiben. Mehr in [Reflow und Layout Thrashing](/css/layout-thrashing/).
+- **Ohne Messung optimieren.** Erst Performance-Panel mit CPU-Drosselung, dann umbauen.
+- **„Bewegung reduzieren“ ignorieren oder mit `* { animation: none !important }` erschlagen.** Besser: Bewegung nur unter `no-preference`, bei `reduce` auf Überblenden ausweichen.
