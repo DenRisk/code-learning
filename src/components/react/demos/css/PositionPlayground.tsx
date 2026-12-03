@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useState, type ReactNode } from 'react';
 import { Segmented, Select, Toggle } from '@/components/playground/controls';
 import { LivePreview } from '@/components/playground/LivePreview';
@@ -478,7 +479,7 @@ function Explanation({ s, m }: { s: State; m: Measured }) {
       <p key="st">
         <code>sticky</code> verhält sich wie <code>relative</code>, bis beim Scrollen eine Schwelle erreicht ist. In dieser Vorschau scrollt
         nichts. Deshalb bleibt das Ziel meist an seiner normalen Stelle. Für <code>width</code> zählt die Content Box von {name(m.cbName)}.
-        Mehr dazu in der Lektion <a href="/css/sticky/">position: sticky</a>.
+        Mehr dazu in der Lektion <Link href="/css/sticky/">position: sticky</Link>.
       </p>,
     );
   } else {

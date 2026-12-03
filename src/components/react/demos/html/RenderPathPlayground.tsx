@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { Select } from '@/components/playground/controls';
 import { LivePreview } from '@/components/playground/LivePreview';
@@ -138,7 +139,7 @@ function startSteps(): Step[] {
           <p>
             Ein Decoder macht aus den Bytes <strong>Zeichen</strong>. Dafür braucht er das Encoding, hier UTF-8 aus{' '}
             <code>&lt;meta charset=&quot;utf-8&quot;&gt;</code>. Wie der Browser das Encoding findet, steht in{' '}
-            <a href="/html/dokumentaufbau/">Aufbau eines Dokuments</a>.
+            <Link href="/html/dokumentaufbau/">Aufbau eines Dokuments</Link>.
           </p>
           <p>
             Achte auf das „ü“ in „Grüner“: ein Zeichen, aber zwei Bytes. Deshalb hat das Dokument mehr Bytes als
@@ -325,7 +326,7 @@ function plain(): Preset {
             </p>
             <p>
               Der Text in <code>&lt;style&gt;</code> landet im DOM und geht zusätzlich an den CSS-Parser. Details zum
-              Parser stehen in <a href="/html/parsing-dom/">Parsing und DOM</a>.
+              Parser stehen in <Link href="/html/parsing-dom/">Parsing und DOM</Link>.
             </p>
           </>
         ),

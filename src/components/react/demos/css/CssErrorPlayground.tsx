@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useId, useState, type ReactNode } from 'react';
 import { Select } from '@/components/playground/controls';
 import { LivePreview } from '@/components/playground/LivePreview';
@@ -182,7 +183,7 @@ const PRESETS = {
         </p>
         <p>
           Danach geht es mit der nächsten Regel weiter. Mehr dazu und die Ausnahme <code>:is()</code> in der Lektion{' '}
-          <a href="/css/selektoren/">Selektoren</a>.
+          <Link href="/css/selektoren/">Selektoren</Link>.
         </p>
       </>
     ),

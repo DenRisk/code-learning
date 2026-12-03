@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Select } from '@/components/playground/controls';
 import { LivePreview } from '@/components/playground/LivePreview';
@@ -81,7 +82,7 @@ const PRESETS = {
     text: (
       <p>
         Ein <strong>ID-Selektor</strong> trifft das Element mit <code>id=&quot;post&quot;</code>. IDs sollen im Dokument eindeutig
-        sein. Für Styles sind IDs oft zu stark, siehe <a href="/css/spezifitaet/">Spezifität</a>.
+        sein. Für Styles sind IDs oft zu stark, siehe <Link href="/css/spezifitaet/">Spezifität</Link>.
       </p>
     ),
   },
@@ -280,7 +281,7 @@ const PRESETS = {
       <p>
         <code>:is()</code> und <code>:where()</code> nehmen eine <strong>forgiving selector list</strong>. Jeder Teil wird einzeln
         gelesen, ungültige Teile fallen weg. Übrig bleibt <code>h2</code>. Mehr dazu in{' '}
-        <a href="/css/is-where-not/">:is(), :where() und :not()</a>.
+        <Link href="/css/is-where-not/">:is(), :where() und :not()</Link>.
       </p>
     ),
   },
@@ -527,7 +528,7 @@ ${sel} {
       {hasPseudoElement && !error && (
         <p>
           Pseudo-Elemente sind keine Elemente im DOM. <code>querySelectorAll</code> findet sie deshalb nie. Mehr dazu in{' '}
-          <a href="/css/pseudoklassen-pseudoelemente/">Pseudoklassen und Pseudoelemente</a>.
+          <Link href="/css/pseudoklassen-pseudoelemente/">Pseudoklassen und Pseudoelemente</Link>.
         </p>
       )}
     </>

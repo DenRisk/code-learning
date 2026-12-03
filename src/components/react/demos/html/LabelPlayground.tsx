@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Select, Toggle } from '@/components/playground/controls';
 import { LivePreview } from '@/components/playground/LivePreview';
@@ -265,7 +266,7 @@ const SPECS: Spec[] = [
       <p>
         Am DOM <strong>nichts</strong>: <C>label.control</C>, <C>.labels</C> und der Klick funktionieren wie ohne ARIA.{' '}
         <C>aria-labelledby</C> wirkt nur auf den zugänglichen Namen. Mehr dazu in{' '}
-        <a href="/accessibility/aria/">ARIA richtig einsetzen</a>.
+        <Link href="/accessibility/aria/">ARIA richtig einsetzen</Link>.
       </p>
     ),
     name: (
@@ -922,7 +923,7 @@ export default function LabelPlayground() {
           <C>.disabled</C> der Felder bleibt <C>false</C>: Die Property spiegelt nur das eigene <C>disabled</C>-Attribut. Ob
           ein Feld wirklich gesperrt ist, prüfst du mit <C>matches(&apos;:disabled&apos;)</C>. Gesperrte Felder fehlen in
           FormData. Der Button fehlt immer, weil <C>new FormData(form)</C> ohne Submitter gebaut wird (siehe{' '}
-          <a href="/html/formdata-buttons/">FormData und Button-Typen</a>).
+          <Link href="/html/formdata-buttons/">FormData und Button-Typen</Link>).
         </p>
       </div>
     );

@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useState, type ReactNode } from 'react';
 import { Segmented, Select, Toggle } from '@/components/playground/controls';
 import { LivePreview } from '@/components/playground/LivePreview';
@@ -628,7 +629,7 @@ function Explanation({ s, m }: { s: typeof START; m: Measured | null }): ReactNo
         </p>,
         <p key="b">
           Nebenbei erzeugt jedes <code>opacity</code> unter 1 einen neuen Stacking Context. Das kann die Reihenfolge mit{' '}
-          <code>z-index</code> ändern, siehe <a href="/css/stacking-context/">z-index und Stacking Contexts</a>.
+          <code>z-index</code> ändern, siehe <Link href="/css/stacking-context/">z-index und Stacking Contexts</Link>.
         </p>,
       );
       break;

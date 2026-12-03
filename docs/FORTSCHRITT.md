@@ -15,8 +15,8 @@ Letzte Aktualisierung: 3. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 22 CSS- und 13 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grundlagen, HTML Formulare |
-| 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor. Dazu die älteren Demos (Container Queries, :has(), Layer) |
+| 7. Inhalte nach Kategorien | laufend: 28 CSS- und 13 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grundlagen, HTML Formulare |
+| 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
 
@@ -60,16 +60,31 @@ Fertig in voller Struktur (Text, Grafik, Codebeispiele, Interviewfragen, Übunge
 | `html/auswahlfelder` | Checkbox (value „on“, indeterminate), Radio-Gruppen (Gruppe, required, Tastatur), select (Platzhalter-Option, multiple); FormData live; über 300 Prüfungen |
 | `html/validierung` | Constraint Validation live: alle ValidityState-Flags, willValidate, Pseudoklassen, setCustomValidity, novalidate, disabled/readonly; 1.656 Kombinationen geprüft |
 | `html/formdata-buttons` | FormData-Inspektor: Submitter inkl. Fehlerfälle, Duplikate, getAll, Object.fromEntries-Falle, URLSearchParams, Content-Type per `new Request`, reset; 256 Kombinationen |
+| `css/flexbox-grundlagen` | Haupt- und Querachse: direction, writing-mode, justify/align, auto margin, gap, order (mit Hinweis auf Tab-Reihenfolge); Achsen und freier Platz gemessen; 115 Fälle |
+| `css/flex-groessen` | Flex-Rechner: Algorithmus §9.7 mit Mindestgrößen-Schleife Schritt für Schritt, gegen gemessene Breiten geprüft; Presets für flex: 1/auto/none/initial; 110 Fälle |
+| `css/flex-min-width` | „Warum läuft mein Flex-Item über?“: 8 Inhalte in Flex-Zeile, -Spalte und Grid, min-width/overflow/flex, Ellipsis-Kette; 143 Fälle |
+| `css/grid-grundlagen` | Explizit oder implizit: Linien mit positiven und negativen Nummern als Overlay aus gemessenen Spuren, Platzierung außerhalb des expliziten Grids; ca. 150 Fälle |
+| `css/grid-fr-minmax` | Track-Größen-Rechner: 10 Spurgrößen × 4 Inhalte, eigener fr-Algorithmus gegen Messung, `1fr`-Falle; ca. 95 Fälle |
+| `css/auto-fit-auto-fill` | Zwei Grids nebeneinander: Spurenzahl nach Spezifikation berechnet und gemessen, zusammengeklappte Spuren, `min(100%, …)`; ca. 155 Fälle |
 | `css/verstecken` | 13 Techniken (display, visibility, opacity, hidden, inert, aria-hidden, visually hidden …): Platz, Sichtbarkeit, Klickbarkeit gemessen, Tab-Erreichbarkeit angenähert, Accessibility Tree laut Quelle |
 
 Alle Lektionen wurden von Subagents oder mir mit Quellen (MDN, WHATWG, W3C/CSSWG, web.dev, Angular/React-Doku) geschrieben und vor der Freigabe geprüft (Build, axe hell/dunkel, 375px).
 
 ### Nächste Schritte (in dieser Reihenfolge)
 
-Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung und HTML Grundlagen.
+Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grundlagen und HTML Formulare.
 
-1. Flexbox, Grid, Responsive; HTML Medien (responsive Bilder), native Elemente, Script-Laden (Timeline als Simulation).
-2. Danach Kategorie für Kategorie weiter, Interview-Kategorien zuletzt.
+Ab Runde 7 (Entscheidung vom 3. Dezember 2026): **zuerst alle Lektionen mit Priorität „Interviewrelevant“** über alle Kategorien, danach der Rest. Tests pro Playground auf eine gezielte Auswahl von höchstens etwa 150 Fällen begrenzt (siehe `docs/LEKTIONEN-SCHREIBEN.md`).
+
+Geplante Runden (je sechs Lektionen; 38 Interview-Lektionen offen):
+
+7. ✓ erledigt: `flexbox-grundlagen`, `flex-groessen`, `flex-min-width`, `grid-grundlagen`, `grid-fr-minmax`, `auto-fit-auto-fill`
+8. `flexbox-oder-grid`, `responsive-grundlagen`, `custom-properties`, `supports-fallbacks`, `transitions`, `performante-animationen`
+9. HTML: `seitenstruktur`, `textauszeichnung`, `links-buttons`, `dialog`, `responsive-bilder`, `iframes`
+10. Laden und Rendern: `html/lade-events`, `html/script-laden`, `html/ressourcen-laden`, `html/resource-hints`, `css/render-tree`, `css/rendering-pipeline`
+11. `css/layout-thrashing`, `css/stylesheets-strukturieren`, `css/utility-first`, `css/scoping-ansaetze`, `css/css-antipatterns`, `html/native-statt-js`
+12. `html/html-in-frameworks`, `html/html-interviewfragen`, `css/css-interviewfragen`, `css/css-vorhersagen`, `css/css-debugging`, `css/css-architektur-begruenden`
+13. Abschlusstests (`html/html-abschlusstest`, `css/css-abschlusstest`), danach die übrigen 45 Lektionen (Praxis und Vertiefung) Kategorie für Kategorie.
 
 ### Arbeitsweise mit Subagents
 
@@ -154,5 +169,6 @@ Nach dem ersten Laden werden HTML und CSS direkt ersetzt statt das iframe neu zu
 - Beim Schreiben von Dateien können Escape-Sequenzen wie `\u200B` als echtes unsichtbares Zeichen auf der Platte landen. Nach jeder Runde nach U+00A0, U+00AD, U+200B–U+200F, U+2060, U+FEFF suchen und im Code als `\u…` schreiben.
 - Bei axe im Dunkelmodus vorher Übergänge abschalten (`*{transition:none!important}`), sonst meldet axe Kontrastfehler aus halb umgeschalteten Farben.
 - Mit fünf parallelen Agents ist der Dev-Server langsam (bis ca. 40 s pro JS-Chunk beim ersten Laden). Das ist Last, kein Fehler.
+- Links in Playground-Komponenten (TSX) immer mit `next/link` schreiben, nie als `<a href="/…">`: Nur `Link` setzt den basePath für GitHub Pages. In Runde 7 wurden 14 solche Links in 9 Playgrounds korrigiert, sie waren live kaputt.
 - Formulare in der Vorschau werden nie abgeschickt: Das iframe hat bewusst kein `allow-forms`, laut Spezifikation bricht die Übermittlung dann vor Validierung und `submit`-Event ab. Playgrounds berechnen „was gesendet würde“ selbst mit `new FormData(form, submitter)`, `checkValidity()` usw.
 - Ungültiges Frontmatter in einer einzigen Lektion lässt im Dev-Server alle Seiten mit 500 antworten, bis es korrigiert ist. Bei parallelen Agents: YAML-Werte mit `: ` oder Zahlen-Optionen (`1.5`) immer in Anführungszeichen.

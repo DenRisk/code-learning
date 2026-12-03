@@ -69,6 +69,23 @@ Bausteine in `src/components/playground/`:
 
 Regeln: echtes HTML/CSS statt nachgebauter Bilder. Alles per Tastatur bedienbar. Bewegung nur hinter `prefers-reduced-motion: no-preference`. Auf 375px Breite testen.
 
+### Wie viel testen?
+
+Messwerte und Erklärtext müssen zusammenpassen. Dafür reicht eine **gezielte Auswahl von höchstens etwa 150 Fällen**, nicht jede Kombination aller Regler:
+
+- jeder Regler einmal in jedem Wert (Rest auf Standard),
+- jeder Fall, den der Text oder ein Quiz ausdrücklich behauptet,
+- die Grenzfälle und Fallen, um die es in der Lektion geht,
+- einige zufällige Mischkombinationen.
+
+Dazu einmal Desktop und einmal 375px. Mehr Kombinationen finden kaum zusätzliche Fehler, kosten aber viel Zeit.
+
+### MDX-Fallen
+
+- Eine nackte URL im Text eines SVG (`<text>`) macht remark-gfm zum Link. axe meldet dann `nested-interactive`. Schreib sie als `{'https://…'}`.
+- Weiche Trennzeichen in JSX als `&shy;` schreiben, nie als unsichtbares Zeichen.
+- Links auf Lektionen in TSX-Komponenten mit `import Link from 'next/link'` schreiben, nie als `<a href="/css/…">`. Sonst fehlt auf GitHub Pages der basePath `/code-learning`. (In MDX erledigt das `MdxLink` automatisch.)
+
 ## Fertig heißt
 
 - [ ] Alle Abschnitte oben vorhanden, Quellen geprüft.

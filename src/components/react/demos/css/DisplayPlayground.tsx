@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useState, type ReactNode } from 'react';
 import { Select, Slider, Toggle } from '@/components/playground/controls';
 import { LivePreview } from '@/components/playground/LivePreview';
@@ -275,7 +276,7 @@ function Explanation({ s, m }: { s: typeof START; m: Measured | null }): ReactNo
       </p>,
       <p key="b">
         Soll der Platz frei bleiben, nimmst du <code>visibility: hidden</code>. Den Vergleich findest du in der Lektion{' '}
-        <a href="/css/verstecken/">display: none, visibility und opacity</a>.
+        <Link href="/css/verstecken/">display: none, visibility und opacity</Link>.
       </p>,
     );
   } else {

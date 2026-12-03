@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { Select, Toggle } from '@/components/playground/controls';
 import { LivePreview } from '@/components/playground/LivePreview';
@@ -592,7 +593,7 @@ function explain({
         </p>
         <p>
           Gegen einen Inline-Style hilft nur <code>!important</code> im Stylesheet. Mehr dazu in der Lektion{' '}
-          <a href="/css/kaskade/">Die Kaskade und !important</a>.
+          <Link href="/css/kaskade/">Die Kaskade und !important</Link>.
         </p>
       </>
     );
