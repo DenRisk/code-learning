@@ -1,0 +1,564 @@
+---
+title: Parsing, DOM und die Fehlerkorrektur des Browsers
+navTitle: Parsing und DOM
+topic: html
+group: browser
+summary: Wie der Browser aus Bytes Zeichen, Tokens und schließlich den DOM-Baum macht. Warum kaputtes HTML nie einen Fehler wirft, welche Regeln es reparieren und was das für innerHTML, Skripte und Frameworks bedeutet.
+level: Fortgeschritten
+tags: [HTML-Parser, DOM, Tokenizer, Fehlerkorrektur, innerHTML]
+cheatsheet:
+  - 'Pipeline: **Bytes → Zeichen (Encoding) → Tokens → Tree Construction → DOM**.'
+  - 'Der HTML-Parser wirft keine Fehler. Die Spezifikation legt für jeden Parse-Fehler fest, wie er behandelt wird.'
+  - 'Fehlen `html`, `head` oder `body`, legt der Parser sie an. Ein `tr` direkt in `table` bekommt ein `tbody`.'
+  - 'Block-Tags wie `div`, `ul` oder `p` schließen ein offenes `<p>`. Ein `<div>` in einem `<p>` ist im DOM unmöglich.'
+  - 'Ein `</p>` ohne offenes `<p>` erzeugt ein leeres `<p></p>`.'
+  - 'Falsch verschachtelte Formatierung (`<b><i></b></i>`) repariert der **Adoption Agency Algorithm**.'
+  - 'Text und falsche Elemente direkt in `table` setzt **Foster Parenting** vor die Tabelle.'
+  - 'Klassische Skripte ohne `async`/`defer` halten den Parser an, weil sie das DOM ändern können.'
+  - '`innerHTML` parst mit dem Element als Kontext. `div.innerHTML = ''<tr>…''` verliert `tr` und `td`. Nimm `<template>`.'
+  - 'JSX und Angular-Templates (AOT) werden beim Build zu JavaScript. Der HTML-Parser des Browsers sieht sie zur Laufzeit nicht.'
+terms:
+  - { term: 'Tokenizer', definition: 'Erste Stufe des Parsers. Macht aus dem Zeichenstrom Tokens: DOCTYPE, Start-Tag, End-Tag, Kommentar, Zeichen und Dateiende.' }
+  - { term: 'Tree Construction', definition: 'Zweite Stufe. Verarbeitet jedes Token nach den Regeln des aktuellen Insertion Mode und baut so den DOM-Baum.' }
+  - { term: 'Insertion Mode', definition: 'Zustand der Tree Construction, z.B. „in head“, „in body“ oder „in table“. Er bestimmt, was ein Token bewirkt.' }
+  - { term: 'Stapel offener Elemente', definition: 'Stack of open elements: alle Elemente, die gerade geöffnet sind. Das oberste ist der aktuelle Knoten, in den neue Kinder kommen.' }
+  - { term: 'Parse-Fehler', definition: 'Eine Stelle, die gegen die HTML-Syntax verstößt. Die Spezifikation beschreibt für jeden Fall, wie der Parser trotzdem weitermacht.' }
+  - { term: 'Adoption Agency Algorithm', definition: 'Regel für End-Tags von Formatierungselementen wie `b`, `i` oder `a`. Repariert falsch verschachtelte Formatierung.' }
+  - { term: 'Foster Parenting', definition: 'Inhalt, der nicht in eine Tabelle darf, wird vor die Tabelle gesetzt statt hinein.' }
+  - { term: 'Fragment-Parsing', definition: 'Parsen eines HTML-Schnipsels mit einem Kontext-Element, z.B. bei `innerHTML`. Der Kontext bestimmt den Start-Zustand.' }
+  - { term: 'Preload Scanner', definition: 'Zweiter, einfacher Parser, der vorausliest und Ressourcen wie CSS, Skripte und Bilder früh anfordert.' }
+  - { term: 'Quirks-Modus', definition: 'Kompatibilitätsmodus ohne `<!DOCTYPE html>`. Er ändert vor allem das Rendering, aber auch einzelne Parser-Regeln.' }
+related:
+  - html/dokumentaufbau
+  - html/content-modelle
+  - html/script-laden
+  - html/valides-html
+  - html/template-slot
+  - html/html-in-frameworks
+  - css/render-tree
+interview:
+  - question: Wie wird aus dem HTML einer Seite der DOM-Baum?
+    level: leicht
+    kind: Definition
+    short: |
+      Der Browser dekodiert die empfangenen Bytes mit dem erkannten Encoding zu Zeichen. Der Tokenizer macht daraus Tokens wie Start-Tag, End-Tag und Text. Die Tree Construction baut aus den Tokens nach festen Regeln den DOM-Baum.
+    detail: |
+      Die Spezifikation beschreibt zwei Stufen nach der Dekodierung:
+
+      - **Tokenizer:** liest Zeichen und erzeugt Tokens. Es gibt sechs Arten: DOCTYPE, Start-Tag, End-Tag, Kommentar, Zeichen und Dateiende.
+      - **Tree Construction:** nimmt die Tokens nacheinander und hängt Knoten in den Baum. Dabei führt sie einen **Stapel offener Elemente** und einen **Insertion Mode** („in head“, „in body“, „in table“ …). Was ein Token bewirkt, hängt von diesem Zustand ab.
+
+      Das passiert in Stücken: Der Browser beginnt mit dem Parsen, sobald die ersten Daten da sind, nicht erst nach dem kompletten Download. Parallel liest ein Preload Scanner voraus und fordert CSS, Skripte und Bilder früh an.
+
+      Das Encoding ermittelt der Browser vorher: Byte Order Mark, `charset` im `Content-Type`-Header, dann ein Vorab-Scan nach `<meta charset>`. Laut Spezifikation sollen Browser dafür nur die ersten 1024 Bytes durchsuchen.
+    pitfalls:
+      - 'Der DOM ist nicht „das HTML“. Er ist das Ergebnis des Parsers und kann deutlich anders aussehen als der Quelltext.'
+      - 'Tokenizer und Tree Construction laufen verzahnt, nicht nacheinander. Skripte können den Ablauf mitten im Dokument anhalten.'
+  - question: 'Was macht der Browser aus diesem Markup, und warum greift `.card .card-body` nicht?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: html
+      code: |
+        <p class="card">Titel<div class="card-body">Inhalt</div></p>
+    short: |
+      Der DOM wird `<p class="card">Titel</p><div class="card-body">Inhalt</div><p></p>`. Das `<div>` schließt das offene `<p>`, deshalb ist `.card-body` kein Nachfahre von `.card`. Das übrige `</p>` erzeugt ein leeres `<p>`.
+    detail: |
+      Im Insertion Mode „in body“ gilt für eine Liste von Start-Tags (u.a. `div`, `ul`, `ol`, `section`, `p`): Ist ein `p` offen, wird es zuerst geschlossen. Das Ergebnis ist kein Fehler im Sinne einer Exception. Der Baum sieht nur anders aus als dein Quelltext.
+
+      Das `</p>` am Ende findet kein offenes `<p>` mehr. Für diesen Fall sagt die Spezifikation: Parse-Fehler, ein `<p>` einfügen und gleich wieder schließen.
+
+      Die Lösung ist ein Container, der Fließinhalt erlaubt, z.B. `<div class="card">` oder `<article class="card">`. Welche Elemente was enthalten dürfen, regeln die Content-Modelle.
+    pitfalls:
+      - 'In den DevTools siehst du den DOM, nicht den Quelltext. Für den Quelltext nimm „Seitenquelltext anzeigen“.'
+  - question: '`document.querySelector(''table > tr'')` liefert `null`, obwohl im HTML `<table><tr>…` steht. Warum?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Der Parser fügt automatisch ein `tbody` ein. Im DOM ist `tr` ein Kind von `tbody`, nicht von `table`. Richtig ist `table > tbody > tr` oder einfach `table tr`.
+    detail: |
+      Im Insertion Mode „in table“ gilt für ein `tr`-Start-Tag: zuerst ein `tbody` einfügen, in „in table body“ wechseln und das Token erneut verarbeiten. Das betrifft CSS-Selektoren, `querySelector` und Tests gleichermaßen.
+
+      Im Quelltext darfst du das `<tbody>`-Start-Tag weglassen, wenn das erste Kind ein `tr` ist. Gültig ist es also, aber im DOM ist das `tbody` trotzdem da.
+
+      Anders ist es, wenn du Zeilen per DOM-API baust (`table.appendChild(tr)`): Dann läuft kein Parser, und `tr` hängt wirklich direkt an `table`.
+    pitfalls:
+      - 'Kindselektoren auf Tabellen ohne `tbody` schreiben.'
+      - 'Annehmen, dass per Skript gebaute und geparste Tabellen denselben Baum haben.'
+  - question: Warum hält ein normales `<script>` den HTML-Parser an?
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Ein Skript kann das DOM ändern und mit `document.write()` sogar neues Markup in das laufende Parsen schreiben. Der Parser kann erst weitermachen, wenn das Skript geladen und ausgeführt ist. `async` und `defer` heben diese Blockade auf.
+    detail: |
+      Laut web.dev ist JavaScript standardmäßig *parser-blocking*. Der Grund: Ein Skript kann DOM und CSSOM verändern. Der Browser weiß erst nach der Ausführung, wie es weitergeht.
+
+      Dazu kommt CSS: Laut MDN blockiert das Laden von CSS nicht das Parsen, aber die Ausführung von JavaScript. Ein Skript könnte ja Stile abfragen.
+
+      Der Preload Scanner mildert das: Er liest während der Pause voraus und lädt spätere Ressourcen schon herunter. 
+
+      Die Details zu `async`, `defer` und Modulen stehen in der Lektion [script, async, defer und Module](/html/script-laden/).
+    pitfalls:
+      - 'Ein Skript am Ende von `<body>` blockiert immer noch, nur stört es dort weniger.'
+      - '`document.write()` ist laut MDN stark abzuraten. Aus `async`- oder `defer`-Skripten wird es ignoriert.'
+  - question: 'Warum landet hier nur der Text „Neu“ in der Tabelle, ohne `tr` und `td`?'
+    level: schwer
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        const div = document.createElement('div');
+        div.innerHTML = '<tr><td>Neu</td></tr>';
+        tbody.append(...div.childNodes);
+    short: |
+      `innerHTML` parst den String als Fragment mit dem `div` als Kontext. In diesem Kontext sind `tr` und `td` Parse-Fehler und werden ignoriert. Übrig bleibt ein Textknoten. Mit einem `<template>` oder `tbody.insertAdjacentHTML('beforeend', …)` bleiben die Zeilen erhalten.
+    detail: |
+      Für `innerHTML` nutzt der Browser den Fragment-Parsing-Algorithmus. Das Element, auf dem du `innerHTML` setzt, ist das Kontext-Element. Davon hängt ab, in welchem Insertion Mode der Parser startet.
+
+      Bei einem `div` startet er wie „in body“. Dort gilt für die Start-Tags `caption`, `col`, `colgroup`, `tbody`, `td`, `tfoot`, `th`, `thead` und `tr`: Parse-Fehler, Token ignorieren. Der Text dazwischen bleibt.
+
+      Lösungen:
+
+      - `<template>`: Sein Inhalt wird in einem eigenen Modus geparst, in dem Tabellenteile erlaubt sind. Dann `tbody.append(tpl.content)`.
+      - `tbody.insertAdjacentHTML('beforeend', html)` oder `tbody.innerHTML`: Dann ist `tbody` der Kontext.
+      - Zeilen per DOM-API bauen (`insertRow`, `createElement`). Das ist bei Nutzerdaten ohnehin sicherer.
+    example:
+      lang: js
+      code: |
+        const tpl = document.createElement('template');
+        tpl.innerHTML = '<tr><td>Neu</td></tr>';
+        tbody.append(tpl.content);
+    pitfalls:
+      - '`innerHTML` mit Nutzerdaten ist ein XSS-Risiko. `<script>` läuft zwar nicht, `<img onerror>` aber schon (MDN).'
+  - question: Warum wirft der HTML-Parser bei kaputtem Markup keinen Fehler, ein XML-Parser aber schon?
+    level: schwer
+    kind: Vergleich
+    short: |
+      Die HTML-Spezifikation beschreibt für jeden Parse-Fehler, wie der Parser weitermacht. Deshalb entsteht immer ein DOM. Ein XML-Parser verlangt wohlgeformtes Markup. `DOMParser` liefert bei `application/xml` statt eines normalen Baums ein `<parsererror>`-Element.
+    detail: |
+      Die HTML-Spezifikation definiert die Parsing-Regeln ausdrücklich für Dokumente, „ob sie syntaktisch korrekt sind oder nicht“. Die Fehlerbehandlung ist dort festgelegt. Browser, die diesen Regeln folgen, kommen bei gleichem Input zum gleichen Baum.
+
+      Ein Detail für Spezialisten: Formal erlaubt die Spezifikation einem Browser, beim ersten Parse-Fehler abzubrechen, wenn er die Regeln dafür nicht anwenden will.
+
+      Mit `DOMParser` siehst du den Unterschied direkt:
+
+      - `parseFromString(s, 'text/html')`: wirft laut MDN nur bei ungültigem MIME-Typ oder erzwungenen Trusted Types, nie wegen des Markups.
+      - `parseFromString(s, 'application/xml')`: Bei nicht wohlgeformtem Input enthält das Dokument laut MDN ein `<parsererror>`-Element.
+
+      Für dich heißt das: Fehler im HTML zeigen sich nicht als Meldung, sondern als überraschender DOM. Ein Validator findet sie.
+    example:
+      lang: js
+      code: |
+        const p = new DOMParser();
+        p.parseFromString('<p>offen', 'text/html').body.innerHTML;
+        // "<p>offen</p>"
+        p.parseFromString('<p>offen', 'application/xml')
+          .getElementsByTagName('parsererror').length;
+        // 1
+    pitfalls:
+      - '„Der Browser ignoriert falsches HTML“ stimmt nicht. Er repariert es nach festen Regeln, und das Ergebnis kann anders aussehen als gedacht.'
+exercises:
+  - title: DOM vorhersagen
+    task: |
+      Schreib auf, wie `body.innerHTML` nach dem Parsen aussieht. Prüf danach im Playground mit „Eigene Eingabe“.
+    start:
+      lang: html
+      code: |
+        <ul><li>Äpfel<li>Birnen</ul><p>Fazit<p>Ende
+    goal: |
+      Du kannst für jedes Element sagen, wo es endet und warum.
+    hint: |
+      Was passiert, wenn ein `<li>` startet, während ein `<li>` offen ist? Und welche Start-Tags schließen ein offenes `<p>`?
+    solution:
+      lang: html
+      code: |
+        <ul><li>Äpfel</li><li>Birnen</li></ul><p>Fazit</p><p>Ende</p>
+    explanation: |
+      Ein neues `<li>` schließt das offene `<li>`. `</ul>` schließt das letzte `li` mit. Ein neues `<p>` schließt das offene `<p>`. Am Ende der Eingabe bleibt das letzte `p` einfach so im Baum, und die Serialisierung schreibt das End-Tag dazu.
+
+      Übrigens ist das gültiges HTML: Die End-Tags von `li` und `p` dürfen in diesen Fällen laut Spezifikation fehlen.
+  - title: Karte reparieren
+    task: |
+      Die Regel `.card .card-body { padding: 16px; }` wirkt nicht. Finde die Ursache und repariere das Markup.
+    start:
+      lang: html
+      code: |
+        <p class="card">
+          Neue Funktion
+          <div class="card-body">Jetzt mit Dark Mode.</div>
+        </p>
+    goal: |
+      Im DOM (DevTools, Tab „Elements“) ist `.card-body` ein Kind von `.card`, und es gibt kein leeres `<p>` mehr.
+    hint: |
+      Gib das Markup in den Playground ein und schau, wo das `div` im Baum landet.
+    solution:
+      lang: html
+      code: |
+        <div class="card">
+          <p>Neue Funktion</p>
+          <div class="card-body">Jetzt mit Dark Mode.</div>
+        </div>
+    explanation: |
+      `<div>` schließt das offene `<p>`. Dadurch ist `.card-body` Geschwister von `.card` statt Kind, und das `</p>` am Ende erzeugt ein leeres `<p>`. Als Container brauchst du ein Element, das Fließinhalt erlaubt, z.B. `div`, `article` oder `section`.
+  - title: Zeilen aus einem HTML-String
+    task: |
+      Die Funktion soll eine Zeile ans Ende einer Tabelle hängen. Im Browser erscheint aber nur der Text, ohne Zellen. Repariere sie, ohne den String zu ändern.
+    start:
+      lang: js
+      code: |
+        function addRow(tbody, html) {
+          const div = document.createElement('div');
+          div.innerHTML = html; // z.B. '<tr><td>Anna</td><td>42</td></tr>'
+          tbody.append(...div.childNodes);
+        }
+    goal: |
+      Nach `addRow(tbody, '<tr><td>Anna</td><td>42</td></tr>')` hat `tbody` ein neues `tr` mit zwei `td`.
+    hint: |
+      Welches Element ist beim Fragment-Parsing der Kontext? Welches Element erlaubt beliebige Inhalte, auch Tabellenteile?
+    solution:
+      lang: js
+      code: |
+        function addRow(tbody, html) {
+          const tpl = document.createElement('template');
+          tpl.innerHTML = html;
+          tbody.append(tpl.content);
+        }
+    explanation: |
+      Mit dem `div` als Kontext startet der Parser wie „in body“. Dort werden `tr` und `td` als Parse-Fehler ignoriert. Der Inhalt eines `<template>` wird in einem eigenen Insertion Mode („in template“) geparst, der Tabellenteile annimmt. `tpl.content` ist ein DocumentFragment, das du direkt anhängen kannst.
+
+      Auch `tbody.insertAdjacentHTML('beforeend', html)` funktioniert, weil dann `tbody` der Kontext ist. Kommen die Daten vom Nutzer, bau die Zeile besser per DOM-API mit `textContent`.
+quiz:
+  - question: 'Was macht der Parser aus `<ul><li>A<li>B<li>C</ul>`?'
+    kind: Vorhersage
+    options:
+      - 'Drei `li`-Geschwister im `ul`.'
+      - 'Drei ineinander verschachtelte `li`.'
+      - 'Ein `li` mit dem Text „A“, der Rest wird verworfen.'
+      - Einen Fehler in der Konsole und gar keinen Baum.
+    answer: 0
+    explanation: |
+      Ein `<li>`-Start-Tag schließt ein offenes `<li>`. `</ul>` schließt das letzte. Das End-Tag von `li` darf in diesem Fall laut Spezifikation sogar fehlen.
+  - question: 'Richtig oder falsch: `new DOMParser().parseFromString(html, ''text/html'')` wirft bei kaputtem HTML einen Fehler.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Laut MDN wirft die Methode nur bei einem ungültigen MIME-Typ oder wenn Trusted Types erzwungen sind und ein String übergeben wird. Kaputtes HTML repariert der Parser nach den Regeln der Spezifikation.
+  - question: Welche Elemente legt der Parser selbst an, wenn sie im Quelltext fehlen?
+    options:
+      - '`html`'
+      - '`body`'
+      - '`tbody`, wenn ein `tr` direkt in `table` steht'
+      - '`thead` für die erste Tabellenzeile'
+    answer: [0, 1, 2]
+    explanation: |
+      `html`, `head` und `body` legt der Parser immer an. Ein `tr` direkt in `table` bekommt ein `tbody`. Ein `thead` entsteht nie automatisch, die erste Zeile landet ebenfalls im `tbody`.
+  - question: Warum bekommen die Zeilen keinen Hintergrund?
+    kind: Fehlersuche
+    code:
+      lang: html
+      code: |
+        <style>
+          table > tr:nth-child(odd) { background: #eee; }
+        </style>
+        <table>
+          <tr><td>A</td></tr>
+          <tr><td>B</td></tr>
+        </table>
+    options:
+      - '`:nth-child(odd)` funktioniert nicht bei Tabellenzeilen.'
+      - 'Der Parser setzt die Zeilen in ein automatisches `tbody`. `table > tr` trifft deshalb nichts.'
+      - 'Der `<style>`-Block muss im `<head>` stehen, sonst wirkt er nicht.'
+    answer: 1
+    explanation: |
+      Im DOM ist der Pfad `table > tbody > tr`. Schreib `tbody > tr:nth-child(odd)` oder `table tr:nth-child(odd)`. 
+  - question: 'Wo landet der Text „Hallo“ bei `<table>Hallo<tr><td>x</td></tr></table>`?'
+    kind: Vorhersage
+    options:
+      - In einer neuen Zelle am Anfang der Tabelle.
+      - Vor der Tabelle.
+      - Er wird verworfen.
+      - In einem automatisch erzeugten `caption`.
+    answer: 1
+    explanation: |
+      Text, der nicht nur aus Leerraum besteht, darf nicht direkt in `table`. Der Parser meldet einen Parse-Fehler und setzt ihn per Foster Parenting vor die Tabelle.
+  - question: Warum hält ein `<script>` ohne `async` und `defer` den Parser an?
+    options:
+      - Weil JavaScript schneller läuft, wenn nichts parallel passiert.
+      - Weil das Skript das DOM ändern und mit `document.write()` neues Markup in das laufende Parsen schreiben kann.
+      - Weil der Browser nur eine Datei gleichzeitig laden kann.
+    answer: 1
+    explanation: |
+      Der Browser weiß erst nach der Ausführung, wie das Dokument weitergeht. Der Preload Scanner lädt während der Pause trotzdem schon spätere Ressourcen. Mehr dazu in [script, async, defer und Module](/html/script-laden/).
+  - question: 'Richtig oder falsch: In einer Angular-App mit AOT-Kompilierung liest der HTML-Parser des Browsers die Komponenten-Templates zur Laufzeit.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Laut Angular-Doku übersetzt der AOT-Compiler die Templates beim Build in JavaScript. Zur Laufzeit wird nichts mehr kompiliert. Der HTML-Parser liest nur die `index.html` und HTML-Strings, die du z.B. per `innerHTML` setzt.
+sources:
+  - { title: 'WHATWG HTML: Parsing HTML documents', url: 'https://html.spec.whatwg.org/multipage/parsing.html' }
+  - { title: 'WHATWG HTML: Parse errors', url: 'https://html.spec.whatwg.org/multipage/parsing.html#parse-errors' }
+  - { title: 'WHATWG HTML: The insertion mode', url: 'https://html.spec.whatwg.org/multipage/parsing.html#the-insertion-mode' }
+  - { title: 'WHATWG HTML: Error handling and strange cases in the parser', url: 'https://html.spec.whatwg.org/multipage/parsing.html#an-introduction-to-error-handling-and-strange-cases-in-the-parser' }
+  - { title: 'WHATWG HTML: Parsing HTML fragments', url: 'https://html.spec.whatwg.org/multipage/parsing.html#parsing-html-fragments' }
+  - { title: 'WHATWG HTML: Optional tags', url: 'https://html.spec.whatwg.org/multipage/syntax.html#optional-tags' }
+  - { title: 'WHATWG HTML: DOMParser parseFromString()', url: 'https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#dom-domparser-parsefromstring' }
+  - { title: 'MDN: Populating the page: how browsers work', url: 'https://developer.mozilla.org/en-US/docs/Web/Performance/Guides/How_browsers_work' }
+  - { title: 'MDN: DOMParser.parseFromString()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/DOMParser/parseFromString' }
+  - { title: 'MDN: Element.innerHTML', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Element/innerHTML' }
+  - { title: 'MDN: Document.write()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Document/write' }
+  - { title: 'web.dev: Understand the critical path', url: 'https://web.dev/learn/performance/understanding-the-critical-path' }
+  - { title: 'React: Writing Markup with JSX', url: 'https://react.dev/learn/writing-markup-with-jsx' }
+  - { title: 'React: hydrateRoot', url: 'https://react.dev/reference/react-dom/client/hydrateRoot' }
+  - { title: 'Angular: Ahead-of-time (AOT) compilation', url: 'https://angular.dev/tools/cli/aot-compiler' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import ParsingPlayground from '@/components/react/demos/html/ParsingPlayground';
+
+## Kurz gesagt
+
+Der Browser bekommt dein HTML als Bytes. Daraus baut der **HTML-Parser** einen Baum aus Knoten: den **DOM**. Erst mit diesem Baum arbeiten CSS, JavaScript und das Rendering.
+
+Der Parser ist extrem fehlertolerant. Fehlende Tags, falsche Verschachtelung, Text an verbotenen Stellen: Er wirft nie einen Fehler. Stattdessen repariert er das Markup nach Regeln, die die HTML-Spezifikation genau festlegt.
+
+Das klingt bequem, hat aber eine Folge: **Der DOM kann anders aussehen als dein Quelltext.** Ein `<div>` in einem `<p>` steht im DOM neben dem `<p>`. Ein `tr` hat plötzlich ein `tbody` als Elternteil. Wer das weiß, findet Fehler in CSS-Selektoren, Tests und Hydration deutlich schneller.
+
+## Von Bytes zum DOM
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 600 290" role="img" aria-labelledby="pd-fig-title">
+    <title id="pd-fig-title">Ablauf des HTML-Parsers: 1 Bytes werden dekodiert zu 2 Zeichen, der Tokenizer macht daraus 3 Tokens, die Tree Construction (4) baut daraus den 5 DOM-Baum. Ein klassisches Skript kann die Tree Construction anhalten.</title>
+    <defs>
+      <marker id="pd-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0L10 5L0 10z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g fontFamily="ui-monospace, monospace" fill="#1e1226">
+      <rect x="20" y="30" width="150" height="80" rx="8" fill="#fde7c8" stroke="#d9a35b" />
+      <text x="95" y="58" fontSize="16" fontWeight="700" textAnchor="middle">1 Bytes</text>
+      <text x="95" y="80" fontSize="13" textAnchor="middle">3C 70 3E 48</text>
+      <text x="95" y="98" fontSize="13" textAnchor="middle">61 6C 6C 6F</text>
+
+      <rect x="225" y="30" width="150" height="80" rx="8" fill="#c8efdc" stroke="#5fb58c" />
+      <text x="300" y="58" fontSize="16" fontWeight="700" textAnchor="middle">2 Zeichen</text>
+      <text x="300" y="80" fontSize="13" textAnchor="middle">{"<p>Hallo"}</text>
+      <text x="300" y="98" fontSize="13" textAnchor="middle">(UTF-8)</text>
+
+      <rect x="430" y="30" width="150" height="80" rx="8" fill="#bfe0ff" stroke="#4f8fcf" />
+      <text x="505" y="58" fontSize="16" fontWeight="700" textAnchor="middle">3 Tokens</text>
+      <text x="505" y="80" fontSize="13" textAnchor="middle">Start-Tag p</text>
+      <text x="505" y="98" fontSize="13" textAnchor="middle">Zeichen H, a …</text>
+
+      <rect x="225" y="175" width="150" height="90" rx="8" fill="#5b4a63" />
+      <text x="300" y="203" fontSize="16" fontWeight="700" textAnchor="middle" fill="#fff">4 Baumaufbau</text>
+      <text x="300" y="225" fontSize="13" textAnchor="middle" fill="#fff">Insertion Mode</text>
+      <text x="300" y="245" fontSize="13" textAnchor="middle" fill="#fff">offene Elemente</text>
+
+      <rect x="430" y="175" width="150" height="90" rx="8" fill="#fff" stroke="#c21366" strokeWidth="2" />
+      <text x="505" y="203" fontSize="16" fontWeight="700" textAnchor="middle">5 DOM</text>
+      <text x="460" y="225" fontSize="13">p</text>
+      <text x="460" y="245" fontSize="13">└ #text Hallo</text>
+
+      <rect x="20" y="175" width="150" height="90" rx="8" fill="#fff" stroke="#5b4a63" strokeDasharray="5 4" />
+      <text x="95" y="203" fontSize="16" fontWeight="700" textAnchor="middle">{"<script>"}</text>
+      <text x="95" y="225" fontSize="13" textAnchor="middle">ohne async/defer:</text>
+      <text x="95" y="245" fontSize="13" textAnchor="middle">Parser wartet</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="2" fill="none" markerEnd="url(#pd-arrow)">
+      <path d="M170 70 H222" />
+      <path d="M375 70 H427" />
+      <path d="M505 110 V142 H300 V172" />
+      <path d="M375 220 H427" />
+    </g>
+    <path d="M225 220 H173" stroke="#c21366" strokeWidth="2" strokeDasharray="4 4" fill="none" markerEnd="url(#pd-arrow)" markerStart="url(#pd-arrow)" />
+    <text x="300" y="137" fontSize="12" textAnchor="middle" fill="#5b4a63" fontFamily="ui-monospace, monospace">Tokenizer → Tree Construction</text>
+  </svg>
+  <figcaption>Vereinfachtes Modell. Tokenizer und Baumaufbau laufen verzahnt: Jedes Token wird sofort verarbeitet, und ein Skript kann den Ablauf mitten im Dokument anhalten.</figcaption>
+</figure>
+
+1. **Bytes:** Das HTML kommt als Bytes über das Netz. Der Browser fängt an zu parsen, sobald die ersten Daten da sind.
+2. **Zeichen:** Die Bytes werden mit einem Encoding zu Zeichen dekodiert. Welches, findet der Browser so heraus (vereinfacht): Byte Order Mark, dann `charset` im `Content-Type`-Header, dann ein Vorab-Scan nach `<meta charset>`. Laut Spezifikation sollen Browser dafür nur die ersten 1024 Bytes durchsuchen. Deshalb gehört `<meta charset="utf-8">` ganz an den Anfang von `<head>`.
+3. **Tokens:** Der **Tokenizer** erzeugt sechs Arten von Tokens: DOCTYPE, Start-Tag (mit Attributen), End-Tag, Kommentar, Zeichen und Dateiende.
+4. **Baumaufbau:** Die **Tree Construction** verarbeitet jedes Token. Sie führt einen *Stapel offener Elemente* (welche Elemente sind gerade offen?) und einen *Insertion Mode* (wo im Dokument sind wir?). Hier passiert die ganze Fehlerkorrektur.
+5. **DOM:** Das Ergebnis ist ein `Document` mit Element-, Text- und Kommentarknoten. Den liest JavaScript, und daraus entsteht zusammen mit dem CSSOM der [Render Tree](/css/render-tree/).
+
+Parallel liest ein **Preload Scanner** voraus und fordert CSS, Skripte, Bilder und Fonts früh an, laut MDN damit sie schon unterwegs sind, wenn der eigentliche Parser sie erreicht.
+
+## Warum HTML-Parsing nie scheitert
+
+In JSON oder XML bricht ein fehlendes Zeichen den ganzen Parse-Vorgang ab. In HTML nicht. Die HTML-Spezifikation beschreibt die Parsing-Regeln für Dokumente, egal ob sie syntaktisch korrekt sind oder nicht. Für jeden **Parse-Fehler** steht dort, wie es weitergeht.
+
+Das hat zwei Folgen:
+
+- **Es entsteht immer ein DOM.** `DOMParser.parseFromString(…, 'text/html')` wirft laut MDN nie wegen des Markups. Ein XML-Parser liefert für dasselbe Markup dagegen ein `<parsererror>`.
+- **Das Ergebnis ist vorhersagbar.** Die Korrektur ist kein Raten. Browser, die den Regeln folgen, bauen aus demselben kaputten HTML denselben Baum. Deshalb kannst du das Verhalten unten im Playground nachvollziehen.
+
+<Callout type="info" title="Gültig heißt nicht gleich Quelltext">
+Manche „Korrekturen“ betreffen sogar gültiges HTML. Die End-Tags von `li` und `p` und die Tags `<html>`, `<head>`, `<body>` und `<tbody>` darfst du laut Spezifikation unter bestimmten Bedingungen weglassen. Der Parser ergänzt die Elemente trotzdem im DOM.
+</Callout>
+
+## Insertion Modes (vereinfacht)
+
+Der Insertion Mode ist der wichtigste Zustand der Tree Construction. Die Spezifikation kennt 21 davon. Für die Praxis reichen diese:
+
+| Mode | Wann | Was er z.B. tut |
+|---|---|---|
+| „initial“ | ganz am Anfang | liest den DOCTYPE. Fehlt er, gilt der Quirks-Modus. |
+| „before html“ / „before head“ | vor `html` bzw. `head` | legt `html` und `head` an, wenn sie fehlen |
+| „in head“ | im Kopf | nimmt `title`, `meta`, `link`, `style`, `script` auf. Anderes beendet den Kopf. |
+| „after head“ | nach dem Kopf | legt `body` an, wenn Inhalt kommt |
+| „in body“ | im Inhalt | die meisten Regeln: `p` schließen, Formatierung reparieren, `li` schließen |
+| „in table“ | in einer Tabelle | erzeugt `tbody`, setzt falschen Inhalt vor die Tabelle |
+| „text“ | in `script`, `style`, `title`, `textarea` | liest Text bis zum passenden End-Tag |
+
+Die Tabelle ist vereinfacht. Zwischen „in table“ und „in cell“ gibt es z.B. noch „in table body“, „in row“ und „in caption“.
+
+## Was der Parser ergänzt und repariert
+
+### Implizite Elemente: `html`, `head`, `body`, `tbody`
+
+Fehlen `<html>`, `<head>` oder `<body>`, legt der Parser sie an. Ein `<title>` ohne `<head>` landet trotzdem im Kopf. Das erste Element, das nicht in den Kopf gehört, beendet ihn und öffnet `body`.
+
+In Tabellen gilt: Steht ein `tr` (oder `td`, `th`) direkt in `table`, fügt der Parser zuerst ein `tbody` ein.
+
+<CodeCompare
+  lang="css"
+  badNote="Trifft nichts: Im DOM liegt zwischen table und tr ein tbody."
+  goodNote="Trifft die Zeilen, egal ob tbody im Quelltext steht oder nicht."
+  bad={`table > tr:nth-child(odd) {
+  background: #f3eef5;
+}`}
+  good={`table tr:nth-child(odd) {
+  background: #f3eef5;
+}`}
+/>
+
+### Automatisches Schließen von `<p>` und `<li>`
+
+Im Modus „in body“ schließt eine Liste von Start-Tags ein offenes `<p>`, darunter `div`, `ul`, `ol`, `section`, `header`, `footer` und `p` selbst. Ein neues `<li>` schließt ein offenes `<li>`.
+
+```html
+<!-- Quelltext -->
+<p>Text<div>Block</div></p>
+
+<!-- DOM -->
+<p>Text</p><div>Block</div><p></p>
+```
+
+Das leere `<p>` am Ende kommt vom übrig gebliebenen `</p>`: Für ein End-Tag `p` ohne offenes `p` sagt die Spezifikation „Parse-Fehler, `<p>` einfügen und schließen“. Ein `<div>` in einem `<p>` gibt es im geparsten DOM also nicht. Welche Elemente was enthalten dürfen, erklärt die Lektion [Verschachtelung und Content-Modelle](/html/content-modelle/).
+
+### Falsch verschachtelte Formatierung
+
+Für End-Tags von Formatierungselementen (`a`, `b`, `i`, `em`, `strong`, `code`, `s`, `u` und einige mehr) läuft der **Adoption Agency Algorithm**. Er sorgt dafür, dass aus überkreuzten Tags wieder ein Baum wird. Dazu merkt sich der Parser offene Formatierungen in einer *Liste aktiver Formatierungselemente* und baut sie bei Bedarf neu auf.
+
+```html
+<!-- Quelltext (Beispiel aus der Spezifikation) -->
+<p>1<b>2<i>3</b>4</i>5</p>
+
+<!-- DOM -->
+<p>1<b>2<i>3</i></b><i>4</i>5</p>
+```
+
+Das zweite `<i>` ist ein **neues Element**: `querySelectorAll('i')` findet zwei. Die Details des Algorithmus brauchst du im Alltag nicht. Merk dir nur: Überkreuzte Tags erzeugen zusätzliche Elemente.
+
+### Tabellen und Foster Parenting
+
+Text oder Elemente, die nicht in eine Tabelle dürfen, setzt der Parser **vor** die Tabelle. Das heißt *Foster Parenting*.
+
+```html
+<!-- Quelltext -->
+<table>Hallo<tr><td>Zelle</td></tr></table>
+
+<!-- DOM -->
+Hallo<table><tbody><tr><td>Zelle</td></tr></tbody></table>
+```
+
+Das passiert in der Praxis z.B., wenn ein Template-System Text oder ein `div` zwischen `<table>` und `<tr>` erzeugt.
+
+## Ausprobieren
+
+<div className="not-prose demo-island" data-pagefind-ignore><ParsingPlayground /></div>
+
+<Callout type="achtung" title="Der Quirks-Modus ändert auch den Parser">
+`DOMParser` parst ohne `<!DOCTYPE html>` im Quirks-Modus, wie eine echte Seite. Meist ändert das am Baum nichts. Eine Ausnahme: Im Quirks-Modus schließt `<table>` ein offenes `<p>` nicht. Probier im Playground das Beispiel „`<table>` in `<p>`“ mit und ohne DOCTYPE. Mehr zum DOCTYPE in [Aufbau eines Dokuments](/html/dokumentaufbau/).
+</Callout>
+
+## Skripte halten den Parser an
+
+Trifft der Parser auf ein klassisches `<script>` ohne `async` oder `defer`, hält er an. Er lädt das Skript, führt es aus und macht erst dann weiter. web.dev nennt solche Skripte *parser-blocking*.
+
+Der Grund: Ein Skript kann DOM und CSSOM ändern. Mit `document.write()` kann es sogar neues Markup in das laufende Parsen schreiben. Der Parser kann nicht weitermachen, bevor er weiß, was das Skript tut. Laut MDN blockiert noch ausstehendes CSS zwar nicht das Parsen, aber die Ausführung von Skripten. So kann ein Stylesheet über ein Skript indirekt auch das Parsen verzögern.
+
+```html
+<head>
+  <link rel="stylesheet" href="app.css">
+  <!-- hält den Parser an, bis app.css und legacy.js da sind und legacy.js gelaufen ist -->
+  <script src="legacy.js"></script>
+  <!-- blockiert nicht -->
+  <script src="app.js" defer></script>
+</head>
+```
+
+Wie sich `async`, `defer` und `type="module"` genau unterscheiden, steht in [script, async, defer und Module](/html/script-laden/).
+
+## innerHTML und Fragment-Parsing
+
+`element.innerHTML = '…'` nutzt denselben Parser, aber den **Fragment-Parsing-Algorithmus**. Das Element, auf dem du `innerHTML` setzt, ist der *Kontext*. Er bestimmt, in welchem Zustand der Parser startet.
+
+Darum funktioniert dasselbe Markup je nach Element unterschiedlich:
+
+```js
+const div = document.createElement('div');
+div.innerHTML = '<tr><td>Zelle</td></tr>';
+div.innerHTML; // "Zelle" – tr und td werden in diesem Kontext ignoriert
+
+const tbody = document.createElement('tbody');
+tbody.innerHTML = '<tr><td>Zelle</td></tr>';
+tbody.innerHTML; // "<tr><td>Zelle</td></tr>"
+
+const tpl = document.createElement('template');
+tpl.innerHTML = '<tr><td>Zelle</td></tr>';
+tpl.innerHTML; // "<tr><td>Zelle</td></tr>"
+```
+
+Weitere Punkte zu `innerHTML`:
+
+- **`<script>` läuft nicht**, aber Event-Handler-Attribute schon. Laut MDN führt `<img src="x" onerror="…">` per `innerHTML` den Code aus. Für reinen Text nimm `textContent`.
+- **Serialisieren und neu parsen ist nicht immer verlustfrei.** Die Spezifikation weist darauf hin, dass manche Bäume nach Serialisierung und erneutem Parsen anders aussehen.
+- **`DOMParser`** baut ein eigenes Dokument. Laut MDN laufen dort keine Skripte und keine Event-Handler. Sobald du Teile davon in die sichtbare Seite hängst, gilt das nicht mehr.
+
+## Und die Frameworks?
+
+Angular- und React-Templates sehen aus wie HTML, gehen aber nicht durch den HTML-Parser des Browsers:
+
+- **React:** JSX ist laut React-Doku eine Syntax-Erweiterung für JavaScript und wird in JavaScript-Objekte übersetzt. JSX ist strenger als HTML: Jedes Tag muss geschlossen werden, auch `<li>`.
+- **Angular:** Laut Angular-Doku übersetzt der AOT-Compiler HTML-Templates und TypeScript beim Build in JavaScript. Der Browser bekommt keine Templates mehr und lädt keinen Template-Compiler.
+
+Der HTML-Parser kommt trotzdem ins Spiel:
+
+- bei der `index.html` deiner Single-Page-App,
+- bei **Server-Side Rendering**: Das HTML vom Server parst der Browser ganz normal. Steht dort ein `<div>` in einem `<p>`, baut der Parser einen anderen Baum, als die Komponenten beschreiben. React erwartet beim Hydrieren laut Doku exakt dieselbe Ausgabe wie auf dem Server. Ein Fehler in der Verschachtelung kann also zu Hydration-Fehlern führen (eigene Schlussfolgerung aus beiden Regeln).
+- überall, wo du HTML-Strings setzt: `innerHTML`, Angulars `[innerHTML]`, Reacts `dangerouslySetInnerHTML`.
+
+Mehr dazu in [HTML in Angular und React](/html/html-in-frameworks/).
+
+## Typische Fehler
+
+- **Block-Elemente in `<p>` schreiben.** `<div>`, `<ul>` oder `<section>` beenden den Absatz. CSS-Selektoren und Tests greifen dann ins Leere. Nimm `div` oder `section` als Container.
+- **Selektoren auf `table > tr`.** Im DOM steht immer ein `tbody` dazwischen, wenn die Tabelle geparst wurde.
+- **Tabellenzeilen per `div.innerHTML` erzeugen.** `tr` und `td` gehen verloren. Nimm `<template>`, den `tbody` als Kontext oder die DOM-API.
+- **Den DevTools-Baum für den Quelltext halten.** Die DevTools zeigen den DOM nach der Fehlerkorrektur. Was der Server geschickt hat, siehst du im Seitenquelltext oder im Netzwerk-Tab.
+- **Überkreuzte Tags** wie `<b><i></b></i>`. Sie erzeugen zusätzliche Elemente, die in keinem Quelltext stehen.
+- **`<meta charset>` spät im `<head>`.** Browser sollen nur die ersten 1024 Bytes danach durchsuchen. Setz es als erstes Element in den Kopf.
+- **Kaputtes HTML als harmlos ansehen.** Der Browser zeigt keine Fehlermeldung. Ein Validator (siehe [Valides HTML](/html/valides-html/)) findet solche Stellen trotzdem.
+
+<Callout type="tipp" title="DOM und Quelltext vergleichen">
+Im Playground oben siehst du den DOM-Baum und die Serialisierung nebeneinander. In deinem Projekt geht das so: `document.body.innerHTML` in der Konsole zeigt den DOM als HTML, „Seitenquelltext anzeigen“ zeigt, was der Server geliefert hat.
+</Callout>

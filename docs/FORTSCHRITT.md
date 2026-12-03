@@ -1,0 +1,133 @@
+# Fortschritt: HTML- und CSS-Kurse
+
+Arbeitsstand für die Erweiterung „HTML- und CSS-Kurse“. Wird nach jedem Arbeitsschritt aktualisiert, damit eine neue Session nahtlos weitermachen kann.
+Welche Lektionen fertig sind, zeigt immer aktuell: `npm run status`.
+
+Letzte Aktualisierung: 3. Dezember 2026
+
+## Stand
+
+| Schritt | Status |
+|---|---|
+| 1. Bestehendes Projekt analysieren | erledigt |
+| 2. Kursübersicht (Kategorien, Lektionen, Prioritäten) | erledigt: `src/data/curriculum/html.ts` (8 Kategorien, 42 Lektionen), `css.ts` (12 Kategorien, 76 Lektionen) |
+| 3. HTML & CSS in zwei Themen trennen | erledigt |
+| 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
+| 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
+| 6. Generische Lernkomponenten | erledigt (Liste unten) |
+| 7. Inhalte nach Kategorien | laufend: 16 CSS- und 7 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, HTML Grundlagen |
+| 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen. Dazu die älteren Demos (Container Queries, :has(), Layer) |
+| 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
+| 10.–12. Review, Tests, Build | laufend je Lektion |
+
+## Lektionen
+
+Fertig in voller Struktur (Text, Grafik, Codebeispiele, Interviewfragen, Übungen, Wissenstest, Zusammenfassung, Quellen):
+
+| Lektion | Playground / Demo |
+|---|---|
+| `css/box-model` | Box-Model-Playground: box-sizing, display, Größen, gemessene Werte, DevTools-Schema |
+| `css/spezifitaet` | Spezifitätsrechner: drei Selektoren gegeneinander, Reihenfolge tauschen, Inline-Style; Rechner mit 49 Testfällen gegen Spec/MDN geprüft |
+| `css/kaskade` | Kaskaden-Playground: !important, Layer, Selektor, Reihenfolge, style-Attribut; zeigt das entscheidende Kriterium |
+| `css/selektoren` | Selektor-Tester: 22 Beispiele oder eigener Selektor (vor dem Einfügen mit querySelectorAll geprüft), Treffer markiert und gezählt, „von rechts nach links gelesen“ |
+| `css/vererbung` | Vererbungs-Playground: 9 Eigenschaften × inherit/initial/unset/revert/revert-layer, Werte von Eltern und Kindern (inkl. button/input), Herkunft jedes Werts; 25 Kombinationen nachgemessen |
+| `css/display` | display-Playground: 8 Werte, Größe, vertikales Padding/Margin, vertical-align, Leerraum zwischen inline-blocks, Lücke unter Bildern |
+| `css/margin-collapsing` | Drei Fälle (Geschwister, Eltern/Kind, leerer Block) mit allem, was Collapsing verhindert; gemessener Abstand gegen die Regel in 1.536 Kombinationen geprüft |
+| `css/einheiten` | Einheiten-Vergleich: px, em, rem, %, vw, ch nebeneinander, Root- und Eltern-Schriftgröße, Verschachtelung (em-Aufschaukeln), Breite der Vorschau |
+| `css/pseudoklassen-pseudoelemente` | Drei Teile: Struktur (An+B-Formel mit Positionstabelle, `of S`, nth-child vs. nth-of-type), Pseudoelemente (gemessen mit getComputedStyle), Zustände (echte Eingaben, :focus-visible, :user-invalid) |
+| `css/is-where-not` | Gleiche Argumente als Liste, `:is()`, `:where()`, `:not()`; Spezifität berechnet und gegen die gemessene Farbe geprüft (75 Kombinationen) |
+| `css/intrinsische-groessen` | min-/max-/fit-content gemessen, min-/max-width-Rangfolge Schritt für Schritt, `min-width: auto` in Flexbox, overflow-wrap |
+| `html/dokumentaufbau` | Dokument-Baukasten: DOCTYPE-Varianten → Modus (gemessen in eigenem Blob-iframe, da srcdoc nie im Quirks-Modus läuft), ergänzte Elemente, Position von meta charset in Bytes |
+| `html/elemente-attribute` | Attribut vs. Property an sechs Beispielen (value/defaultValue, checked, `disabled="false"`, href, dataset, hidden/until-found), mit React-/Angular-Bezug |
+| `css/syntax-einbindung` | Fehlerhaftes CSS eingeben: der Browser zeigt im CSSOM, welche Regeln und Deklarationen überleben; 12 Beispiele, jedes gegen das CSSOM geprüft |
+| `css/overflow-umbruch` | overflow (auch je Achse), text-overflow, line-clamp, white-space, overflow-wrap, word-break, hyphens; Erklärung nur aus Messwerten, ca. 2.700 Kombinationen geprüft |
+| `html/html-im-browser` | „Vom Byte zum Bild“: Schritte des Rendering-Wegs für 7 Beispiele; DOM, CSSOM, Render-Baum und Boxen gemessen, Reihenfolge als Modell gekennzeichnet |
+| `html/content-modelle` | „Darf das da rein?“: 13 × 13 Eltern/Kind-Kombinationen, Urteil laut Standard gegen das, was der Parser baut (alle 169 geparst) |
+| `html/entities` | Zeichenreferenzen parsen (Text- und Attributkontext), Codepoints, Serialisierung, Escape-Rechner |
+| `css/has-selektor` | :has()-Demo (Karte mit/ohne Bild, Auswahl, Fehlermeldung) |
+| `css/cascade-layers` | Layer-Demo (Reihenfolge der Layer umschalten) |
+| `css/container-queries` | Container-Query-Demo (Breite per Regler) |
+| `html/parsing-dom` | Parser-Playground: 12 Beispiele + eigene Eingabe, DOM-Baum, Serialisierung, Quirks/Standards |
+| `html/semantik` | Div-Suppe vs. semantisch: gleiche Optik, was Programme herauslesen |
+
+Alle Lektionen wurden von Subagents oder mir mit Quellen (MDN, WHATWG, W3C/CSSWG, web.dev, Angular/React-Doku) geschrieben und vor der Freigabe geprüft (Build, axe hell/dunkel, 375px).
+
+### Nächste Schritte (in dieser Reihenfolge)
+
+Komplett: CSS Grundlagen, CSS Selektoren/Kaskade und HTML Grundlagen.
+
+1. CSS Positionierung (`normal-flow`, `position`, `sticky`, `stacking-context` mit Playground, `float-clear`, `verstecken`) und HTML Formulare (Formular-Playground mit FormData).
+2. Flexbox, Grid, Responsive; HTML Medien (responsive Bilder), native Elemente, Script-Laden (Timeline als Simulation).
+3. Danach Kategorie für Kategorie weiter, Interview-Kategorien zuletzt.
+
+### Arbeitsweise mit Subagents
+
+Mehrere Lektionen parallel schreiben lassen funktioniert gut, wenn jeder Agent nur seine eigenen Dateien anfasst (MDX, Demo, eigene CSS-Datei unter `src/styles/demos/`). Vorgabe: `docs/LEKTIONEN-SCHREIBEN.md` und die Referenzlektion `css/box-model` lesen, alle Fakten per WebFetch prüfen, kein `npm run build` während der Dev-Server läuft. Danach selbst prüfen: Build, axe, Handy, Stichproben der Fakten.
+
+## Architekturentscheidungen
+
+**Themen, Kategorien, Kursplan.** Ein Thema (`src/data/topics.ts`) hat Kategorien (`groups`). Kategorien von HTML und CSS haben einen Kursplan (`outline`) mit Slug, Titel und Priorität. Accessibility hat keinen Kursplan und funktioniert unverändert.
+Warum: Die Themenseite kann so den ganzen Kurs zeigen, auch was noch fehlt, ohne leere Lektionsseiten zu erzeugen. Eine Lektion ist verfügbar, sobald ihre MDX-Datei existiert. Der Build prüft, dass jede Lektion im Kursplan steht und jede verwandte Lektion bekannt ist.
+
+**Reihenfolge und Nummern** kommen aus dem Kursplan. Die Nummer einer Lektion bleibt gleich, wenn andere dazukommen.
+
+**Priorität** (Interviewrelevant, Praxisrelevant, Vertiefung) steht im Kursplan und kann im Frontmatter überschrieben werden. Mehrere Werte sind erlaubt. Es ist eine Einschätzung, keine Statistik. Anzeige dezent (`PriorityBadges`).
+
+**Inhalte als Daten.** Interviewfragen, Übungen, Quiz, Merksätze, Fachbegriffe, verwandte Lektionen und Quellen stehen strukturiert im Frontmatter, geprüft mit zod. Der Fließtext bleibt MDX. Die Lektionsseite rendert die strukturierten Teile immer gleich und in fester Reihenfolge: Inhalt → Interviewfragen → Übungen → Wissenstest → Zusammenfassung → Quellen. Leere Abschnitte erscheinen nicht.
+Warum: einheitlicher Aufbau, keine HTML/CSS-Sonderfälle in generischen Komponenten, Fehler im Frontmatter brechen den Build mit klarer Meldung ab.
+
+**Mini-Markdown** (`src/lib/mini-md.ts`) für Texte im Frontmatter. Maskiert HTML immer, erlaubt nur interne Pfade, Anker und http(s)-Links.
+
+**Code.** Ein gemeinsamer Shiki-Highlighter (`src/lib/highlight.ts`) für alle Codeblöcke beim Build. `CodeFrame` ergänzt den Kopier-Button, auch für ```` ``` ````-Blöcke im MDX (über `mdx-components.tsx`). Für Code, der sich live ändert, gibt es einen kleinen zeilenweisen Highlighter in `CodeView` (Shiki wäre im Browser zu groß).
+
+**Playgrounds isoliert.** `LivePreview` rendert in ein iframe mit `sandbox="allow-same-origin"` ohne `allow-scripts`. Kein JavaScript aus Benutzereingaben, keine Formular-Übermittlung, keine Navigation. Die Styles der Lern-Seite wirken nicht in die Vorschau. Die Seite selbst darf hineinsehen, um Werte zu messen.
+Nach dem ersten Laden werden HTML und CSS direkt ersetzt statt das iframe neu zu laden (kein Flackern).
+
+**Antworten verstecken** mit nativem `<details>`: funktioniert ohne JavaScript, mit Tastatur, und Lösungen sind auch auf dem Handy erreichbar.
+
+**Fortschritt.** Bleibt im localStorage (`cl-progress-v1`). Alte IDs `html-css/…` werden beim Lesen einmalig auf `css/…` umgeschrieben (`src/lib/progress.ts`). Keine Statistiken, keine Gamification.
+
+**Dev-Server liest Lektionen neu ein.** Der Zwischenspeicher der Lektionsliste gilt nur im Produktions-Build. Im Dev-Server erscheinen neue Lektionen ohne Neustart.
+
+**Messen in Playgrounds** läuft über `setTimeout` statt `requestAnimationFrame`, damit Werte auch in Hintergrund-Tabs erscheinen (wichtig für automatische Tests).
+
+**Links auf geplante Lektionen.** Verweist ein Link im Lektionstext auf eine Lektion, die es noch nicht gibt, zeigt `MdxLink` (`src/mdx-components.tsx`) nur den Text mit dem Hinweis „geplant“. Sobald die MDX-Datei existiert, wird daraus beim nächsten Build ein echter Link. So gibt es keine 404-Links, und Autoren dürfen schon auf geplante Lektionen verweisen.
+
+**LivePreview misst auch bei Größenänderung von außen neu** (ResizeObserver auf dem iframe selbst, nicht nur auf dem Body darin).
+
+**Tabellen scrollen in einem eigenen Rahmen** (`ScrollTable`, über `mdx-components.tsx`). Nur wenn die Tabelle wirklich zu breit ist, bekommt der Rahmen `tabIndex=0`, `role="region"` und einen Namen aus den Spaltenköpfen. Code in Tabellenzellen bricht nicht mitten im Wort um.
+
+**axe immer auch bei 375px laufen lassen.** Manche Fehler gibt es nur mobil (scrollbare Bereiche ohne Tastaturzugang, Such-Button ohne sichtbaren Text). Seit Runde 3 läuft der Test in 375 und 1280px, hell und dunkel.
+
+**Quirks-Modus lässt sich nicht mit LivePreview zeigen:** srcdoc-iframes laufen laut WHATWG nie im Quirks-Modus. Die Dokumentaufbau-Demo nutzt deshalb ein eigenes iframe mit Blob-URL (ebenfalls ohne allow-scripts).
+
+**Lange Wörter in Überschriften** brechen auf schmalen Bildschirmen um (`overflow-wrap: break-word`, unter 480px `hyphens: auto`). Auslöser war „Attributselektoren“ im H1.
+
+**Markdown-Tabellen** brauchen `remark-gfm` (seit 3.12.2026 aktiv). Vorher wurden Tabellen in den Accessibility-Lektionen als Text mit `|` angezeigt.
+
+## Komponenten
+
+| Zweck | Datei |
+|---|---|
+| Codeblock mit Kopieren (Server) | `components/site/CodeBlock.tsx` |
+| Kopier-Rahmen (Client, auch für MDX) | `components/site/CodeFrame.tsx` |
+| Schlecht/Gut-Vergleich | `components/site/CodeCompare.tsx` |
+| Hinweisbox | `components/site/Callout.tsx` |
+| Interviewfragen | `components/lesson/InterviewQuestions.tsx` |
+| Übungen | `components/lesson/Exercises.tsx` |
+| Wissenstest (Server-Aufbereitung + Client) | `components/lesson/LessonQuiz.tsx`, `components/react/Quiz.tsx` |
+| Zusammenfassung | `components/lesson/LessonSummary.tsx` |
+| Prioritäten | `components/lesson/PriorityBadges.tsx` |
+| Playground-Rahmen | `components/playground/Playground.tsx` |
+| Regler, Auswahl, Segment, Schalter | `components/playground/controls.tsx` |
+| Isolierte Live-Vorschau | `components/playground/LivePreview.tsx` |
+| Live-Code mit Hervorhebung | `components/playground/CodeView.tsx` |
+
+## Bekannte offene Punkte
+
+- Accessibility-Lektionen nutzen weiterhin ihr eigenes Format (ohne Interviewfragen/Übungen). Das ist so gewollt und funktioniert mit dem neuen Schema.
+- `next dev` und `npm run build` nie gleichzeitig laufen lassen: beide schreiben nach `.next/`.
+- Beim Schreiben von Dateien können Escape-Sequenzen wie `​` als echtes unsichtbares Zeichen auf der Platte landen. Nach jeder Runde nach U+00A0, U+00AD, U+200B–U+200F, U+2060, U+FEFF suchen und im Code als `\u…` schreiben.
+- Bei axe im Dunkelmodus vorher Übergänge abschalten (`*{transition:none!important}`), sonst meldet axe Kontrastfehler aus halb umgeschalteten Farben.
+- Mit fünf parallelen Agents ist der Dev-Server langsam (bis ca. 40 s pro JS-Chunk beim ersten Laden). Das ist Last, kein Fehler.
+- Ungültiges Frontmatter in einer einzigen Lektion lässt im Dev-Server alle Seiten mit 500 antworten, bis es korrigiert ist. Bei parallelen Agents: YAML-Werte mit `: ` oder Zahlen-Optionen (`1.5`) immer in Anführungszeichen.
