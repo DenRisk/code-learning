@@ -39,12 +39,24 @@ export function LivePreview({ title, html, css, minHeight = 160, onRender }: Pro
       `<!doctype html><html lang="de"><head><meta charset="utf-8"><style>${BASE_CSS}</style><style id="pg-css"></style></head><body></body></html>`,
   );
 
-  // Wenn React das iframe neu einhängt (Strict Mode), ist es eventuell schon geladen
+  // Das iframe kann schon vor der Hydration fertig geladen sein (dann verpasst React onLoad).
+  // Deshalb beim Einhängen prüfen und kurz nachfassen, bis das Grundgerüst da ist.
   useEffect(() => {
     const frame = ref.current;
-    if (frame?.contentDocument?.readyState === 'complete' && frame.contentDocument.getElementById('pg-css')) {
-      setDoc(frame.contentDocument);
-    }
+    const ready = () => {
+      const d = frame?.contentDocument;
+      if (d?.readyState === 'complete' && d.getElementById('pg-css')) {
+        setDoc((cur) => cur ?? d);
+        return true;
+      }
+      return false;
+    };
+    if (ready()) return;
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      if (ready() || ++tries > 100) window.clearInterval(timer);
+    }, 100);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {

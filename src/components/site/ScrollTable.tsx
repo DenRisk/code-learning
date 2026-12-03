@@ -22,6 +22,8 @@ export function ScrollTable(props: TableHTMLAttributes<HTMLTableElement>) {
     check();
     const ro = new ResizeObserver(check);
     ro.observe(el);
+    // Auch die Tabelle selbst: Wächst sie nach dem Einhängen (Schrift lädt, Inhalt ändert sich), bleibt der Rahmen gleich groß
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
     return () => ro.disconnect();
   }, []);
 

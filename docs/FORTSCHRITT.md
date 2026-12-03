@@ -15,8 +15,8 @@ Letzte Aktualisierung: 3. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 22 CSS- und 7 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grundlagen |
-| 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken. Dazu die älteren Demos (Container Queries, :has(), Layer) |
+| 7. Inhalte nach Kategorien | laufend: 22 CSS- und 13 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grundlagen, HTML Formulare |
+| 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
 
@@ -54,6 +54,12 @@ Fertig in voller Struktur (Text, Grafik, Codebeispiele, Interviewfragen, Übunge
 | `css/sticky` | „Warum klebt es nicht?“: Scroll-Container in der Vorschau, top, overflow auf einem Vorfahren, zu kurzer Elternblock, align-items, Tabellenkopf; 672 Prüfungen über Scrollpositionen |
 | `css/stacking-context` | Header/Dropdown/Card/Modal mit allen Auslösern, eigener Stacking-Context-Baum gegen `elementsFromPoint` in ca. 3.900 Kombinationen geprüft, Top Layer per Popover |
 | `css/float-clear` | Float, zweiter Float, clear, Container-Fix (overflow, flow-root, Clearfix), shape-outside; Zeilenboxen per Range gemessen, 1.280 Kombinationen geprüft |
+| `html/formular-grundlagen` | „Was schickt dieses Formular?“: method, action, enctype, Submitter mit formmethod/formaction; Request-Zeile und Body berechnet, Grund für jedes fehlende Feld; 81 Kombinationen geprüft |
+| `html/input-typen` | 17 Typen plus unbekannter Typ, Testwerte und Presets: Sanitization, valueAsNumber/valueAsDate, Validity-Flags, inputmode/enterkeyhint reflektiert; gegen ein Referenz-Input geprüft |
+| `html/labels-gruppen` | Sieben Label-Fälle mit `label.control` und `.labels`, Label-Klick protokolliert; fieldset disabled mit Ausnahme der ersten legend; min-inline-size-Falle |
+| `html/auswahlfelder` | Checkbox (value „on“, indeterminate), Radio-Gruppen (Gruppe, required, Tastatur), select (Platzhalter-Option, multiple); FormData live; über 300 Prüfungen |
+| `html/validierung` | Constraint Validation live: alle ValidityState-Flags, willValidate, Pseudoklassen, setCustomValidity, novalidate, disabled/readonly; 1.656 Kombinationen geprüft |
+| `html/formdata-buttons` | FormData-Inspektor: Submitter inkl. Fehlerfälle, Duplikate, getAll, Object.fromEntries-Falle, URLSearchParams, Content-Type per `new Request`, reset; 256 Kombinationen |
 | `css/verstecken` | 13 Techniken (display, visibility, opacity, hidden, inert, aria-hidden, visually hidden …): Platz, Sichtbarkeit, Klickbarkeit gemessen, Tab-Erreichbarkeit angenähert, Accessibility Tree laut Quelle |
 
 Alle Lektionen wurden von Subagents oder mir mit Quellen (MDN, WHATWG, W3C/CSSWG, web.dev, Angular/React-Doku) geschrieben und vor der Freigabe geprüft (Build, axe hell/dunkel, 375px).
@@ -62,9 +68,8 @@ Alle Lektionen wurden von Subagents oder mir mit Quellen (MDN, WHATWG, W3C/CSSWG
 
 Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung und HTML Grundlagen.
 
-1. HTML Formulare (Formular-Playground mit FormData).
-2. Flexbox, Grid, Responsive; HTML Medien (responsive Bilder), native Elemente, Script-Laden (Timeline als Simulation).
-3. Danach Kategorie für Kategorie weiter, Interview-Kategorien zuletzt.
+1. Flexbox, Grid, Responsive; HTML Medien (responsive Bilder), native Elemente, Script-Laden (Timeline als Simulation).
+2. Danach Kategorie für Kategorie weiter, Interview-Kategorien zuletzt.
 
 ### Arbeitsweise mit Subagents
 
@@ -149,4 +154,5 @@ Nach dem ersten Laden werden HTML und CSS direkt ersetzt statt das iframe neu zu
 - Beim Schreiben von Dateien können Escape-Sequenzen wie `\u200B` als echtes unsichtbares Zeichen auf der Platte landen. Nach jeder Runde nach U+00A0, U+00AD, U+200B–U+200F, U+2060, U+FEFF suchen und im Code als `\u…` schreiben.
 - Bei axe im Dunkelmodus vorher Übergänge abschalten (`*{transition:none!important}`), sonst meldet axe Kontrastfehler aus halb umgeschalteten Farben.
 - Mit fünf parallelen Agents ist der Dev-Server langsam (bis ca. 40 s pro JS-Chunk beim ersten Laden). Das ist Last, kein Fehler.
+- Formulare in der Vorschau werden nie abgeschickt: Das iframe hat bewusst kein `allow-forms`, laut Spezifikation bricht die Übermittlung dann vor Validierung und `submit`-Event ab. Playgrounds berechnen „was gesendet würde“ selbst mit `new FormData(form, submitter)`, `checkValidity()` usw.
 - Ungültiges Frontmatter in einer einzigen Lektion lässt im Dev-Server alle Seiten mit 500 antworten, bis es korrigiert ist. Bei parallelen Agents: YAML-Werte mit `: ` oder Zahlen-Optionen (`1.5`) immer in Anführungszeichen.
