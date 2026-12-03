@@ -15,8 +15,8 @@ Letzte Aktualisierung: 3. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 16 CSS- und 7 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, HTML Grundlagen |
-| 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen. Dazu die älteren Demos (Container Queries, :has(), Layer) |
+| 7. Inhalte nach Kategorien | laufend: 22 CSS- und 7 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grundlagen |
+| 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
 
@@ -49,20 +49,39 @@ Fertig in voller Struktur (Text, Grafik, Codebeispiele, Interviewfragen, Übunge
 | `css/container-queries` | Container-Query-Demo (Breite per Regler) |
 | `html/parsing-dom` | Parser-Playground: 12 Beispiele + eigene Eingabe, DOM-Baum, Serialisierung, Quirks/Standards |
 | `html/semantik` | Div-Suppe vs. semantisch: gleiche Optik, was Programme herauslesen |
+| `css/normal-flow` | „Was nimmt das Element aus dem Fluss?“: float, position, display, Formatting Context des Containers, eigener BFC, writing-mode; 1.200 Kombinationen gegen die Messung geprüft |
+| `css/position` | Containing-Block-Finder: 5 position-Werte, Insets/Breite in %, transform/filter/contain/will-change auf zwei Vorfahren; Erkennung gegen gemessene Lage in 2.048 Kombinationen geprüft, offsetParent zum Vergleich |
+| `css/sticky` | „Warum klebt es nicht?“: Scroll-Container in der Vorschau, top, overflow auf einem Vorfahren, zu kurzer Elternblock, align-items, Tabellenkopf; 672 Prüfungen über Scrollpositionen |
+| `css/stacking-context` | Header/Dropdown/Card/Modal mit allen Auslösern, eigener Stacking-Context-Baum gegen `elementsFromPoint` in ca. 3.900 Kombinationen geprüft, Top Layer per Popover |
+| `css/float-clear` | Float, zweiter Float, clear, Container-Fix (overflow, flow-root, Clearfix), shape-outside; Zeilenboxen per Range gemessen, 1.280 Kombinationen geprüft |
+| `css/verstecken` | 13 Techniken (display, visibility, opacity, hidden, inert, aria-hidden, visually hidden …): Platz, Sichtbarkeit, Klickbarkeit gemessen, Tab-Erreichbarkeit angenähert, Accessibility Tree laut Quelle |
 
 Alle Lektionen wurden von Subagents oder mir mit Quellen (MDN, WHATWG, W3C/CSSWG, web.dev, Angular/React-Doku) geschrieben und vor der Freigabe geprüft (Build, axe hell/dunkel, 375px).
 
 ### Nächste Schritte (in dieser Reihenfolge)
 
-Komplett: CSS Grundlagen, CSS Selektoren/Kaskade und HTML Grundlagen.
+Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung und HTML Grundlagen.
 
-1. CSS Positionierung (`normal-flow`, `position`, `sticky`, `stacking-context` mit Playground, `float-clear`, `verstecken`) und HTML Formulare (Formular-Playground mit FormData).
+1. HTML Formulare (Formular-Playground mit FormData).
 2. Flexbox, Grid, Responsive; HTML Medien (responsive Bilder), native Elemente, Script-Laden (Timeline als Simulation).
 3. Danach Kategorie für Kategorie weiter, Interview-Kategorien zuletzt.
 
 ### Arbeitsweise mit Subagents
 
 Mehrere Lektionen parallel schreiben lassen funktioniert gut, wenn jeder Agent nur seine eigenen Dateien anfasst (MDX, Demo, eigene CSS-Datei unter `src/styles/demos/`). Vorgabe: `docs/LEKTIONEN-SCHREIBEN.md` und die Referenzlektion `css/box-model` lesen, alle Fakten per WebFetch prüfen, kein `npm run build` während der Dev-Server läuft. Danach selbst prüfen: Build, axe, Handy, Stichproben der Fakten.
+
+## Veröffentlichung
+
+Live: https://denrisk.github.io/code-learning/ (öffentliches Repo `DenRisk/code-learning`, seit 3. Dezember 2026).
+
+Veröffentlicht wird über den Branch `gh-pages` (Pages-Quelle „Deploy from a branch“), nicht über GitHub Actions: Der lokale GitHub-Token hat keinen `workflow`-Scope und darf `.github/workflows/deploy.yml` nicht pushen. Die Workflow-Datei liegt deshalb nur lokal. Ablauf für ein Update:
+
+1. Dev-Server stoppen, dann in Git Bash: `MSYS_NO_PATHCONV=1 BASE_PATH=/code-learning npm run build` (ohne `MSYS_NO_PATHCONV` macht Git Bash aus `/code-learning` einen Windows-Pfad).
+2. `out/.nojekyll` anlegen (sonst ignoriert GitHub Pages den Ordner `_next`).
+3. Inhalt von `out/` als neuen Commit auf `gh-pages` pushen. Pages baut danach in etwa 30 Sekunden.
+4. Für die lokale Vorschau (Port 1414) wieder ohne `BASE_PATH` bauen.
+
+Soll später der Workflow übernehmen: Token mit `workflow`-Scope einrichten, Workflow-Datei pushen und unter Settings > Pages die Quelle auf „GitHub Actions“ stellen.
 
 ## Architekturentscheidungen
 
@@ -127,7 +146,7 @@ Nach dem ersten Laden werden HTML und CSS direkt ersetzt statt das iframe neu zu
 
 - Accessibility-Lektionen nutzen weiterhin ihr eigenes Format (ohne Interviewfragen/Übungen). Das ist so gewollt und funktioniert mit dem neuen Schema.
 - `next dev` und `npm run build` nie gleichzeitig laufen lassen: beide schreiben nach `.next/`.
-- Beim Schreiben von Dateien können Escape-Sequenzen wie `​` als echtes unsichtbares Zeichen auf der Platte landen. Nach jeder Runde nach U+00A0, U+00AD, U+200B–U+200F, U+2060, U+FEFF suchen und im Code als `\u…` schreiben.
+- Beim Schreiben von Dateien können Escape-Sequenzen wie `\u200B` als echtes unsichtbares Zeichen auf der Platte landen. Nach jeder Runde nach U+00A0, U+00AD, U+200B–U+200F, U+2060, U+FEFF suchen und im Code als `\u…` schreiben.
 - Bei axe im Dunkelmodus vorher Übergänge abschalten (`*{transition:none!important}`), sonst meldet axe Kontrastfehler aus halb umgeschalteten Farben.
 - Mit fünf parallelen Agents ist der Dev-Server langsam (bis ca. 40 s pro JS-Chunk beim ersten Laden). Das ist Last, kein Fehler.
 - Ungültiges Frontmatter in einer einzigen Lektion lässt im Dev-Server alle Seiten mit 500 antworten, bis es korrigiert ist. Bei parallelen Agents: YAML-Werte mit `: ` oder Zahlen-Optionen (`1.5`) immer in Anführungszeichen.
