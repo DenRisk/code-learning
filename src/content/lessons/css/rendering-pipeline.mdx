@@ -1,0 +1,630 @@
+---
+title: Style, Layout, Paint und Composite
+navTitle: Rendering-Pipeline
+topic: css
+group: rendering
+summary: 'Was der Browser nach einer Änderung neu berechnet: Style, Layout, Paint und Composite im Modell von web.dev, wo das Rendern im Event Loop des HTML-Standards steckt, was jeder Schritt kostet, wie contain und content-visibility die Arbeit eingrenzen und wie du das in den DevTools siehst.'
+level: Fortgeschritten
+tags: [Rendering-Pipeline, Event Loop, Layout, Containment, content-visibility]
+cheatsheet:
+  - 'Modell von web.dev pro Frame: **JavaScript → Style → Layout → Paint → Composite**. Eine Änderung steigt beim ersten betroffenen Schritt ein, alle späteren laufen mit.'
+  - 'Im HTML-Standard ist Rendern ein eigener Task im Event Loop („update the rendering“): u.a. `requestAnimationFrame`-Callbacks → Style und Layout → ResizeObserver (Schleife) → IntersectionObserver → Darstellung aktualisieren.'
+  - 'Dein Skript ändert DOM und Stile nur. Gerechnet wird beim nächsten Rendering-Update, außer du liest vorher Geometrie: Dann erzwingst du Style und Layout sofort (forced synchronous layout).'
+  - '**Style:** Selektoren abgleichen und berechnete Werte bilden. Im schlimmsten Fall kostet das laut web.dev Elemente mal Selektoren. Eine Klasse auf `body` kann Tausende Elemente betreffen.'
+  - '**Layout:** Größe und Position. Laut web.dev fast immer für das ganze Dokument. Auch Text, `font-size` und `font-weight` sind Geometrie.'
+  - '**Paint:** Zeichenbefehle und Pixel, laut web.dev oft der teuerste Schritt. Unschärfe (Schatten, Blur) ist teurer als eine Fläche.'
+  - '**Composite:** Ebenen zusammensetzen. Der Compositor-Thread wartet laut Chrome-Doku nicht auf Style oder JavaScript.'
+  - '`contain: layout` macht das Innere unabhängig, `contain: size` macht die Größe unabhängig vom Inhalt. `contain: content` = layout paint style, `contain: strict` = alle vier.'
+  - '`content-visibility: auto` überspringt Inhalt, der für den Nutzer nicht relevant ist (weit weg vom Viewport, nicht fokussiert). Immer mit `contain-intrinsic-size: auto <Größe>`.'
+  - 'DevTools: Performance-Panel (lila = Rendering), Rendering-Tab mit **Paint flashing** (grün), **Layout Shift Regions** (lila) und **Layer borders** (orange und olivgrün).'
+terms:
+  - { term: 'Frame', definition: 'Ein Bild, das der Browser anzeigt. Bei 60 Hz hat er laut web.dev etwa 16,7 ms pro Frame, für deine eigene Arbeit bleiben etwa 10 ms.' }
+  - { term: 'update the rendering', definition: 'Der Schritt im Event Loop des HTML-Standards, in dem der Browser u.a. requestAnimationFrame-Callbacks ausführt, Style und Layout berechnet, ResizeObserver benachrichtigt und die Darstellung aktualisiert. Läuft nur, wenn ein Frame fällig ist.' }
+  - { term: 'Rendering opportunity', definition: 'Ein Moment, in dem der Browser ein neues Bild zeigen kann. Hängt laut HTML-Standard von der Bildwiederholrate, der Last und der Sichtbarkeit der Seite ab.' }
+  - { term: 'Style-Berechnung (Recalculate Style)', definition: 'Selektoren gegen Elemente abgleichen und daraus die berechneten Werte jedes Elements bilden.' }
+  - { term: 'Layout (Reflow)', definition: 'Größe und Position aller Boxen berechnen. Chrome, Edge und Safari nennen es Layout, Firefox Reflow.' }
+  - { term: 'Paint', definition: 'Aus der Geometrie Zeichenbefehle machen (Hintergrund, Text, Rahmen, Schatten) und sie in Pixel umsetzen (Rasterisieren).' }
+  - { term: 'Composite', definition: 'Gemalte Ebenen in der richtigen Reihenfolge zu einem Bild zusammensetzen. In Chromium auf dem Compositor-Thread.' }
+  - { term: 'Forced synchronous layout', definition: 'Ein Skript liest Geometrie (z.B. `offsetHeight`), nachdem es etwas geändert hat. Der Browser muss Style und Layout sofort im Skript berechnen statt beim nächsten Frame.' }
+  - { term: 'Containment', definition: 'CSS-Eigenschaft `contain`: Du sagst dem Browser zu, dass ein Teilbaum in Layout, Größe, Paint oder Stil unabhängig vom Rest ist. Er darf dann Arbeit eingrenzen.' }
+  - { term: 'content-visibility', definition: 'Mit `auto` überspringt der Browser Style, Layout und Paint des Inhalts, solange das Element für den Nutzer nicht relevant ist. Der Inhalt bleibt im DOM und im Accessibility Tree.' }
+  - { term: 'RenderingNG', definition: 'Name der Rendering-Architektur von Chromium. Teilt die Pipeline feiner auf, z.B. in Pre-paint, Layerize, Raster, Activate und Draw. Chromium-Detail, kein Standard.' }
+related:
+  - css/render-tree
+  - css/performante-animationen
+  - css/layout-thrashing
+  - css/containment
+  - css/stacking-context
+  - css/critical-css-devtools
+  - html/html-im-browser
+  - html/ressourcen-laden
+interview:
+  - question: Was passiert im Browser zwischen einer DOM-Änderung und dem neuen Bild auf dem Bildschirm?
+    level: leicht
+    kind: Definition
+    short: |
+      Im Modell von web.dev fünf Schritte: JavaScript ändert etwas, Style berechnet die Werte, Layout Größe und Position, Paint die Pixel, Composite setzt die Ebenen zusammen. Eine Änderung startet beim ersten Schritt, den sie betrifft. Alle späteren laufen mit.
+    detail: |
+      - **Style:** Welche Regeln gelten für welches Element? Ergebnis sind berechnete Werte.
+      - **Layout:** Wie groß ist jede Box, wo steht sie? Laut web.dev können sich Elemente dabei gegenseitig beeinflussen.
+      - **Paint:** Zeichenbefehle für Text, Farben, Bilder, Rahmen und Schatten, dann Rasterisierung.
+      - **Composite:** Die Ebenen in der richtigen Reihenfolge zusammensetzen.
+
+      web.dev nennt drei Wege: Geometrie (`width`, `left`) läuft durch alle Schritte. Reines Aussehen (`color`, `box-shadow`) überspringt Layout. `transform` und `opacity` überspringen Layout und Paint. Die Chrome-Doku ergänzt: Jeder Schritt nutzt das Ergebnis des vorigen. Ändert sich das Layout, muss auch neu gemalt werden.
+    pitfalls:
+      - 'Die Schritte laufen nicht nach jeder einzelnen Änderung, sondern gesammelt beim nächsten Frame. Außer du erzwingst Layout durch Lesen.'
+      - 'Paint heißt nicht „Pixel auf dem Bildschirm“. In Chromium entsteht beim Paint eine Liste von Zeichenbefehlen, gerastert wird später.'
+  - question: 'Wo im Event Loop laufen `requestAnimationFrame`-Callbacks, Style und Layout und ResizeObserver?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Alle im Schritt „update the rendering“, der laut HTML-Standard nur läuft, wenn ein Frame fällig ist. Die Reihenfolge: erst die `requestAnimationFrame`-Callbacks, dann Style und Layout, dann ResizeObserver. Meldet ResizeObserver Änderungen, laufen Style und Layout noch einmal. Danach IntersectionObserver und die Aktualisierung der Darstellung.
+    detail: |
+      Der Standard beschreibt das Rendern als Task in der Rendering-Task-Source. Für jedes Dokument, das gerendert werden soll, kommen u.a. nacheinander:
+
+      - Resize- und Scroll-Schritte, Media Queries, Animationen (Web Animations), Vollbild
+      - **requestAnimationFrame-Callbacks**
+      - **„Recalculate styles and update layout“**, danach ResizeObserver. Solange es aktive Beobachtungen in tieferen Ebenen gibt, wiederholt sich diese Schleife.
+      - Fokus-Korrektur, View Transitions, **IntersectionObserver**, Paint Timing
+      - „update the rendering or user interface“: Hier entsteht das Bild. Die Wörter Paint und Composite verwendet der Standard nicht.
+
+      Deshalb kannst du in `requestAnimationFrame` noch schreiben, bevor gerechnet wird. Und ein ResizeObserver sieht schon das neue Layout, aber noch kein neues Bild.
+    pitfalls:
+      - '`requestAnimationFrame` läuft nicht nach dem Paint, sondern davor. Wer „nach dem nächsten Frame“ messen will, braucht zwei Aufrufe oder einen Task danach.'
+      - 'In Hintergrund-Tabs gibt es kaum Rendering-Gelegenheiten. Der Standard nennt als Beispiel 4 pro Sekunde oder weniger, in der Praxis pausiert rAF oft ganz.'
+  - question: 'Wie oft muss der Browser hier Layout berechnen?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        // Fall A
+        box.style.width = '200px';
+        box.style.width = '300px';
+        box.style.width = '400px';
+
+        // Fall B
+        for (const w of [200, 300, 400]) {
+          box.style.width = `${w}px`;
+          console.log(box.offsetWidth);
+        }
+    short: |
+      Fall A: kein Layout während des Skripts, einmal beim nächsten Rendering-Update. Die Zwischenwerte sieht nie jemand. Fall B: dreimal sofort, weil jedes `offsetWidth` nach einer Änderung Style und Layout erzwingt. Dazu kommt das reguläre Layout im nächsten Frame, falls danach noch etwas offen ist.
+    detail: |
+      Ein Skript merkt Änderungen nur vor. Erst „update the rendering“ rechnet. Liest das Skript aber Geometrie (`offsetWidth`, `getBoundingClientRect()`, `scrollTop` und viele mehr), muss der Wert stimmen. Der Browser rechnet dann sofort. web.dev nennt das forced synchronous layout.
+
+      Einmal ist das kein Problem. Schlimm wird es in Schleifen, die abwechselnd schreiben und lesen. Das heißt Layout Thrashing und ist Thema von [Reflow und Layout Thrashing](/css/layout-thrashing/).
+    pitfalls:
+      - 'Auch `getComputedStyle(el).width` kann Layout erzwingen, weil es bei Layout-abhängigen Eigenschaften den benutzten Wert liefert.'
+  - question: 'Ein Theme-Umschalter setzt eine Klasse auf `body`. Der Klick braucht 200 ms, im Performance-Panel siehst du einen langen Block „Recalculate Style“. Wie gehst du vor?'
+    level: schwer
+    kind: Debugging
+    short: |
+      Das Problem ist Style, nicht Layout. Erst prüfen, wie viele Elemente betroffen sind und welche Selektoren teuer sind (Selector Stats im Performance-Panel). Dann die Zahl der betroffenen Elemente senken, Selektoren vereinfachen und Inhalt außerhalb des Sichtbereichs mit `content-visibility: auto` überspringen lassen.
+    detail: |
+      Laut web.dev hat die Stilberechnung zwei Teile: Selektoren abgleichen und die berechneten Werte bilden. Im schlimmsten Fall kostet das Elemente mal Selektoren. Zwei Hebel:
+
+      - **Weniger betroffene Elemente.** web.dev: „reduce the number of invalidated elements“. Eine Klasse auf `body` trifft potenziell alles. Wenn nur ein Bereich wechselt, setz die Klasse dort.
+      - **Einfachere Selektoren.** web.dev rät zu einer gezielten Klasse statt Ketten wie `.box:nth-last-child(-n+1) .title`.
+
+      Messen: Der Block „Recalculate Style“ zeigt laut web.dev das auslösende Skript, die Zahl der betroffenen Elemente und die Dauer. Mit „Enable CSS selector stats“ in den Capture settings bekommst du die Kosten pro Selektor. Das kostet selbst Zeit beim Aufnehmen.
+
+      Bei langen Seiten hilft `content-visibility: auto`: Für übersprungene Abschnitte rechnet der Browser Style und Layout erst, wenn sie gebraucht werden. Im Playground siehst du, wie die erzwungene Zeit dadurch sinkt.
+    pitfalls:
+      - 'Vererbte Eigenschaften wie `color` oder `font-size` ändern auch den berechneten Stil aller Nachfahren. Die Zahl der betroffenen Elemente ist oft ein Vielfaches der getroffenen.'
+  - question: Ein Feed mit 2000 Karten rendert beim Laden langsam. Wann hilft content-visibility, und welche Fallen gibt es?
+    level: schwer
+    kind: Architektur
+    short: |
+      `content-visibility: auto` auf jeder Karte lässt den Browser Style, Layout und Paint für Karten überspringen, die weit weg vom Viewport sind. Dazu gehört `contain-intrinsic-size: auto <geschätzte Höhe>`, sonst haben übersprungene Karten keine Höhe und die Scrollbar springt. Inhalt bleibt im DOM und im Accessibility Tree.
+    detail: |
+      Laut CSS Containment Level 2 bekommt ein Element mit `auto` immer Layout-, Style- und Paint-Containment. Solange es nicht „relevant für den Nutzer“ ist, überspringt es seinen Inhalt und bekommt zusätzlich Size-Containment. Relevant ist es, wenn es nah am Viewport ist (die Spezifikation schlägt 50 % Rand vor), wenn es oder sein Inhalt fokussiert oder markiert ist, im Top Layer liegt oder in einer View Transition steckt.
+
+      Fallen:
+
+      - **Höhe:** Ohne `contain-intrinsic-size` ist eine übersprungene Karte 0px hoch. Mit `auto 300px` merkt sich der Browser die zuletzt gerenderte Größe und nimmt bis dahin 300px.
+      - **Accessibility:** Laut MDN bleibt der Inhalt im Accessibility Tree. Elemente, die du mit `display: none` oder `visibility: hidden` versteckst, können außerhalb des Bildschirms trotzdem darin auftauchen, weil ihre Styles nicht berechnet werden. MDN rät dann zu `aria-hidden="true"`.
+      - **Messen im Skript:** Liest du Geometrie aus einem übersprungenen Teil, muss der Browser ihn doch berechnen. Der Vorteil ist dann weg.
+      - **Support:** `content-visibility` ist laut MDN seit September 2024 Baseline. Safari unterstützt `auto` laut MDN-Kompatibilitätsdaten vollständig erst ab Version 26, vorher ohne Suche im übersprungenen Inhalt (geprüft Dezember 2026).
+
+      Bei sehr langen Listen ist Virtualisierung (nur sichtbare Elemente im DOM) eine Alternative. Sie spart DOM-Knoten, nimmt den Inhalt aber aus Suche und Accessibility Tree.
+    pitfalls:
+      - '`content-visibility: hidden` ist etwas anderes: Der Inhalt ist dann wie bei `display: none` nicht fokussierbar und nicht durchsuchbar.'
+  - question: 'Was ist der Unterschied zwischen `contain: layout`, `contain: size` und `contain: content`?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `layout`: Das Innere beeinflusst das Layout draußen nicht und umgekehrt. Die Größe des Elements hängt aber weiter vom Inhalt ab. `size`: Das Element wird ohne Blick auf seine Kinder gemessen, du musst ihm also eine Größe geben. `content` ist die Abkürzung für `layout paint style` und laut MDN sicher breit einsetzbar.
+    detail: |
+      Laut CSS Containment:
+
+      - **layout:** Die Box wird für Layout „vollständig undurchsichtig“ und bildet einen unabhängigen Formatierungskontext. Die Spezifikation nennt als mögliche Optimierung, das Layout eines solchen Teilbaums außerhalb des Bildschirms zu verschieben.
+      - **size:** Die Box kann ausgelegt werden, ohne ihre Nachfahren anzusehen. Ohne explizite Größe oder `contain-intrinsic-size` wird sie meist 0 groß.
+      - **paint:** Nachfahren werden nicht außerhalb der Box gezeichnet. MDN: Liegt die Box außerhalb des Bildschirms, muss der Browser ihre Kinder nicht malen.
+      - **style:** Zähler und ähnliche Effekte wirken nicht über die Box hinaus.
+      - **content** = layout, paint, style. **strict** = alle vier.
+
+      Erst die Kombination aus Layout-Containment und fester Größe (oder Size-Containment) sorgt dafür, dass eine Änderung im Inneren außen gar nichts verschiebt.
+    pitfalls:
+      - '`contain: layout` und `contain: paint` erzeugen einen Stacking Context und einen Containing Block für absolut und fest positionierte Nachfahren. Ein `position: fixed`-Overlay darin klebt dann am Container.'
+exercises:
+  - title: Welche Schritte laufen?
+    task: |
+      Schreib zu jeder Änderung, welche Schritte nach dem Modell von web.dev laufen. Achte auf die Fälle, die nach Farbe aussehen, aber Geometrie ändern.
+    start:
+      lang: css
+      code: |
+        .a { background-color: tomato; }   /* vorher: steelblue */
+        .b { font-weight: 700; }           /* vorher: 400, Inline-Text */
+        .c { transform: scale(1.1); }      /* vorher: none */
+        .d { padding: 12px; }              /* vorher: 8px */
+        .e { box-shadow: 0 8px 24px #0006; } /* vorher: none */
+        .f { visibility: hidden; }         /* vorher: visible */
+    goal: |
+      Für jede Zeile steht fest, ob Layout und Paint nötig sind. Du kannst es im Playground oder mit Paint flashing in den DevTools prüfen.
+    hint: |
+      Frag bei jeder Zeile: Ändert sich Größe oder Position irgendeiner Box? Wenn nein: Ändern sich Pixel? Wenn nur Ebenen verschoben werden: Composite.
+    solution:
+      lang: css
+      code: |
+        .a { background-color: tomato; }   /* Style → Paint → Composite */
+        .b { font-weight: 700; }           /* Style → Layout → Paint → Composite: fette Schrift ist breiter */
+        .c { transform: scale(1.1); }      /* Style → Composite (mit eigener Ebene) */
+        .d { padding: 12px; }              /* Style → Layout → Paint → Composite */
+        .e { box-shadow: 0 8px 24px #0006; } /* Style → Paint → Composite, Unschärfe ist teuer */
+        .f { visibility: hidden; }         /* Style → Paint → Composite: Platz bleibt */
+    explanation: |
+      web.dev formuliert zwei Regeln: Was Geometrie ändert, braucht Layout. Jede Eigenschaft außer `transform` und `opacity` braucht Paint. `font-weight` sieht wie Aussehen aus, ändert aber die Breite des Textes. `visibility: hidden` behält laut MDN den Platz im Layout, das Element wird nur nicht gezeichnet.
+
+      Das Modell ist eine Vereinfachung. Browser optimieren darüber hinaus. Die vollständige Liste mit Animationen steht in [Performante Animationen](/css/performante-animationen/).
+  - title: Langer Kommentarbereich
+    task: |
+      Unter einem Artikel stehen 800 Kommentare. Beim Laden und bei jedem Theme-Wechsel braucht der Browser lange für Style und Layout, obwohl nur wenige Kommentare sichtbar sind. Sorge dafür, dass Kommentare außerhalb des sichtbaren Bereichs übersprungen werden, ohne dass die Scrollbar springt.
+    start:
+      lang: css
+      code: |
+        .comment {
+          padding: 16px;
+          border-bottom: 1px solid #ddd;
+        }
+    goal: |
+      Kommentare weit außerhalb des Viewports werden nicht gerendert. Beim Scrollen bleibt die Scrollbar ruhig, und Kommentare sind weiter per Seitensuche und Tastatur erreichbar.
+    hint: |
+      Du brauchst zwei Eigenschaften. Die zweite gibt übersprungenen Kommentaren eine Platzhalter-Höhe. Mit dem Schlüsselwort `auto` merkt sich der Browser die echte Höhe, sobald ein Kommentar einmal gerendert war.
+    solution:
+      lang: css
+      code: |
+        .comment {
+          padding: 16px;
+          border-bottom: 1px solid #ddd;
+          content-visibility: auto;
+          /* geschätzte Höhe, bis der Kommentar einmal gerendert war */
+          contain-intrinsic-size: auto 120px;
+        }
+    explanation: |
+      `content-visibility: auto` gibt jedem Kommentar Layout-, Style- und Paint-Containment und überspringt den Inhalt, solange er nicht relevant ist. Anders als `hidden` bleibt er laut Spezifikation für Seitensuche, Tab-Reihenfolge und Fokus erreichbar.
+
+      `contain-intrinsic-size: auto 120px` setzt 120px als Platzhalter. `auto` heißt: Nach dem ersten Rendern nimmt der Browser die zuletzt gemessene echte Größe. So springt die Scrollbar kaum.
+  - title: Ein tickender Börsenticker
+    task: |
+      In der Seitenleiste aktualisiert ein Ticker jede Sekunde seinen Text. Im Performance-Panel siehst du bei jedem Tick Layout für die ganze Seite. Grenze die Arbeit auf den Ticker ein. Er ist immer 300px breit und 120px hoch.
+    start:
+      lang: css
+      code: |
+        .ticker {
+          width: 300px;
+          overflow: hidden;
+        }
+    goal: |
+      Textänderungen im Ticker können außen nichts verschieben, und der Browser darf Layout und Paint auf den Ticker begrenzen.
+    hint: |
+      Was hängt außen vom Ticker ab? Seine Größe. Die muss fest sein, und das Innere muss für Layout abgeschlossen sein.
+    solution:
+      lang: css
+      code: |
+        .ticker {
+          width: 300px;
+          height: 120px;
+          overflow: hidden;
+          contain: strict; /* size layout paint style */
+        }
+    explanation: |
+      `contain: strict` schaltet alle vier Arten ein. Size-Containment heißt: Die Größe hängt nicht vom Inhalt ab, deshalb braucht der Ticker eine feste Höhe. Layout-Containment heißt: Das Innere beeinflusst draußen nichts. Paint-Containment schneidet Inhalt an der Box ab.
+
+      Ob der Browser die Arbeit wirklich eingrenzt, entscheidet er selbst. Prüfen kannst du es im Performance-Panel und mit Paint flashing. Achtung: Containment erzeugt einen Stacking Context und einen Containing Block für positionierte Nachfahren.
+quiz:
+  - question: In welcher Reihenfolge laufen diese Schritte im „update the rendering“ des HTML-Standards?
+    options:
+      - 'Style und Layout → requestAnimationFrame → ResizeObserver'
+      - 'requestAnimationFrame → Style und Layout → ResizeObserver'
+      - 'ResizeObserver → requestAnimationFrame → Style und Layout'
+      - 'requestAnimationFrame → ResizeObserver → Style und Layout'
+    answer: 1
+    explanation: |
+      Erst die Animation-Frame-Callbacks, dann „Recalculate styles and update layout“, dann ResizeObserver. Meldet ein ResizeObserver Änderungen, laufen Style und Layout danach noch einmal. Deshalb ist `requestAnimationFrame` der richtige Ort für Schreibzugriffe vor dem nächsten Frame.
+  - question: 'Was passiert bei diesem Code?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        box.classList.add('wide'); // .wide { width: 400px }
+        const w = box.offsetWidth;
+    options:
+      - '`w` ist noch die alte Breite, weil Layout erst im nächsten Frame läuft.'
+      - 'Der Browser berechnet sofort Style und Layout, `w` ist die neue Breite.'
+      - 'Der Browser malt sofort einen neuen Frame.'
+    answer: 1
+    explanation: |
+      `offsetWidth` muss einen aktuellen Wert liefern. Weil vorher etwas geändert wurde, berechnet der Browser Style und Layout sofort im Skript (forced synchronous layout). Gemalt wird trotzdem erst beim nächsten Rendering-Update.
+  - question: Welche Änderungen brauchen nach dem Modell von web.dev Layout?
+    options:
+      - '`width` von 200px auf 300px'
+      - '`font-weight` von 400 auf 700 bei Fließtext'
+      - 'Den Text eines Absatzes verlängern'
+      - '`background-color` ändern'
+      - '`transform: translateX(80px)`'
+    answer: [0, 1, 2]
+    explanation: |
+      Alles, was Größe oder Position einer Box ändert, braucht Layout. Fette Schrift und längerer Text ändern die Breite von Zeilen. `background-color` braucht nur Paint, `transform` verschiebt nur das gemalte Bild. Im Playground misst du das an den geänderten Layout-Boxen.
+  - question: 'Richtig oder falsch: `contain: layout` sorgt dafür, dass die Größe eines Containers nicht mehr von seinem Inhalt abhängt.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Layout-Containment trennt das Layout innen und außen, die Größe des Containers kann aber weiter vom Inhalt abhängen. Dafür gibt es Size-Containment (`contain: size`) oder eine feste Größe. `contain: strict` schaltet beides ein.
+  - question: 'Eine Klasse auf `body` setzt `color` für 200 `li`. Jedes `li` enthält genau ein `span` ohne eigene Farbe. Wie viele Elemente bekommen einen neuen berechneten Stil?'
+    kind: Vorhersage
+    options:
+      - '1'
+      - '200'
+      - '400'
+    answer: 2
+    explanation: |
+      `color` wird vererbt. Ändert sich der Wert am `li`, ändert sich auch der berechnete Wert am `span`. Das sind 400 Elemente. Im Playground misst du genau das mit `getComputedStyle` vor und nach der Änderung.
+  - question: 'Beim Scrollen durch diese Liste springt die Scrollbar ständig. Woran liegt es?'
+    kind: Fehlersuche
+    code:
+      lang: css
+      code: |
+        .card {
+          content-visibility: auto;
+        }
+    options:
+      - '`content-visibility: auto` funktioniert nur mit `display: grid`.'
+      - 'Übersprungene Karten haben durch Size-Containment keine Höhe. Es fehlt `contain-intrinsic-size`.'
+      - 'Es fehlt `will-change: transform`.'
+    answer: 1
+    explanation: |
+      Solange eine Karte übersprungen wird, bekommt sie Size-Containment und ist ohne Platzhalter 0px hoch. Wird sie relevant, wächst sie auf ihre echte Höhe, und die Scrollbar springt. `contain-intrinsic-size: auto 300px` gibt einen Platzhalter und merkt sich danach die echte Größe.
+  - question: Welche Option im Rendering-Tab der Chrome-DevTools hebt Bereiche hervor, die sich durch Layout verschoben haben?
+    options:
+      - Paint flashing
+      - Layout Shift Regions
+      - Layer borders
+      - Frame Rendering Stats
+    answer: 1
+    explanation: |
+      Layout Shift Regions markiert verschobene Bereiche kurz lila. Paint flashing zeigt neu gemalte Bereiche grün, Layer borders zeigt Ebenen (orange und olivgrün) und Kacheln (cyan). Frame Rendering Stats blendet die geschätzten Frames pro Sekunde ein.
+sources:
+  - { title: 'web.dev: Rendering performance', url: 'https://web.dev/articles/rendering-performance' }
+  - { title: 'web.dev: Reduce the scope and complexity of style calculations', url: 'https://web.dev/articles/reduce-the-scope-and-complexity-of-style-calculations' }
+  - { title: 'web.dev: Avoid large, complex layouts and layout thrashing', url: 'https://web.dev/articles/avoid-large-complex-layouts-and-layout-thrashing' }
+  - { title: 'web.dev: Simplify paint complexity and reduce paint areas', url: 'https://web.dev/articles/simplify-paint-complexity-and-reduce-paint-areas' }
+  - { title: 'web.dev: Stick to compositor-only properties and manage layer count', url: 'https://web.dev/articles/stick-to-compositor-only-properties-and-manage-layer-count' }
+  - { title: 'web.dev: content-visibility', url: 'https://web.dev/articles/content-visibility' }
+  - { title: 'WHATWG HTML: Event loop processing model (update the rendering)', url: 'https://html.spec.whatwg.org/multipage/webappapis.html#event-loop-processing-model' }
+  - { title: 'W3C: CSS Containment Module Level 2 (Editor’s Draft)', url: 'https://drafts.csswg.org/css-contain-2/' }
+  - { title: 'MDN: content-visibility', url: 'https://developer.mozilla.org/en-US/docs/Web/CSS/content-visibility' }
+  - { title: 'MDN: Using CSS containment', url: 'https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Containment/Using' }
+  - { title: 'MDN: Element.checkVisibility()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Element/checkVisibility' }
+  - { title: 'MDN: performance.now()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Performance/now' }
+  - { title: 'MDN browser-compat-data: content-visibility', url: 'https://github.com/mdn/browser-compat-data/blob/main/css/properties/content-visibility.json' }
+  - { title: 'Chrome for Developers: Inside look at modern web browser (part 3)', url: 'https://developer.chrome.com/blog/inside-browser-part3' }
+  - { title: 'Chrome for Developers: RenderingNG architecture', url: 'https://developer.chrome.com/docs/chromium/renderingng-architecture' }
+  - { title: 'Chrome DevTools: Analyze rendering performance (Rendering-Tab)', url: 'https://developer.chrome.com/docs/devtools/rendering/performance' }
+  - { title: 'Chrome DevTools: Performance features reference', url: 'https://developer.chrome.com/docs/devtools/performance/reference' }
+  - { title: 'React: Queueing a Series of State Updates', url: 'https://react.dev/learn/queueing-a-series-of-state-updates' }
+  - { title: 'React: Render and Commit', url: 'https://react.dev/learn/render-and-commit' }
+  - { title: 'React: useLayoutEffect', url: 'https://react.dev/reference/react/useLayoutEffect' }
+  - { title: 'Angular: Runtime performance optimization', url: 'https://angular.dev/best-practices/runtime-performance' }
+  - { title: 'Angular: Component lifecycle (afterNextRender, afterEveryRender)', url: 'https://angular.dev/guide/components/lifecycle' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import PipelineCostPlayground from '@/components/react/demos/css/PipelineCostPlayground';
+
+## Kurz gesagt
+
+Wenn dein Code eine Klasse setzt oder Text ändert, ist noch nichts auf dem Bildschirm passiert. Der Browser merkt sich nur, was neu zu berechnen ist. Erst wenn ein neues Bild fällig ist, rechnet er: **Style** (welche Werte gelten), **Layout** (wo steht was, wie groß), **Paint** (welche Pixel) und **Composite** (Ebenen zusammensetzen).
+
+Wie viel davon nötig ist, hängt von der Änderung ab. Eine neue Farbe braucht kein Layout. Eine neue Breite schon, und oft nicht nur für das geänderte Element. Eine Klasse auf `body` kann Tausende Elemente in die Stilberechnung schicken, auch wenn sich sichtbar wenig ändert.
+
+Diese Lektion geht die Schritte einzeln durch: was sie tun, was sie teuer macht und wie du die Arbeit mit `contain` und `content-visibility` eingrenzt. Dazu kommt die Sicht des HTML-Standards: Wann im Event Loop gerendert wird, und warum `requestAnimationFrame` vor dem Layout läuft.
+
+Den Weg vom ersten Byte bis zum ersten Bild beschreibt [HTML im Browser](/html/html-im-browser/), wie DOM und CSSOM zum Render Tree werden, steht in [DOM, CSSOM und Render Tree](/css/render-tree/). Welche Eigenschaft bei Animationen welchen Schritt auslöst, steht mit Tabelle in [Performante Animationen](/css/performante-animationen/).
+
+## Ein Frame im Modell von web.dev
+
+web.dev beschreibt die „Pixel-Pipeline“ in fünf Schritten:
+
+1. **JavaScript:** Code, der etwas sichtbar ändert. Laut web.dev geht das auch ohne JavaScript, z.B. mit CSS-Animationen und Transitions.
+2. **Style:** Selektoren werden mit Elementen abgeglichen, daraus entstehen die endgültigen Werte jedes Elements.
+3. **Layout:** Größe und Position jeder Box. Elemente können sich dabei gegenseitig beeinflussen.
+4. **Paint:** Pixel für Text, Farben, Bilder, Rahmen und Schatten. Dazu gehört laut web.dev eine Liste von Zeichenbefehlen und deren Rasterisierung.
+5. **Composite:** Die gemalten Ebenen kommen in der richtigen Reihenfolge auf den Bildschirm, damit Überlappungen stimmen.
+
+Nicht jede Änderung braucht alle Schritte. web.dev nennt drei Wege:
+
+- **Geometrie** (`width`, `height`, `left`, `top`): Style → Layout → Paint → Composite.
+- **Nur Aussehen** (`background-image`, `color`, `box-shadow`): Style → Paint → Composite.
+- **Nur Ebenen** (`transform`, `opacity` auf eigener Ebene): Style → Composite. Laut web.dev der billigste Weg.
+
+Die Chrome-Doku erklärt, warum spätere Schritte immer mitlaufen: Jeder Schritt nutzt das Ergebnis des vorigen. Ändert sich das Layout, muss die Malreihenfolge für die betroffenen Teile neu erzeugt werden.
+
+Für das Zeitbudget nennt web.dev: Bei 60 Hz hat der Browser etwa 16,7 ms pro Frame. Weil er selbst Verwaltungsarbeit hat, sollte deine Arbeit in etwa 10 ms fertig sein. Für einzelne Änderungen nach einer Interaktion nennt web.dev die Schwelle von INP: 200 ms oder weniger gelten als gut.
+
+## Wann gerendert wird: der Event Loop
+
+Das Modell oben sagt, *was* der Browser tut. Der HTML-Standard sagt, *wann*. Rendern ist dort ein eigener Task im Event Loop, „update the rendering“. Er wird nur eingeplant, wenn das Dokument eine **Rendering-Gelegenheit** hat. Die hängt laut Standard von der Bildwiederholrate, der Last und der Sichtbarkeit ab. Als Beispiel nennt der Standard bei 60 Hz höchstens alle 16,7 ms, für eine unsichtbare Seite vielleicht nur 4 pro Sekunde.
+
+Für jedes Dokument, das gerendert wird, gibt der Standard eine feste Reihenfolge vor. Die wichtigsten Schritte:
+
+1. Resize- und Scroll-Ereignisse, Media Queries, Web Animations und Vollbild.
+2. **`requestAnimationFrame`-Callbacks.**
+3. **„Recalculate styles and update layout“**. Direkt danach bestimmen Elemente mit `content-visibility: auto` ihre Nähe zum Viewport (mehr dazu unten), dann folgt **ResizeObserver**. Ändert ein ResizeObserver dabei etwas, laufen Style und Layout noch einmal. Diese Schleife geht so lange weiter, wie es Beobachtungen in tieferen Ebenen des Baums gibt.
+4. Fokus-Korrektur, View Transitions, **IntersectionObserver**, Paint Timing.
+5. „update the rendering or user interface“: Die Darstellung wird aktualisiert.
+
+<Callout type="info" title="Paint und Composite stehen nicht im Standard">
+Der HTML-Standard spricht nur von „Recalculate styles and update layout“ und „update the rendering or user interface“. Wie der Browser das Bild erzeugt, ob mit Ebenen, GPU oder Kacheln, lässt er offen. Die Begriffe Paint und Composite stammen aus den Browsern und aus web.dev.
+</Callout>
+
+Daraus folgen drei Dinge, die im Interview oft gefragt werden:
+
+- **Änderungen werden gesammelt.** Setzt ein Skript dreimal hintereinander `width`, rechnet der Browser beim nächsten Frame einmal. Die Zwischenwerte sieht niemand.
+- **`requestAnimationFrame` läuft vor Style und Layout.** Dort geschriebene Änderungen landen noch im selben Frame. Liest du dort nach einer Änderung Geometrie, erzwingst du Layout wie überall sonst auch.
+- **Lesen erzwingt Rechnen.** Liest ein Skript nach einer Änderung Geometrie, z.B. `offsetHeight`, muss der Wert stimmen. Der Browser berechnet Style und Layout dann sofort mitten im Skript. Mehr dazu weiter unten.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 680 340" role="img" aria-labelledby="rpl-fig-title">
+    <title id="rpl-fig-title">Ein Durchlauf des Event Loops. Erstens ein Task, zum Beispiel ein Klick-Handler: Dein JavaScript ändert DOM und Stile, der Browser merkt sich nur, was neu zu berechnen ist. Zweitens die Microtasks, zum Beispiel Promise-Callbacks. Drittens, nur wenn ein Frame fällig ist, das Rendering-Update: requestAnimationFrame-Callbacks, Style, Layout, ResizeObserver, IntersectionObserver, Paint und Composite. Meldet ResizeObserver eine neue Größe, laufen Style und Layout noch einmal. Ein gestrichelter Pfeil führt vom Task direkt zu Style und Layout: Liest das Skript Geometrie, wird Style und Layout sofort erzwungen. Alles außer Composite läuft auf dem Hauptthread, Composite in Chromium auf dem Compositor-Thread.</title>
+    <defs>
+      <marker id="rpl-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+      <marker id="rpl-arrow-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#c2185b" />
+      </marker>
+    </defs>
+    <g stroke="#7c3aed" strokeWidth="1.5" fill="#f1eafe">
+      <rect x="24" y="24" width="250" height="68" rx="10" />
+      <rect x="300" y="24" width="160" height="68" rx="10" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="38" y="46" fontSize="14" fontWeight="700">1 Task, z.B. Klick-Handler</text>
+      <text x="38" y="65" fontSize="12">Dein JavaScript ändert DOM und Stile.</text>
+      <text x="38" y="81" fontSize="12">Der Browser merkt sich nur, was neu ist.</text>
+      <text x="314" y="46" fontSize="14" fontWeight="700">2 Microtasks</text>
+      <text x="314" y="65" fontSize="12">z.B. Promise-Callbacks</text>
+    </g>
+    <rect x="12" y="132" width="656" height="130" rx="12" fill="#ffffff" stroke="#b9a5c4" strokeWidth="1.5" strokeDasharray="6 4" />
+    <text x="24" y="150" fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">3 Rendering-Update</text>
+    <text x="656" y="150" fontFamily="system-ui, sans-serif" fontSize="12" fill="#5b4a63" textAnchor="end">nur wenn ein Frame fällig ist</text>
+    <g stroke="#7c3aed" strokeWidth="1.5" fill="#f1eafe">
+      <rect x="24" y="160" width="80" height="50" rx="8" />
+      <rect x="116" y="160" width="80" height="50" rx="8" />
+      <rect x="208" y="160" width="80" height="50" rx="8" />
+      <rect x="300" y="160" width="80" height="50" rx="8" />
+      <rect x="392" y="160" width="80" height="50" rx="8" />
+      <rect x="484" y="160" width="80" height="50" rx="8" />
+    </g>
+    <rect x="576" y="160" width="80" height="50" rx="8" fill="#e6f4ff" stroke="#1d6fa5" strokeWidth="1.5" />
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226" textAnchor="middle" fontWeight="600">
+      <text x="64" y="177" fontSize="11">request-</text>
+      <text x="64" y="190" fontSize="11">Animation-</text>
+      <text x="64" y="203" fontSize="11">Frame</text>
+      <text x="156" y="190">Style</text>
+      <text x="248" y="190">Layout</text>
+      <text x="340" y="182">Resize-</text>
+      <text x="340" y="197">Observer</text>
+      <text x="432" y="182" fontSize="11">Intersection-</text>
+      <text x="432" y="197" fontSize="11">Observer</text>
+      <text x="524" y="190">Paint</text>
+      <text x="616" y="190">Composite</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" fill="none" markerEnd="url(#rpl-arrow)">
+      <line x1="274" y1="58" x2="298" y2="58" />
+      <path d="M460 58 H560 V130" />
+      <line x1="104" y1="185" x2="114" y2="185" />
+      <line x1="196" y1="185" x2="206" y2="185" />
+      <line x1="288" y1="185" x2="298" y2="185" />
+      <line x1="380" y1="185" x2="390" y2="185" />
+      <line x1="472" y1="185" x2="482" y2="185" />
+      <line x1="564" y1="185" x2="574" y2="185" />
+      <path d="M340 210 C 340 236, 156 236, 156 212" />
+    </g>
+    <text x="248" y="252" fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#5b4a63" textAnchor="middle">neue Größe gemeldet: Style und Layout noch einmal</text>
+    <path d="M200 92 V158" stroke="#c2185b" strokeWidth="1.8" strokeDasharray="5 4" fill="none" markerEnd="url(#rpl-arrow-m)" />
+    <text x="210" y="108" fontFamily="system-ui, sans-serif" fontSize="12" fill="#8a0a3a">Geometrie lesen erzwingt</text>
+    <text x="210" y="122" fontFamily="system-ui, sans-serif" fontSize="12" fill="#8a0a3a">Style und Layout sofort</text>
+    <g fontFamily="system-ui, sans-serif" fontSize="12">
+      <line x1="24" y1="284" x2="564" y2="284" stroke="#7c3aed" strokeWidth="4" />
+      <text x="24" y="302" fill="#3b1a6e">Hauptthread (auch dein JavaScript)</text>
+      <line x1="576" y1="284" x2="656" y2="284" stroke="#1d6fa5" strokeWidth="4" />
+      <text x="656" y="302" fill="#124a70" textAnchor="end">Compositor</text>
+    </g>
+    <text x="24" y="328" fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#5b4a63">Vereinfacht nach HTML-Standard, web.dev und Chrome-Doku. Paint und Composite nennt der Standard nicht.</text>
+  </svg>
+  <figcaption>Ein Durchlauf des Event Loops. Dein Code läuft im Task und merkt Änderungen nur vor. Gerechnet wird im Rendering-Update, außer du liest vorher Geometrie (gestrichelt).</figcaption>
+</figure>
+
+## Style: Wer bekommt welchen Wert?
+
+Bei der Stilberechnung (in DevTools „Recalculate Style“) passieren laut web.dev zwei Dinge: Der Browser gleicht Selektoren mit Elementen ab, und er bildet aus den passenden Regeln die berechneten Werte. In Blink fällt laut web.dev etwa die Hälfte der Zeit auf jeden der beiden Teile.
+
+Was die Arbeit treibt:
+
+- **Wie viele Elemente betroffen sind.** Im schlimmsten Fall kostet die Berechnung laut web.dev die Zahl der Elemente mal die Zahl der Selektoren. Eine Klasse auf `body` oder `html` macht potenziell jedes Element zum Kandidaten.
+- **Vererbung.** Ändert sich `color` oder `font-size` an einem Element, ändert sich der berechnete Wert auch bei allen Nachfahren, die ihn erben. Im Playground bekommen 200 Einträge eine neue Farbe, gemessen ändern sich 400 berechnete Stile.
+- **Komplexe Selektoren.** Selektoren wie `.box:nth-last-child(-n+1) .title` zwingen den Browser, Geschwister und Vorfahren zu prüfen. web.dev empfiehlt eine gezielte Klasse.
+
+Der Rat von web.dev ist deshalb: die Zahl der ungültig gemachten Elemente senken. Wenn nur die Seitenleiste ein anderes Theme bekommt, setz die Klasse an die Seitenleiste, nicht an `body`.
+
+Eine Stiländerung heißt nicht automatisch Layout. Im Playground ändert die Klasse `theme` den Stil von 400 Elementen, aber keine einzige Layout-Box. Umgekehrt kann Layout ohne Stiländerung nötig sein: Längerer Text ändert keinen berechneten Wert, verschiebt aber alles darunter.
+
+## Layout: Geometrie, meist für das ganze Dokument
+
+Layout berechnet Größe und Position aller Boxen. Chrome, Edge und Safari nennen das Layout, Firefox Reflow. Laut web.dev ist Layout „fast immer“ auf das ganze Dokument bezogen, und mehr DOM-Elemente heißen grob mehr Layout-Arbeit.
+
+Layout lösen nicht nur offensichtliche Eigenschaften wie `width` oder `margin` aus. Alles, was die Größe einer Box ändert, gehört dazu: `padding`, `border-width`, `font-size`, `font-weight`, `line-height`, der Textinhalt, Bilder, die nachladen, und das Ein- und Ausblenden mit `display`.
+
+Layout wirkt über das geänderte Element hinaus. Wird eine Box in einer Flex-Zeile breiter, rückt der Nachbar. Wird ein Listeneintrag höher, rutscht alles darunter. Im Playground zählst du das: Die breitere Box ändert zwei Layout-Boxen, der längere Text in Eintrag 3 über 800.
+
+## Paint und Ebenen
+
+Beim Paint macht der Browser aus der Geometrie Zeichenbefehle in einer festen Reihenfolge, laut Chrome-Doku z.B. erst Hintergrund, dann Text, dann ein Rechteck. Die Doku nennt das Ergebnis „paint records“. Die Reihenfolge folgt den Stacking Contexts, deshalb muss sie `z-index` berücksichtigen. Danach wird gerastert, also in Pixel umgesetzt.
+
+Laut web.dev ist Paint **oft der teuerste Schritt** der Pipeline. Zwei Faktoren:
+
+- **Fläche.** Browser fassen laut web.dev mehrere neu zu malende Bereiche zu einem zusammen. Ändert sich etwas oben in einem fixierten Header und unten auf der Seite, kann fast der ganze Bildschirm neu gemalt werden.
+- **Komplexität.** Effekte mit Unschärfe, z.B. Schatten, brauchen laut web.dev länger als eine einfache Fläche, auch wenn das CSS ähnlich aussieht.
+
+Gegen große Flächen helfen eigene **Ebenen** (Layer). Was auf einer eigenen Ebene liegt, kann sich ändern oder bewegen, ohne dass der Rest neu gemalt wird. web.dev empfiehlt dafür `will-change: transform`, warnt aber: Jede Ebene kostet Speicher und Verwaltung. Ebenen also nur nach Messung anlegen. Die Details zu `will-change` und Ebenen stehen in [Performante Animationen](/css/performante-animationen/), die Malreihenfolge in [z-index und Stacking Contexts](/css/stacking-context/).
+
+## Composite: Ebenen zusammensetzen
+
+Beim Compositing setzt der Browser die gerasterten Ebenen zu einem Bild zusammen. In Chromium macht das laut Chrome-Doku ein eigener **Compositor-Thread**. Er teilt Ebenen in Kacheln, lässt sie rastern und baut daraus einen „compositor frame“. Der Compositor-Thread wartet nicht auf Style-Berechnung oder JavaScript. Deshalb können Scrollen und Animationen von `transform` und `opacity` flüssig bleiben, während der Hauptthread arbeitet. Sobald Layout oder Paint nötig sind, braucht es wieder den Hauptthread.
+
+<Callout type="info" title="Chromium-Detail: RenderingNG">
+Chromium teilt die Pipeline in seiner Architektur RenderingNG feiner auf, in zwölf Schritte: Animate, Style, Layout, Pre-paint, Scroll, Paint, Commit, Layerize, Raster/Decode, Activate, Aggregate und Draw. Paint erzeugt dort nur eine Liste von Zeichenbefehlen (Display List). Das Aufteilen in Ebenen (Layerize) passiert erst danach auf dem Compositor-Thread, das Rastern in einem GPU-Prozess. Für Interviews reicht das Modell von web.dev. Die feinen Schritte gelten nur für Chromium und können sich ändern.
+</Callout>
+
+## Forced synchronous layout in einem Beispiel
+
+Normalerweise rechnet der Browser Style und Layout einmal pro Frame. Liest dein Skript Geometrie, nachdem es etwas geändert hat, muss er sofort rechnen. web.dev zeigt das so:
+
+<CodeCompare
+  lang="js"
+  badNote="Erst schreiben, dann lesen: Der Browser muss Style und Layout sofort berechnen, mitten im Skript."
+  goodNote="Erst lesen, dann schreiben: Der gelesene Wert stammt vom letzten Frame, gerechnet wird einmal beim nächsten."
+  bad={`function logBoxHeight() {
+  box.classList.add('super-big');
+  console.log(box.offsetHeight); // erzwingt Style + Layout
+}`}
+  good={`function logBoxHeight() {
+  console.log(box.offsetHeight);
+  box.classList.add('super-big');
+}`}
+/>
+
+Einmal ist das harmlos, der Playground unten nutzt genau diesen Effekt zum Messen. Teuer wird es, wenn Schreiben und Lesen in einer Schleife abwechseln. Das heißt Layout Thrashing und hat eine eigene Lektion: [Reflow und Layout Thrashing](/css/layout-thrashing/).
+
+## Arbeit eingrenzen: contain und content-visibility
+
+Mit der Eigenschaft `contain` versprichst du dem Browser, dass ein Teilbaum unabhängig vom Rest ist. Laut MDN gibt das dem Browser „ausdrücklich die Erlaubnis“, zu optimieren. Ob und wie er das tut, entscheidet er selbst. Die Werte laut CSS Containment:
+
+| Wert | Was zugesichert wird |
+|---|---|
+| `layout` | Nichts außerhalb beeinflusst das Layout im Inneren und umgekehrt. Die Box bildet einen unabhängigen Formatierungskontext. |
+| `size` | Die Box kann ausgelegt werden, ohne die Nachfahren anzusehen. Sie braucht eine eigene Größe. |
+| `paint` | Nachfahren werden nicht außerhalb der Box gezeichnet. |
+| `style` | Zähler und ähnliche Effekte wirken nicht über die Box hinaus. |
+| `content` | Kurz für `layout paint style`. Laut MDN sicher breit einsetzbar. |
+| `strict` | Alle vier, also auch `size`. |
+
+Wichtig: `contain: layout` allein lässt die **Größe** weiter vom Inhalt abhängen. Wird der Inhalt höher, wird auch der Container höher und schiebt den Rest. Erst mit fester Größe oder `contain: size` bleibt draußen alles stehen. Containment hat Nebenwirkungen: `layout`, `paint`, `content` und `strict` erzeugen laut MDN einen Stacking Context, einen Block Formatting Context und einen Containing Block für absolut und fest positionierte Nachfahren.
+
+### content-visibility: auto
+
+`content-visibility: auto` geht weiter. Laut Spezifikation bekommt das Element immer Layout-, Style- und Paint-Containment. Solange es für den Nutzer nicht **relevant** ist, überspringt der Browser zusätzlich seinen Inhalt: kein Style, kein Layout, kein Paint. Relevant ist ein Element, wenn
+
+- es nah am Viewport ist (die Spezifikation schlägt einen Rand von 50 % vor, den genauen Wert wählt der Browser),
+- es oder sein Inhalt fokussiert oder markiert ist,
+- sein Inhalt im Top Layer liegt oder in einer View Transition steckt.
+
+```css
+.comment {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+```
+
+Übersprungener Inhalt bekommt Size-Containment. Ohne Platzhalter wäre er 0px hoch, und die Scrollbar würde springen. `contain-intrinsic-size: auto 120px` nimmt 120px, bis der Inhalt einmal gerendert war. Danach merkt sich der Browser die letzte echte Größe.
+
+Wann der Browser entscheidet, regelt der HTML-Standard: im Rendering-Update, nach Style und Layout. Die **erste** Entscheidung wirkt sofort im selben Durchlauf, spätere erst beim nächsten Frame. Wechselt der Zustand, feuert das Element das Ereignis `contentvisibilityautostatechange` mit der Eigenschaft `skipped`. Mit `el.checkVisibility({ contentVisibilityAuto: true })` fragst du ab, ob ein Element gerade übersprungen wird.
+
+Anders als `content-visibility: hidden` bleibt der Inhalt laut Spezifikation für Seitensuche, Tab-Reihenfolge, Markieren und Fokus erreichbar. Laut MDN bleibt er auch im Accessibility Tree.
+
+<Callout type="achtung" title="Support von content-visibility">
+Laut MDN ist `content-visibility` seit September 2024 Baseline („newly available“). Die MDN-Kompatibilitätsdaten (geprüft Dezember 2026) nennen: Chrome 85, Firefox 125, Safari 18. Den Wert `auto` unterstützt Safari vollständig erst ab Version 26. Von 18 bis 25 war übersprungener Inhalt nicht über die Seitensuche findbar. `contain-intrinsic-size` mit `auto`: Chrome 117, Firefox 117, Safari 17. Das Ereignis `contentvisibilityautostatechange`: Chrome 108, Firefox 130, Safari 18. `checkVisibility()` mit `contentVisibilityAuto`: Chrome 121, Firefox 122, Safari 17.4.
+</Callout>
+
+Die Lektion [will-change, Containment und content-visibility](/css/containment/) geht tiefer auf alle Werte und Fallen ein.
+
+## Ausprobieren: Was muss der Browser neu machen?
+
+Die Vorschau enthält eine Box, einen Nachbarn und eine scrollbare Liste mit 200 Einträgen in 10 Abschnitten. Wählst du eine Änderung, setzt diese Seite sie selbst im DOM der Vorschau und misst sofort:
+
+- **Erzwungenes Style + Layout:** Wie lange `getBoundingClientRect()` direkt nach der Änderung braucht. Das ist genau der forced synchronous layout von oben. Gemessen wird neunmal, angezeigt der Median. Die Werte sind klein und verrauscht.
+- **Neuer berechneter Stil:** Für alle Elemente der Vorschau vergleicht die Seite einige Eigenschaften aus `getComputedStyle` vor und nach der Änderung.
+- **Geänderte Layout-Boxen:** derselbe Vergleich mit `offsetLeft`, `offsetTop`, `offsetWidth` und `offsetHeight`.
+- **content-visibility:** wie viele Abschnitte übersprungen werden (`checkVisibility`) und wie viele `contentvisibilityautostatechange`-Ereignisse ankamen.
+
+Die Spalte „Modell“ ist nicht gemessen, sie folgt den drei Wegen von web.dev. Widerspricht die Messung dem Modell, wird die Zeile markiert.
+
+<div className="not-prose demo-island" data-pagefind-ignore><PipelineCostPlayground /></div>
+
+Probier diese Fälle:
+
+1. **Hintergrundfarbe, Breite, transform.** Alle drei ändern den Stil genau eines Elements. Nur die Breite ändert Layout-Boxen: die Box und den Nachbarn. Bei `transform` ändert sich nur das Rechteck aus `getBoundingClientRect()`, nicht `offsetLeft`.
+2. **Textfarbe aller Einträge.** 400 neue Stile durch Vererbung, keine geänderte Layout-Box. Die Zeit liegt trotzdem über der einer einzelnen Box.
+3. **Fettschrift aller Einträge.** Sieht nach Farbe aus, ändert aber die Breite der Text-Spans. Die Messung zählt geänderte Layout-Boxen.
+4. **Text in Eintrag 3.** Kein einziger neuer Stil, aber Hunderte verschobene Boxen.
+5. **Die Klassen auf `body` mit `content-visibility: auto`.** Scroll die Vorschau ins Bild. In einem Test mit Chrome 156 (Dezember 2026) wurden dann je nach Fensterhöhe 6 oder 7 von 10 Abschnitten übersprungen, und die erzwungene Zeit für die kleinere Schrift sank deutlich. Lag die Vorschau außerhalb des Fensters, waren alle 10 übersprungen. Chrome misst die Nähe also am Fenster der ganzen Seite, nicht nur am iframe. Das ist beobachtet, nicht aus der Spezifikation.
+6. **`contain: layout` auf der Liste.** Die Messung ändert sich kaum. Die Liste hat eine feste Höhe, außerhalb verschiebt sich also ohnehin nichts. Ob der Browser die Arbeit eingrenzt, sieht JavaScript nicht.
+
+<Callout type="achtung" title="Was der Playground nicht messen kann">
+Paint und Composite sind aus JavaScript nicht sichtbar. Dafür gibt es Paint flashing und Layer borders in den DevTools (siehe unten). Die Zeiten misst `performance.now()`, laut MDN ohne Cross-Origin-Isolation auf 100 µs vergröbert. Die Vorschau teilt sich den Hauptthread mit dieser Seite, jede andere Arbeit verfälscht die Werte. Und: Die Zähler für Stil und Layout lesen nach der Zeitmessung alle Elemente aus. Das zwingt den Browser, auch übersprungene Abschnitte zu berechnen. Die Zähler zeigen also, was sich ändern *würde*, nicht was der Browser im Frame rechnet.
+</Callout>
+
+## Messen mit den DevTools
+
+**Performance-Panel.** Aufnehmen, die Interaktion auslösen, stoppen. Laut Chrome-Doku steht im Main-Track dunkelgelb für Skripte und lila für Rendering. Darin findest du die Blöcke „Recalculate Style“ und „Layout“. Laut web.dev zeigt „Recalculate Style“ das auslösende Skript, die Zahl der betroffenen Elemente und die Dauer. Mit „Enable CSS selector stats“ in den Capture settings bekommst du die Kosten pro Selektor. Erzwungene Layouts findest du laut web.dev über den Insight „Forced reflow“. Mit „Enable advanced paint instrumentation“ bekommst du den Tab **Layers** und den Paint-Profiler für einzelne Paint-Ereignisse.
+
+**Rendering-Tab.** Über das Command Menu (Strg+Umschalt+P, Mac: Cmd+Umschalt+P) und „Show Rendering“. Laut Chrome-Doku:
+
+- **Paint flashing:** Neu gemalte Bereiche blitzen grün auf.
+- **Layout Shift Regions:** Bereiche mit Layout-Verschiebung werden kurz lila markiert.
+- **Layer borders:** Ebenen erscheinen orange und olivgrün, Kacheln cyan.
+- **Frame Rendering Stats:** Overlay mit geschätzten Frames pro Sekunde.
+
+Mit Paint flashing kannst du den Playground gegenprüfen: Ändert sich nur `transform`, sollte möglichst wenig blitzen. Bei der Textfarbe aller Einträge blitzt der sichtbare Teil der Liste.
+
+Für echte Nutzer misst laut web.dev die Long Animation Frames API Stil- und Layout-Zeit, inklusive `forcedStyleAndLayoutDuration` für erzwungene Layouts. Mehr dazu in [Critical CSS und Analyse mit DevTools](/css/critical-css-devtools/).
+
+## React, Angular und Next.js
+
+Frameworks rendern nicht selbst auf den Bildschirm. Sie ändern den DOM, und der Browser rendert beim nächsten Rendering-Update. Was die Dokus dazu sagen:
+
+**React.** Laut React-Doku wartet React, bis der ganze Code eines Event-Handlers gelaufen ist, und verarbeitet die State-Updates erst dann (Batching). Mehrere `setState` in einem Klick führen also zu einem Render. Über mehrere Klicks hinweg bündelt React nicht. Im Commit ändert React laut Doku nur DOM-Knoten, die sich zwischen zwei Renders unterscheiden. Danach malt der Browser neu. Die React-Doku nennt das selbst „browser rendering“ und spricht von „painting“.
+
+`useLayoutEffect` läuft laut React-Doku, bevor der Browser neu malt. Code darin und dort geplante State-Updates blockieren das Malen, deshalb empfiehlt die Doku wo möglich `useEffect`. Liest du in `useLayoutEffect` Geometrie (z.B. für ein Tooltip), erzwingst du Layout, das ist dort gewollt. Viele solcher Komponenten auf einer Seite addieren sich aber.
+
+**Angular.** Laut Angular-Doku prüft die Change Detection, ob sich der Zustand der Anwendung geändert hat und ob DOM aktualisiert werden muss. Sie läuft nach asynchronen Ereignissen wie einer Interaktion und geht die Komponenten von oben nach unten durch. Für DOM-Messungen gibt es `afterNextRender` und `afterEveryRender`. Sie laufen, nachdem Angular alle Komponenten in den DOM gerendert hat. Mit den Phasen `earlyRead`, `write`, `mixedReadWrite` und `read` ordnest du laut Doku Schreibzugriffe vor Lesezugriffe, um Layout Thrashing zu vermeiden.
+
+**Next.js.** Server-Rendering oder statischer Export ändern nichts an der Pipeline im Browser: Der Browser parst das HTML und durchläuft dieselben Schritte. Was beim ersten Laden render-blocking ist, steht in [Ressourcen und der Critical Rendering Path](/html/ressourcen-laden/).
+
+## Typische Fehler
+
+- **Jede DOM-Änderung für ein neues Bild halten.** Gerechnet und gemalt wird erst beim nächsten Rendering-Update, Zwischenstände sieht niemand.
+- **Nach dem Schreiben sofort Geometrie lesen.** `offsetHeight`, `getBoundingClientRect()` und Co. erzwingen Style und Layout. Erst lesen, dann schreiben. In Schleifen wird daraus Layout Thrashing.
+- **Klassen breit auf `body` setzen, obwohl nur ein Bereich wechselt.** Das macht jedes Element zum Kandidaten für die Stilberechnung, und Vererbung vervielfacht die Zahl.
+- **Schrift und Text für „nur Paint“ halten.** `font-weight`, `font-size`, `letter-spacing` und Textinhalt ändern die Geometrie.
+- **`contain: layout` für eine Größenbremse halten.** Ohne feste Größe oder `contain: size` wächst der Container weiter mit dem Inhalt.
+- **`content-visibility: auto` ohne `contain-intrinsic-size`.** Übersprungene Bereiche sind dann 0px hoch, die Scrollbar springt.
+- **Übersprungenen Inhalt per Skript ausmessen.** Wer Geometrie aus übersprungenen Abschnitten liest, zwingt den Browser, sie zu berechnen.
+- **`requestAnimationFrame` für „nach dem Paint“ halten.** Es läuft vor Style und Layout des nächsten Frames.
+- **Ohne Messung optimieren.** Erst Performance-Panel und Paint flashing, dann umbauen.

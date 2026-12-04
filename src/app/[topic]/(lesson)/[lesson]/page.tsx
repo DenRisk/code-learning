@@ -213,9 +213,9 @@ export default async function LessonPage({ params }: { params: Promise<Params> }
           <ul className="mt-5 flex max-w-[68ch] flex-col gap-2">
             {data.sources.map((s) => (
               <li key={s.url}>
-                <a href={s.url} className="inline-flex items-start gap-2">
+                <a href={s.url} className="inline-flex max-w-full items-start gap-2">
                   <Icon name="external" size={16} className="mt-1 flex-none" />
-                  <span>{s.title}</span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{s.title}</span>
                 </a>
               </li>
             ))}

@@ -66,6 +66,9 @@ const ROLE_DE: Record<string, string> = {
 
 export const roleLabel = (role: string) => ROLE_DE[role] ?? role;
 
+// nodeType statt instanceof: Knoten aus dem Vorschau-iframe stammen aus einem anderen Fenster (Realm)
+const isElement = (n: Node): n is Element => n.nodeType === 1;
+
 function isHidden(el: Element): boolean {
   if (el.getAttribute('aria-hidden') === 'true') return true;
   if ((el as HTMLElement).hidden) return true;
@@ -177,7 +180,7 @@ function textFrom(el: Element): string {
   let out = '';
   el.childNodes.forEach((node) => {
     if (node.nodeType === Node.TEXT_NODE) out += node.textContent ?? '';
-    else if (node instanceof Element && !isHidden(node)) {
+    else if (isElement(node) && !isHidden(node)) {
       if (node.tagName === 'IMG') out += ` ${node.getAttribute('alt') ?? ''} `;
       else if (node.hasAttribute('aria-label')) out += ` ${node.getAttribute('aria-label')} `;
       else out += ` ${textFrom(node)} `;
@@ -270,7 +273,7 @@ export function getStates(el: Element): string[] {
   if (attr('aria-pressed') === 'true') s.push('gedrückt');
   if (attr('aria-pressed') === 'false') s.push('nicht gedrückt');
   if (role === 'checkbox' || role === 'radio' || role === 'switch') {
-    const checked = el instanceof HTMLInputElement ? el.checked : attr('aria-checked') === 'true';
+    const checked = el.localName === 'input' ? (el as HTMLInputElement).checked : attr('aria-checked') === 'true';
     s.push(checked ? 'aktiviert' : 'nicht aktiviert');
   }
   if (attr('aria-selected') === 'true') s.push('ausgewählt');
@@ -279,8 +282,9 @@ export function getStates(el: Element): string[] {
   if (attr('aria-invalid') === 'true') s.push('ungültige Eingabe');
   if ((el as HTMLButtonElement).disabled || attr('aria-disabled') === 'true') s.push('nicht verfügbar');
   if (attr('aria-haspopup') && attr('aria-haspopup') !== 'false') s.push(attr('aria-haspopup') === 'dialog' ? 'öffnet Dialog' : 'Untermenü');
-  if (el instanceof HTMLInputElement && ['text', 'email', 'tel', 'search', 'url', 'password', ''].includes(el.type) && role === 'textbox') {
-    s.push(el.value ? `Inhalt: ${el.type === 'password' ? 'verborgen' : el.value}` : 'leer');
+  if (el.localName === 'input' && ['text', 'email', 'tel', 'search', 'url', 'password', ''].includes((el as HTMLInputElement).type) && role === 'textbox') {
+    const input = el as HTMLInputElement;
+    s.push(input.value ? `Inhalt: ${input.type === 'password' ? 'verborgen' : input.value}` : 'leer');
   }
   return s;
 }
@@ -317,7 +321,7 @@ export function buildTree(root: Element): A11yNode[] {
       if (t) nodes.push({ role: 'text', name: t, states: [], description: '', children: [], missingName: false });
       return;
     }
-    if (!(child instanceof Element) || isHidden(child)) return;
+    if (!isElement(child) || isHidden(child)) return;
     const role = getRole(child);
     if (role === 'generic' || role === 'presentation') {
       // Für einen klickbaren div ohne Rolle zeigen wir den Text trotzdem, damit man sieht: hier fehlt die Rolle.

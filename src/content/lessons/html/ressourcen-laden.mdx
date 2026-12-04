@@ -1,0 +1,578 @@
+---
+title: Ressourcen, Prioritäten und der Critical Rendering Path
+navTitle: Ressourcen und Critical Path
+topic: html
+group: browser
+summary: 'Welche Ressourcen das erste Rendern aufhalten und warum: render-blocking, parser-blocking und script-blocking laut HTML-Spezifikation, media und blocking="render", der Preload Scanner und spät entdeckte Ressourcen wie @import, CSS-Hintergründe und per JavaScript eingefügte Bilder, Prioritäten in Chromium, FCP und LCP. Dazu eine echte Messung dieser Seite mit Resource Timing und eine Simulation des Critical Rendering Path.'
+level: Fortgeschritten
+tags: [Critical Rendering Path, render-blocking, Preload Scanner, Resource Timing, LCP]
+cheatsheet:
+  - '**render-blocking:** Der Browser malt nichts, bis die Ressource da ist. Standardmäßig: Stylesheets im `head` mit passendem `media`, dazu alles mit `blocking="render"`.'
+  - '**parser-blocking:** Der Parser hält an. Klassisches `<script>` ohne `async`, `defer` oder `type="module"`. Im `head` blockiert es damit auch das Rendern, weil es noch keinen `body` gibt.'
+  - '**script-blocking:** Ein noch ladendes Stylesheet hält klassische und `defer`-Skripte zurück, die danach laufen sollen. So bremst CSS indirekt den Parser.'
+  - 'Bilder, Fonts, `async`- und `defer`-Skripte blockieren das erste Rendern nicht. Fonts mit `font-display: block` halten nur ihren Text zurück.'
+  - '`media="print"` auf einem Stylesheet: wird trotzdem geladen, aber spät und ohne zu blockieren.'
+  - 'Laut Spezifikation kann ein Dokument nur render-blocking Elemente bekommen, solange es **keinen `body`** hat. Darum zählen vor allem die Ressourcen im `head`.'
+  - '`blocking="render"` macht `<link rel="stylesheet">`, `<style>` und `<script>` render-blocking, ohne den Parser anzuhalten. Chrome 105, Firefox 162, Safari 18.2 (MDN-Daten, geprüft Dezember 2026).'
+  - 'Der **Preload Scanner** liest im HTML voraus. Er sieht kein `@import`, keine CSS-Hintergründe, keine per JavaScript eingefügten Elemente und kein `data-src`.'
+  - 'Prioritäten sind laut Fetch-Standard **Sache des Browsers**. In Chromium: CSS im `head` und Fonts Highest, Skripte im `head` High, `async`/`defer` Low, Bilder Low bis High, `media`-fremdes CSS Lowest.'
+  - '**FCP:** erster Inhalt gemalt, gut bis 1,8 s. **LCP:** größtes sichtbares Bild oder größter Textblock, gut bis 2,5 s. Beides am 75. Perzentil (web.dev).'
+  - '`PerformanceResourceTiming.renderBlockingStatus` zeigt pro Datei `blocking` oder `non-blocking`. `transferSize` 0 heißt: aus dem lokalen Cache.'
+terms:
+  - { term: 'Critical Rendering Path', definition: 'Laut web.dev die Schritte, die der Browser vor dem ersten Rendern ausführt: HTML laden und parsen, CSS laden und verarbeiten, Render Tree, Layout, Paint.' }
+  - { term: 'render-blocking', definition: 'Eine Ressource, ohne die der Browser nicht rendern darf. Laut HTML-Spezifikation landet das Element im render-blocking element set des Dokuments, bis es geladen ist.' }
+  - { term: 'parser-blocking', definition: 'Eine Ressource, auf die der HTML-Parser warten muss, bevor er weiterliest. Typisch: klassisches Skript ohne async und defer.' }
+  - { term: 'script-blocking style sheet', definition: 'Begriff der HTML-Spezifikation: ein vom Parser erzeugtes Stylesheet mit passendem media, das noch lädt. Solange es eines gibt, laufen parser-blocking und defer-Skripte nicht.' }
+  - { term: 'Preload Scanner', definition: 'Ein zweiter, schneller Parser, der das rohe HTML vorausliest und Ressourcen früh anfordert. Die Spezifikation nennt ihn speculative HTML parser und erlaubt ihn als Optimierung.' }
+  - { term: 'Spät entdeckte Ressource', definition: 'Eine Datei, die der Browser erst findet, nachdem er eine andere Datei geladen oder ein Skript ausgeführt hat, z.B. per @import, CSS-Hintergrund oder JavaScript.' }
+  - { term: 'FCP (First Contentful Paint)', definition: 'Zeit vom Start der Navigation, bis irgendein Inhalt gemalt ist: Text, Bilder, svg oder nicht weißes canvas.' }
+  - { term: 'LCP (Largest Contentful Paint)', definition: 'Zeit, bis das größte sichtbare Bild, Video oder der größte Textblock im Viewport gerendert ist.' }
+  - { term: 'Resource Timing', definition: 'Web-API mit einem PerformanceResourceTiming-Eintrag pro geladener Datei: Zeiten, Größen, initiatorType und renderBlockingStatus.' }
+related:
+  - html/html-im-browser
+  - html/parsing-dom
+  - html/script-laden
+  - html/lade-events
+  - html/resource-hints
+  - html/responsive-bilder
+  - css/render-tree
+  - css/rendering-pipeline
+  - css/webfonts
+  - css/syntax-einbindung
+interview:
+  - question: Was ist der Critical Rendering Path, und welche Ressourcen sind render-blocking?
+    level: leicht
+    kind: Definition
+    short: |
+      Das sind die Schritte bis zum ersten Rendern: HTML parsen, CSS laden und verarbeiten, Render Tree, Layout, Paint. Render-blocking sind standardmäßig Stylesheets im `head` mit passendem `media` und, indirekt, klassische Skripte im `head`. Bilder, Fonts sowie `async`- und `defer`-Skripte blockieren nicht.
+    detail: |
+      Laut web.dev ist CSS standardmäßig render-blocking. Der Browser parst weiter, malt aber nichts, bis das CSS geladen und verarbeitet ist. Ein klassisches Skript ist parser-blocking. Steht es im `head`, blockiert es damit auch das Rendern des ganzen Inhalts.
+
+      Die HTML-Spezifikation sagt es genauer: Ein Dokument ist *render-blocked*, solange es render-blocking Elemente hat oder noch kein `body`-Element existiert. Ein Stylesheet vom Parser mit passendem `media` wird so ein Element. Ein Skript im `head` hält den Parser an, also entsteht der `body` erst danach.
+
+      Mit `blocking="render"` machst du ein Element ausdrücklich render-blocking.
+    pitfalls:
+      - '„Bilder blockieren das Rendern“ ist falsch. Sie verzögern LCP, aber nicht das erste Rendern.'
+      - 'Auch Inline-`<style>` ist render-blocking. Es fehlt nur der Download.'
+  - question: 'Was ist der Unterschied zwischen render-blocking, parser-blocking und script-blocking?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Render-blocking hält das Malen auf, der Parser läuft weiter (Stylesheets). Parser-blocking hält den Parser an (klassische Skripte). Script-blocking heißt: Ein noch ladendes Stylesheet hält Skripte zurück, die danach ausgeführt werden sollen. So kann CSS über ein Skript den Parser bremsen.
+    detail: |
+      Laut HTML-Spezifikation hat jedes Dokument ein *script-blocking style sheet set*. Dazu gehört jedes vom Parser erzeugte `<style>` oder `<link rel="stylesheet">` mit passendem `media`, das noch lädt. Der Parser führt ein parser-blocking Skript erst aus, wenn dieses Set leer ist und das Skript geladen ist. Auch `defer`-Skripte warten am Ende des Parsens darauf.
+
+      Der Grund laut Spezifikation: Ein Skript, das Styles abfragt, bekäme sonst falsche Werte.
+
+      In der Praxis heißt das: `<link rel="stylesheet">` gefolgt von `<script src>` im `head` hält den Parser an, bis **beide** da sind und das Skript gelaufen ist.
+    pitfalls:
+      - 'Ein Stylesheet mit `media="print"` ist weder render- noch script-blocking, weil sein `media` nicht passt.'
+  - question: Was blockiert in diesem head das erste Rendern, und wie baust du es um?
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: html
+      code: |
+        <head>
+          <link rel="stylesheet" href="app.css">   <!-- enthält @import url(theme.css) -->
+          <link rel="stylesheet" href="print.css">
+          <script src="analytics.js"></script>
+        </head>
+    short: |
+      `app.css` und die Kette zu `theme.css` blockieren, `print.css` ohne `media` auch. `analytics.js` hält den Parser an und wartet zusätzlich auf beide Stylesheets. Besser: `theme.css` als eigenes `<link>`, `media="print"` an das Druck-CSS und `analytics.js` mit `async` oder `defer`.
+    detail: |
+      - **@import:** web.dev schreibt, dass `@import` nicht vom Preload Scanner entdeckt wird. `theme.css` startet erst, wenn `app.css` geladen ist. Zwei `<link>`-Elemente laden parallel.
+      - **print.css:** Ohne `media` gilt `all`, also blockiert es auch auf dem Bildschirm. Mit `media="print"` blockiert es nicht und wird laut web.dev mit niedriger Priorität geladen.
+      - **analytics.js:** Klassisches Skript im `head`. Der Parser hält an, und laut Spezifikation läuft das Skript erst, wenn die Stylesheets davor geladen sind. Bis dahin gibt es keinen `body` und nichts zu malen.
+    example:
+      lang: html
+      code: |
+        <head>
+          <link rel="stylesheet" href="theme.css">
+          <link rel="stylesheet" href="app.css">
+          <link rel="stylesheet" href="print.css" media="print">
+          <script src="analytics.js" async></script>
+        </head>
+    pitfalls:
+      - 'Die Reihenfolge von `theme.css` und `app.css` muss gleich bleiben, sonst ändert sich die Kaskade.'
+  - question: 'Das LCP-Bild startet im Wasserfall erst nach `main.js`. Wie findest du die Ursache, und was tust du?'
+    level: schwer
+    kind: Debugging
+    short: |
+      Das Bild ist spät entdeckt: Es kommt per JavaScript in den DOM, steht als `data-src` oder als CSS-Hintergrund. Der Preload Scanner sieht es dann nicht. Lösung: ein echtes `<img src>` im Server-HTML, nicht lazy, eventuell `fetchpriority="high"`. Geht das nicht, `<link rel="preload" as="image">`.
+    detail: |
+      web.dev teilt LCP in vier Teile: Time to First Byte, *resource load delay*, *resource load duration* und *element render delay*. Startet das Bild spät, ist die Ladeverzögerung zu groß.
+
+      Vorgehen:
+
+      - Im Netzwerk-Panel prüfen, wer das Bild anfordert (Initiator). Steht dort ein Skript oder eine CSS-Datei, ist es spät entdeckt.
+      - In Resource Timing zeigt `initiatorType` `css` für CSS-Hintergründe und `img` für `<img>`.
+      - Im Seitenquelltext (nicht in den DevTools-Elementen) nachsehen, ob das `<img>` im Server-HTML steht.
+
+      Laut web.dev sollst du das LCP-Bild nie lazy laden. Für CSS-Hintergründe empfiehlt web.dev ein Preload im HTML.
+    pitfalls:
+      - '`loading="lazy"` auf dem Hero-Bild verschiebt den Start bis nach dem Layout.'
+      - 'Bei Client-Side Rendering steht das Bild erst nach dem JavaScript im DOM. web.dev rät, LCP-Elemente nicht per JavaScript zu rendern.'
+  - question: 'Was passiert bei `<script src="app.js" defer blocking="render"></script>`?'
+    level: schwer
+    kind: Vorhersage
+    short: |
+      Der Parser läuft weiter, das Skript lädt parallel und läuft wie jedes `defer`-Skript nach dem Parsen. Bis es gelaufen ist, rendert der Browser aber nichts. Du bekommst ein render-blocking, aber nicht parser-blocking Skript.
+    detail: |
+      Laut Spezifikation ist `render` der einzige mögliche Wert des `blocking`-Attributs. Das Element wird *potentially render-blocking*. Beim Vorbereiten des Skripts blockiert der Browser das Rendern, beim Ausführen hebt er die Blockade wieder auf.
+
+      Eine Bedingung gibt es: Render-blocking Elemente kann ein Dokument nur bekommen, solange es noch keinen `body` hat. Im `head` wirkt das Attribut also, weiter unten nicht mehr.
+
+      Sinnvoll ist das selten, z.B. für ein kleines Skript, das vor dem ersten Bild ein Theme setzt. Jede Blockade verschiebt FCP.
+    pitfalls:
+      - 'Support laut MDN-Daten (geprüft Dezember 2026): Chrome 105, Firefox 162, Safari 18.2. Ältere Browser ignorieren das Attribut.'
+  - question: Wie liefern Angular und Next.js CSS aus, und wann lohnt sich Inline-CSS?
+    level: mittel
+    kind: Architektur
+    short: |
+      Beide schreiben im Build CSS-Dateien und binden sie mit `<link rel="stylesheet">` ein. Die sind render-blocking. Angular inlinet im Build standardmäßig das kritische CSS (`inlineCritical`). Next.js hat dafür `experimental.inlineCss`. Inline-CSS spart den Request, lässt sich aber nicht getrennt cachen.
+    detail: |
+      - **Angular:** Laut Workspace-Konfiguration ist `optimization.styles.inlineCritical` standardmäßig `true`: kritisches CSS wird extrahiert und inline gesetzt, um FCP zu verbessern. `optimization.fonts.inline` setzt das CSS von Google Fonts und Adobe Fonts direkt in die `index.html`.
+      - **Next.js:** Laut Doku fasst `next build` CSS zu mehreren minifizierten, pro Route aufgeteilten Dateien zusammen. `experimental.inlineCss` ersetzt die `<link>`-Tags durch `<style>`. Das gilt nur im Produktions-Build.
+      - **Abwägung (Next.js-Doku):** Inline hilft bei Erstbesuchern, kleinem CSS und langsamen Verbindungen. Externe Dateien sind besser bei wiederkehrenden Besuchern und großem CSS, weil der Cache greift.
+    pitfalls:
+      - 'Zu viel Inline-CSS vergrößert das HTML. web.dev warnt, dass der Preload Scanner Ressourcen weiter unten dann später findet.'
+exercises:
+  - title: Den head entblocken
+    task: |
+      Die Seite zeigt lange nichts. Baue den `head` so um, dass möglichst wenig das erste Rendern aufhält. Die Kaskade (Reihenfolge der Regeln) muss gleich bleiben, und `polyfills.js` muss vor `app.js` laufen.
+    start:
+      lang: html
+      code: |
+        <head>
+          <link rel="stylesheet" href="main.css">  <!-- beginnt mit @import url(reset.css); -->
+          <link rel="stylesheet" href="print.css">
+          <script src="polyfills.js"></script>
+          <script src="app.js"></script>
+          <link rel="stylesheet" href="https://fonts.example/css?family=Brand">
+        </head>
+    goal: |
+      Kein `@import` mehr, Druck-CSS blockiert nicht, kein Skript hält den Parser an, die Skript-Reihenfolge bleibt.
+    hint: |
+      Wie lädst du `reset.css` parallel statt nacheinander? Welches Attribut erhält die Reihenfolge von Skripten, ohne den Parser anzuhalten? Kannst du die Fonts selbst hosten?
+    solution:
+      lang: html
+      code: |
+        <head>
+          <link rel="stylesheet" href="reset.css">
+          <link rel="stylesheet" href="main.css">  <!-- ohne @import -->
+          <link rel="stylesheet" href="print.css" media="print">
+          <script src="polyfills.js" defer></script>
+          <script src="app.js" defer></script>
+          <!-- Fonts selbst hosten: @font-face in main.css, Datei auf eigener Domain -->
+        </head>
+    explanation: |
+      - `reset.css` als eigenes `<link>` vor `main.css`: Beide laden parallel, die Reihenfolge der Regeln bleibt.
+      - `media="print"`: wird geladen, blockiert auf dem Bildschirm aber nicht.
+      - `defer` statt klassischer Skripte: Laden parallel, laufen nach dem Parsen in Dokumentreihenfolge. Mit `async` wäre die Reihenfolge offen.
+      - Fonts: web.dev schreibt, dass selbst gehostete Fonts meist schneller sind als von fremder Herkunft. Das spart eine Verbindung und das render-blocking Stylesheet des Font-Anbieters.
+  - title: Das LCP-Bild entdeckbar machen
+    task: |
+      Das Hero-Bild ist das LCP-Element. Es wird über eine Lazy-Load-Bibliothek geladen. Mach es für den Preload Scanner sichtbar und lade es mit passender Priorität.
+    start:
+      lang: html
+      code: |
+        <img class="lazy" data-src="/img/hero-1200.jpg" alt="Teeschale auf einem Holztisch">
+        <script src="/js/lazyload.js" defer></script>
+    goal: |
+      Das Bild steht mit `src` im HTML, wird nicht lazy geladen, hat feste Maße und hohe Priorität. Die Bibliothek gilt nur noch für Bilder weiter unten.
+    hint: |
+      Welche Attribute liest der Preload Scanner? Was empfiehlt web.dev für ein wahrscheinliches LCP-Bild?
+    solution:
+      lang: html
+      code: |
+        <img src="/img/hero-1200.jpg" width="1200" height="675"
+             alt="Teeschale auf einem Holztisch"
+             fetchpriority="high">
+    explanation: |
+      - Laut web.dev liest der Preload Scanner `data-src` nicht wie `src`. Das Bild startet sonst erst, wenn `lazyload.js` geladen und gelaufen ist.
+      - Laut web.dev sollst du das LCP-Bild nie lazy laden, also auch kein `loading="lazy"`.
+      - `fetchpriority="high"` empfiehlt web.dev für ein wahrscheinliches LCP-Bild. In Chromium startet ein Bild sonst mit Low und wird erst nach dem Layout auf High gesetzt. Mehr in [preload, prefetch, preconnect und fetchpriority](/html/resource-hints/).
+      - `width` und `height` reservieren den Platz, damit nichts springt.
+  - title: Render-blocking Dateien auflisten
+    task: |
+      Schreib ein kleines Skript für die Konsole. Es soll alle Dateien ausgeben, die der Browser als render-blocking meldet, mit Dauer und übertragener Größe. In Browsern ohne `renderBlockingStatus` soll es das sagen, statt nichts auszugeben.
+    goal: |
+      Die Ausgabe zeigt Name, Dauer und `transferSize`. Ohne Support erscheint ein Hinweis.
+    hint: |
+      `performance.getEntriesByType('resource')` liefert die Einträge. Mit `'renderBlockingStatus' in PerformanceResourceTiming.prototype` prüfst du den Support.
+    solution:
+      lang: js
+      code: |
+        if (!('renderBlockingStatus' in PerformanceResourceTiming.prototype)) {
+          console.warn('renderBlockingStatus wird nicht unterstützt');
+        } else {
+          const rows = performance
+            .getEntriesByType('resource')
+            .filter((e) => e.renderBlockingStatus === 'blocking')
+            .map((e) => ({
+              datei: new URL(e.name).pathname,
+              typ: e.initiatorType,
+              dauerMs: Math.round(e.responseEnd - e.startTime),
+              uebertragen: e.transferSize, // 0 = aus dem lokalen Cache
+            }));
+          console.table(rows);
+        }
+    explanation: |
+      - `renderBlockingStatus` ist laut MDN-Daten (geprüft Dezember 2026) in Chrome ab 107 und Firefox ab 162 verfügbar, in Safari nicht.
+      - `getEntriesByType` liefert nur, was bis jetzt im Puffer steht. Für Einträge, die später kommen, nimmt MDN einen `PerformanceObserver` mit `buffered: true`.
+      - `transferSize` ist laut Resource Timing 0 bei einem Treffer im lokalen Cache. Bei Dateien von fremder Herkunft ohne `Timing-Allow-Origin` sind Größen ebenfalls 0.
+quiz:
+  - question: 'Was passiert mit `<link rel="stylesheet" href="print.css" media="print">` beim Laden auf dem Bildschirm?'
+    kind: Vorhersage
+    options:
+      - 'Es wird gar nicht geladen.'
+      - 'Es wird geladen, blockiert das Rendern aber nicht.'
+      - 'Es wird geladen und blockiert das Rendern wie jedes Stylesheet.'
+      - 'Es blockiert das Rendern nur, wenn es vor einem Skript steht.'
+    answer: 1
+    explanation: |
+      Laut web.dev lädt der Browser alle Stylesheets, auch die nicht blockierenden. Laut Spezifikation blockiert ein Stylesheet nur, wenn sein `media` passt. In Chromium bekommt es die Priorität Lowest und wird nicht vom Preload Scanner angefordert.
+  - question: 'Richtig oder falsch: Ein großes `<img>` im `body` verzögert das erste Rendern, bis es geladen ist.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Laut web.dev wartet der Browser beim ersten Rendern nicht auf Bilder und Fonts. Das Bild verzögert aber LCP, wenn es das größte Element ist.
+  - question: Welche Ressourcen kann der Preload Scanner nicht früh entdecken?
+    options:
+      - 'Ein Stylesheet per `@import` in einer CSS-Datei'
+      - 'Ein Bild als `background-image` in einer CSS-Datei'
+      - 'Ein `<img src>` im Server-HTML'
+      - 'Ein Skript, das JavaScript per `document.createElement` einfügt'
+      - 'Ein `<link rel="stylesheet">` im `head`'
+    answer: [0, 1, 3]
+    explanation: |
+      Der Preload Scanner liest nur das rohe HTML. web.dev nennt `@import`, CSS-Hintergründe, per Skript eingefügte Skripte und client-seitig gerendertes Markup als spät entdeckte Ressourcen.
+  - question: 'Im `head` steht `<link rel="stylesheet" href="a.css">` und danach `<script src="b.js"></script>`. `b.js` ist nach 100 ms da, `a.css` nach 600 ms. Wann läuft `b.js`?'
+    kind: Vorhersage
+    options:
+      - 'Nach 100 ms, sobald es geladen ist'
+      - 'Nach 600 ms, wenn auch `a.css` geladen ist'
+      - 'Erst nach dem Parsen des ganzen Dokuments'
+      - 'Erst nach dem `load`-Event'
+    answer: 1
+    explanation: |
+      `a.css` ist ein *script-blocking style sheet*. Laut Spezifikation führt der Parser ein parser-blocking Skript erst aus, wenn keine solchen Stylesheets mehr laden. Bis dahin steht auch der Parser.
+  - question: Warum ist das LCP-Bild hier langsam?
+    kind: Fehlersuche
+    code:
+      lang: html
+      code: |
+        <body>
+          <div class="hero"></div>
+        </body>
+        <!-- in app.css: .hero { background-image: url(hero.jpg); } -->
+    options:
+      - '`background-image` zählt nicht für LCP.'
+      - 'Das Bild ist spät entdeckt: Der Browser findet es erst, wenn `app.css` geladen und verarbeitet ist.'
+      - 'CSS-Hintergründe sind render-blocking.'
+    answer: 1
+    explanation: |
+      Ein Element mit `url()`-Hintergrundbild kann laut web.dev LCP-Element sein. Der Preload Scanner sieht die Datei aber nicht. Sie startet erst, wenn der CSS-Parser sie findet. web.dev empfiehlt dafür `<link rel="preload" as="image">` im HTML.
+  - question: 'Ein Eintrag in `performance.getEntriesByType(''resource'')` hat `transferSize: 0` und `decodedBodySize: 48210`. Was heißt das am wahrscheinlichsten?'
+    options:
+      - 'Die Datei war leer.'
+      - 'Die Datei kam aus dem lokalen Cache.'
+      - 'Die Datei ist render-blocking.'
+      - 'Die Übertragung ist fehlgeschlagen.'
+    answer: 1
+    explanation: |
+      Laut Resource Timing ist `transferSize` 0, wenn die Antwort aus dem lokalen Cache kam. Der Inhalt ist trotzdem da, deshalb ist `decodedBodySize` größer als 0. Bei fremder Herkunft ohne `Timing-Allow-Origin` wären auch die Body-Größen 0.
+  - question: 'Richtig oder falsch: `blocking="render"` an einem `defer`-Skript hält den Parser an.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Laut web.dev hält `blocking="render"` das Rendern auf, lässt den Parser aber weiterarbeiten. Das Skript bleibt ein `defer`-Skript.
+sources:
+  - { title: 'WHATWG HTML: Render-blocking mechanism', url: 'https://html.spec.whatwg.org/multipage/dom.html#render-blocking-mechanism' }
+  - { title: 'WHATWG HTML: Blocking attributes', url: 'https://html.spec.whatwg.org/multipage/urls-and-fetching.html#blocking-attributes' }
+  - { title: 'WHATWG HTML: Interactions of styling and scripting', url: 'https://html.spec.whatwg.org/multipage/semantics.html#interactions-of-styling-and-scripting' }
+  - { title: 'WHATWG HTML: Link type "stylesheet"', url: 'https://html.spec.whatwg.org/multipage/links.html#link-type-stylesheet' }
+  - { title: 'WHATWG HTML: Speculative HTML parsing', url: 'https://html.spec.whatwg.org/multipage/parsing.html#speculative-html-parsing' }
+  - { title: 'WHATWG HTML: Update the rendering', url: 'https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering' }
+  - { title: 'WHATWG Fetch: request priority und internal priority', url: 'https://fetch.spec.whatwg.org/#concept-request-priority' }
+  - { title: 'W3C Resource Timing', url: 'https://w3c.github.io/resource-timing/' }
+  - { title: 'MDN: renderBlockingStatus (Resource Timing)', url: 'https://developer.mozilla.org/en-US/docs/Web/API/PerformanceResourceTiming/renderBlockingStatus' }
+  - { title: 'MDN browser-compat-data: PerformanceResourceTiming', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/PerformanceResourceTiming.json' }
+  - { title: 'MDN browser-compat-data: link-Element (blocking, fetchpriority)', url: 'https://github.com/mdn/browser-compat-data/blob/main/html/elements/link.json' }
+  - { title: 'web.dev: Understanding the critical path', url: 'https://web.dev/learn/performance/understanding-the-critical-path' }
+  - { title: 'web.dev: Optimize resource loading', url: 'https://web.dev/learn/performance/optimize-resource-loading' }
+  - { title: 'web.dev: Render-blocking CSS', url: 'https://web.dev/articles/critical-rendering-path/render-blocking-css' }
+  - { title: 'web.dev: Don''t fight the browser preload scanner', url: 'https://web.dev/articles/preload-scanner' }
+  - { title: 'web.dev: Optimize resource loading with the Fetch Priority API', url: 'https://web.dev/articles/fetch-priority' }
+  - { title: 'web.dev: Optimize web fonts', url: 'https://web.dev/learn/performance/optimize-web-fonts' }
+  - { title: 'web.dev: First Contentful Paint (FCP)', url: 'https://web.dev/articles/fcp' }
+  - { title: 'web.dev: Largest Contentful Paint (LCP)', url: 'https://web.dev/articles/lcp' }
+  - { title: 'web.dev: Optimize Largest Contentful Paint', url: 'https://web.dev/articles/optimize-lcp' }
+  - { title: 'Chrome Lighthouse: Eliminate render-blocking resources', url: 'https://developer.chrome.com/docs/lighthouse/performance/render-blocking-resources' }
+  - { title: 'Angular: Workspace configuration (optimization)', url: 'https://angular.dev/reference/configs/workspace-config' }
+  - { title: 'Next.js: CSS', url: 'https://nextjs.org/docs/app/getting-started/css' }
+  - { title: 'Next.js: inlineCss', url: 'https://nextjs.org/docs/app/api-reference/config/next-config-js/inlineCss' }
+  - { title: 'Next.js: Font Module', url: 'https://nextjs.org/docs/app/api-reference/components/font' }
+  - { title: 'Next.js: Image Component', url: 'https://nextjs.org/docs/app/api-reference/components/image' }
+  - { title: 'React: link', url: 'https://react.dev/reference/react-dom/components/link' }
+  - { title: 'React: useInsertionEffect (CSS-in-JS)', url: 'https://react.dev/reference/react/useInsertionEffect' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import LoadedResourcesPlayground from '@/components/react/demos/html/LoadedResourcesPlayground';
+import CriticalPathSimPlayground from '@/components/react/demos/html/CriticalPathSimPlayground';
+
+## Kurz gesagt
+
+Bevor der Browser das erste Mal etwas malt, braucht er das HTML und alles, was er für ein korrektes Bild halten muss. Diesen Weg nennt web.dev den **Critical Rendering Path**. Den Überblick von den Bytes bis zu den Pixeln gibt [HTML im Browser](/html/html-im-browser/). Hier geht es um die Frage dahinter: **Welche Datei hält das erste Rendern auf, und warum?**
+
+Drei Arten von Blockaden musst du auseinanderhalten. **Render-blocking** hält das Malen auf, aber nicht den Parser. **Parser-blocking** hält den Parser an. **Script-blocking** heißt: Ein ladendes Stylesheet hält ein Skript zurück. Alle drei sind in der HTML-Spezifikation genau geregelt.
+
+Dazu kommen zwei Dinge, die ein Browser selbst entscheidet: welche Dateien er früh entdeckt (Preload Scanner) und in welcher Reihenfolge er sie lädt (Prioritäten). Beides kannst du mit deinem Markup stark beeinflussen. Unten misst du, was diese Seite wirklich geladen hat, und spielst in einer Simulation durch, was das erste Rendern verschiebt.
+
+## Wer blockiert was?
+
+| Ressource | render-blocking | parser-blocking | Hinweis |
+|---|---|---|---|
+| `<link rel="stylesheet">` im `head`, `media` passt | ja | nein | hält auch Skripte danach zurück (script-blocking) |
+| `<style>` im `head` | ja | nein | kein Download, aber Verarbeitung |
+| Stylesheet mit nicht passendem `media` (z.B. `print`) | nein | nein | wird trotzdem geladen, mit niedriger Priorität |
+| `@import` in einem blockierenden Stylesheet | ja, über das Stylesheet | nein | startet erst, wenn die Datei mit dem `@import` da ist |
+| Klassisches `<script src>` im `head` | indirekt ja | ja | wartet zusätzlich auf Stylesheets davor |
+| Klassisches `<script src>` am Ende des `body` | nein, Inhalt davor kann rendern | ja | |
+| `<script defer>`, `<script type="module">` | nein | nein | laufen nach dem Parsen |
+| `<script async>` | nein | nein | laufen, sobald geladen |
+| Bilder, Video | nein | nein | verzögern LCP, nicht das erste Rendern |
+| Webfonts | nein | nein | `font-display: block` hält nur den Text zurück |
+| Element mit `blocking="render"` | ja | nein | gezielt eingeschaltet |
+
+Die Tabelle folgt web.dev und der Spezifikation. Bei Skripten ist „indirekt“ wichtig. Warum, zeigt der nächste Abschnitt.
+
+## Was die Spezifikation genau sagt
+
+Die HTML-Spezifikation beschreibt einen **render-blocking mechanism**. Jedes Dokument hat ein *render-blocking element set*. Ein Dokument ist *render-blocked*, solange zwei Dinge gelten:
+
+1. Das Set ist nicht leer, **oder** das Dokument hat noch kein `body`-Element.
+2. Ein implementierungsabhängiges Zeitlimit ist noch nicht abgelaufen.
+
+Im Schritt *update the rendering* der Event Loop überspringt der Browser Dokumente, die render-blocked sind. Er malt sie also nicht. Das Zeitlimit legt jeder Browser selbst fest, die Spezifikation nennt keine Zahl.
+
+Wer kommt in das Set? Laut Spezifikation:
+
+- **Stylesheets:** Ein `<link rel="stylesheet">` oder `<style>` ist *implicitly potentially render-blocking*, wenn der Parser es erzeugt hat. Blockiert wird nur, wenn sein `media` gerade passt. Für `<link>` steht das wörtlich in den Fetch-Schritten. Der Request bekommt dann auch ein *render-blocking*-Flag.
+- **Neue Elemente nur ohne `body`:** Ein Element kommt nur in das Set, solange das Dokument noch kein `body`-Element hat. Ein Stylesheet im `body` ist laut Spezifikation also nicht render-blocking. web.dev beschreibt die Praxis so: Manche Browser (zuerst Firefox, inzwischen auch Chrome) blockieren nur das Rendern des Inhalts unterhalb der render-blocking Ressource. Deshalb zählen vor allem Ressourcen im `head`.
+- **`@import`:** Die Spezifikation nennt eingebundene Dateien *critical subresources* des Stylesheets. Das Stylesheet gilt erst als geladen, wenn auch sie da sind. Ihre Requests sollen dasselbe render-blocking-Flag bekommen wie das `<link>`.
+
+Und Skripte? Ein `<script>` ist laut Spezifikation **nicht** von sich aus render-blocking. Ein klassisches Skript ohne `async` und `defer` hält aber den Parser an. Steht es im `head`, entsteht der `body` erst danach. Und ohne `body` ist das Dokument render-blocked. So blockiert ein Skript im `head` das Rendern indirekt. Am Ende des `body` kann der Browser den Inhalt davor schon malen.
+
+<Callout type="merke" title="Script-blocking style sheets">
+Die Spezifikation führt ein zweites Set: das *script-blocking style sheet set*. Dazu gehört jedes vom Parser erzeugte Stylesheet mit passendem `media`, das noch lädt. Ein parser-blocking Skript läuft erst, wenn dieses Set leer ist. Auch `defer`-Skripte warten am Ende des Parsens darauf. Darum hält `<link rel="stylesheet">` vor einem klassischen `<script>` den Parser so lange an, bis das CSS da ist. Details zu Skripten stehen in [script, async, defer und Module](/html/script-laden/).
+</Callout>
+
+### blocking="render"
+
+Mit dem `blocking`-Attribut machst du ein Element ausdrücklich render-blocking. Laut Spezifikation ist `render` derzeit der einzige erlaubte Wert. Es gilt für `<script>`, `<style>` und `<link>`. Bei `<link>` nur mit `rel="stylesheet"` oder `rel="expect"`.
+
+```html
+<head>
+  <!-- render-blocking, aber nicht parser-blocking: läuft nach dem Parsen, malt vorher nichts -->
+  <script src="theme.js" defer blocking="render"></script>
+</head>
+```
+
+web.dev beschreibt den Unterschied zum Standardverhalten: Der Browser rendert nichts, bis das Element verarbeitet ist, der Parser arbeitet aber weiter. Auch hier gilt die `body`-Regel von oben: Wirksam ist das Attribut nur, solange es noch keinen `body` gibt.
+
+<Callout type="achtung" title="blocking ist noch recht neu">
+Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) unterstützen Chrome ab 105, Firefox ab 162 und Safari ab 18.2 das Attribut an `link`, `script` und `style`. Ältere Browser ignorieren es. Nutze es sparsam: Jede zusätzliche Blockade verschiebt das erste Rendern.
+</Callout>
+
+## Der Preload Scanner und spät entdeckte Ressourcen
+
+Hält ein Skript den Parser an, liest ein zweiter Parser voraus. web.dev nennt ihn **Preload Scanner**, die Spezifikation *speculative HTML parser*. Er fordert Dateien an, die im Markup stehen, damit sie schon unterwegs sind, wenn der richtige Parser dort ankommt.
+
+Die Spezifikation erlaubt das als Optimierung („may“). Welche Ressourcen er lädt, entscheidet der Browser. Eine Grenze gibt es: Er darf nichts anfordern, was der normale Parser nicht auch anfordern würde, wenn das blockierende Skript nichts tut.
+
+Der Preload Scanner liest nur das **rohe HTML**. Laut web.dev findet er deshalb nicht:
+
+- **`@import` in CSS:** Die importierte Datei startet erst, wenn die Datei mit dem `@import` geladen ist. Aus zwei parallelen Downloads wird eine Kette.
+- **Bilder aus CSS** (`background-image`): Sie starten erst, wenn der CSS-Parser sie findet.
+- **Per JavaScript eingefügte Skripte und Elemente**, auch Lazy-Loader mit `data-src`. Das Bild startet erst, wenn das Skript geladen ist und gelaufen ist.
+- **Client-seitig gerendertes Markup:** Alles, was erst React oder Angular in den DOM schreibt, ist für den Scanner unsichtbar.
+- **Stylesheets mit nicht passendem `media`:** Laut web.dev lädt der Scanner sie nicht. Der Browser fordert sie erst an, wenn der Parser sie erreicht.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 560 300" role="img" aria-labelledby="rl-fig-title">
+    <title id="rl-fig-title">Zwei Wasserfälle im Vergleich. Oben eine Kette: Erst kommt index.html, dann app.css, erst danach base.css per @import und zuletzt die Webfont. Das erste Rendern liegt hinter base.css. Unten dieselben Dateien parallel: app.css und base.css als zwei link-Elemente starten gleichzeitig nach dem HTML, das erste Rendern kommt früher. Die Webfont startet in beiden Fällen erst nach den render-blocking Dateien, außer sie wird vorgeladen.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="10" y="22" fontSize="14" fontWeight="700">Kette: @import</text>
+      <text x="10" y="52" fontSize="12.5">index.html</text>
+      <text x="10" y="78" fontSize="12.5">app.css</text>
+      <text x="10" y="104" fontSize="12.5">base.css (@import)</text>
+      <text x="10" y="130" fontSize="12.5">brand.woff2</text>
+
+      <text x="10" y="172" fontSize="14" fontWeight="700">Parallel: zwei link</text>
+      <text x="10" y="202" fontSize="12.5">index.html</text>
+      <text x="10" y="228" fontSize="12.5">base.css</text>
+      <text x="10" y="254" fontSize="12.5">app.css</text>
+      <text x="10" y="280" fontSize="12.5">brand.woff2</text>
+    </g>
+    <g>
+      <rect x="140" y="41" width="80" height="14" rx="3" fill="#8f7ab8" />
+      <rect x="220" y="67" width="90" height="14" rx="3" fill="#c21366" />
+      <rect x="310" y="93" width="90" height="14" rx="3" fill="#c21366" />
+      <rect x="400" y="119" width="90" height="14" rx="3" fill="#8f7ab8" />
+
+      <rect x="140" y="191" width="80" height="14" rx="3" fill="#8f7ab8" />
+      <rect x="220" y="217" width="90" height="14" rx="3" fill="#c21366" />
+      <rect x="220" y="243" width="90" height="14" rx="3" fill="#c21366" />
+      <rect x="310" y="269" width="90" height="14" rx="3" fill="#8f7ab8" />
+    </g>
+    <g stroke="#0e7c66" strokeWidth="2.5">
+      <line x1="400" y1="32" x2="400" y2="140" />
+      <line x1="310" y1="182" x2="310" y2="290" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fontWeight="700" fill="#0e5c4b">
+      <text x="406" y="44">erstes Rendern</text>
+      <text x="316" y="194">erstes Rendern</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" strokeDasharray="3 3" fill="none">
+      <path d="M310 81 V93" />
+      <path d="M220 55 V67" />
+    </g>
+  </svg>
+  <figcaption>Schema ohne echte Zeiten. Magenta: render-blocking. Die gestrichelten Linien zeigen, dass eine Datei erst nach der vorigen entdeckt wird. Die Webfont startet laut web.dev erst, wenn die render-blocking Dateien da sind und das Layout sie braucht, außer du lädst sie vor.</figcaption>
+</figure>
+
+<CodeCompare
+  lang="html"
+  badNote="base.css startet erst, wenn app.css geladen ist. Beide blockieren das Rendern, nacheinander."
+  goodNote="Beide Dateien laden parallel. Die Reihenfolge der Regeln bleibt dieselbe."
+  bad={`<link rel="stylesheet" href="app.css">
+<!-- app.css: @import url("base.css"); -->`}
+  good={`<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="app.css">`}
+/>
+
+**CSS-in-JS mit Laufzeit-Injektion** hat ein ähnliches Problem. Die Styles entstehen erst, wenn das JavaScript geladen ist und läuft. Die React-Doku rät von `<style>`-Injektion zur Laufzeit ab: Der Browser muss Styles viel öfter neu berechnen, und die Injektion kann zur falschen Zeit sehr langsam sein. Empfohlen sind statisch extrahierte CSS-Dateien plus Inline-Styles für dynamische Werte.
+
+Wie du spät entdeckte Dateien mit `<link rel="preload">` doch früh startest, steht in [preload, prefetch, preconnect und fetchpriority](/html/resource-hints/). Für Bilder siehe auch [Responsive Bilder](/html/responsive-bilder/).
+
+## Prioritäten: wer zuerst lädt
+
+Der Fetch-Standard gibt jedem Request eine *priority* (`high`, `low` oder `auto`, gesetzt über `fetchpriority`) und eine *internal priority*. Die interne Priorität legt der **Browser selbst** fest, aus Priorität, Initiator, Ziel (destination) und dem render-blocking-Flag. Es gibt also keine standardisierte Tabelle.
+
+Für Chromium hat web.dev eine Tabelle veröffentlicht. Sie gilt nur für Chromium und kann sich ändern. Die Namen sind die aus der Spalte „Priority“ der DevTools:
+
+| Ressource | Standardpriorität in Chromium |
+|---|---|
+| HTML-Dokument | Highest |
+| CSS im `head` (früh) | Highest |
+| CSS spät im `body` | Medium |
+| CSS mit nicht passendem `media` | Lowest |
+| Font | Highest |
+| Font per `rel="preload"` | High |
+| Klassisches Skript früh (oder nicht vom Preload Scanner) | High |
+| Klassisches Skript spät | Medium |
+| `async`- und `defer`-Skript | Low |
+| Bild im Viewport (nach dem Layout) | High |
+| die ersten 5 großen Bilder (über 10.000 px²) | Medium |
+| andere Bilder | Low |
+| `fetch()` | High |
+| `prefetch` | Lowest |
+
+„Früh“ heißt laut web.dev: angefordert, bevor das erste nicht vorgeladene Bild angefordert wurde. Bilder starten mit Low. Beim Layout erkennt Chrome, welche im Viewport liegen, und hebt sie auf High. Seit Chrome 117 bekommen die ersten fünf großen Bilder vorher schon Medium. Gleiche Priorität lädt in der Reihenfolge der Entdeckung.
+
+Mit `fetchpriority="high"` oder `"low"` an `<img>`, `<link>` und `<script>` verschiebst du eine Ressource innerhalb dieses Schemas. Laut MDN-Daten (geprüft Dezember 2026) kennen Chrome ab 101, Firefox ab 132 und Safari ab 17.2 das Attribut an `<link>`. Wann es sich lohnt, steht in [preload, prefetch, preconnect und fetchpriority](/html/resource-hints/).
+
+## FCP und LCP
+
+Zwei Messwerte zeigen, wie gut der Critical Rendering Path läuft. Beide Definitionen und Grenzwerte stammen von web.dev:
+
+- **First Contentful Paint (FCP):** Zeit vom Start der Navigation, bis irgendein Inhalt gemalt ist. Inhalt heißt Text, Bilder (auch Hintergrundbilder), `<svg>` oder ein nicht weißes `<canvas>`. Gut sind **1,8 s oder weniger**, schlecht über 3,0 s.
+- **Largest Contentful Paint (LCP):** Zeit, bis das größte sichtbare Bild, Video oder der größte Textblock im Viewport gerendert ist. Gut sind **2,5 s oder weniger**, schlecht über 4,0 s.
+
+Beide misst du laut web.dev am **75. Perzentil** der Seitenaufrufe, getrennt nach Mobil und Desktop.
+
+Render-blocking Ressourcen schieben FCP nach hinten. Für LCP zerlegt web.dev die Zeit in vier Teile: **Time to First Byte**, **Ladeverzögerung** (bis das LCP-Bild überhaupt startet), **Ladedauer** und **Render-Verzögerung** (vom geladenen Bild bis zum Rendern). Spät entdeckte Bilder vergrößern die Ladeverzögerung. Ein langsames Stylesheet kann die Render-Verzögerung vergrößern: Das Bild ist da, darf aber noch nicht gemalt werden.
+
+## Messen: Was hat diese Seite geladen?
+
+Die **Resource Timing API** liefert einen `PerformanceResourceTiming`-Eintrag pro geladener Datei. Der Eintrag für das HTML-Dokument selbst ist ein `PerformanceNavigationTiming`. Die wichtigsten Felder laut Spezifikation:
+
+- `initiatorType`: Wer hat geladen? `link`, `script`, `img`, `fetch` usw. Für alles, was aus CSS kommt (`@import`, `url()`, Fonts aus `@font-face`), steht dort `css`.
+- `renderBlockingStatus`: `blocking` oder `non-blocking`. Abgeleitet aus dem render-blocking-Flag des Requests. „blocking“ heißt laut Spezifikation: kann das Rendern blockieren.
+- `transferSize`: 0 bei einem Treffer im lokalen Cache, genau 300 bei einem revalidierten Cache-Eintrag. Sonst die übertragene Body-Größe plus pauschal 300 Byte für die Header. Die Pauschale verhindert laut Spezifikation, dass die echte Header-Größe Cookies verrät.
+- `encodedBodySize` und `decodedBodySize`: Größe vor und nach dem Entpacken.
+
+```js
+const blocking = performance
+  .getEntriesByType('resource')
+  .filter((e) => e.renderBlockingStatus === 'blocking');
+console.table(blocking.map((e) => ({ name: e.name, ms: Math.round(e.duration) })));
+```
+
+`renderBlockingStatus` gibt es laut MDN-Daten (geprüft Dezember 2026) in Chrome ab 107 und Firefox ab 162, in Safari nicht. Der Playground prüft das und zeigt sonst nur die Erwartung.
+
+<div className="not-prose demo-island" data-pagefind-ignore><LoadedResourcesPlayground /></div>
+
+<Callout type="info" title="Was die Tabelle wirklich misst">
+Alle Werte liest dein Browser live aus, für **diese Lektionsseite**. Die Seite ist ein statischer Export von Next.js. Im Entwicklungsserver lädt sie viele unkomprimierte Einzeldateien, im Build wenige gebündelte. Kamst du per Link innerhalb der Seite hierher, gehören Navigationseintrag, FCP und LCP zur ersten geladenen Seite. Neu laden hilft. Aus dem Cache geladene Dateien zeigen `transferSize` 0. Die Spalte „Erwartung“ ist eine vereinfachte Regel dieser Lektion, kein Wert des Browsers.
+</Callout>
+
+Achte im Build auf den `head` dieser Seite (Seitenquelltext): Dort stehen `<link rel="preload" as="font">` von `next/font`, mehrere `<link rel="stylesheet">` und viele `<script async>`. Die Stylesheets sind die render-blocking Einträge in der Tabelle. Die Skripte blockieren nicht.
+
+## Simulation: Was verschiebt das erste Rendern?
+
+Ein statischer Server kann Antworten nicht künstlich verzögern. Deshalb ist der folgende Playground eine **Simulation**: ein Modell mit festen Regeln, keine echten Netzwerkzeiten.
+
+<div className="not-prose demo-island" data-pagefind-ignore><CriticalPathSimPlayground /></div>
+
+### Die Regeln der Simulation
+
+1. **HTML:** Das Dokument kommt im Modell auf einmal an. Echte Browser parsen schon ab dem ersten Datenblock.
+2. **Stylesheet im `head`, `media` passt:** render-blocking, bis es geladen ist (Spezifikation: *block rendering*, web.dev).
+3. **`@import`:** startet erst, wenn `app.css` da ist, und blockiert mit (Spezifikation: *critical subresources*, web.dev: nicht vom Preload Scanner entdeckt).
+4. **`media="print"`:** blockiert nicht, wird aber geladen. Der Preload Scanner fordert es nicht an, sondern erst der Parser (web.dev, Fetch-Priority-Artikel).
+5. **Klassisches Skript:** Der Parser hält an. Das Skript läuft, wenn es geladen ist und kein Stylesheet davor mehr lädt (Spezifikation: *script-blocking style sheet*). Im `head` fehlt bis dahin der `body`, also wird nicht gerendert. Am Ende des `body` darf der Inhalt davor rendern.
+6. **`defer`:** lädt parallel, läuft nach dem Parsen und nach den Stylesheets davor. `DOMContentLoaded` kommt danach (Spezifikation: *execute the deferred scripts*). **`async`:** läuft, sobald es geladen ist.
+7. **`blocking="render"`:** Das Rendern wartet, bis das Skript gelaufen ist (Spezifikation: *unblock rendering* beim Ausführen).
+8. **Preload Scanner an:** Alle Dateien im Markup starten, sobald das HTML da ist. **Aus:** erst, wenn der Parser sie erreicht (Spezifikation: *speculative HTML parsing*, web.dev).
+9. **Bild:** blockiert nicht und ist frühestens beim ersten Rendern sichtbar. `loading="lazy"` startet im Modell beim ersten Rendern, weil der Browser erst nach dem Layout weiß, dass es im Viewport liegt (Vereinfachung). CSS-Hintergrund: startet, wenn `app.css` da ist. Per `app.js`: startet, wenn `app.js` gelaufen ist (web.dev, Preload-Scanner-Artikel).
+10. **Webfont:** startet erst beim ersten Rendern, weil der Browser sie laut web.dev erst nach den render-blocking Ressourcen und erst bei Bedarf im Layout lädt. Mit `preload` startet sie sofort. `font-display: block` versteckt den Text laut web.dev in Chromium und Firefox bis zu 3 s, in Safari unbegrenzt. Das Modell nimmt 3 s. `swap` zeigt sofort eine Ersatzschrift.
+11. **Erstes Rendern** ist der späteste dieser Zeitpunkte: HTML da, `body` vorhanden, alle render-blocking Stylesheets samt `@import` geladen, alle Elemente mit `blocking="render"` fertig.
+12. **LCP im Modell:** das Hero-Bild, wenn es eines gibt, sonst die Überschrift.
+
+Nicht im Modell: Bandbreite und Verbindungen (Prioritäten ändern hier keine Zeiten), Rechenzeit für Parsen, Style, Layout und Paint, das Zeitlimit der Spezifikation und Bildgrößen.
+
+## Angular, React und Next.js
+
+**Angular.** Laut Workspace-Konfiguration hat `optimization.styles` drei Optionen, alle standardmäßig an: `minify`, `removeSpecialComments` und `inlineCritical`. Die letzte extrahiert kritisches CSS und setzt es inline, „um FCP zu verbessern“. `optimization.fonts.inline` setzt das CSS von Google Fonts und Adobe Fonts direkt in die `index.html` und spart so einen render-blocking Request. Dafür braucht der Build Internetzugang.
+
+**React 19.** Ein `<link rel="stylesheet">` mit `precedence` behandelt React laut Doku besonders: Es setzt das Element immer in den `head`, entfernt Duplikate mit gleichem `href`, und die Komponente *suspendet*, solange das Stylesheet lädt. Ohne `precedence` gibt es dieses Verhalten nicht.
+
+**Next.js.** Laut Doku fasst `next build` das CSS zu mehreren minifizierten, pro Route aufgeteilten Dateien zusammen und bindet sie als `<link>` ein. Im Dev-Server kann die Reihenfolge anders sein. Weitere Punkte aus der Doku:
+
+- `experimental.inlineCss` ersetzt alle `<link>`-Tags für CSS durch `<style>`. Das hilft Erstbesuchern und bei kleinem CSS (z.B. Tailwind), schadet bei großem CSS und vielen wiederkehrenden Besuchern. Es wirkt nur im Produktions-Build.
+- `next/font` hostet Fonts selbst. Selbst Google Fonts kommen dann von deiner Domain. `preload` ist standardmäßig `true`, `display` standardmäßig `swap`.
+- `next/image` lädt standardmäßig **lazy**. Für ein Bild oben auf der Seite empfiehlt die Doku `loading="eager"` und eventuell `fetchPriority="high"`. Die Prop `preload` fügt ein `<link rel="preload">` in den `head` ein. `priority` ist seit Next.js 16 veraltet.
+
+## Typische Fehler
+
+- **`@import` für Basis-Styles.** Aus parallelen Downloads wird eine Kette, und der Preload Scanner sieht die zweite Datei nicht. Mehrere `<link>` in der richtigen Reihenfolge laden parallel.
+- **Druck- oder Breiten-CSS ohne `media`.** Ohne `media` gilt `all`, das Stylesheet blockiert immer. Mit passendem `media` blockiert es nur, wenn die Abfrage beim Laden zutrifft.
+- **Klassische Skripte im `head`.** Sie halten den Parser an und warten zusätzlich auf jedes Stylesheet davor. `defer` oder `type="module"` lösen das fast immer.
+- **Das LCP-Bild lazy laden oder per JavaScript einfügen.** web.dev: LCP-Bild nie lazy. Ein `<img src>` im Server-HTML findet der Preload Scanner sofort.
+- **Das LCP-Bild als CSS-Hintergrund.** Es startet erst, wenn das CSS geladen ist. Besser ein `<img>` oder ein Preload im HTML.
+- **Alles vorladen.** web.dev warnt: Wer alles priorisiert, priorisiert nichts. Laut web.dev können zu viele Preloads anderen wichtigen Dateien Bandbreite wegnehmen.
+- **Riesiges Inline-CSS.** Es spart einen Request, macht aber das HTML größer, ist nicht getrennt cachebar und verschiebt laut web.dev die Entdeckung späterer Ressourcen.
+- **Chromium-Prioritäten als Standard verkaufen.** Der Fetch-Standard überlässt die interne Priorität dem Browser. Die Tabelle oben gilt für Chromium.
+- **`renderBlockingStatus` ohne Prüfung nutzen.** Safari kennt es laut MDN-Daten nicht. Prüf es mit `'renderBlockingStatus' in PerformanceResourceTiming.prototype`.
+- **Gemessene Werte aus dem Dev-Server ernst nehmen.** Dev-Builds laden andere, größere Dateien. Miss im Produktions-Build, am besten mit Felddaten.

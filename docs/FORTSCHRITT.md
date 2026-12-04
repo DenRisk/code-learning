@@ -15,7 +15,7 @@ Letzte Aktualisierung: 3. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 34 CSS- und 19 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grundlagen, HTML Formulare |
+| 7. Inhalte nach Kategorien | laufend: 36 CSS- und 23 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grundlagen, HTML Formulare |
 | 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
@@ -66,6 +66,12 @@ Fertig in voller Struktur (Text, Grafik, Codebeispiele, Interviewfragen, Übunge
 | `html/dialog` | Echter Dialog auf der Seite: show/showModal/open, autofocus, closedby, requestClose, command/commandfor, Fokus vorher/nachher, inert, Ereignis-Log; ca. 40 Fälle |
 | `html/responsive-bilder` | srcset/sizes mit eigenen SVG-Testbildern: currentSrc, Slot-Breite, DPR, erwartete Datei berechnet, Cache-Effekt, sizes="auto"; 61 Fälle |
 | `html/iframes` | Sandbox-Labor: 5 Flags, festes Testskript meldet per postMessage (Prüfung von `event.source`), allow-scripts + allow-same-origin wird nie gerendert; 32 Kombinationen |
+| `html/lade-events` | Echte Navigation Timing dieser Seite plus Lade-Labor (srcdoc, nur allow-scripts, data:-URLs): Reihenfolge von readystatechange, DOMContentLoaded, load, pageshow gegen die Spezifikation; ca. 58 Fälle |
+| `html/script-laden` | Ausführungs-Labor mit 9 Script-Typen (defer, async, module, dynamisch, inline …), Reihenfolge gegen Spezifikation, plus gekennzeichnete Zeitleisten-Simulation; 54 Konfigurationen × 6 Läufe |
+| `html/ressourcen-laden` | Echte Resource-Timing-Tabelle dieser Seite (renderBlockingStatus, Wasserfall, FCP/LCP) plus Simulation des Critical Rendering Path mit 12 belegten Regeln; ca. 160 Fälle |
+| `html/resource-hints` | Prüft die Hints, die Next.js auf dieser Seite ausgibt (genutzt oder nicht), plus Hint-Baukasten mit Fehlerprüfung nach Preload-Key und simuliertem Wasserfall; ca. 120 Fälle |
+| `css/render-tree` | Drei Bäume nebeneinander: DOM, CSSOM-Regeln und abgeleiteter Box-Baum aus getClientRects/getComputedStyle/checkVisibility; display none/contents, ::before, anonyme Boxen; 103 Fälle |
+| `css/rendering-pipeline` | „Was muss der Browser neu machen?“: 7 Änderungen an 200 Listeneinträgen, gemessene Stil-/Box-Änderungen und erzwungene Layout-Zeit gegen das web.dev-Modell, contain und content-visibility; ca. 85 Fälle |
 | `css/flexbox-grundlagen` | Haupt- und Querachse: direction, writing-mode, justify/align, auto margin, gap, order (mit Hinweis auf Tab-Reihenfolge); Achsen und freier Platz gemessen; 115 Fälle |
 | `css/flex-groessen` | Flex-Rechner: Algorithmus §9.7 mit Mindestgrößen-Schleife Schritt für Schritt, gegen gemessene Breiten geprüft; Presets für flex: 1/auto/none/initial; 110 Fälle |
 | `css/flex-min-width` | „Warum läuft mein Flex-Item über?“: 8 Inhalte in Flex-Zeile, -Spalte und Grid, min-width/overflow/flex, Ellipsis-Kette; 143 Fälle |
@@ -88,12 +94,12 @@ Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grund
 
 Ab Runde 7 (Entscheidung vom 3. Dezember 2026): **zuerst alle Lektionen mit Priorität „Interviewrelevant“** über alle Kategorien, danach der Rest. Tests pro Playground auf eine gezielte Auswahl von höchstens etwa 150 Fällen begrenzt (siehe `docs/LEKTIONEN-SCHREIBEN.md`).
 
-Geplante Runden (je sechs Lektionen; 26 Interview-Lektionen offen):
+Geplante Runden (je sechs Lektionen; 20 Interview-Lektionen offen):
 
 7. ✓ erledigt: `flexbox-grundlagen`, `flex-groessen`, `flex-min-width`, `grid-grundlagen`, `grid-fr-minmax`, `auto-fit-auto-fill`
 8. ✓ erledigt: `flexbox-oder-grid`, `responsive-grundlagen`, `custom-properties`, `supports-fallbacks`, `transitions`, `performante-animationen`
 9. ✓ erledigt: HTML `seitenstruktur`, `textauszeichnung`, `links-buttons`, `dialog`, `responsive-bilder`, `iframes`
-10. Laden und Rendern: `html/lade-events`, `html/script-laden`, `html/ressourcen-laden`, `html/resource-hints`, `css/render-tree`, `css/rendering-pipeline`
+10. ✓ erledigt: Laden und Rendern: `html/lade-events`, `html/script-laden`, `html/ressourcen-laden`, `html/resource-hints`, `css/render-tree`, `css/rendering-pipeline`
 11. `css/layout-thrashing`, `css/stylesheets-strukturieren`, `css/utility-first`, `css/scoping-ansaetze`, `css/css-antipatterns`, `html/native-statt-js`
 12. `html/html-in-frameworks`, `html/html-interviewfragen`, `css/css-interviewfragen`, `css/css-vorhersagen`, `css/css-debugging`, `css/css-architektur-begruenden`
 13. Abschlusstests (`html/html-abschlusstest`, `css/css-abschlusstest`), danach die übrigen 45 Lektionen (Praxis und Vertiefung) Kategorie für Kategorie.
@@ -181,6 +187,9 @@ Nach dem ersten Laden werden HTML und CSS direkt ersetzt statt das iframe neu zu
 - Beim Schreiben von Dateien können Escape-Sequenzen wie `\u200B` als echtes unsichtbares Zeichen auf der Platte landen. Nach jeder Runde nach U+00A0, U+00AD, U+200B–U+200F, U+2060, U+FEFF suchen und im Code als `\u…` schreiben.
 - Bei axe im Dunkelmodus vorher Übergänge abschalten (`*{transition:none!important}`), sonst meldet axe Kontrastfehler aus halb umgeschalteten Farben.
 - Mit fünf parallelen Agents ist der Dev-Server langsam (bis ca. 40 s pro JS-Chunk beim ersten Laden). Das ist Last, kein Fehler.
+- Knoten aus dem Vorschau-iframe stammen aus einem anderen Fenster (Realm): `instanceof Element`, `HTMLInputElement` usw. sind dort falsch. `nodeType` oder `localName` prüfen. `src/lib/a11y.ts` ist seit Runde 10 entsprechend umgestellt.
+- Chromium blockiert Anfragen aus opaken iframes (sandbox ohne allow-same-origin) an localhost. Labore mit Skripten betten ihre Ressourcen deshalb als `data:`-URLs ein.
+- YAML: Auch `tags` mit `: ` (z.B. `display: contents`) quoten, sonst wird daraus ein Objekt und alle Seiten liefern 500.
 - Das Vorschau-iframe darf sich laut Spezifikation selbst navigieren (Klick auf einen Link), nur andere Fenster nicht. Demos mit Links rufen `preventDefault()` auf.
 - `src/lib/a11y.ts` (Runde 9 korrigiert): aside in Sectioning Content ohne Namen ist generic, section/form brauchen einen echten Namen (auch title, aria-labelledby nur mit gültiger id), header/footer werden auch durch ARIA-Rollen begrenzt, `isHidden` nutzt das Fenster des Elements. Noch offen: Rollen für strong, em, del, ins, code, time, sub/sup fehlen (bewusst, damit sich die Bäume der Accessibility-Demos nicht ändern).
 - axe direkt nach dem Laden kann `scrollable-region-focusable` melden, bevor `ScrollTable` das tabindex setzt. 4 s warten statt 2,5 s.

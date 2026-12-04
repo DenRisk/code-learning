@@ -1,0 +1,679 @@
+---
+title: DOM, CSSOM und Render Tree
+navTitle: Render Tree
+topic: css
+group: rendering
+summary: 'Wie aus DOM und CSSOM der Render Tree wird, den die CSS-Spezifikation Box-Baum nennt. Wer eine Box bekommt (display: none und contents, visibility, opacity, ::before, ::marker, anonyme Boxen), was das CSSOM als API kann, warum getComputedStyle aufgelöste Werte liefert, warum CSS render-blocking ist und wie der Accessibility Tree danebensteht.'
+level: Fortgeschritten
+tags: [Render Tree, Box-Baum, CSSOM, getComputedStyle, 'display: contents']
+cheatsheet:
+  - '**DOM**: Knoten aus dem HTML-Parser. **CSSOM**: Stylesheets und Regeln als Objekte. **Render Tree**: was davon dargestellt wird. Die CSS-Spezifikation nennt ihn **Box-Baum** (box tree).'
+  - 'Box-Baum ≠ DOM: Es gibt Elemente ohne Box (`head`, `display: none`, `display: contents`) und Boxen ohne Element (`::before`, `::marker`, anonyme Boxen).'
+  - '`display: none`: Element und alle Nachfahren erzeugen keine Box. `display: contents`: nur die eigene Box fehlt, Kinder und Pseudo-Elemente bleiben.'
+  - '`visibility: hidden` und `opacity: 0` behalten Box und Platz. Gemalt wird nur anders.'
+  - '`::before` und `::after` erzeugen nur mit `content` ungleich `none` oder `normal` eine Box. Im DOM gibt es sie nie.'
+  - 'Ein Block-Container mit Block- und Inline-Kindern packt die Inline-Teile in **anonyme Block-Boxen**. Kein Selektor und keine DOM-API erreicht sie.'
+  - '`getComputedStyle` liefert **aufgelöste Werte**. Bei `width`, `height`, `margin` und `padding` ist das der used value in px, aber nur, wenn das Element eine Box hat. Sonst der computed value, z.B. `60%`.'
+  - 'Das Objekt von `getComputedStyle` ist **live** und **schreibgeschützt**. Schreiben geht über `el.style` oder die Regeln im CSSOM.'
+  - '`document.styleSheets` enthält `<style>` und `<link rel="stylesheet">`, nicht das User-Agent-Stylesheet. Konstruierte Stylesheets hängst du über `adoptedStyleSheets` an.'
+  - '`cssRules` eines fremden Stylesheets ohne CORS wirft einen `SecurityError`.'
+  - 'CSS ist **render-blocking**: Ohne fertiges CSSOM gibt es keinen Box-Baum. Ein Stylesheet mit nicht passendem `media` blockiert nicht.'
+  - '**Accessibility Tree**: eigener Baum aus DOM und Stilen. `display: none`, `visibility: hidden` und `hidden` schließen aus (WAI-ARIA 1.2), `opacity: 0` nicht.'
+terms:
+  - { term: 'DOM', definition: 'Document Object Model. Der Baum aus Knoten (Elemente, Text, Kommentare), den der HTML-Parser baut und den Skripte ändern können.' }
+  - { term: 'CSSOM', definition: 'CSS Object Model. Laut Spezifikation die API für Stylesheets, Regeln und berechnete Stile (`document.styleSheets`, `cssRules`, `getComputedStyle`). Artikel zum Critical Rendering Path zeichnen es oft als Baum von Stilen.' }
+  - { term: 'Render Tree', definition: 'Begriff aus web.dev und MDN: DOM und CSSOM kombiniert, nur mit dem, was dargestellt wird. Ein Modell, kein Begriff aus der CSS-Spezifikation.' }
+  - { term: 'Box-Baum (box tree)', definition: 'Begriff aus CSS Display 3: die Zwischenstruktur, die die Formatierung des gerenderten Dokuments darstellt. Jede Box gehört zu einem Element oder Pseudo-Element, jede Textsequenz zu Textknoten.' }
+  - { term: 'Anonyme Box', definition: 'Box, die zu keinem Element gehört. Der Browser erzeugt sie, um den Box-Baum zu reparieren, z.B. um losen Text neben Blöcken. Sie erbt über den Box-Baum.' }
+  - { term: 'Textsequenz', definition: 'Text sequence: das Stück Box-Baum für eine zusammenhängende Folge von Textknoten.' }
+  - { term: 'Computed value', definition: 'Wert nach Kaskade und Vererbung, so weit ohne Layout auflösbar. `width: 60%` bleibt hier `60%`.' }
+  - { term: 'Used value', definition: 'Wert nach dem Layout, z.B. die echte Breite in px. Gibt es nur, wenn das Element eine Box hat.' }
+  - { term: 'Resolved value (aufgelöster Wert)', definition: 'Was `getComputedStyle` liefert. Je nach Eigenschaft der computed oder der used value. Festgelegt in CSSOM, Kapitel 9.' }
+  - { term: 'User-Agent-Stylesheet', definition: 'Das Stylesheet des Browsers, z.B. `head { display: none }`. Es gehört zur Kaskade, steht aber nicht in `document.styleSheets`.' }
+  - { term: 'Konstruiertes Stylesheet', definition: 'Ein `CSSStyleSheet`, das per `new CSSStyleSheet()` entsteht und über `replaceSync()` oder `replace()` gefüllt wird. Wird über `adoptedStyleSheets` an Dokument oder Shadow Root gehängt.' }
+  - { term: 'Render-blocking', definition: 'Eine Ressource, ohne die der Browser nichts malt. Stylesheets im HTML sind das standardmäßig.' }
+  - { term: 'Accessibility Tree', definition: 'Baum, den der Browser aus DOM und Stilen für assistive Technik baut. Er enthält Rollen, Namen und Zustände.' }
+related:
+  - html/html-im-browser
+  - html/parsing-dom
+  - css/rendering-pipeline
+  - css/verstecken
+  - css/display
+  - css/normal-flow
+  - css/kaskade
+  - css/pseudoklassen-pseudoelemente
+  - html/ressourcen-laden
+  - accessibility/semantic-html
+  - css/layout-thrashing
+interview:
+  - question: Was sind DOM, CSSOM und Render Tree, und wie hängen sie zusammen?
+    level: leicht
+    kind: Definition
+    short: |
+      Der DOM ist der Knotenbaum aus dem HTML-Parser. Das CSSOM ist das geparste CSS als Objekte: Stylesheets mit Regeln. Für den Render Tree ordnet der Browser jedem Element seine Stile zu und behält nur, was dargestellt wird. Die CSS-Spezifikation nennt diese Struktur Box-Baum.
+    detail: |
+      Laut MDN sind DOM und CSSOM unabhängige Datenstrukturen. Zum CSSOM gehört auch das Stylesheet des Browsers. Der Render Tree entsteht laut web.dev, indem der Browser von der Wurzel des DOM aus jeden sichtbaren Knoten durchgeht und die passenden Regeln anwendet.
+
+      Zwei Begriffe solltest du sauber trennen:
+
+      - **Render Tree** ist ein Lehrmodell aus web.dev und MDN. In der CSS-Spezifikation heißt die Struktur **box tree**. Firefox nennt seine Umsetzung laut Gecko-Doku **frame tree**.
+      - **CSSOM** heißt in der Spezifikation die API: `document.styleSheets`, `cssRules`, `insertRule()`, `getComputedStyle()`. Der „CSSOM-Baum“ aus den web.dev-Artikeln beschreibt eher, wie sich berechnete Stile über den DOM nach unten vererben.
+
+      Danach folgen Layout (Größe und Position jeder Box) und Paint. Das steht in [Style, Layout, Paint und Composite](/css/rendering-pipeline/).
+    pitfalls:
+      - 'Den Render Tree als „DOM mit Farben“ beschreiben. Er hat Elemente ohne Box und Boxen ohne Element.'
+      - 'Glauben, das CSSOM enthalte Elemente. Es enthält Regeln, die erst beim Style-Schritt den Elementen zugeordnet werden.'
+  - question: 'Was passiert im Box-Baum bei `display: none`, `display: contents`, `visibility: hidden` und `opacity: 0`?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `display: none` entfernt die Box des Elements und aller Nachfahren. `display: contents` entfernt nur die eigene Box, Kinder und Pseudo-Elemente bekommen weiter Boxen. `visibility: hidden` und `opacity: 0` behalten die Box und den Platz, das Element wird nur nicht oder durchsichtig gemalt.
+    detail: |
+      Laut CSS Display 3 erzeugen bei `none` das Element und seine Nachfahren „keine Boxen oder Textsequenzen“. Bei `contents` wird das Element für Box-Erzeugung und Layout so behandelt, als stünde an seiner Stelle sein Inhalt, inklusive `::before` und `::after`. Rahmen, Hintergrund, Padding und Breite des Elements fallen damit weg.
+
+      `visibility` regelt laut Spezifikation, ob eine Box gemalt wird: „Invisible boxes still affect layout.“ Nachfahren können mit `visibility: visible` wieder sichtbar werden. `opacity` macht das Element samt Kindern durchsichtig.
+
+      Was gleich bleibt: Alle vier Elemente stehen weiter im DOM. Selektoren, Events und Vererbung hängen am DOM, nicht am Box-Baum. Deshalb erben Kinder eines `display: contents`-Elements weiter dessen `color`.
+
+      Für Messungen: `getClientRects()` ist bei `none` und `contents` leer, bei `visibility: hidden` und `opacity: 0` nicht.
+    pitfalls:
+      - '`display: contents` auf `img`, `input` oder anderen ersetzten Elementen wirkt laut Spezifikation wie `display: none`.'
+      - 'Laut CSS Display 3 setzen große Browser `display: contents` nicht korrekt um und können dabei die Semantik für assistive Technik entfernen.'
+  - question: 'Was liefert `getComputedStyle(panel).width` hier, und was ändert sich, wenn das Panel sichtbar wird?'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: css
+      code: |
+        .panel {
+          width: 50%;
+          display: none;
+        }
+        .panel.open {
+          display: block;
+        }
+    short: |
+      Ohne `.open` liefert es `50%`, mit `.open` einen Pixelwert wie `412px`. `getComputedStyle` gibt den aufgelösten Wert zurück. Bei `width` ist das der used value, aber nur wenn `display` nicht `none` oder `contents` ist. Sonst ist es der computed value.
+    detail: |
+      Die CSSOM-Spezifikation definiert in Kapitel 9 „Resolved Values“, weil `getComputedStyle()` historisch den computed value liefern sollte, der sich zwischen CSS-Versionen geändert hat. Die Regel:
+
+      - Für `width`, `height`, `margin-*`, `padding-*` und ihre logischen Varianten gilt: Gilt die Eigenschaft für das Element und ist `display` weder `none` noch `contents`, ist der aufgelöste Wert der used value. Sonst der computed value.
+      - Für Farben wie `color` oder `background-color` ist es immer der used value.
+      - `line-height` liefert `normal`, wenn der computed value `normal` ist, sonst den used value.
+      - Für alle anderen Eigenschaften ist es der computed value.
+
+      Praktisch heißt das: Wer die Breite eines versteckten Elements messen will, bekommt mit `getComputedStyle` keinen Pixelwert und mit `getBoundingClientRect()` eine Breite von 0. Erst messen, wenn es eine Box hat.
+    pitfalls:
+      - '`parseFloat(getComputedStyle(el).width)` ergibt bei `50%` die Zahl 50, ohne Fehler.'
+      - '`getComputedStyle` liest Werte, die Layout brauchen. Im falschen Moment aufgerufen, erzwingt das ein Layout (siehe [Layout Thrashing](/css/layout-thrashing/)).'
+  - question: Warum ist CSS render-blocking, aber nicht parser-blocking?
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Der Browser kann ohne fertiges CSSOM keinen Box-Baum bauen. Würde er vorher malen, sähe man ungestylte Inhalte, die gleich danach umspringen. Den DOM kann er trotzdem weiterbauen, denn CSS ändert keine Knoten.
+    detail: |
+      web.dev schreibt: Der Browser rendert keinen verarbeiteten Inhalt, bevor das CSSOM gebaut ist. Das Gegenteil heißt Flash of Unstyled Content (FOUC).
+
+      In der HTML-Spezifikation steht der Mechanismus dazu: Ein `<link rel="stylesheet">` und ein `<style>` sind „implicitly potentially render-blocking“, wenn der Parser sie erzeugt hat. Per Skript eingefügte Stylesheets also nicht automatisch.
+
+      Zwei Feinheiten:
+
+      - Ein Stylesheet mit nicht passendem `media`, etwa `media="print"`, blockiert laut web.dev nicht. Geladen wird es trotzdem.
+      - Laut MDN blockiert wartendes CSS die Ausführung von JavaScript, weil Skripte oft Stile abfragen.
+
+      Wie Prioritäten und der Critical Rendering Path im Detail laufen, steht in [Ressourcen, Prioritäten und der Critical Rendering Path](/html/ressourcen-laden/).
+    pitfalls:
+      - 'Ein großes Stylesheet für alle Seiten ist für die erste Seite teuer. Critical CSS oder kleinere Dateien helfen.'
+  - question: 'Welche Boxen erzeugt dieses Markup?'
+    level: schwer
+    kind: Vorhersage
+    code:
+      lang: html
+      code: |
+        <style>
+          .c::after { content: "!"; }
+        </style>
+        <div class="c">Hallo<p>Welt</p><span hidden>x</span></div>
+    short: |
+      Die Box von `div.c`, darin eine anonyme Block-Box mit „Hallo“, die Box des `p` mit „Welt“ und eine zweite anonyme Block-Box mit der Box von `::after`. Das `span` erzeugt wegen `hidden` keine Box.
+    detail: |
+      Schritt für Schritt:
+
+      - `div.c` ist ein Block-Container. Es enthält ein Block-Kind (`p`). Laut CSS 2.2 (9.2.1.1) darf er dann nur Block-Kinder haben.
+      - „Hallo“ ist Inline-Inhalt und wird in eine anonyme Block-Box gepackt.
+      - `span hidden` bekommt aus dem User-Agent-Stylesheet `display: none` und fällt komplett weg. Laut CSS Display 3 ignorieren die Regeln für anonyme Boxen solche Elemente, als gäbe es sie nicht.
+      - `::after` mit `content` erzeugt eine Inline-Box als letztes Kind von `div.c`. Sie folgt auf einen Block und wird deshalb ebenfalls in eine anonyme Block-Box gepackt.
+
+      Im DOM stehen dagegen: `div`, Textknoten „Hallo“, `p` mit Textknoten, `span` mit Textknoten. Kein `::after`, keine anonymen Boxen.
+    pitfalls:
+      - '`::after` für einen DOM-Knoten halten. `querySelector` findet ihn nie.'
+      - 'Anonyme Boxen mit `:first-child` oder ähnlichen Selektoren ansprechen wollen. Sie haben kein Element.'
+  - question: 'Eine Komponente bringt ein Wrapper-Element mit, das ein CSS-Grid zerstört. Was sind deine Optionen in React und Angular?'
+    level: schwer
+    kind: Architektur
+    short: |
+      In React gibst du ein Fragment zurück: Es erzeugt keinen DOM-Knoten, also auch keine Box. In Angular ist das Host-Element ein echtes DOM-Element. Du kannst ihm `display: contents` geben, das entfernt nur seine Box. Alternativen sind `subgrid` oder eine andere Komponentengrenze.
+    detail: |
+      - **React:** Laut react.dev hat das Gruppieren mit `<Fragment>` bzw. `<>…</>` keine Wirkung auf den DOM. Die Kinder sind direkte Kinder des Grids und damit Grid-Items. Brauchst du einen `key`, nimmst du `<Fragment key={…}>`.
+      - **Angular:** Laut angular.dev ist das Element, das zum Selektor passt, das Host-Element, und das Template wird darin gerendert. Für ein unbekanntes Element wie `app-row` gibt es keine Regel im User-Agent-Stylesheet. Es gilt der Anfangswert von `display`, laut MDN `inline`. `:host { display: contents; }` im Komponenten-CSS lässt seine Kinder zu Grid-Items werden.
+      - **Risiko von `display: contents`:** Laut CSS Display 3 setzen Browser es nicht überall korrekt um, und es kann die Semantik für assistive Technik entfernen. Auf einem `app-row` ohne eigene Rolle ist das meist unkritisch, auf `ul`, `button` oder `table`-Elementen nicht.
+      - **CSS-Alternative:** `grid-template-columns: subgrid` am Wrapper. Dann bleibt seine Box, und die Spuren kommen vom äußeren Grid.
+    pitfalls:
+      - 'Ein Fragment ist kein `display: contents`: Beim Fragment gibt es das Element gar nicht, bei `contents` steht es im DOM und im Accessibility Tree.'
+      - 'Angulars `:host` ist im emulierten Modus kein echter Shadow-DOM-Selektor. Angular schreibt ihn beim Kompilieren in einen Attributselektor um.'
+exercises:
+  - title: Box-Baum aufschreiben
+    task: |
+      Schreib den Box-Baum für dieses Dokument auf. Markiere Boxen ohne Element (anonym oder Pseudo-Element) und Elemente ohne Box.
+    start:
+      lang: html
+      code: |
+        <style>
+          .wrap { display: contents; border: 2px solid; }
+          .new::before { content: "Neu: "; }
+          .old { visibility: hidden; }
+        </style>
+        <section>
+          <div class="wrap">
+            <p class="new">Produkt A</p>
+            Lieferbar
+          </div>
+          <p class="old">Produkt B</p>
+          <p hidden>Produkt C</p>
+        </section>
+    goal: |
+      Du kannst für jedes Element sagen, ob es eine Box hat, und für jede Box, zu welchem Element sie gehört. Prüf deine Lösung im Playground: Stell `.box` auf `contents` und schalte „Loser Text“ ein.
+    hint: |
+      `display: contents` lässt die Kinder eine Ebene nach oben rücken. Danach hat `section` Block- und Inline-Kinder gemischt.
+    solution:
+      lang: text
+      code: |
+        section
+          p.new
+            ::before „Neu: “        (Box ohne Element)
+            „Produkt A“
+          [anonyme Block-Box]       (Box ohne Element)
+            „Lieferbar“
+          p.old                     (Box, unsichtbar, Platz bleibt)
+            „Produkt B“
+
+        Ohne Box: head, style, div.wrap (contents), p[hidden]
+    explanation: |
+      `div.wrap` hat keine eigene Box, der Rahmen ist deshalb nicht zu sehen. Seine Kinder rücken unter `section`. Dort steht der Text „Lieferbar“ neben Blöcken und landet in einer anonymen Block-Box (CSS 2.2, 9.2.1.1). `::before` erzeugt mit `content` eine Inline-Box im `p`. `p.old` behält seine Box, weil `visibility` nur das Malen steuert. `p[hidden]` bekommt aus dem User-Agent-Stylesheet `display: none` und fehlt samt Text.
+  - title: Wrapper aus dem Grid entfernen
+    task: |
+      `ProductRow` soll drei Zellen im Grid der Liste liefern. Im Moment landet jede Zeile als ein einziges Grid-Item in der ersten Spalte. Ändere nur die Komponente.
+    start:
+      lang: tsx
+      code: |
+        // .products { display: grid; grid-template-columns: 2fr 1fr 1fr; }
+        function ProductRow({ p }: { p: Product }) {
+          return (
+            <div className="row">
+              <span>{p.name}</span>
+              <span>{p.price}</span>
+              <span>{p.stock}</span>
+            </div>
+          );
+        }
+
+        function Products({ items }: { items: Product[] }) {
+          return (
+            <div className="products">
+              {items.map((p) => <ProductRow key={p.id} p={p} />)}
+            </div>
+          );
+        }
+    goal: |
+      Jede Zeile füllt die drei Spalten. In den DevTools gibt es kein `div.row` mehr zwischen `div.products` und den `span`.
+    hint: |
+      Das Grid sieht nur Boxen seiner direkten Kinder. Du brauchst eine Gruppe, die keinen DOM-Knoten erzeugt.
+    solution:
+      lang: tsx
+      code: |
+        function ProductRow({ p }: { p: Product }) {
+          return (
+            <>
+              <span>{p.name}</span>
+              <span>{p.price}</span>
+              <span>{p.stock}</span>
+            </>
+          );
+        }
+    explanation: |
+      Laut react.dev hat ein Fragment keine Wirkung auf den DOM. Die drei `span` sind direkte Kinder von `div.products` und damit Grid-Items. In Angular ginge das so nicht: Das Host-Element `app-product-row` ist ein echtes Element. Dort hilft `:host { display: contents; }` im Komponenten-CSS oder `subgrid`. `display: contents` entfernt nur die Box, das Element bleibt im DOM.
+  - title: Regeln im CSSOM finden
+    task: |
+      Schreib eine Funktion `findRules(text)`, die in allen Stylesheets der Seite nach Style-Regeln sucht, deren Selektor `text` enthält. Sie soll auch Regeln in `@media` und `@layer` finden und bei fremden Stylesheets nicht abbrechen.
+    start:
+      lang: js
+      code: |
+        function findRules(text) {
+          const hits = [];
+          for (const sheet of document.styleSheets) {
+            for (const rule of sheet.cssRules) {
+              if (rule.selectorText.includes(text)) hits.push(rule.cssText);
+            }
+          }
+          return hits;
+        }
+    goal: |
+      `findRules('.btn')` liefert alle passenden Regeln als Text, auch aus `@media`-Blöcken. Ein Stylesheet von einem CDN ohne CORS führt zu einer Warnung statt zu einem Fehler.
+    hint: |
+      Gruppierende Regeln wie `@media` haben selbst eine `cssRules`-Liste. Und `sheet.cssRules` kann werfen.
+    solution:
+      lang: js
+      code: |
+        function walk(rules, text, hits) {
+          for (const rule of rules) {
+            if (rule instanceof CSSStyleRule && rule.selectorText.includes(text)) {
+              hits.push(rule.cssText);
+            }
+            // @media, @supports, @layer und verschachtelte Regeln
+            if ('cssRules' in rule) walk(rule.cssRules, text, hits);
+          }
+        }
+
+        function findRules(text) {
+          const hits = [];
+          for (const sheet of document.styleSheets) {
+            let rules;
+            try {
+              rules = sheet.cssRules;
+            } catch {
+              console.warn('Nicht lesbar (fremde Herkunft ohne CORS):', sheet.href);
+              continue;
+            }
+            walk(rules, text, hits);
+          }
+          for (const sheet of document.adoptedStyleSheets) walk(sheet.cssRules, text, hits);
+          return hits;
+        }
+    explanation: |
+      Laut CSSOM-Spezifikation wirft der Getter `cssRules` einen `SecurityError`, wenn das Stylesheet nicht „origin-clean“ ist. Das ist bei einer fremden Herkunft ohne CORS der Fall. `@media`, `@supports` und `@layer` sind gruppierende Regeln mit eigener `cssRules`-Liste, deshalb die Rekursion. Konstruierte Stylesheets in `adoptedStyleSheets` gehören zu den Stylesheets des Dokuments, die Spezifikation führt sie aber getrennt von `document.styleSheets`. Was die Funktion nie findet: das User-Agent-Stylesheet.
+quiz:
+  - question: 'Was siehst du bei diesem Code?'
+    kind: Vorhersage
+    code:
+      lang: html
+      code: |
+        <style>
+          .wrap { display: contents; border: 3px solid red; color: blue; }
+        </style>
+        <div class="wrap"><p>Text</p></div>
+    options:
+      - 'Einen blauen Text ohne roten Rahmen.'
+      - 'Einen blauen Text mit rotem Rahmen.'
+      - 'Einen schwarzen Text ohne Rahmen, weil `.wrap` keine Box hat.'
+      - 'Nichts, `display: contents` versteckt den Inhalt.'
+    answer: 0
+    explanation: |
+      `.wrap` hat keine eigene Box, also nichts, worauf ein Rahmen gezeichnet wird. Vererbung läuft laut CSS Display 3 aber weiter über den DOM. Das `p` erbt `color: blue`.
+  - question: 'Welche dieser Teile haben eine Box im Box-Baum?'
+    options:
+      - 'Das `head`-Element'
+      - 'Ein `p` mit `visibility: hidden`'
+      - '`.x::before { content: ""; }`'
+      - '`.x::after { color: red; }` (ohne `content`)'
+      - 'Ein `button` mit `opacity: 0`'
+      - '`<p hidden>`'
+    answer: [1, 2, 4]
+    explanation: |
+      `head` und `[hidden]` bekommen laut HTML-Spezifikation `display: none` aus dem User-Agent-Stylesheet. `visibility: hidden` und `opacity: 0` behalten ihre Box. `::before` mit leerem String erzeugt eine leere Box. Ohne `content` gibt es laut MDN keine Box. `getComputedStyle(x, '::after').content` meldet dann `none` (gemessen in Chrome).
+  - question: 'Richtig oder falsch: `getComputedStyle(el).width` liefert immer einen Wert in px.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Der aufgelöste Wert von `width` ist nur dann der used value in px, wenn `display` nicht `none` oder `contents` ist. Sonst liefert `getComputedStyle` den computed value, z.B. `50%` oder `auto`.
+  - question: 'Das Elternelement hat `display: none`, das Kind `display: flex`. Was liefert `getComputedStyle(kind).display`?'
+    kind: Vorhersage
+    options:
+      - '`none`'
+      - '`flex`'
+      - '`contents`'
+      - 'einen leeren String'
+    answer: 1
+    explanation: |
+      `display` wird nicht vererbt. Der computed value des Kindes bleibt `flex`. Eine Box hat es trotzdem nicht: `getClientRects()` ist leer und `checkVisibility()` liefert `false`. Wer prüfen will, ob etwas gerendert wird, fragt also nicht nur `display` ab.
+  - question: 'Dieser Code wirft auf einer Seite mit Webfont-CSS von einem CDN einen Fehler. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        const count = [...document.styleSheets]
+          .reduce((n, s) => n + s.cssRules.length, 0);
+    options:
+      - '`document.styleSheets` ist kein Array und hat kein `reduce`.'
+      - '`cssRules` eines Stylesheets fremder Herkunft ohne CORS wirft einen `SecurityError`.'
+      - '`cssRules` gibt es nur bei konstruierten Stylesheets.'
+      - 'Webfonts haben kein Stylesheet-Objekt.'
+    answer: 1
+    explanation: |
+      Laut CSSOM-Spezifikation wirft `cssRules` einen `SecurityError`, wenn das Stylesheet nicht „origin-clean“ ist. Ein `try … catch` pro Stylesheet hilft. Die Liste selbst ist durch den Spread-Operator schon ein Array.
+  - question: 'Was steht nicht in `document.styleSheets`?'
+    options:
+      - 'Ein `<style>`-Element im `<body>`'
+      - 'Ein `<link rel="stylesheet">` im `<head>`'
+      - 'Das User-Agent-Stylesheet des Browsers'
+      - 'Ein Stylesheet mit `media="print"`'
+    answer: 2
+    explanation: |
+      `document.styleSheets` enthält die Stylesheets aus `<style>` und `<link rel="stylesheet">` des Dokuments, auch solche mit nicht passendem `media`. Das User-Agent-Stylesheet wirkt in der Kaskade, ist aber nicht per API lesbar. Deshalb findest du dort keine Regel für `[hidden]`.
+  - question: 'Richtig oder falsch: Laut WAI-ARIA 1.2 darf ein Element mit `opacity: 0` nicht im Accessibility Tree stehen.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. WAI-ARIA 1.2 (Abschnitt 7.1) schließt Elemente aus, die laut Host-Sprache nicht angezeigt werden, etwa mit `display: none`, `visibility: hidden` oder dem Attribut `hidden`. `opacity` steht nicht auf der Liste. Ein durchsichtiger Button wird weiter vorgelesen.
+sources:
+  - { title: 'W3C: CSS Display Module Level 3 (Box-Baum, none, contents, anonyme Boxen)', url: 'https://www.w3.org/TR/css-display-3/' }
+  - { title: 'W3C: CSS 2.2, 9.2.1.1 Anonymous block boxes', url: 'https://www.w3.org/TR/CSS22/visuren.html#anonymous-block-level' }
+  - { title: 'W3C: CSS Pseudo-Elements Level 4, ::before, ::after, ::marker', url: 'https://www.w3.org/TR/css-pseudo-4/' }
+  - { title: 'CSSWG: CSS Object Model (CSSOM), Stylesheets und Resolved Values', url: 'https://drafts.csswg.org/cssom/' }
+  - { title: 'CSSWG: CSSOM View (getClientRects, checkVisibility)', url: 'https://drafts.csswg.org/cssom-view/' }
+  - { title: 'WHATWG HTML: Rendering, Hidden elements', url: 'https://html.spec.whatwg.org/multipage/rendering.html#hidden-elements' }
+  - { title: 'WHATWG HTML: Link type stylesheet (render-blocking)', url: 'https://html.spec.whatwg.org/multipage/links.html#link-type-stylesheet' }
+  - { title: 'W3C: WAI-ARIA 1.2, 7.1 Excluding Elements from the Accessibility Tree', url: 'https://www.w3.org/TR/wai-aria-1.2/#tree_exclusion' }
+  - { title: 'web.dev: Render-tree construction, layout, and paint', url: 'https://web.dev/articles/critical-rendering-path/render-tree-construction' }
+  - { title: 'web.dev: Constructing the Object Model', url: 'https://web.dev/articles/critical-rendering-path/constructing-the-object-model' }
+  - { title: 'web.dev: Render blocking CSS', url: 'https://web.dev/articles/critical-rendering-path/render-blocking-css' }
+  - { title: 'MDN: Populating the page: how browsers work', url: 'https://developer.mozilla.org/en-US/docs/Web/Performance/Guides/How_browsers_work' }
+  - { title: 'MDN: CSS Object Model (CSSOM)', url: 'https://developer.mozilla.org/en-US/docs/Web/API/CSS_Object_Model' }
+  - { title: 'MDN: Window.getComputedStyle()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/getComputedStyle' }
+  - { title: 'MDN: Document.adoptedStyleSheets', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Document/adoptedStyleSheets' }
+  - { title: 'MDN: Element.checkVisibility()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Element/checkVisibility' }
+  - { title: 'MDN: ::before', url: 'https://developer.mozilla.org/en-US/docs/Web/CSS/::before' }
+  - { title: 'MDN: display', url: 'https://developer.mozilla.org/en-US/docs/Web/CSS/display' }
+  - { title: 'MDN Browser Compat Data: api/Element.json (checkVisibility)', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/Element.json' }
+  - { title: 'MDN Browser Compat Data: api/CSSStyleSheet.json (replaceSync)', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/CSSStyleSheet.json' }
+  - { title: 'Firefox Source Docs: Layout Overview (frame tree)', url: 'https://firefox-source-docs.mozilla.org/layout/LayoutOverview.html' }
+  - { title: 'Chrome for Developers: RenderingNG architecture', url: 'https://developer.chrome.com/docs/chromium/renderingng-architecture' }
+  - { title: 'angular.dev: Styling components (View Encapsulation, :host)', url: 'https://angular.dev/guide/components/styling' }
+  - { title: 'angular.dev: Component host elements', url: 'https://angular.dev/guide/components/host-elements' }
+  - { title: 'angular.dev: ViewEncapsulation', url: 'https://angular.dev/api/core/ViewEncapsulation' }
+  - { title: 'Angular-Quellcode: dom_renderer.ts (_nghost, _ngcontent)', url: 'https://github.com/angular/angular/blob/main/packages/platform-browser/src/dom/dom_renderer.ts' }
+  - { title: 'react.dev: <Fragment>', url: 'https://react.dev/reference/react/Fragment' }
+  - { title: 'Next.js Docs: CSS (Ordering, Development vs Production)', url: 'https://nextjs.org/docs/app/getting-started/css' }
+  - { title: 'Next.js Docs: inlineCss (experimentell)', url: 'https://nextjs.org/docs/app/api-reference/config/next-config-js/inlineCss' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import RenderTreePlayground from '@/components/react/demos/css/RenderTreePlayground';
+
+## Kurz gesagt
+
+Der Browser hat nach dem Parsen zwei Dinge: den **DOM** aus deinem HTML und das **CSSOM** aus deinem CSS. Keins davon kann er malen. Dafür braucht er einen dritten Baum, der für jedes Stück Seite sagt: Hier ist eine Box, so sieht sie aus. Die Artikel zum Critical Rendering Path nennen ihn **Render Tree**. Die CSS-Spezifikation nennt ihn **Box-Baum**.
+
+Dieser Baum ist **keine Kopie des DOM**. Manche Elemente bekommen keine Box (`head`, `display: none`, `display: contents`). Manche Boxen haben kein Element (`::before`, `::marker`, anonyme Boxen um losen Text). Daneben baut der Browser einen vierten Baum für Screenreader, den **Accessibility Tree**, mit wieder eigenen Regeln.
+
+Den Überblick über den ganzen Weg vom Request zum Pixel gibt [HTML im Browser](/html/html-im-browser/), den Parser [Parsing und DOM](/html/parsing-dom/). Diese Lektion geht beim Schritt dazwischen in die Tiefe: Wer bekommt eine Box, was ist das CSSOM als API, und welche Werte liefert dir `getComputedStyle` eigentlich?
+
+## Drei Bäume, mehrere Namen
+
+Im Interview fällt meist „Render Tree“. Das ist in Ordnung, solange du weißt, woher die Namen kommen:
+
+| Name | Woher | Was gemeint ist |
+|---|---|---|
+| DOM | WHATWG DOM | Knoten aus dem HTML-Parser: Elemente, Text, Kommentare |
+| CSSOM (als API) | CSSOM-Spezifikation | Stylesheets, Regeln, Deklarationen und berechnete Stile als Objekte |
+| CSSOM (als Baum) | web.dev, MDN | Bild dafür, wie Stile von oben nach unten auf die Elemente wirken |
+| Render Tree | web.dev, MDN | DOM plus Stile, nur was dargestellt wird |
+| Box-Baum (box tree) | CSS Display 3 | Boxen für Elemente und Pseudo-Elemente, Textsequenzen für Text |
+| Frame Tree | Gecko (Firefox) | die Umsetzung in Firefox |
+
+CSS Display 3 beschreibt den Ablauf so: CSS rendert einen Baum aus Elementen und Text auf eine Fläche. Dafür erzeugt es eine Zwischenstruktur, den Box-Baum, der die Formatierung des gerenderten Dokuments darstellt. Zuerst bekommt jedes Element und jeder Textknoten über Kaskade und Vererbung für jede Eigenschaft einen berechneten Wert. Danach erzeugt jedes Element **null oder mehr Boxen**, je nach `display`.
+
+Browser bauen das intern unterschiedlich. Laut Gecko-Doku hat der Frame Tree eine ähnliche Form wie der DOM, aber manche Knoten haben mehrere Frames und manche gar keinen. Chromium beschreibt in RenderingNG die Schritte Style (berechnete Stile) und Layout (ein unveränderlicher Fragment Tree). „Render Tree“ ist also ein gutes **Modell**, keine API, die du irgendwo abfragen kannst.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 760 560" role="img" aria-labelledby="rt-fig-title">
+    <title id="rt-fig-title">Links oben der DOM: html mit head und link, body mit h2.title und Text Angebot, div.box mit display contents und darin p mit 49 Euro, ein loser Text Lieferung und p.note mit hidden. Links unten das CSSOM: ein Autoren-Stylesheet mit den Regeln .title::before mit content Tipp und .box mit display contents, dazu das User-Agent-Stylesheet mit head und hidden auf display none. Beide führen über den Style-Schritt zum Box-Baum rechts: html, body, h2.title mit einer Box für ::before und dem Text, dann p mit 49 Euro eine Ebene höher, eine anonyme Block-Box mit dem Text Lieferung. Ohne Box sind head, div.box und p.note. Unten der Accessibility Tree, gebaut aus DOM und Stilen: Überschrift, Absatz, Text, ohne p.note.</title>
+    <defs>
+      <marker id="rt-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="10" y="10" width="300" height="250" rx="10" fill="#e3f0ff" stroke="#4f8fcf" />
+      <text x="26" y="38" fontSize="17" fontWeight="700">DOM</text>
+      <text x="290" y="38" fontSize="12" textAnchor="end" fill="#5b4a63">Knoten aus dem Parser</text>
+      <g fontFamily="ui-monospace, monospace" fontSize="13">
+        <text x="26" y="66">html</text>
+        <text x="42" y="86">head</text>
+        <text x="58" y="106">link</text>
+        <text x="42" y="126">body</text>
+        <text x="58" y="146">h2.title</text>
+        <text x="74" y="166" fill="#0e5c4b">"Angebot"</text>
+        <text x="58" y="186">div.box</text>
+        <text x="74" y="206">p <tspan fill="#0e5c4b">"49 €"</tspan></text>
+        <text x="58" y="226" fill="#0e5c4b">"Lieferung"</text>
+        <text x="58" y="246">p.note hidden</text>
+      </g>
+
+      <rect x="10" y="280" width="300" height="160" rx="10" fill="#fdf0dc" stroke="#d9a35b" />
+      <text x="26" y="308" fontSize="17" fontWeight="700">CSSOM</text>
+      <text x="290" y="308" fontSize="12" textAnchor="end" fill="#5b4a63">Regeln, keine Elemente</text>
+      <g fontFamily="ui-monospace, monospace" fontSize="12.5">
+        <text x="26" y="334" fill="#5b4a63">styleSheets[0]</text>
+        <text x="42" y="354">.title::before {"{"} content: "Tipp: " {"}"}</text>
+        <text x="42" y="374">.box {"{"} display: contents {"}"}</text>
+        <text x="26" y="400" fill="#5b4a63">User-Agent-Stylesheet (nicht lesbar)</text>
+        <text x="42" y="420">head, [hidden] {"{"} display: none {"}"}</text>
+      </g>
+
+      <path d="M310 135 C 345 135, 345 230, 372 230" fill="none" stroke="#5b4a63" strokeWidth="2" markerEnd="url(#rt-arrow)" />
+      <path d="M310 360 C 345 360, 345 270, 372 270" fill="none" stroke="#5b4a63" strokeWidth="2" markerEnd="url(#rt-arrow)" />
+      <rect x="374" y="226" width="62" height="48" rx="24" fill="#fff" stroke="#5b4a63" strokeWidth="1.5" />
+      <text x="405" y="255" fontSize="13" fontWeight="700" textAnchor="middle">Style</text>
+      <path d="M436 250 L 462 250" fill="none" stroke="#5b4a63" strokeWidth="2" markerEnd="url(#rt-arrow)" />
+
+      <rect x="464" y="10" width="286" height="430" rx="10" fill="#fde4ef" stroke="#c21366" />
+      <text x="480" y="38" fontSize="17" fontWeight="700">Box-Baum</text>
+      <text x="480" y="58" fontSize="12" fill="#5b4a63">(Render Tree)</text>
+      <g fontFamily="ui-monospace, monospace" fontSize="13">
+        <text x="480" y="86">html</text>
+        <text x="496" y="106">body</text>
+        <text x="512" y="126">h2.title</text>
+        <text x="528" y="146" fill="#c21366" fontStyle="italic">::before "Tipp: "</text>
+        <text x="528" y="166" fill="#0e5c4b">"Angebot"</text>
+        <text x="512" y="186">p <tspan fill="#0e5c4b">"49 €"</tspan></text>
+        <text x="512" y="206" fill="#c21366" fontStyle="italic">anonyme Block-Box</text>
+        <text x="528" y="226" fill="#0e5c4b">"Lieferung"</text>
+      </g>
+      <text x="480" y="262" fontSize="12.5" fontWeight="700" fill="#c21366">kursiv: Box ohne Element</text>
+      <line x1="478" y1="282" x2="736" y2="282" stroke="#c21366" strokeOpacity="0.4" />
+      <text x="480" y="306" fontSize="12.5" fontWeight="700">Im DOM, aber ohne Box:</text>
+      <g fontSize="12.5" fill="#5b4a63">
+        <text x="480" y="328">head, link (display: none)</text>
+        <text x="480" y="348">div.box (display: contents,</text>
+        <text x="492" y="366">p rückt eine Ebene hoch)</text>
+        <text x="480" y="386">p.note (hidden → display: none)</text>
+      </g>
+
+      <path d="M310 210 L 326 210 L 326 472" fill="none" stroke="#5b4a63" strokeWidth="2" strokeDasharray="5 5" markerEnd="url(#rt-arrow)" />
+      <rect x="10" y="476" width="740" height="72" rx="10" fill="#e4f5ec" stroke="#3f9a6e" />
+      <text x="26" y="504" fontSize="17" fontWeight="700">Accessibility Tree</text>
+      <text x="26" y="530" fontSize="13">eigener Baum aus DOM und Stilen: Überschrift, Absatz, Text. p.note fehlt, display: none schließt aus.</text>
+    </g>
+  </svg>
+  <figcaption>DOM und CSSOM ergeben im Style-Schritt den Box-Baum. Er hat Elemente ohne Box und Boxen ohne Element. Der Accessibility Tree entsteht daneben, mit eigenen Regeln.</figcaption>
+</figure>
+
+<Callout type="info" title="Zwei Bedeutungen von CSSOM">
+Laut MDN ist das CSS Object Model „eine Reihe von APIs“, mit denen JavaScript CSS lesen und ändern kann, ähnlich wie der DOM für HTML. In den web.dev-Artikeln von 2014 ist das „CSSOM“ dagegen ein Baum, in dem sich Stile von `body` bis zum `span` nach unten vererben. Das ist eigentlich die Kaskade und die Vererbung, also der Style-Schritt. Beide Bilder meinen dasselbe Ziel: zu jedem Element seine Stile. Wenn im Interview „CSSOM“ fällt, sag kurz, welche Bedeutung du meinst.
+</Callout>
+
+## Wer bekommt eine Box?
+
+Die Regeln dafür stehen verteilt in CSS Display 3, CSS Pseudo-Elements 4, CSS 2.2 und im Rendering-Kapitel der HTML-Spezifikation. Zusammengefasst:
+
+| Fall | im DOM | Box | Platz | Accessibility Tree |
+|---|---|---|---|---|
+| `head`, `script`, `style`, `link`, `meta` | ja | nein, UA-Regel `display: none` | nein | nein |
+| `display: none` | ja | nein, auch nicht für Nachfahren | nein | nein |
+| Attribut `hidden` | ja | nein, UA-Regel `display: none` | nein | nein |
+| `display: contents` | ja | keine eigene, Kinder ja | nur die Kinder | soll bleiben, Browser teils fehlerhaft |
+| `visibility: hidden` | ja | ja, wird nicht gemalt | ja | nein |
+| `opacity: 0` | ja | ja | ja | ja |
+| `::before`/`::after` mit `content` | nein | ja | ja | laut MDN nicht zuverlässig |
+| `::before`/`::after` ohne `content` | nein | nein | nein | – |
+| `::marker` bei `display: list-item` | nein | ja | ja | – |
+| loser Text neben Block-Kindern | ja (Textknoten) | ja, in einer anonymen Block-Box | ja | – |
+| reiner Leerraum zwischen Blöcken | ja (Textknoten) | nein | nein | – |
+
+Ein paar Details, die im Interview den Unterschied machen:
+
+- **`head` hat einfach `display: none`.** Das Rendering-Kapitel der HTML-Spezifikation erwartet im User-Agent-Stylesheet eine Regel `area, base, …, head, link, meta, …, script, style, template, title { display: none; }`. Darum fehlt `head` im Render Tree, nicht wegen einer Sonderregel. Du kannst sie sogar überschreiben: `head, style { display: block }` zeigt den Inhalt eines `<style>` als Text an.
+- **`display: none` vererbt sich nicht, wirkt aber auf den ganzen Teilbaum.** Laut CSS Display 3 erzeugen „das Element und seine Nachfahren“ keine Boxen. Ein Kind mit `display: flex` hat trotzdem den computed value `flex`. Es hat nur keine Box.
+- **`display: contents` ersetzt das Element durch seinen Inhalt**, inklusive `::before` und `::after`. Laut Spezifikation betrifft das nur den Box-Baum. Selektoren, Events und Vererbung laufen weiter über den DOM. Bei ersetzten Elementen wie `img` und Formularfeldern wird `contents` zu `none`.
+- **Pseudo-Elemente brauchen `content`.** Laut MDN wird `::before` ohne `content`, mit einem ungültigen Wert, mit `normal` oder `none` nicht gerendert. `content: ""` erzeugt eine leere Box. Laut CSS Pseudo-Elements 4 entsteht die Box so, als wäre sie das erste bzw. letzte Kind des Elements.
+- **Leerraum zwischen Blöcken erzeugt keine Box.** CSS 2.2 (9.2.2.1): Leerraum, der laut `white-space` zusammenfällt, erzeugt keine anonymen Inline-Boxen.
+
+<Callout type="achtung" title="display: contents und Screenreader">
+Die Spezifikation sagt ausdrücklich: `display: contents` soll nur den Box-Baum ändern. Sie schreibt aber auch, dass große Browser das zum Zeitpunkt des Schreibens nicht korrekt umsetzen und dadurch die Semantik für assistive Technik verloren gehen kann. Nimm es auf neutralen Wrappern (`div`, Komponenten-Hosts ohne Rolle), nicht auf `ul`, `button`, `table` oder Überschriften. Mehr in [display](/css/display/).
+</Callout>
+
+## Anonyme Boxen: Boxen ohne Element
+
+CSS Display 3 definiert: Eine **anonyme Box** ist eine Box, die zu keinem Element gehört. Der Browser erzeugt sie, um den Box-Baum zu reparieren, wenn eine Box eine bestimmte Elternbox braucht. Die wichtigsten Fälle:
+
+- **Block-Container mit gemischtem Inhalt:** Hat ein Block-Container ein Block-Kind, darf er laut CSS 2.2 nur Block-Kinder haben. Loser Text und Inline-Elemente daneben kommen in anonyme Block-Boxen. Details in [Normal Flow](/css/normal-flow/).
+- **Flex und Grid:** Jede zusammenhängende Textfolge direkt im Container wird ein anonymes Item. Siehe [Flexbox-Grundlagen](/css/flexbox-grundlagen/).
+- **Tabellen:** Eine Tabellenzelle ohne Zeile drumherum bekommt laut CSS Display 3 eine anonyme Zeilenbox.
+
+Anonyme Boxen erben laut Spezifikation über den Box-Baum, nicht über den DOM. Kein Selektor erreicht sie, und keine DOM-API liefert sie. Messen kannst du sie nur indirekt: Ein `Range` um den Textknoten liefert mit `getClientRects()` die Rechtecke des Textes, also wo die anonyme Box liegt.
+
+## Das CSSOM als API
+
+Das CSSOM der Spezifikation ist eine Objekt-Schnittstelle. Die wichtigsten Teile:
+
+```js
+// Alle Stylesheets aus <style> und <link rel="stylesheet">
+const sheets = document.styleSheets; // StyleSheetList
+
+const sheet = sheets[0];             // CSSStyleSheet
+sheet.cssRules;                      // live CSSRuleList
+sheet.cssRules[0].selectorText;      // z.B. ".title::before"
+sheet.cssRules[0].style.content;     // z.B. '"Tipp: "'
+
+// Regeln ändern, ohne den Text im <style> anzufassen
+sheet.insertRule('.price { color: crimson; }', sheet.cssRules.length);
+sheet.deleteRule(0);
+
+// Konstruierte Stylesheets (z.B. für Shadow DOM oder Web Components)
+const shared = new CSSStyleSheet();
+shared.replaceSync(':host { display: block; }');
+document.adoptedStyleSheets = [...document.adoptedStyleSheets, shared];
+```
+
+Was die Spezifikation dazu festlegt:
+
+- **`cssRules` ist live.** Nach `insertRule()` steht die Regel sofort darin, und die Seite rendert neu. Der Text des `<style>`-Elements bleibt dabei unverändert. Das siehst du im Playground.
+- **Fremde Stylesheets sind gesperrt.** `cssRules`, `insertRule()` und `deleteRule()` werfen einen `SecurityError`, wenn das Stylesheet nicht „origin-clean“ ist. Das ist es nur, wenn die Antwort CORS-same-origin war. Ein CSS-Link von einem CDN ohne CORS lässt sich also nicht auslesen.
+- **`replaceSync()` und `replace()` gibt es nur bei konstruierten Stylesheets.** Sonst werfen sie einen `NotAllowedError`. `replaceSync()` entfernt `@import`-Regeln. Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) gibt es konstruierte Stylesheets seit Chrome 73, Firefox 101 und Safari 16.4.
+- **`adoptedStyleSheets`** nimmt laut MDN nur konstruierte Stylesheets desselben Dokuments. Sie gelten nach den Stylesheets aus `document.styleSheets`. Ein Stylesheet kann mehrere Shadow Roots gleichzeitig stylen.
+- **Das User-Agent-Stylesheet fehlt.** Es gehört laut MDN zum CSSOM im Sinne der Kaskade, ist aber über `document.styleSheets` nicht erreichbar.
+
+## Welche Werte liefert getComputedStyle?
+
+`getComputedStyle(el)` gibt laut MDN ein **live** aktualisiertes Objekt zurück. Es ist **schreibgeschützt**: Zum Setzen nimmst du `el.style` oder die Regeln im CSSOM. Mit dem zweiten Argument liest du Pseudo-Elemente: `getComputedStyle(el, '::before').content`.
+
+Der Name täuscht aber. Zurück kommt nicht immer der *computed value*, sondern der **resolved value**. CSS kennt mehrere Stufen eines Wertes (Details in [Vererbung](/css/vererbung/) und [Die Kaskade](/css/kaskade/)):
+
+| Stufe | Beispiel für `width: 60%` | wann |
+|---|---|---|
+| deklariert | `60%` in einer Regel | im CSSOM, `rule.style.width` |
+| computed value | `60%` | nach Kaskade und Vererbung, ohne Layout |
+| used value | z.B. `176.4px` | nach dem Layout, nur mit Box |
+| resolved value | einer von beiden | was `getComputedStyle` liefert |
+
+Die CSSOM-Spezifikation legt in Kapitel 9 fest, welcher es ist:
+
+- **`width`, `height`, `margin-*`, `padding-*`** (und die logischen Varianten): der used value, wenn die Eigenschaft für das Element gilt und `display` weder `none` noch `contents` ist. Sonst der computed value.
+- **`top`, `left`, `right`, `bottom`, `inset-*`**: der used value, wenn die Werte nicht überbestimmt sind.
+- **Farben** wie `color`, `background-color`, `border-*-color`: immer der used value.
+- **`line-height`**: `normal` bleibt `normal`, sonst der used value.
+- **Alles andere**: der computed value.
+
+<CodeCompare
+  lang="js"
+  badNote="Ohne Box liefert getComputedStyle den computed value. parseFloat macht daraus still die Zahl 60."
+  goodNote="Erst messen, wenn das Element eine Box hat. Dann ist width der used value in px."
+  bad={`panel.hidden = true;
+const w = parseFloat(getComputedStyle(panel).width);
+// "60%" → 60, keine Fehlermeldung`}
+  good={`panel.hidden = false;
+if (panel.getClientRects().length > 0) {
+  const w = panel.getBoundingClientRect().width;
+}`}
+/>
+
+Zwei Werkzeuge, um zu prüfen, ob etwas eine Box hat:
+
+- **`getClientRects()`** liefert laut CSSOM View eine leere Liste, wenn das Element keine Box hat. Sonst ein Rechteck pro Fragment, z.B. pro Zeile eines umbrochenen `span`.
+- **`checkVisibility()`** liefert `false`, wenn das Element keine Box hat (laut MDN etwa bei `display: none` oder `contents`) oder ein Vorfahr `content-visibility: hidden` hat. Mit `{ opacityProperty: true, visibilityProperty: true }` prüft es auch `opacity: 0` und `visibility: hidden`. Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) gibt es die Methode seit Chrome 105, Firefox 106 und Safari 17.4. Die Optionen `opacityProperty` und `visibilityProperty` kamen in Chrome 121 und Firefox 122, die älteren Namen `checkOpacity` und `checkVisibilityCSS` gelten als historische Aliase.
+
+## Warum CSS das Rendern blockiert
+
+Ohne fertiges CSSOM weiß der Browser nicht, welche Elemente Boxen bekommen und wie groß sie sind. Laut web.dev rendert er deshalb keinen verarbeiteten Inhalt, bevor das CSSOM gebaut ist. Sonst gäbe es den **Flash of Unstyled Content** (FOUC): erst nackter Text, dann ein Sprung.
+
+Die HTML-Spezifikation beschreibt dafür einen eigenen Mechanismus. Ein `<link rel="stylesheet">` und ein `<style>` sind „implicitly potentially render-blocking“, wenn der Parser sie erzeugt hat. Den DOM baut der Parser währenddessen weiter. CSS ist also **render-blocking**, aber **nicht parser-blocking**. Ein Stylesheet mit nicht passendem `media` blockiert laut web.dev nicht, wird aber trotzdem geladen.
+
+Was das für Ladereihenfolge, Prioritäten und Critical CSS bedeutet, steht in [Ressourcen, Prioritäten und der Critical Rendering Path](/html/ressourcen-laden/) und [preload, prefetch und fetchpriority](/html/resource-hints/). Was nach dem Box-Baum passiert, in [Style, Layout, Paint und Composite](/css/rendering-pipeline/).
+
+## Der vierte Baum: Accessibility Tree
+
+Laut MDN baut der Browser neben dem DOM einen Accessibility Tree für assistive Technik und aktualisiert beide zur selben Zeit. Er ist ein **Geschwister** des Box-Baums, keine Kopie davon: Er entsteht aus DOM, ARIA-Attributen und Stilen.
+
+WAI-ARIA 1.2 (Abschnitt 7.1) legt fest: Elemente samt Nachfahren, die laut Host-Sprache nicht angezeigt werden, etwa mit `display: none`, `visibility: hidden` oder dem HTML-Attribut `hidden`, dürfen nicht im Accessibility Tree stehen. `aria-hidden="true"` soll sie ebenfalls ausschließen. `opacity` steht nicht auf der Liste. Daraus folgt:
+
+- `opacity: 0`: Box ja, Accessibility Tree ja. Ein durchsichtiger Button wird weiter vorgelesen und ist fokussierbar.
+- `visibility: hidden`: Box ja, Accessibility Tree nein.
+- `display: contents`: Box nein, Accessibility Tree laut Spezifikation ja, in manchen Browsern aber nicht (siehe oben).
+- `::before` mit Text: Box ja. MDN rät davon ab, Inhalt per `::before` einzufügen, weil er für Screenreader nicht zuverlässig erreichbar ist.
+
+Welche Technik was versteckt, vergleicht [display: none, visibility und opacity](/css/verstecken/) im Detail. Wie Rollen und Namen aus semantischem HTML entstehen, zeigt [Semantisches HTML](/accessibility/semantic-html/).
+
+## Ausprobieren
+
+Der Playground hat ein festes kleines Dokument. Die Regler ändern CSS und Attribute. Die Seite liest danach aus der Vorschau, was dein Browser wirklich hat: den DOM, die Stylesheets mit ihren Regeln, `getComputedStyle`, `getClientRects()` und `checkVisibility()`. Der Box-Baum daneben ist aus diesen Messungen **abgeleitet**. Ihn kann keine API direkt ausgeben.
+
+<div className="not-prose demo-island" data-pagefind-ignore><RenderTreePlayground /></div>
+
+Achte auf diese Fälle:
+
+- **`display: contents`:** `div.box` bleibt im DOM und im CSSOM, verschwindet aber aus dem Box-Baum. „neu“ und „Lieferung morgen“ rücken in dieselbe anonyme Box und stehen in einer Zeile. `width` springt von Pixeln auf `60%`.
+- **`display: none`:** Die Nachfahren melden weiter `display: block`, haben aber keine Rechtecke.
+- **Attribut `hidden`:** Im CSSOM steht keine Regel dafür. Sie kommt aus dem User-Agent-Stylesheet.
+- **`insertRule()`:** Eine neue Regel erscheint im CSSOM, der Text im `<style>` bleibt gleich, und die Farbe ändert sich sofort.
+
+## Frameworks: Knoten, Boxen und Stylesheets
+
+**React.** Laut react.dev hat das Gruppieren mit `<Fragment>` (`<>…</>`) keine Wirkung auf den DOM. Ein Fragment erzeugt also weder einen Knoten noch eine Box. Das ist der saubere Weg, wenn eine Komponente mehrere Grid- oder Flex-Items liefern soll. `display: contents` ist etwas anderes: Das Element steht weiter im DOM, nur seine Box fehlt.
+
+**Angular.** Laut angular.dev ist das Element, das zum Selektor einer Komponente passt, ihr **Host-Element**, und das Template wird darin gerendert. Es ist ein echtes Element im DOM. Für ein unbekanntes Element wie `app-card` steht keine Regel im User-Agent-Stylesheet, es gilt der Anfangswert von `display`, laut MDN `inline`. Deshalb siehst du in vielen Projekten `:host { display: block; }` oder, wenn der Host im Layout stören würde, `:host { display: contents; }`.
+
+Zur Kapselung der Stile: Im Standardmodus `ViewEncapsulation.Emulated` erzeugt Angular laut angular.dev ein eindeutiges Attribut pro Komponente, hängt es an die Elemente im Template und an die Selektoren in den Stilen. Im Angular-Quellcode heißen die Vorlagen dafür `_nghost-%COMP%` und `_ngcontent-%COMP%`. `:host` wird beim Kompilieren in einen solchen Attributselektor umgeschrieben. Im CSSOM landet also normales CSS mit Attributselektoren, kein Shadow DOM. Erst `ViewEncapsulation.ShadowDom` hängt laut angular.dev eine echte Shadow Root an das Host-Element.
+
+**Next.js.** Laut Next.js-Doku fasst `next build` das importierte CSS zu mehreren minifizierten Dateien zusammen. Die Doku zur experimentellen Option `inlineCss` begründet sie damit, dass CSS-Dateien render-blocking sind. Mit der Option erzeugt Next.js statt `<link>` ein `<style>` im `<head>`. Das spart Anfragen bei Erstbesuchen, verhindert aber, dass wiederkehrende Besucher das Stylesheet aus dem Cache nehmen.
+
+## Typische Fehler
+
+- **Render Tree und DOM gleichsetzen.** „Das Element ist im DOM, also wird es dargestellt“ stimmt nicht. Und umgekehrt: Was du siehst (`::before`, Aufzählungspunkte), ist nicht unbedingt im DOM.
+- **Sichtbarkeit nur über `display` prüfen.** `getComputedStyle(el).display !== 'none'` sagt nichts über Vorfahren. Nimm `getClientRects().length` oder `checkVisibility()`.
+- **Breite versteckter Elemente mit `getComputedStyle` messen.** Ohne Box kommt der computed value zurück, etwa `60%` oder `auto`.
+- **`getComputedStyle` zum Schreiben nutzen.** Das Objekt ist schreibgeschützt. Setze Stile über `el.style`, Klassen oder das CSSOM.
+- **Inhalt in `::before` schreiben.** Er steht nicht im DOM, ist laut MDN für Screenreader nicht zuverlässig erreichbar. Nimm es nur für Deko.
+- **`display: contents` auf semantische Elemente setzen.** Kann laut CSS Display 3 die Semantik für assistive Technik entfernen.
+- **`cssRules` ohne `try … catch` lesen.** Ein einziges fremdes Stylesheet ohne CORS lässt die ganze Schleife mit `SecurityError` abbrechen.
+- **Den Preis von CSS unterschätzen.** Jedes Stylesheet im `<head>` hält das erste Rendern auf, auch wenn es nur für eine andere Seite gebraucht wird.
+
+<Callout type="tipp" title="In den DevTools nachsehen">
+Den DOM zeigt der Elements-Tab, `::before` und `::marker` stehen dort als eigene Zeilen, obwohl sie keine DOM-Knoten sind. Den Accessibility Tree zeigt in Chrome der Tab „Accessibility“, in Firefox der Accessibility Inspector. Die Regeln eines Elements samt User-Agent-Stylesheet siehst du unter „Styles“, die aufgelösten Werte unter „Computed“.
+</Callout>
