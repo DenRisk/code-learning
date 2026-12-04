@@ -451,7 +451,7 @@ export default function FormSubmitPlayground() {
                 ))}
               </ul>
               {!a.consistent && (
-                <p className="fs-warn">
+                <p className="fsub-warn">
                   Hinweis: Dein Browser liefert in <C>FormData</C> {a.entries.length} Einträge, unsere Erklärung zählt{' '}
                   {a.rows.filter((r) => r.inRequest).length}. Der Request unten nutzt die Werte des Browsers.
                 </p>
@@ -504,7 +504,7 @@ export default function FormSubmitPlayground() {
                   <strong>Letzte Aktion:</strong> {event}
                 </p>
               )}
-              <ol className="fs-steps">
+              <ol className="fsub-steps">
                 <li>
                   <strong>Submitter:</strong> {sub === 'enter' ? <>Enter im Suchfeld löst die implizite Übermittlung aus. Der Browser klickt den Standard-Button „{a.submitterLabel}“.</> : <>Der Button „{a.submitterLabel}“.</>}
                   {a.methodFrom === 'formmethod' && (

@@ -467,7 +467,7 @@ export default function CustomPropsPlayground() {
             </table>
           </div>
           {mismatches.length > 0 && (
-            <p className="cp-warn" role="status">
+            <p className="cprop-warn" role="status">
               Messung und Erwartung weichen ab bei: {mismatches.join(', ')}. Die Erwartung ist eine Nachrechnung der
               Regeln aus der Spezifikation. Maßgeblich ist, was dein Browser misst.
             </p>

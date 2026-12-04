@@ -330,7 +330,7 @@ export default function SpecificityWarPlayground() {
         </p>
       )}
       {mismatch && (
-        <p className="ap-warn">
+        <p className="apt-warn">
           Achtung: Der Browser misst {measuredDecl ? measuredDecl.label : 'eine andere Farbe'}, das Modell sagt {predicted!.label}. Das
           Modell dieser Seite ist vereinfacht (nur Autoren-CSS, kein Shadow DOM, keine Animationen). Die Messung zählt.
         </p>

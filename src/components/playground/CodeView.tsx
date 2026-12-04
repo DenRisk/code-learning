@@ -11,13 +11,15 @@ type Tok = [cls: string, text: string];
 
 function cssValue(v: string): Tok[] {
   const out: Tok[] = [];
-  const re = /(!important)|(-?\d*\.?\d+(?:[a-z%]+)?)|("[^"]*"|'[^']*')|([\w-]+(?=\())|([^\s\d!"'(),]+)|(\s+|[(),])/gi;
+  // Gruppe 0 vorweg: Hex-Farben wie #c62828 als ein Token (sonst zerfallen sie in "#c" und "62828")
+  const re = /(#[0-9a-f]{3,8}\b)|(!important)|(-?\d*\.?\d+(?:[a-z%]+)?)|("[^"]*"|'[^']*')|([\w-]+(?=\())|([^\s\d!"'(),]+)|(\s+|[(),])/gi;
   for (const m of v.matchAll(re)) {
-    if (m[1]) out.push(['tk-at', m[1]]);
-    else if (m[2]) out.push(['tk-num', m[2]]);
-    else if (m[3]) out.push(['tk-str', m[3]]);
-    else if (m[4]) out.push(['tk-fn', m[4]]);
-    else if (m[5]) out.push(['tk-val', m[5]]);
+    if (m[1]) out.push(['tk-num', m[1]]);
+    else if (m[2]) out.push(['tk-at', m[2]]);
+    else if (m[3]) out.push(['tk-num', m[3]]);
+    else if (m[4]) out.push(['tk-str', m[4]]);
+    else if (m[5]) out.push(['tk-fn', m[5]]);
+    else if (m[6]) out.push(['tk-val', m[6]]);
     else out.push(['tk-punct', m[0]]);
   }
   return out;
