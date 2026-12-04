@@ -32,6 +32,9 @@ export function LivePreview({ title, html, css, minHeight = 160, onRender }: Pro
   const [height, setHeight] = useState(minHeight);
   const onRenderRef = useRef(onRender);
   onRenderRef.current = onRender;
+  // onLoad kann während der Hydration feuern, bevor React die Komponente eingehängt hat.
+  // Ein setState dann erzeugt eine Warnung. Der Effekt unten fängt diesen Fall ohnehin ab.
+  const mounted = useRef(false);
 
   // Das Grundgerüst wird nur einmal gesetzt
   const [srcDoc] = useState(
@@ -42,6 +45,7 @@ export function LivePreview({ title, html, css, minHeight = 160, onRender }: Pro
   // Das iframe kann schon vor der Hydration fertig geladen sein (dann verpasst React onLoad).
   // Deshalb beim Einhängen prüfen und kurz nachfassen, bis das Grundgerüst da ist.
   useEffect(() => {
+    mounted.current = true;
     const frame = ref.current;
     const ready = () => {
       const d = frame?.contentDocument;
@@ -51,12 +55,17 @@ export function LivePreview({ title, html, css, minHeight = 160, onRender }: Pro
       }
       return false;
     };
-    if (ready()) return;
-    let tries = 0;
-    const timer = window.setInterval(() => {
-      if (ready() || ++tries > 100) window.clearInterval(timer);
-    }, 100);
-    return () => window.clearInterval(timer);
+    let timer: number | undefined;
+    if (!ready()) {
+      let tries = 0;
+      timer = window.setInterval(() => {
+        if (ready() || ++tries > 100) window.clearInterval(timer);
+      }, 100);
+    }
+    return () => {
+      mounted.current = false;
+      window.clearInterval(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -94,7 +103,9 @@ export function LivePreview({ title, html, css, minHeight = 160, onRender }: Pro
       sandbox="allow-same-origin"
       srcDoc={srcDoc}
       style={{ height }}
-      onLoad={(e) => setDoc(e.currentTarget.contentDocument)}
+      onLoad={(e) => {
+        if (mounted.current) setDoc(e.currentTarget.contentDocument);
+      }}
     />
   );
 }
