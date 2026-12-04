@@ -1,0 +1,851 @@
+---
+title: dialog und modale Dialoge
+navTitle: dialog
+topic: html
+group: native-elemente
+summary: Was showModal(), show() und das open-Attribut wirklich unterscheidet. Top Layer, inert, Fokus beim Öffnen und Schließen, returnValue, cancel und close, form method="dialog", closedby und Light Dismiss, Invoker Commands, Scroll-Sperre und die Fallen in React und Angular.
+level: Fortgeschritten
+tags: [dialog, showModal, Top Layer, closedby, returnValue]
+cheatsheet:
+  - '`showModal()` = modal: Top Layer, `::backdrop`, Rest des Dokuments **inert**, Esc schließt. `show()` = nicht modal: nichts davon.'
+  - 'Das `open`-Attribut nicht selbst setzen oder entfernen. Entfernen feuert kein `close`, und nach `showModal()` bleibt das Dokument blockiert.'
+  - '`showModal()` wirft `InvalidStateError`, wenn der Dialog schon **nicht modal** offen ist oder nicht im Dokument hängt. Ist er schon modal offen, passiert nichts.'
+  - 'Anfangsfokus: Element mit `autofocus` im Dialog, sonst das erste per Tab erreichbare Element, sonst der Dialog. `autofocus` am Dialog selbst hilft nur, wenn der Dialog fokussierbar ist (in Chrome 156 nicht: Fokus landet trotzdem auf dem ersten Button).'
+  - 'Beim Schließen geht der Fokus zurück zum vorher fokussierten Element: nach `showModal()` immer, nach `show()` nur, wenn der Fokus im Dialog war.'
+  - '`close(v)` setzt `returnValue` nur, wenn `v` übergeben wird. Sonst bleibt der **alte** Wert stehen. Vor dem Öffnen leeren.'
+  - 'Das `close`-Event kommt später als Task. Direkt nach `close()` ist `open` schon `false`.'
+  - 'Esc → `cancel` → `close`. `preventDefault()` in `cancel` wirkt nur nach einer Nutzeraktivierung. Zweimal Esc schließt trotzdem.'
+  - '`requestClose(v)`: wie Esc per Skript, `cancel` ist immer abbrechbar, `closedby` wird ignoriert.'
+  - '`closedby`: `any` (auch Klick daneben), `closerequest` (Esc), `none`. Ohne Attribut: `closerequest` nach `showModal()`, sonst `none`.'
+  - '`<form method="dialog">` validiert, feuert `submit` und schließt dann mit dem `value` des Buttons. „Abbrechen“ braucht `formnovalidate`.'
+  - '`command="show-modal|close|request-close"` + `commandfor="id"` öffnet und schließt ohne JavaScript. In einem `form` mit `type="button"`.'
+  - 'Scrollen hinter dem Dialog sperrt der Browser **nicht**. Das ist deine Aufgabe.'
+terms:
+  - { term: 'Modaler Dialog', definition: 'Ein Dialog, der den Rest der Seite blockiert, bis er geschlossen ist. Beim `dialog`-Element nur mit `showModal()`.' }
+  - { term: 'Top Layer', definition: 'Eine Ebene über dem ganzen Dokument. Modale Dialoge, Popovers und Vollbild-Elemente liegen dort, unabhängig von `z-index` und Vorfahren.' }
+  - { term: '::backdrop', definition: 'Pseudo-Element direkt hinter einem Element im Top Layer. Füllt den Viewport, ideal zum Abdunkeln der Seite.' }
+  - { term: 'inert', definition: 'Nicht bedienbar: keine Klicks, kein Fokus, nicht im Accessibility Tree. Ein modaler Dialog macht alles außer sich selbst inert, ohne dass ein `inert`-Attribut erscheint.' }
+  - { term: 'Close Request', definition: 'Plattform-Geste zum Schließen: Esc am Desktop, die Zurück-Geste auf Android, Dismiss-Gesten von Hilfstechnik.' }
+  - { term: 'Close Watcher', definition: 'Interner Mechanismus der HTML-Spezifikation, der Close Requests an das zuletzt geöffnete Overlay verteilt. Begrenzt, wie oft eine Seite das Schließen verhindern darf.' }
+  - { term: 'Light Dismiss', definition: 'Schließen durch einen Klick außerhalb des Elements. Beim Dialog nur mit `closedby="any"`.' }
+  - { term: 'returnValue', definition: 'String am Dialog, meist der `value` des Buttons, der ihn geschlossen hat. Startwert: leerer String.' }
+  - { term: 'Invoker Commands', definition: 'Die Attribute `command` und `commandfor` an einem `button`. Sie lösen ohne JavaScript Aktionen an einem anderen Element aus, z.B. `show-modal`.' }
+related:
+  - accessibility/tastatur-fokus
+  - css/stacking-context
+  - html/popover
+  - accessibility/aria
+  - html/formdata-buttons
+  - html/validierung
+  - html/details-summary
+  - css/transitions
+  - html/native-statt-js
+  - html/html-in-frameworks
+interview:
+  - question: 'Was ist der Unterschied zwischen `show()`, `showModal()` und dem `open`-Attribut?'
+    level: leicht
+    kind: Vergleich
+    short: |
+      `showModal()` öffnet modal: Der Dialog kommt in den Top Layer mit `::backdrop`, der Rest der Seite wird inert, und Esc schließt. `show()` öffnet nicht modal: kein Top Layer, Seite bleibt bedienbar, Esc schließt standardmäßig nicht. Das `open`-Attribut zeigt den Dialog nur an. Es setzt keinen Fokus und sollte nicht direkt gesetzt werden.
+    detail: |
+      Beide Methoden setzen laut Spezifikation das `open`-Attribut, merken sich das gerade fokussierte Element und führen die *dialog focusing steps* aus. `showModal()` macht zusätzlich:
+
+      - `is modal` auf `true`, daher passt `:modal`,
+      - das Dokument ist „blocked by a modal dialog“: alles außer dem Dialog wird inert,
+      - den Dialog in den Top Layer legen.
+
+      Wer das Attribut von Hand setzt, überspringt all das, auch den Fokuswechsel. Entfernt man es wieder, feuert kein `close`-Event, und nach `showModal()` bliebe das Dokument blockiert. Die Spezifikation rät deshalb ausdrücklich, `open` nie manuell zu entfernen.
+    pitfalls:
+      - '`<dialog open>` in JSX ist immer nicht modal.'
+      - '`show()` setzt den Fokus trotzdem in den Dialog. Nur der Hintergrund bleibt erreichbar.'
+  - question: 'Ein Dialog wird mit `<dialog open={isOpen}>` gesteuert. Warum gibt es kein Abdunkeln, kein Escape und keinen Fokus-Trap?'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: tsx
+      code: |
+        function ConfirmDialog({ isOpen }: { isOpen: boolean }) {
+          return (
+            <dialog open={isOpen}>
+              <p>Wirklich löschen?</p>
+            </dialog>
+          );
+        }
+    short: |
+      React setzt nur das `open`-Attribut. Damit ist der Dialog nicht modal: kein Top Layer, kein `::backdrop`, kein inert, kein Fokuswechsel. Für ein Modal brauchst du `showModal()` über eine Ref, z.B. in einem Effect, und musst den Zustand beim `close`-Event zurücksetzen.
+    detail: |
+      Laut Spezifikation macht nur `showModal()` den Dialog modal. Das Attribut allein ist reine Anzeige.
+
+      Dazu kommt das Schließen. Schließt der Browser den Dialog selbst (Esc, `method="dialog"`), weiß React davon nichts. `isOpen` bleibt `true`. Deshalb gehört ein `onClose`-Handler dazu, der den State zurücksetzt.
+
+      Die React-Doku zeigt das Muster mit `useEffect`: `showModal()` im Effect, `close()` in der Cleanup-Funktion. In Strict Mode ruft React im Development dann `showModal()`, `close()` und wieder `showModal()` auf.
+    example:
+      lang: tsx
+      code: |
+        function ConfirmDialog({ isOpen, onClose }: Props) {
+          const ref = useRef<HTMLDialogElement>(null);
+          useEffect(() => {
+            const dialog = ref.current;
+            if (!isOpen || !dialog) return;
+            dialog.showModal();
+            return () => dialog.close();
+          }, [isOpen]);
+          return (
+            <dialog ref={ref} onClose={onClose} aria-labelledby="confirm-title">
+              <h2 id="confirm-title">Wirklich löschen?</h2>
+              <form method="dialog"><button value="ok">OK</button></form>
+            </dialog>
+          );
+        }
+    pitfalls:
+      - '`open={false}` entfernt das Attribut. Ein `close`-Event gibt es dann nicht.'
+      - 'Reacts `onClose` bubbelt laut React-Doku, anders als das native Event. Ein verschachtelter Dialog löst auch den Handler des äußeren aus.'
+  - question: 'Was steht nach diesem Ablauf in `dialog.returnValue`?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        // <form method="dialog"><button value="speichern">Speichern</button></form>
+        dialog.showModal();
+        // Nutzer klickt „Speichern“
+        dialog.showModal();
+        // Nutzer drückt Escape
+        dialog.returnValue; // ?
+    short: |
+      `"speichern"`. Escape schließt mit dem Rückgabewert `null`, und bei `null` lässt der Browser `returnValue` unverändert. Deshalb vor jedem Öffnen `dialog.returnValue = ''` setzen.
+    detail: |
+      In den Schließen-Schritten der Spezifikation steht: *If result is not null, then set returnValue to result.* Ein Close Request (Esc) und `close()` ohne Argument übergeben `null`. Ein Button ohne `value`-Attribut ebenfalls: Sein „optional value“ ist dann `null`, nicht der leere String.
+
+      `showModal()` setzt `returnValue` nicht zurück. Der Wert bleibt also über mehrere Öffnungen stehen. Im Playground kannst du das mit dem Schalter „returnValue vor dem Öffnen leeren“ nachstellen.
+    pitfalls:
+      - 'Im `close`-Handler „kein Wert = abgebrochen“ annehmen. Ohne Zurücksetzen steht dort der Wert vom letzten Mal.'
+  - question: 'Du rufst im `cancel`-Handler `preventDefault()` auf. Warum schließt der Dialog beim zweiten Escape trotzdem?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Escape ist ein Close Request. Laut Spezifikation darf eine Seite ihn nur abbrechen, wenn sie eine frische Nutzeraktivierung hat (history-action activation). Das erste abgebrochene `cancel` verbraucht sie. Beim zweiten Escape ohne Klick dazwischen ist `cancel` nicht mehr abbrechbar (`cancelable = false`), und der Dialog schließt.
+    detail: |
+      Der Dialog hängt an einem **Close Watcher**. Bei einem Close Request ruft der Browser dessen cancel-Aktion mit `canPreventClose` auf. Das ist nur `true`, wenn das Fenster history-action activation hat. Wird `cancel` abgebrochen, verbraucht der Browser diese Aktivierung.
+
+      Grund ist Missbrauchsschutz: Auf Android ist die Zurück-Geste ebenfalls ein Close Request. Ohne Limit könnte eine Seite den Nutzer festhalten.
+
+      Escape selbst zählt nicht als Aktivierung. In Chrome 156 gemessen: Nach einem Klick in den Dialog ist das erste `cancel` abbrechbar, das zweite nicht. Ohne vorherigen Klick ist schon das erste nicht abbrechbar.
+
+      `requestClose()` aus deinem Code ist davon ausgenommen. Dort ist `cancel` immer abbrechbar.
+    pitfalls:
+      - '`cancel` für „Ungespeicherte Änderungen verwerfen?“ nutzen und erwarten, dass es immer greift. Es greift nicht immer.'
+      - 'Im `keydown`-Handler `preventDefault()` für Escape stoppt den Close Request komplett. Das ist ein Tastatur-Trap-Risiko.'
+  - question: 'Wann nimmst du `<dialog>`, wann ein Popover, wann ein `div` mit `role="dialog"` oder das Angular CDK?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Muss der Rest der Seite gesperrt sein, nimm `<dialog>` mit `showModal()`. Darf die Seite bedienbar bleiben (Menü, Hinweis, Tooltip-artiges), nimm ein Popover. Ein `div` mit `role="dialog"` und `aria-modal` brauchst du nur, wenn nichts Natives passt. Dann musst du Fokus, Escape und das Sperren des Hintergrunds selbst bauen. Das CDK nimmt dir das ab, ist aber eine JavaScript-Lösung.
+    detail: |
+      - **`<dialog>` + `showModal()`:** Top Layer, inert, Escape, Fokus hinein und zurück: alles vom Browser.
+      - **Popover API:** Top Layer und Light Dismiss, aber nicht modal. Laut Spezifikation blockiert nur ein modaler Dialog das Dokument.
+      - **`role="dialog"` + `aria-modal="true"`:** ARIA ändert nur die Semantik. Verhalten musst du selbst bauen, siehe [ARIA](/accessibility/aria/).
+      - **Angular CDK Dialog:** rendert laut Quellcode ein eigenes Element `cdk-dialog-container` mit `role="dialog"` im Overlay-Container. Es fängt den Fokus per JavaScript (FocusTrap), setzt `aria-hidden` auf die Geschwister des Overlay-Containers, schließt mit Escape und gibt den Fokus standardmäßig zurück (`restoreFocus: true`). `ariaModal` ist dort standardmäßig `false`.
+    pitfalls:
+      - 'Ein Menü oder Tooltip als `<dialog>` bauen. Die Spezifikation sagt ausdrücklich: Kontextmenüs, Tooltips und Listboxen sind keine Dialoge.'
+  - question: 'Im Dialog ist das Feld `required`. Der Button „Abbrechen“ schließt den Dialog nicht. Warum?'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: html
+      code: |
+        <dialog id="profil">
+          <form method="dialog">
+            <input name="name" required>
+            <button value="abbrechen">Abbrechen</button>
+            <button value="speichern">Speichern</button>
+          </form>
+        </dialog>
+    short: |
+      `method="dialog"` ist ein ganz normales Absenden. Der Browser validiert zuerst. Mit leerem Pflichtfeld bricht er ab, bevor er den Dialog schließt. Lösung: `formnovalidate` an „Abbrechen“ oder dort `type="button"` mit `dialog.close('abbrechen')`.
+    detail: |
+      Im Submit-Algorithmus der Spezifikation kommen Validierung und das `submit`-Event **vor** der Prüfung auf die Methode. Erst danach heißt es: *If method is dialog*, dann schließe den nächsten Vorfahren-`dialog` mit dem `value` des Submitters.
+
+      Daraus folgt auch: Ein `submit`-Handler mit `preventDefault()` verhindert das Schließen. Und es gibt einen `submit`-Event, den du zum Speichern nutzen kannst.
+
+      Laut MDN bleiben die Werte im Formular erhalten. Gesendet wird nichts.
+    pitfalls:
+      - 'Escape funktioniert trotzdem. Deshalb fällt der Fehler oft erst Maus-Nutzern auf.'
+exercises:
+  - title: Modal in React
+    task: |
+      Die Komponente soll ein echtes Modal sein: Hintergrund gesperrt, Escape schließt, und `open` im Parent bleibt synchron. Baue sie um.
+    start:
+      lang: tsx
+      code: |
+        function DeleteDialog({ open, onDone }: { open: boolean; onDone: (ok: boolean) => void }) {
+          return (
+            <dialog open={open}>
+              <h2>Eintrag löschen?</h2>
+              <button onClick={() => onDone(false)}>Abbrechen</button>
+              <button onClick={() => onDone(true)}>Löschen</button>
+            </dialog>
+          );
+        }
+    goal: |
+      `showModal()` statt `open`-Prop. Escape, Abbrechen und Löschen melden das Ergebnis über **einen** Weg. Der Dialog hat einen Namen.
+    hint: |
+      Ref plus `useEffect`. Das Ergebnis liest du im `close`-Event aus `returnValue`. Was steht dort nach Escape?
+    solution:
+      lang: tsx
+      code: |
+        function DeleteDialog({ open, onDone }: { open: boolean; onDone: (ok: boolean) => void }) {
+          const ref = useRef<HTMLDialogElement>(null);
+          const cancelRef = useRef<HTMLButtonElement>(null);
+
+          useEffect(() => {
+            const dialog = ref.current;
+            if (!open || !dialog) return;
+            dialog.returnValue = '';
+            dialog.showModal();
+            cancelRef.current?.focus(); // harmlose Option zuerst
+            return () => dialog.close();
+          }, [open]);
+
+          return (
+            <dialog
+              ref={ref}
+              aria-labelledby="del-title"
+              onClose={(e) => onDone(e.currentTarget.returnValue === 'loeschen')}
+            >
+              <h2 id="del-title">Eintrag löschen?</h2>
+              <form method="dialog">
+                <button ref={cancelRef} value="abbrechen">Abbrechen</button>
+                <button value="loeschen">Löschen</button>
+              </form>
+            </dialog>
+          );
+        }
+    explanation: |
+      - Nur `showModal()` macht den Dialog modal. Die Cleanup-Funktion schließt ihn, wenn `open` wieder `false` wird oder die Komponente verschwindet.
+      - Alle Wege landen im `close`-Event: Buttons über `method="dialog"`, Escape über `cancel` → `close`. Das Ergebnis steht in `returnValue`. Nach Escape ist es `''`, weil der Effect den Wert vor dem Öffnen leert.
+      - Bei destruktiven Aktionen kommt der Fokus zuerst auf die harmlose Option. Reacts `autoFocus`-Prop hilft hier nicht: Beim Rendern im Browser schreibt React kein `autofocus`-Attribut ins DOM (in React 19.3 gemessen), also sieht `showModal()` keins. Deshalb `focus()` direkt nach `showModal()`.
+      - Achtung: `onDone` wird auch aufgerufen, wenn der Parent `open` auf `false` setzt, weil die Cleanup `close()` aufruft.
+  - title: Bestätigen ohne JavaScript
+    task: |
+      Baue einen Löschen-Dialog, der sich ohne eigenes JavaScript öffnet und schließt. „Abbrechen“ soll ohne Validierung schließen, „Löschen“ soll das Formular wirklich an `/loeschen` schicken.
+    start:
+      lang: html
+      code: |
+        <button>Eintrag löschen</button>
+
+        <dialog>
+          <h2>Eintrag löschen?</h2>
+          <form action="/loeschen" method="post">
+            <input type="hidden" name="id" value="42">
+            <button>Abbrechen</button>
+            <button>Löschen</button>
+          </form>
+        </dialog>
+    goal: |
+      Öffnen per `command="show-modal"`. „Abbrechen“ schließt nur den Dialog, „Löschen“ sendet POST an `/loeschen`.
+    hint: |
+      Ein Button mit `commandfor` braucht ein `id` am Ziel. Für „Abbrechen“ gibt es zwei Wege: `command="close"` oder `formmethod="dialog"`.
+    solution:
+      lang: html
+      code: |
+        <button type="button" commandfor="del-dialog" command="show-modal">
+          Eintrag löschen
+        </button>
+
+        <dialog id="del-dialog" aria-labelledby="del-title">
+          <h2 id="del-title">Eintrag löschen?</h2>
+          <form action="/loeschen" method="post">
+            <input type="hidden" name="id" value="42">
+            <button type="submit" formmethod="dialog" formnovalidate value="abbrechen" autofocus>
+              Abbrechen
+            </button>
+            <button type="submit">Löschen</button>
+          </form>
+        </dialog>
+    explanation: |
+      `formmethod="dialog"` überschreibt am Button die Methode des Formulars. Der Klick schließt den Dialog und setzt `returnValue` auf `"abbrechen"`. Gesendet wird nichts.
+
+      Mit `command="close"` ginge es auch. Dann braucht der Button im Formular aber `type="button"`. Ohne `type` tut ein Button mit `commandfor` in einem Formular laut Spezifikation gar nichts (in Chrome 156 gemessen).
+
+      Support (laut MDN-Kompatibilitätsdaten, geprüft Dezember 2026): `command`/`commandfor` ab Chrome 135, Firefox 144, Safari 26.2. Für ältere Browser brauchst du einen JavaScript-Fallback.
+  - title: Ungespeicherte Änderungen
+    task: |
+      Ein Bearbeiten-Dialog soll vor dem Schließen nachfragen, wenn sich etwas geändert hat. Das gilt für Escape und für den ×-Button. „Speichern“ schließt immer.
+    start:
+      lang: js
+      code: |
+        const dialog = document.getElementById('edit');
+        let dirty = false;
+        dialog.addEventListener('input', () => { dirty = true; });
+
+        document.getElementById('x').addEventListener('click', () => {
+          if (!dirty || confirm('Änderungen verwerfen?')) dialog.close();
+        });
+    goal: |
+      Die Abfrage steht an **einer** Stelle. Escape und × verhalten sich gleich.
+    hint: |
+      Welche Methode feuert erst `cancel` und dann `close`?
+    solution:
+      lang: js
+      code: |
+        const dialog = document.getElementById('edit');
+        let dirty = false;
+        dialog.addEventListener('input', () => { dirty = true; });
+        dialog.addEventListener('close', () => { dirty = false; });
+
+        // Eine Stelle für Escape und ×
+        dialog.addEventListener('cancel', (event) => {
+          if (dirty && !confirm('Änderungen verwerfen?')) event.preventDefault();
+        });
+
+        document.getElementById('x').addEventListener('click', () => {
+          dialog.requestClose(); // feuert cancel, dann close
+        });
+    explanation: |
+      `requestClose()` verhält sich wie ein Close Request: erst `cancel`, dann `close`. Die Spezifikation beschreibt es genau als Hilfe, um Abbrechen- und Schließen-Logik in den beiden Handlern zu bündeln.
+
+      Zwei Grenzen: Bei Escape ist `cancel` nur nach einer Nutzeraktivierung abbrechbar. Zweimal Escape ohne Klick dazwischen schließt trotzdem. Und `requestClose()` gibt es laut MDN-Kompatibilitätsdaten erst ab Chrome 134, Firefox 139 und Safari 18.4 (geprüft Dezember 2026).
+quiz:
+  - question: 'Was passiert bei diesem Code?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        dialog.show();
+        dialog.showModal();
+    options:
+      - 'Der Dialog wird modal.'
+      - '`showModal()` wirft einen `InvalidStateError`.'
+      - 'Nichts, der zweite Aufruf wird ignoriert.'
+      - 'Es öffnen sich zwei Dialoge.'
+    answer: 1
+    explanation: |
+      Laut Spezifikation wirft `showModal()`, wenn der Dialog schon offen, aber nicht modal ist. Umgekehrt wirft auch `show()` auf einem modalen Dialog. Nur der gleiche Aufruf zweimal (`showModal()` auf einem modalen Dialog) tut nichts. Im Playground-Browser (Chrome 156) gemessen.
+  - question: 'Richtig oder falsch: Ein Element mit `position: fixed; z-index: 9999` liegt über einem Dialog, der mit `showModal()` geöffnet wurde.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Der modale Dialog liegt im Top Layer. Laut CSS Positioned Layout 4 malt der Browser den Top Layer nach dem ganzen Dokument. Kein `z-index` aus dem Dokument kommt darüber. Mehr in [Stacking Context](/css/stacking-context/).
+  - question: Welche Wege machen den Rest der Seite inert?
+    options:
+      - '`dialog.showModal()`'
+      - '`dialog.show()`'
+      - '`dialog.setAttribute(''open'', '''')`'
+      - '`popover.showPopover()`'
+    answer: [0]
+    explanation: |
+      Nur `showModal()`. Laut Spezifikation ist das Dokument dann „blocked by a modal dialog“, und alles außer dem Dialog wird inert. `show()`, das Attribut und Popovers lassen die Seite bedienbar.
+  - question: Was gibt die Konsole in welcher Reihenfolge aus?
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        dialog.addEventListener('close', () => console.log('close-Event'));
+        dialog.showModal();
+        dialog.close('ok');
+        console.log(dialog.open, dialog.returnValue);
+    options:
+      - '`close-Event`, dann `false "ok"`'
+      - '`false "ok"`, dann `close-Event`'
+      - '`true ""`, dann `close-Event`'
+      - '`false ""`, dann `close-Event`'
+    answer: 1
+    explanation: |
+      `close()` entfernt `open` und setzt `returnValue` sofort. Das `close`-Event reiht der Browser nur als Task ein. Es kommt also erst nach deinem synchronen Code. Im Playground-Protokoll siehst du denselben Abstand.
+  - question: Der Button soll den Dialog schließen, tut aber nichts. Warum?
+    kind: Fehlersuche
+    code:
+      lang: html
+      code: |
+        <dialog id="d">
+          <form action="/speichern" method="post">
+            <button commandfor="d" command="close">Abbrechen</button>
+            <button type="submit">Speichern</button>
+          </form>
+        </dialog>
+    options:
+      - '`command="close"` gibt es nicht, es heißt `hide`.'
+      - 'Der Button steht in einem Formular und hat kein `type`. Dann bricht seine Aktivierung laut Spezifikation ab.'
+      - '`commandfor` funktioniert nur außerhalb des Dialogs.'
+    answer: 1
+    explanation: |
+      Ein Button mit `commandfor` ist kein Submit-Button. Hat er einen Form-Owner und steht `type` im Auto-Zustand, endet sein Aktivierungsverhalten laut Spezifikation einfach. Mit `type="button"` läuft der Befehl. In Chrome 156 gemessen.
+  - question: 'Ein Dialog ohne `closedby`-Attribut wird mit `showModal()` geöffnet. Was liefert `dialog.closedBy`?'
+    options:
+      - '`""`'
+      - '`"auto"`'
+      - '`"closerequest"`'
+      - '`"any"`'
+    answer: 2
+    explanation: |
+      Der Getter liefert den **berechneten** Zustand. Ohne Attribut gilt „Auto“: nach `showModal()` wie `closerequest`, sonst wie `none`. Das Playground zeigt den Wert live (in Browsern mit `closedby`-Support).
+  - question: 'Der `cancel`-Handler ruft immer `preventDefault()` auf. Die Nutzerin klickt in den Dialog und drückt dann zweimal Escape. Was passiert?'
+    kind: Vorhersage
+    options:
+      - Der Dialog bleibt offen, Escape ist blockiert.
+      - Das erste Escape wird abgefangen, das zweite schließt den Dialog.
+      - Schon das erste Escape schließt den Dialog.
+    answer: 1
+    explanation: |
+      Der Klick gibt eine Nutzeraktivierung. Das erste `cancel` ist abbrechbar und verbraucht sie. Beim zweiten ist `cancelable` `false`, und der Dialog schließt. So steht es im Close-Watcher-Algorithmus, und so verhält sich Chrome 156.
+sources:
+  - { title: 'WHATWG HTML: The dialog element', url: 'https://html.spec.whatwg.org/multipage/interactive-elements.html#the-dialog-element' }
+  - { title: 'WHATWG HTML: Dialog light dismiss', url: 'https://html.spec.whatwg.org/multipage/interactive-elements.html#dialog-light-dismiss' }
+  - { title: 'WHATWG HTML: Close requests and close watchers', url: 'https://html.spec.whatwg.org/multipage/interaction.html#close-requests-and-close-watchers' }
+  - { title: 'WHATWG HTML: Modal dialogs and inert subtrees', url: 'https://html.spec.whatwg.org/multipage/interaction.html#modal-dialogs-and-inert-subtrees' }
+  - { title: 'WHATWG HTML: Focus delegate und autofocus', url: 'https://html.spec.whatwg.org/multipage/interaction.html#focus-delegate' }
+  - { title: 'WHATWG HTML: Form submission algorithm (method dialog)', url: 'https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#form-submission-algorithm' }
+  - { title: 'WHATWG HTML: The button element (command, commandfor)', url: 'https://html.spec.whatwg.org/multipage/form-elements.html#the-button-element' }
+  - { title: 'WHATWG HTML: Rendering, Standardstile für dialog', url: 'https://html.spec.whatwg.org/multipage/rendering.html#flow-content-3' }
+  - { title: 'WHATWG HTML: Pseudo-Klassen :modal und :open', url: 'https://html.spec.whatwg.org/multipage/semantics-other.html#selector-modal' }
+  - { title: 'CSSWG Draft: CSS Positioned Layout Level 4 – Top Layer', url: 'https://drafts.csswg.org/css-position-4/#top-layer' }
+  - { title: 'W3C: HTML-AAM, dialog', url: 'https://www.w3.org/TR/html-aam-1.0/#el-dialog' }
+  - { title: 'W3C: ARIA in HTML, dialog', url: 'https://www.w3.org/TR/html-aria/#el-dialog' }
+  - { title: 'MDN: <dialog>', url: 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/dialog' }
+  - { title: 'MDN: <button> (Clicking and focus)', url: 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/button#clicking_and_focus' }
+  - { title: 'MDN: Using the Popover API', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Popover_API/Using' }
+  - { title: 'MDN Browser Compat Data: api/HTMLDialogElement.json', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/HTMLDialogElement.json' }
+  - { title: 'MDN Browser Compat Data: html/elements/dialog.json', url: 'https://github.com/mdn/browser-compat-data/blob/main/html/elements/dialog.json' }
+  - { title: 'MDN Browser Compat Data: html/elements/button.json (command, commandfor)', url: 'https://github.com/mdn/browser-compat-data/blob/main/html/elements/button.json' }
+  - { title: 'MDN Browser Compat Data: CSS overlay, transition-behavior, @starting-style', url: 'https://github.com/mdn/browser-compat-data/tree/main/css' }
+  - { title: 'Chrome for Developers: Prevent the page underneath a modal dialog from scrolling', url: 'https://developer.chrome.com/docs/modern-web-guidance/guides/ui-behaviors/prevent-page-scroll-under-modal-dialog' }
+  - { title: 'React: Synchronizing with Effects (Dialog-Beispiel)', url: 'https://react.dev/learn/synchronizing-with-effects' }
+  - { title: 'React: Common components (onCancel, onClose)', url: 'https://react.dev/reference/react-dom/components/common' }
+  - { title: 'Angular CDK: Dialog (Doku im Repository)', url: 'https://github.com/angular/components/blob/main/src/cdk/dialog/dialog.md' }
+  - { title: 'Angular CDK: dialog-config.ts (Standardwerte)', url: 'https://github.com/angular/components/blob/main/src/cdk/dialog/dialog-config.ts' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import DialogPlayground from '@/components/react/demos/html/DialogPlayground';
+
+## Kurz gesagt
+
+`<dialog>` ist das native Element für Dialogfenster. Spannend ist nicht das Element, sondern **wie** du es öffnest. `showModal()` macht daraus ein echtes Modal: Der Browser legt es über alles, dunkelt den Rest ab, sperrt die Seite dahinter und schließt mit <kbd>Esc</kbd>. `show()` und das `open`-Attribut zeigen es nur an.
+
+Der Rest ist Detailwissen, das in Interviews und im Alltag zählt: Wohin geht der Fokus? Was steht in `returnValue`? Warum lässt sich Escape nicht beliebig abfangen? Was macht `closedby`? Und warum ist `<dialog open={isOpen}>` in React kein Modal?
+
+Die Grundlagen zum Fokus-Management (Tab-Reihenfolge, Fokus hinein und zurück, keine Tastaturfalle) stehen in [Tastatur und Fokus](/accessibility/tastatur-fokus/). Hier geht es um das, was die Spezifikation genau festlegt.
+
+## Drei Wege, einen Dialog zu zeigen
+
+| Verhalten | `showModal()` | `show()` | `open`-Attribut setzen |
+|---|---|---|---|
+| modal, `:modal` passt | ja | nein | nein |
+| Top Layer und `::backdrop` | ja | nein | nein |
+| Rest der Seite inert | ja | nein | nein |
+| Fokus in den Dialog | ja | **ja** | nein |
+| merkt sich den vorherigen Fokus | ja | ja | nein |
+| <kbd>Esc</kbd> schließt (ohne `closedby`) | ja | nein | nein |
+| `beforetoggle`/`toggle` beim Öffnen | ja | ja | nein |
+
+Alles laut Spezifikation. `show()` und `showModal()` setzen beide das `open`-Attribut, merken sich das fokussierte Element und führen die *dialog focusing steps* aus. Nur `showModal()` setzt zusätzlich das interne Flag „is modal“, blockiert das Dokument und legt den Dialog in den Top Layer.
+
+### Warum du `open` nicht selbst setzen sollst
+
+Die Spezifikation listet ausdrücklich, was beim Entfernen von `open` schiefgeht:
+
+- Das `close`-Event feuert nicht.
+- `close()` und Close Requests können den Dialog danach nicht mehr schließen.
+- Wurde er mit `showModal()` geöffnet, bleibt das Dokument **blockiert**. Die ganze Seite ist dann inert, aber kein Dialog ist zu sehen.
+
+Ihr Rat: das Attribut nie manuell entfernen, sondern `close()` oder `requestClose()` nehmen. Zum Setzen sagt MDN: Die Methoden sind empfohlen, und wer `open` setzt, bekommt immer einen nicht-modalen Dialog. Das Attribut gehört also ins Markup für einen Dialog, der beim Laden schon offen ist. Mehr nicht.
+
+<Callout type="info" title="Warum show und close?">
+Die Spezifikation erklärt die Wortwahl: **Verbergen** ist rein visuell (`hidden`), **Schließen** setzt einen Rückgabewert, feuert ein Event und gibt die Seite frei. **Öffnen** hieße erzeugen und zeigen, wie `window.open()`. Und eine Methode `dialog.open()` würde mit der Property `dialog.open` kollidieren.
+</Callout>
+
+### Fehler beim Öffnen
+
+`showModal()` wirft laut Spezifikation einen `InvalidStateError`, wenn der Dialog
+
+- schon **nicht modal** offen ist (nach `show()` oder mit `open`-Attribut),
+- nicht im Dokument hängt,
+- gerade als Popover offen ist.
+
+Ist er schon modal offen, kehrt `showModal()` einfach zurück. Umgekehrt wirft `show()` auf einem modalen Dialog. In Chrome 156 gemessen: genau so.
+
+## Was showModal() aus dem Dialog macht
+
+### Top Layer und ::backdrop
+
+Der modale Dialog kommt in den **Top Layer**. Laut CSS Positioned Layout 4 malt der Browser ihn nach dem gesamten Dokument. Kein `z-index`, kein `overflow: hidden` und kein `transform` eines Vorfahren kann ihn einsperren. Direkt dahinter liegt sein `::backdrop`. Die Details zum Malen stehen in [Stacking Context](/css/stacking-context/).
+
+Die Spezifikation schlägt diese Standardstile vor:
+
+```css
+dialog:not([open]) { display: none; }
+dialog {
+  position: absolute;
+  inset-inline-start: 0; inset-inline-end: 0;
+  width: fit-content;
+  height: fit-content;
+  margin: auto;
+  border: solid;
+  padding: 1em;
+  background-color: Canvas;
+  color: CanvasText;
+}
+dialog:modal {
+  position: fixed;
+  overflow: auto;
+  inset-block: 0;
+  max-width: calc(100% - 6px - 2em);
+  max-height: calc(100% - 6px - 2em);
+}
+dialog::backdrop {
+  background: rgba(0,0,0,0.1);
+}
+```
+
+Daraus folgt: Ein modaler Dialog ist `fixed` und mittig, ein nicht-modaler ist `absolute` und hängt an seinem Containing Block. Achtung bei CSS-Resets: Tailwinds Preflight setzt `margin` und `padding` auf `0`. Dann klebt der Dialog oben links, bis du `margin: auto` zurückholst.
+
+### Inert: der Hintergrund ist aus
+
+Laut Spezifikation ist das Dokument dann „blocked by a modal dialog“. Jeder Knoten außer dem Dialog und seinen Nachfahren wird **inert**: nicht klickbar, nicht fokussierbar, nicht im Accessibility Tree. Mehrere modale Dialoge stapeln sich. Blockiert wird immer durch den obersten.
+
+<Callout type="achtung" title="Inert ohne inert-Attribut">
+`button.closest('[inert]')` findet nichts. Die Sperre durch den Dialog ist ein interner Zustand, kein Attribut. Willst du im Test prüfen, ob der Hintergrund gesperrt ist, ruf `focus()` auf einem Element dahinter auf und vergleich `document.activeElement`. Genau das macht das Playground unten.
+</Callout>
+
+Für eigene Overlays ohne `<dialog>` gibt es das `inert`-Attribut. Das zeigt [Tastatur und Fokus](/accessibility/tastatur-fokus/).
+
+## Fokus beim Öffnen und Schließen
+
+### Wohin der Fokus beim Öffnen geht
+
+`show()` und `showModal()` führen dieselben *dialog focusing steps* aus. Vereinfacht:
+
+1. Hat der **Dialog selbst** `autofocus`, versucht der Browser, ihn zu fokussieren. Ist der Dialog kein fokussierbares Element, sucht er über die **Fokus-Delegation** weiter in ihm, also wie in Schritt 2 und 3.
+2. Sonst das erste Element **im Dialog** mit `autofocus`.
+3. Sonst das erste Element im Dialog, das per <kbd>Tab</kbd> erreichbar ist.
+4. Sonst der Dialog selbst.
+
+Die Spezifikation empfiehlt, sich nicht auf Schritt 3 zu verlassen. Setz `autofocus` an das Element, mit dem man sofort arbeitet. Gibt es keins, an den Dialog. In Chrome 156 gemessen: Mit `autofocus` am Dialog landet der Fokus trotzdem auf dem ersten Button, weil der Dialog selbst nicht fokussierbar ist. Nur ein Dialog ganz ohne fokussierbare Elemente bekam den Fokus selbst. Ein Beispiel aus der Spezifikation: Steht ein ×-Button vor dem ersten Feld, landet der Fokus ohne `autofocus` auf dem ×. Und `tabindex` darf am `dialog` laut Spezifikation nicht stehen.
+
+<CodeCompare
+  lang="html"
+  badNote="Ohne autofocus nimmt der Browser das erste Tab-Ziel: hier den ×-Button."
+  goodNote="Der Fokus landet dort, wo man weiterarbeitet. Die Absicht steht im Code."
+  bad={`<dialog id="profil">
+  <button type="button" aria-label="Schließen">×</button>
+  <label for="name">Anzeigename</label>
+  <input id="name">
+</dialog>`}
+  good={`<dialog id="profil">
+  <button type="button" aria-label="Schließen">×</button>
+  <label for="name">Anzeigename</label>
+  <input id="name" autofocus>
+</dialog>`}
+/>
+
+### Wohin der Fokus beim Schließen geht
+
+Beim Öffnen merkt sich der Dialog das **vorher fokussierte Element**. Beim Schließen gibt der Browser den Fokus dorthin zurück, wenn
+
+- der Dialog modal war **oder**
+- der Fokus gerade im Dialog steht.
+
+Für `show()` heißt das: Schließt du von außen, während der Fokus woanders ist, bleibt er dort. Beim `open`-Attribut merkt sich der Browser gar nichts. Steht der Fokus beim Entfernen im Dialog, fällt er auf `body` zurück.
+
+<Callout type="tipp" title="Fokus-Rückgabe und Safari">
+Die Rückgabe geht an das Element, das **vor** dem Öffnen fokussiert war. Fokussiert ein Browser einen Button beim Mausklick nicht, ist das oft `body`. Laut MDN gibt Safari Buttons beim Klick absichtlich keinen Fokus. Teste die Rückgabe deshalb mit Maus und Tastatur. Notfalls gibst du den Fokus im `close`-Handler selbst zurück.
+</Callout>
+
+## Schließen: close, requestClose, Escape und cancel
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 700 450" role="img" aria-labelledby="dlg-fig-title">
+    <title id="dlg-fig-title">Wege zum Schließen eines Dialogs, vereinfacht nach der HTML-Spezifikation. Escape oder die Zurück-Geste und ein Klick daneben (nur mit closedby any) gehen über den Close Watcher des Dialogs, der bei closedby none abgeschaltet ist. Danach feuert das cancel-Event; bei Escape und Klick ist es nur nach einer Nutzeraktivierung abbrechbar. requestClose geht direkt zum cancel-Event, das dort immer abbrechbar ist. Ruft ein Handler preventDefault auf, bleibt der Dialog offen. Sonst und bei close, form method dialog und command close laufen die Schließen-Schritte: open entfernen, Top Layer verlassen, returnValue setzen, wenn ein Wert übergeben wurde, Fokus zurückgeben. Zuletzt feuert das close-Event als eigener Task.</title>
+    <defs>
+      <marker id="dlg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0L10 5L0 10z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="10" y="12" width="150" height="50" rx="8" fill="#fde7c8" stroke="#d9a35b" />
+      <text x="85" y="33" fontSize="13" fontWeight="700" textAnchor="middle">Esc / Zurück-Geste</text>
+      <text x="85" y="51" fontSize="11.5" textAnchor="middle">Close Request</text>
+      <rect x="170" y="12" width="150" height="50" rx="8" fill="#fde7c8" stroke="#d9a35b" />
+      <text x="245" y="33" fontSize="13" fontWeight="700" textAnchor="middle">Klick daneben</text>
+      <text x="245" y="51" fontSize="11.5" textAnchor="middle">nur closedby="any"</text>
+      <rect x="330" y="12" width="170" height="50" rx="8" fill="#e8e0ee" stroke="#8a7895" />
+      <text x="415" y="33" fontSize="13" fontWeight="700" textAnchor="middle" fontFamily="ui-monospace, monospace">requestClose(v)</text>
+      <text x="415" y="51" fontSize="11.5" textAnchor="middle">auch command="request-close"</text>
+      <rect x="520" y="12" width="170" height="50" rx="8" fill="#e8e0ee" stroke="#8a7895" />
+      <text x="605" y="33" fontSize="13" fontWeight="700" textAnchor="middle" fontFamily="ui-monospace, monospace">close(v)</text>
+      <text x="605" y="51" fontSize="11.5" textAnchor="middle">method="dialog", command="close"</text>
+
+      <rect x="10" y="100" width="310" height="50" rx="8" fill="#fff" stroke="#c21366" strokeWidth="2" />
+      <text x="25" y="121" fontSize="13" fontWeight="700">Close Watcher des Dialogs</text>
+      <text x="25" y="139" fontSize="11.5">abgeschaltet bei closedby="none"</text>
+
+      <rect x="10" y="190" width="420" height="56" rx="8" fill="#fff" stroke="#c21366" strokeWidth="2" />
+      <text x="25" y="211" fontSize="13" fontWeight="700">cancel-Event am dialog</text>
+      <text x="25" y="229" fontSize="11.5">Esc / Klick: abbrechbar nur nach Nutzeraktivierung</text>
+      <text x="25" y="242" fontSize="11.5">requestClose: immer abbrechbar</text>
+
+      <rect x="445" y="190" width="135" height="56" rx="8" fill="#f9dcdc" stroke="#b4470c" />
+      <text x="512" y="212" fontSize="12" textAnchor="middle">preventDefault():</text>
+      <text x="512" y="230" fontSize="12" textAnchor="middle">bleibt offen</text>
+
+      <rect x="10" y="290" width="680" height="64" rx="8" fill="#c8efdc" stroke="#2f7a57" strokeWidth="2" />
+      <text x="25" y="312" fontSize="13" fontWeight="700">Schließen-Schritte (synchron)</text>
+      <text x="25" y="330" fontSize="11.5">open entfernen, Top Layer verlassen, Seite nicht mehr blockiert</text>
+      <text x="25" y="346" fontSize="11.5">returnValue = v, nur wenn v nicht null · Fokus zurück zum vorher fokussierten Element</text>
+
+      <rect x="10" y="390" width="680" height="46" rx="8" fill="#bfe0ff" stroke="#4f8fcf" strokeWidth="2" />
+      <text x="25" y="411" fontSize="13" fontWeight="700">close-Event</text>
+      <text x="25" y="427" fontSize="11.5">als Task eingereiht, kommt also erst nach deinem synchronen Code</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="2" fill="none">
+      <path d="M85 62 V97" markerEnd="url(#dlg-arrow)" />
+      <path d="M245 62 V97" markerEnd="url(#dlg-arrow)" />
+      <path d="M165 150 V187" markerEnd="url(#dlg-arrow)" />
+      <path d="M415 62 V187" markerEnd="url(#dlg-arrow)" />
+      <path d="M430 218 H442" markerEnd="url(#dlg-arrow)" />
+      <path d="M220 246 V287" markerEnd="url(#dlg-arrow)" />
+      <path d="M605 62 V287" markerEnd="url(#dlg-arrow)" />
+      <path d="M350 354 V387" markerEnd="url(#dlg-arrow)" />
+    </g>
+  </svg>
+  <figcaption>Vereinfacht nach den Abschnitten „The dialog element“ und „Close requests and close watchers“ der HTML-Spezifikation. Davor feuert bei Esc noch keydown: preventDefault() dort stoppt alles. Die beforetoggle- und toggle-Events fehlen im Bild.</figcaption>
+</figure>
+
+### close(value) und returnValue
+
+`close(value)` schließt sofort, ohne `cancel`. `returnValue` setzt der Browser laut Spezifikation nur, **wenn ein Wert übergeben wird**. Bei `close()` ohne Argument, bei <kbd>Esc</kbd> und bei einem Button ohne `value` bleibt der alte Wert stehen. `returnValue` startet als leerer String und wird beim Öffnen nicht zurückgesetzt.
+
+```js
+// Vor jedem Öffnen leeren, sonst liest du den Wert vom letzten Mal
+dialog.returnValue = '';
+dialog.showModal();
+
+dialog.addEventListener('close', () => {
+  if (dialog.returnValue === 'speichern') save();
+});
+```
+
+Das `close`-Event reiht der Browser als Task ein. Direkt nach `close()` sind `open` und `returnValue` schon aktuell, das Event kommt später.
+
+### Escape, cancel und Close Watcher
+
+<kbd>Esc</kbd> ist ein **Close Request**. Die Spezifikation nennt auch die Zurück-Geste auf Android und Dismiss-Gesten von Hilfstechnik. Der Ablauf bei <kbd>Esc</kbd>:
+
+1. `keydown` feuert. Ruft jemand dort `preventDefault()` auf, ist Schluss.
+2. Der Browser fragt den obersten **Close Watcher**. Jeder offene Dialog hat einen.
+3. Am Dialog feuert `cancel`. Ohne `preventDefault()` schließt er wie mit `close()`, und `close` folgt.
+
+Der Haken steckt in Schritt 3. `cancel` ist bei Close Requests nur **abbrechbar**, wenn das Fenster eine frische Nutzeraktivierung hat (history-action activation). Ein abgebrochenes `cancel` verbraucht sie. Die Spezifikation sagt dazu: Zweimal Schließen ohne Aktivierung dazwischen macht `cancel` beim zweiten Mal nicht abbrechbar. Das schützt vor Seiten, die die Zurück-Geste kapern.
+
+In Chrome 156 gemessen: Dialog per Skript geöffnet, ohne Klick: Schon das erste `cancel` hat `cancelable = false`. Nach einem Klick in den Dialog: erstes `cancel` abbrechbar, zweites nicht.
+
+### requestClose(value)
+
+`requestClose()` tut so, als käme ein Close Request: erst `cancel`, dann `close`. Unterschiede zu <kbd>Esc</kbd>:
+
+- `cancel` ist **immer** abbrechbar.
+- `closedby` wird ignoriert, auch bei `"none"`.
+
+Damit bündelst du „Wirklich schließen?“ an einer Stelle: Escape und dein ×-Button rufen beide den `cancel`-Handler auf.
+
+<Callout type="achtung" title="Support für requestClose() und CloseWatcher">
+Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026): `requestClose()` ab Chrome 134, Firefox 139, Safari 18.4. Die eigenständige `CloseWatcher`-API für eigene Komponenten ab Chrome 126, Firefox 149, Safari 27.3. Prüfe mit `'requestClose' in HTMLDialogElement.prototype`.
+</Callout>
+
+## closedby und Light Dismiss
+
+`closedby` legt fest, welche Nutzeraktionen den Dialog schließen:
+
+| Wert | Zustand | Schließt durch |
+|---|---|---|
+| `any` | Any | Close Requests **und** Klick außerhalb (Light Dismiss) |
+| `closerequest` | Close Request | Close Requests wie <kbd>Esc</kbd> |
+| `none` | None | nichts davon, nur dein Code |
+| fehlt oder ungültig | Auto | nach `showModal()` wie `closerequest`, sonst wie `none` |
+
+Laut Spezifikation zählt als „außerhalb“ ein `pointerdown` und `pointerup`, die beide nicht im obersten Dialog landen. Ein Klick auf den `::backdrop` trifft technisch den Dialog selbst. Der Browser prüft deshalb die Koordinaten. Ein Ziehen von innen nach außen schließt nicht.
+
+`closedby` wirkt auch bei `show()`: Mit `closedby="closerequest"` schließt <kbd>Esc</kbd> einen nicht-modalen Dialog. Der Getter `dialog.closedBy` liefert den berechneten Zustand, also auch ohne Attribut `"closerequest"` oder `"none"`.
+
+<Callout type="achtung" title="closedby: Support geprüft Dezember 2026">
+Laut MDN-Kompatibilitätsdaten: Chrome 134, Firefox 141, Safari 27.3. Die Daten nennen eine Einschränkung: Bei Touch auf den Backdrop mit `closedby="any"` gehen die Events in Firefox (und in Chrome vor Version 154) an Elemente hinter dem Dialog weiter. Feature-Erkennung: `'closedBy' in HTMLDialogElement.prototype`. Ältere Browser ignorieren das Attribut. Ohne Support brauchst du für Light Dismiss eigenes JavaScript.
+</Callout>
+
+## Formulare mit method="dialog"
+
+`<form method="dialog">` in einem Dialog schließt ihn beim Absenden. Gesendet wird nichts. Laut Submit-Algorithmus der Spezifikation läuft das so:
+
+1. **Validierung** wie bei jedem Formular (außer bei `novalidate`/`formnovalidate`).
+2. **`submit`-Event**, abbrechbar.
+3. Die Entry List wird gebaut (das `formdata`-Event feuert).
+4. Ist die Methode `dialog`: Schließe den nächsten `dialog`-Vorfahren mit dem `value` des Submit-Buttons.
+
+Drei Folgen:
+
+- Ein Pflichtfeld blockiert auch „Abbrechen“. Gib dem Button `formnovalidate`.
+- Ein Button ohne `value` übergibt `null`. `returnValue` bleibt dann beim alten Wert.
+- Ohne `dialog`-Vorfahren passiert gar nichts.
+
+`formmethod="dialog"` am Button macht dasselbe in einem Formular mit `method="post"`. So kann „Abbrechen“ schließen und „Speichern“ wirklich senden. Mehr zu Submittern in [FormData und Button-Typen](/html/formdata-buttons/), mehr zu `required` in [Native Validierung](/html/validierung/).
+
+```html
+<dialog id="profil" aria-labelledby="profil-titel">
+  <h2 id="profil-titel">Profil bearbeiten</h2>
+  <form method="dialog">
+    <label for="name">Anzeigename</label>
+    <input id="name" name="name" required autofocus>
+    <button value="abbrechen" formnovalidate>Abbrechen</button>
+    <button value="speichern">Speichern</button>
+  </form>
+</dialog>
+```
+
+## Ohne JavaScript: command und commandfor
+
+Mit **Invoker Commands** öffnet und schließt ein Button einen Dialog ohne Skript. `commandfor` nennt die `id` des Ziels, `command` die Aktion:
+
+| `command` | Wirkt wie |
+|---|---|
+| `show-modal` | `showModal()`, wenn der Dialog zu ist |
+| `close` | `close(value)`, mit dem `value` des Buttons |
+| `request-close` | `requestClose(value)`, also mit `cancel` |
+
+Für `show()` gibt es keinen Befehl. Vor der Aktion feuert am Ziel ein abbrechbares `command`-Event.
+
+```html
+<button type="button" commandfor="profil" command="show-modal">Profil bearbeiten</button>
+
+<dialog id="profil" aria-labelledby="profil-titel">
+  <h2 id="profil-titel">Profil bearbeiten</h2>
+  <button type="button" commandfor="profil" command="close">Schließen</button>
+</dialog>
+```
+
+<Callout type="achtung" title="Invoker Commands: Support und type">
+Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026): `command` und `commandfor` ab Chrome 135, Firefox 144, Safari 26.2. `request-close` ab Chrome 139, Firefox 144, Safari 26.2. Wichtig in Formularen: Ein Button mit `commandfor`, aber ohne `type`, tut dort laut Spezifikation **nichts**. Er ist kein Submit-Button, und sein Aktivierungsverhalten endet vorher. In Chrome 156 gemessen. Schreib `type="button"`.
+</Callout>
+
+## Was der Browser nicht macht
+
+### Scrollen sperren
+
+`showModal()` sperrt Klicks und Fokus, aber **nicht das Scrollen** der Seite dahinter. Mausrad und Touch können die Seite hinter dem Backdrop bewegen. Zwei verbreitete Wege:
+
+```css
+/* 1. Verbreitet: das Dokument sperren, solange ein Modal offen ist */
+html:has(dialog:modal) {
+  overflow: hidden;
+}
+
+/* 2. Empfehlung von Chrome for Developers: Scroll-Verkettung stoppen */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden; /* macht den Backdrop zum Scroll-Container */
+  overscroll-behavior: contain;
+}
+```
+
+Der Leitfaden von Chrome for Developers rät von Weg 1 ab: Die Scrollleiste verschwindet und das Layout springt, die Scroll-Position kann sich ändern, und `position: sticky` kann brechen. Weg 2 nennt er eine progressive Verbesserung: `overscroll-behavior` auf nicht scrollbaren Containern ist neu und lässt sich nicht per Feature-Erkennung prüfen. Teste beides auf echten Geräten.
+
+### Animieren
+
+Ein geschlossener Dialog hat `display: none`, und beim Schließen verlässt er den Top Layer sofort. Für Übergänge brauchst du laut MDN drei Bausteine: `@starting-style` für den Startwert beim Öffnen, `transition-behavior: allow-discrete` für `display` und `overlay` in der Transition-Liste, damit der Dialog bis zum Ende im Top Layer bleibt.
+
+```css
+dialog[open] { opacity: 1; }
+dialog {
+  opacity: 0;
+  transition:
+    opacity 0.2s,
+    overlay 0.2s allow-discrete,
+    display 0.2s allow-discrete;
+}
+@starting-style {
+  dialog[open] { opacity: 0; }
+}
+```
+
+Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) kann Firefox `display` und `overlay` nicht animieren. Die Ausblende-Animation fällt dort weg, das Einblenden mit `@starting-style` klappt (ab Firefox 129). Bewegung gehört hinter `prefers-reduced-motion: no-preference`. Mehr in [Transitions](/css/transitions/).
+
+## Ausprobieren
+
+<div className="not-prose demo-island" data-pagefind-ignore><DialogPlayground /></div>
+
+Probier vor allem diese Fälle:
+
+- **showModal, Esc:** `cancel` und `close` im Protokoll, Fokus zurück auf „Profil bearbeiten“. Der Hintergrund-Test meldet „nein (inert)“, `closest('[inert]')` bleibt `null`.
+- **show():** Fokus geht trotzdem in den Dialog, <kbd>Esc</kbd> tut nichts. Tab zu „Von außen schließen“ und klick: Der Fokus bleibt dort, es gibt keine Rückgabe.
+- **open-Attribut, dann „open-Attribut entfernen“:** Kein `close`-Event im Protokoll.
+- **„cancel abfangen“:** Klick einmal in den Dialog, dann zweimal <kbd>Esc</kbd>. Das zweite `cancel` ist nicht abbrechbar.
+- **„returnValue vor dem Öffnen leeren“ aus:** Speichern (Feld ausfüllen), wieder öffnen, <kbd>Esc</kbd>. `returnValue` bleibt `"speichern"`.
+- **`formnovalidate` aus:** „Abbrechen“ mit leerem Feld schließt nicht. Das Protokoll zeigt `invalid`.
+- **`closedby="any"`:** Klick auf den abgedunkelten Bereich schließt. Mit `closedby="none"` schließt <kbd>Esc</kbd> nicht mehr.
+- **×-Button mit `requestClose()` und „cancel abfangen“:** × schließt nie. Das ist der Preis für eine immer abbrechbare Anfrage.
+
+## dialog, Popover oder role="dialog"?
+
+| Merkmal | `<dialog>` + `showModal()` | Popover (`popover="auto"`) | `div` + `role="dialog"` |
+|---|---|---|---|
+| Top Layer | ja | ja | nein |
+| Rest der Seite gesperrt | ja (inert) | nein | nur wenn du es baust |
+| <kbd>Esc</kbd> schließt | ja | ja | nur wenn du es baust |
+| Klick daneben schließt | mit `closedby="any"` | ja | nur wenn du es baust |
+| Rolle | `dialog` (laut HTML-AAM) | keine eigene | `dialog` |
+
+Ein Popover ist für Menüs, Hinweise und Auswahllisten gedacht, die die Seite nicht sperren. Mehr dazu in [Popover API](/html/popover/). Laut MDN schließt ein erfolgreiches `showModal()` offene `auto`-Popovers.
+
+`role="dialog"` auf einem `div` ändert laut [ARIA](/accessibility/aria/) nur die Semantik. Fokus-Trap, Escape und das Sperren des Hintergrunds bleiben deine Aufgabe. Am `<dialog>` selbst ist `role="dialog"` überflüssig: Laut ARIA in HTML ist dort nur `alertdialog` sinnvoll. MDN schreibt, dass mit `showModal()` geöffnete Dialoge implizit `aria-modal="true"` haben. Einen Namen brauchen sie trotzdem, meist per `aria-labelledby` auf die Überschrift.
+
+## In React und Angular
+
+**React** setzt mit `<dialog open={isOpen}>` nur das Attribut. Das ergibt immer einen nicht-modalen Dialog, und `open={false}` entfernt das Attribut, ohne `close`-Event. Für ein Modal brauchst du eine Ref und einen Effect. Die React-Doku zeigt genau das als Beispiel für Effects mit Cleanup:
+
+```tsx
+useEffect(() => {
+  const dialog = dialogRef.current;
+  dialog.showModal();
+  return () => dialog.close();
+}, []);
+```
+
+Die Doku begründet die Cleanup damit, dass `showModal()` beim zweiten Aufruf wirft. Laut aktueller Spezifikation stimmt das nur, wenn der Dialog nicht modal offen ist. Bei einem schon modalen Dialog passiert nichts (in Chrome 156 gemessen). Die Cleanup bleibt trotzdem richtig: Ohne sie bleibt der Dialog offen, wenn die Komponente verschwindet.
+
+Laut React-Doku gibt es `onCancel` und `onClose` nur am `<dialog>`, und sie **bubbeln in React**, anders als im Browser. Ein `onClose` am äußeren Dialog hört also auch das Schließen eines inneren. Schließt der Browser den Dialog selbst (<kbd>Esc</kbd>, `method="dialog"`), musst du deinen State im `onClose` nachziehen.
+
+Vorsicht mit `autoFocus`: In React 19.3 gemessen steht das `autofocus`-Attribut zwar im Server-HTML, beim Rendern im Browser schreibt React es aber nicht ins DOM. Ein Dialog-Inhalt, der erst im Browser entsteht, hat dann kein `autofocus`, und `showModal()` nimmt das erste Tab-Ziel. Sicherer: nach `showModal()` selbst `focus()` aufrufen.
+
+**Angular**: Das CDK Dialog nutzt kein natives `<dialog>`. Laut Quellcode und Doku rendert es ein `cdk-dialog-container` mit `role="dialog"` im Overlay-Container und arbeitet mit JavaScript:
+
+- Fokus-Trap per `FocusTrap`, Startfokus über `autoFocus` (Standard `'first-tabbable'`),
+- Fokus-Rückgabe über `restoreFocus` (Standard `true`),
+- Escape und Klick auf den Backdrop schließen, außer mit `disableClose: true`,
+- Geschwister des Overlay-Containers bekommen `aria-hidden="true"`. `ariaModal` ist standardmäßig `false`.
+
+Für ein einfaches Modal reicht in beiden Frameworks oft das native Element. Mehr zum Zusammenspiel in [HTML in Angular und React](/html/html-in-frameworks/).
+
+## Typische Fehler
+
+- **`open` setzen statt `showModal()`.** Kein Modal, kein Fokuswechsel. Beim Entfernen kein `close`-Event.
+- **`<dialog open={isOpen}>` in React.** Immer nicht modal. Ref plus `showModal()`, State im `onClose` zurücksetzen.
+- **`returnValue` nicht leeren.** Nach <kbd>Esc</kbd> steht der Wert vom letzten Mal drin.
+- **Pflichtfeld blockiert „Abbrechen“.** `formnovalidate` an den Button.
+- **Command-Button im Formular ohne `type`.** Er tut gar nichts. `type="button"`.
+- **Sich auf `cancel` + `preventDefault()` verlassen.** Bei <kbd>Esc</kbd> greift es nur nach einer Nutzeraktivierung.
+- **`keydown` für Escape abfangen.** Damit stoppst du jeden Close Request. Dann ist der Dialog für Tastatur-Nutzer eine Falle.
+- **Kein sichtbarer Schließen-Button.** MDN nennt einen expliziten Button den robustesten Weg, damit alle schließen können.
+- **Kein `autofocus`.** Der Fokus landet auf dem ersten Tab-Ziel, oft dem ×.
+- **Kein Name.** `aria-labelledby` auf die Überschrift.
+- **Scroll-Sperre erwartet.** Der Browser sperrt das Scrollen nicht.
+- **Tailwind-Reset vergessen.** Ohne `margin: auto` klebt der Dialog oben links.
+- **Dialog für Tooltip oder Menü.** Laut Spezifikation falsch. Nimm ein Popover.
+
+<Callout type="merke" title="Faustregel">
+Modal heißt `showModal()`. Schließen heißt `close()` oder `requestClose()`, nie Attribut entfernen. `autofocus` setzen, `returnValue` vor dem Öffnen leeren, Ergebnis im `close`-Event lesen.
+</Callout>

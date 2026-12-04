@@ -69,8 +69,22 @@ export const roleLabel = (role: string) => ROLE_DE[role] ?? role;
 function isHidden(el: Element): boolean {
   if (el.getAttribute('aria-hidden') === 'true') return true;
   if ((el as HTMLElement).hidden) return true;
-  const style = getComputedStyle(el);
+  // getComputedStyle aus dem Fenster des Elements, damit es auch im Vorschau-iframe funktioniert
+  const view = el.ownerDocument.defaultView;
+  const style = view ? view.getComputedStyle(el) : getComputedStyle(el);
   return style.display === 'none' || style.visibility === 'hidden';
+}
+
+// Elemente, die header/footer bzw. aside auf ihren Abschnitt begrenzen (HTML-AAM, MDN)
+const SECTIONING = 'article, aside, main, nav, section, [role="article"], [role="complementary"], [role="main"], [role="navigation"], [role="region"]';
+const SECTIONING_CONTENT = 'article, aside, nav, section';
+
+/** Hat das Element einen eigenen Namen über aria-label, aria-labelledby (mit gültiger id) oder title? */
+function hasOwnLabel(el: Element): boolean {
+  if (el.getAttribute('aria-label')?.trim()) return true;
+  const root = el.getRootNode() as Document | ShadowRoot;
+  if (byIds(root, el.getAttribute('aria-labelledby'))) return true;
+  return Boolean(el.getAttribute('title')?.trim());
 }
 
 export function getRole(el: Element): string {
@@ -109,17 +123,18 @@ export function getRole(el: Element): string {
     case 'main':
       return 'main';
     case 'header':
-      return el.closest('article, aside, main, nav, section') ? 'generic' : 'banner';
+      return el.parentElement?.closest(SECTIONING) ? 'generic' : 'banner';
     case 'footer':
-      return el.closest('article, aside, main, nav, section') ? 'generic' : 'contentinfo';
+      return el.parentElement?.closest(SECTIONING) ? 'generic' : 'contentinfo';
     case 'aside':
-      return 'complementary';
+      // In body oder main immer complementary, in Sectioning Content nur mit Namen
+      return el.parentElement?.closest(SECTIONING_CONTENT) && !hasOwnLabel(el) ? 'generic' : 'complementary';
     case 'section':
-      return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') ? 'region' : 'generic';
+      return hasOwnLabel(el) ? 'region' : 'generic';
     case 'search':
       return 'search';
     case 'form':
-      return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') ? 'form' : 'generic';
+      return hasOwnLabel(el) ? 'form' : 'generic';
     case 'ul':
     case 'ol':
       return 'list';
