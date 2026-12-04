@@ -1,4 +1,5 @@
 import createMDX from '@next/mdx';
+import path from 'node:path';
 import type { NextConfig } from 'next';
 import { plumTheme } from './src/lib/shiki-theme';
 
@@ -16,9 +17,12 @@ const nextConfig: NextConfig = {
 };
 
 // Lektionen sind MDX. Plugins als Namen (nicht als Funktionen), damit Turbopack sie laden kann.
+// Eigene Plugins als absoluter Pfad: @next/mdx löst Namen relativ zur MDX-Datei auf.
+const keepExpressionIndent = path.join(process.cwd(), 'src/mdx/remark-keep-expression-indent.mjs');
+
 const withMDX = createMDX({
   options: {
-    remarkPlugins: ['remark-frontmatter', 'remark-gfm'],
+    remarkPlugins: ['remark-frontmatter', 'remark-gfm', keepExpressionIndent],
     rehypePlugins: ['rehype-slug', ['@shikijs/rehype', { theme: plumTheme }]],
   },
 });

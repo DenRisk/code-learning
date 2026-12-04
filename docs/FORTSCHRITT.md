@@ -15,7 +15,7 @@ Letzte Aktualisierung: 3. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 36 CSS- und 23 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grundlagen, HTML Formulare |
+| 7. Inhalte nach Kategorien | laufend: 41 CSS- und 24 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grundlagen, HTML Formulare |
 | 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
@@ -72,6 +72,12 @@ Fertig in voller Struktur (Text, Grafik, Codebeispiele, Interviewfragen, Übunge
 | `html/resource-hints` | Prüft die Hints, die Next.js auf dieser Seite ausgibt (genutzt oder nicht), plus Hint-Baukasten mit Fehlerprüfung nach Preload-Key und simuliertem Wasserfall; ca. 120 Fälle |
 | `css/render-tree` | Drei Bäume nebeneinander: DOM, CSSOM-Regeln und abgeleiteter Box-Baum aus getClientRects/getComputedStyle/checkVisibility; display none/contents, ::before, anonyme Boxen; 103 Fälle |
 | `css/rendering-pipeline` | „Was muss der Browser neu machen?“: 7 Änderungen an 200 Listeneinträgen, gemessene Stil-/Box-Änderungen und erzwungene Layout-Zeit gegen das web.dev-Modell, contain und content-visibility; ca. 85 Fälle |
+| `css/layout-thrashing` | Abwechselnd lesen/schreiben gegen erst lesen, dann schreiben an 10–150 Balken auf der Seite: Median-Zeit auf diesem Gerät, Zahl der Lesezugriffe nach Schreibzugriff, in Chromium `forcedStyleAndLayoutDuration` aus Long Animation Frames; ca. 40 Fälle |
+| `css/stylesheets-strukturieren` | Gleiche Karte verschachtelt, BEM mit Modifier am Block und am Element; 5 Markup-Änderungen und Dateireihenfolge, gemessen „wie gedacht / Leck / greift nicht“, Spezifitätsrechner gegen Messung; 60 Fälle |
+| `css/utility-first` | Eigene kleine Utility-Sammlung im Tailwind-Stil (kein Tailwind): vereinfachter Scan der Quelle, dynamische Klassennamen fehlen, Utility- gegen Komponentenkarte, Regeln je Layer, Varianten per `matchMedia`; 56 Fälle |
+| `css/scoping-ansaetze` | Global, BEM, CSS Modules (Beispielausgabe), Angular Emulated (Beispielausgabe) und echter Shadow DOM aus Declarative Shadow DOM: was erreicht die Komponente, Vererbung, Custom Properties, Kontext-Schritt am Host; 48 Fälle |
+| `css/css-antipatterns` | Spezifitätskrieg: 6 Korrekturen an der Komponente × 6 am Altcode, gemessene Farbe gegen eigenes Kaskadenmodell, „Kosten“ der nächsten Überschreibung; 144 Fälle |
+| `html/native-statt-js` | Nativ gegen Nachbau (Akkordeon, Popover, Modal) mit 4 Ausbaustufen des Nachbaus: open, `:popover-open`, `:modal`, Fokus, echte Tasten, Light Dismiss, Rolle/Name vereinfacht berechnet; ca. 60 Fälle |
 | `css/flexbox-grundlagen` | Haupt- und Querachse: direction, writing-mode, justify/align, auto margin, gap, order (mit Hinweis auf Tab-Reihenfolge); Achsen und freier Platz gemessen; 115 Fälle |
 | `css/flex-groessen` | Flex-Rechner: Algorithmus §9.7 mit Mindestgrößen-Schleife Schritt für Schritt, gegen gemessene Breiten geprüft; Presets für flex: 1/auto/none/initial; 110 Fälle |
 | `css/flex-min-width` | „Warum läuft mein Flex-Item über?“: 8 Inhalte in Flex-Zeile, -Spalte und Grid, min-width/overflow/flex, Ellipsis-Kette; 143 Fälle |
@@ -94,13 +100,13 @@ Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grund
 
 Ab Runde 7 (Entscheidung vom 3. Dezember 2026): **zuerst alle Lektionen mit Priorität „Interviewrelevant“** über alle Kategorien, danach der Rest. Tests pro Playground auf eine gezielte Auswahl von höchstens etwa 150 Fällen begrenzt (siehe `docs/LEKTIONEN-SCHREIBEN.md`).
 
-Geplante Runden (je sechs Lektionen; 20 Interview-Lektionen offen):
+Geplante Runden (je sechs Lektionen; 14 Interview-Lektionen offen):
 
 7. ✓ erledigt: `flexbox-grundlagen`, `flex-groessen`, `flex-min-width`, `grid-grundlagen`, `grid-fr-minmax`, `auto-fit-auto-fill`
 8. ✓ erledigt: `flexbox-oder-grid`, `responsive-grundlagen`, `custom-properties`, `supports-fallbacks`, `transitions`, `performante-animationen`
 9. ✓ erledigt: HTML `seitenstruktur`, `textauszeichnung`, `links-buttons`, `dialog`, `responsive-bilder`, `iframes`
 10. ✓ erledigt: Laden und Rendern: `html/lade-events`, `html/script-laden`, `html/ressourcen-laden`, `html/resource-hints`, `css/render-tree`, `css/rendering-pipeline`
-11. `css/layout-thrashing`, `css/stylesheets-strukturieren`, `css/utility-first`, `css/scoping-ansaetze`, `css/css-antipatterns`, `html/native-statt-js`
+11. ✓ erledigt: Architektur und mehr: `css/layout-thrashing`, `css/stylesheets-strukturieren`, `css/utility-first`, `css/scoping-ansaetze`, `css/css-antipatterns`, `html/native-statt-js`
 12. `html/html-in-frameworks`, `html/html-interviewfragen`, `css/css-interviewfragen`, `css/css-vorhersagen`, `css/css-debugging`, `css/css-architektur-begruenden`
 13. Abschlusstests (`html/html-abschlusstest`, `css/css-abschlusstest`), danach die übrigen 45 Lektionen (Praxis und Vertiefung) Kategorie für Kategorie.
 
@@ -182,6 +188,13 @@ Nach dem ersten Laden werden HTML und CSS direkt ersetzt statt das iframe neu zu
 
 ## Bekannte offene Punkte
 
+- MDX entfernt in jeder Folgezeile eines `{…}`-Ausdrucks bis zu zwei führende Leerzeichen (micromark-factory-mdx-expression). Code in `<CodeCompare bad={`…`} />` verlor dadurch in 70 Lektionen Einrückung. Seit Runde 11 holt `src/mdx/remark-keep-expression-indent.mjs` den Originaltext zurück (nur wenn sich beide genau um diese Leerzeichen unterscheiden). Nicht mehr von Hand ausgleichen.
+- `LivePreview` fügt den Body per `innerHTML` ein. Declarative Shadow DOM (`<template shadowrootmode>`) entsteht so nicht. css/scoping-ansaetze nutzt deshalb ein eigenes iframe mit vollständigem srcdoc-Dokument (ebenfalls ohne allow-scripts).
+- `LivePreview` misst nicht zuverlässig neu, wenn sich nur die Breite des iframes ändert (ResizeObserver feuert nicht oder vor dem neuen Layout). css/utility-first misst deshalb nach einer Breitenänderung selbst nach 60 und 300 ms neu. Bei Gelegenheit zentral beheben.
+- `src/lib/a11y.ts`: `getStates` leitet `expanded` nicht für `summary` (aus `details.open`) und für Buttons mit `popovertarget` ab, obwohl HTML-AAM das vorsieht. html/native-statt-js berechnet das selbst.
+- `CodeView` kennt kein JavaScript-Highlighting (`lang="text"` als Ausweg).
+- `IsWherePlayground`: Der Scroll-Container `.iw-table-wrap` hat kein tabindex, keine Rolle und kein Label (axe meldet es bisher nicht, weil er bei den getesteten Breiten nicht scrollt).
+- Der Dev-Server wird von der App nach einiger Zeit gestoppt. Vor dem Fortsetzen pausierter Agents `preview_start next-dev` aufrufen.
 - Accessibility-Lektionen nutzen weiterhin ihr eigenes Format (ohne Interviewfragen/Übungen). Das ist so gewollt und funktioniert mit dem neuen Schema.
 - `next dev` und `npm run build` nie gleichzeitig laufen lassen: beide schreiben nach `.next/`.
 - Beim Schreiben von Dateien können Escape-Sequenzen wie `\u200B` als echtes unsichtbares Zeichen auf der Platte landen. Nach jeder Runde nach U+00A0, U+00AD, U+200B–U+200F, U+2060, U+FEFF suchen und im Code als `\u…` schreiben.

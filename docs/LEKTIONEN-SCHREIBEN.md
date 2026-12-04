@@ -84,6 +84,8 @@ Dazu einmal Desktop und einmal 375px. Mehr Kombinationen finden kaum zusätzlich
 
 - Eine nackte URL im Text eines SVG (`<text>`) macht remark-gfm zum Link. axe meldet dann `nested-interactive`. Schreib sie als `{'https://…'}`.
 - Weiche Trennzeichen in JSX als `&shy;` schreiben, nie als unsichtbares Zeichen.
+- Code in Template-Literalen (`<CodeCompare bad={`…`} />`) normal eingerückt schreiben. MDX würde bis zu zwei Leerzeichen pro Zeile entfernen, das Plugin `src/mdx/remark-keep-expression-indent.mjs` stellt sie wieder her. Nicht von Hand ausgleichen.
+- `LivePreview` fügt HTML per `innerHTML` ein: Declarative Shadow DOM funktioniert dort nicht (Beispiel für ein eigenes iframe: `ScopingPlayground`).
 - Links auf Lektionen in TSX-Komponenten mit `import Link from 'next/link'` schreiben, nie als `<a href="/css/…">`. Sonst fehlt auf GitHub Pages der basePath `/code-learning`. (In MDX erledigt das `MdxLink` automatisch.)
 
 ## Fertig heißt

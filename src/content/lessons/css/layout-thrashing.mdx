@@ -1,0 +1,655 @@
+---
+title: Reflow und Layout Thrashing
+navTitle: Layout Thrashing
+topic: css
+group: rendering
+summary: 'Was ein erzwungenes synchrones Layout ist, warum Lesen und Schreiben im Wechsel Layout Thrashing auslöst, welche APIs Layout erzwingen (und warum keine Spezifikation das auflistet) und wie du es mit Bündeln, rAF, Observern, CSS und Lese-/Schreibphasen in Angular und React vermeidest.'
+level: Fortgeschritten
+tags: [Forced synchronous layout, Layout Thrashing, Reflow, requestAnimationFrame, ResizeObserver]
+cheatsheet:
+  - '**Forced synchronous layout (forced reflow):** Ein Skript ändert etwas und liest danach Geometrie. Der Browser muss Style und Layout sofort berechnen, mitten im Skript.'
+  - '**Layout Thrashing:** dasselbe wiederholt, meist in einer Schleife aus Lesen, Schreiben, Lesen, Schreiben. n Durchläufe, n Layouts statt einem.'
+  - 'Lesen ist nur teuer, wenn seit dem letzten Layout etwas geändert wurde. Lesen ohne vorheriges Schreiben nimmt die Werte des letzten Layouts.'
+  - 'Keine Spezifikation listet, was Layout erzwingt. CSSOM View definiert nur, was `offsetWidth` und Co. liefern. Die bekannte Liste von Paul Irish stammt aus dem Blink-Quelltext.'
+  - 'Typische Auslöser: `offset*`, `client*`, `scroll*` (auch Setzen), `getBoundingClientRect()`, `getClientRects()`, `scrollIntoView()`, `focus()`, `innerText`, `getComputedStyle()` für Layout-abhängige Eigenschaften wie `width`.'
+  - '**Fix 1:** Erst alle Werte lesen, dann alle schreiben. **Fix 2:** Einmal lesen und merken. **Fix 3:** Schreiben in `requestAnimationFrame` sammeln, Lesen davor.'
+  - '`requestAnimationFrame` allein heilt nichts: Wer darin abwechselnd liest und schreibt, erzwingt genauso Layout.'
+  - '**Beobachten statt abfragen:** `ResizeObserver` liefert Größen nach dem Layout, `IntersectionObserver` meldet Sichtbarkeit ohne `getBoundingClientRect()` im Scroll-Handler.'
+  - '**Oft geht es ohne JavaScript:** gleich hohe Spalten mit Grid oder Flexbox, `position: sticky`, Container Queries.'
+  - 'Angular: `afterNextRender` und `afterEveryRender` mit den Phasen `earlyRead` → `write` → `mixedReadWrite` → `read`. React: Messen vor dem Malen in `useLayoutEffect`, sonst `useEffect`.'
+  - 'DevTools: Insight „Forced reflow“ im Performance-Panel, Warnung mit rotem Dreieck an lila Layout-Blöcken. Im Feld: Long Animation Frames mit `forcedStyleAndLayoutDuration` (Chromium).'
+terms:
+  - { term: 'Reflow', definition: 'Anderes Wort für Layout: Der Browser berechnet Position und Geometrie von Teilen der Seite neu. So steht es im MDN-Glossar. Die Chrome-Doku schreibt „forced reflows (another word for layout)“.' }
+  - { term: 'Forced synchronous layout', definition: 'Ein Skript liest Geometrie, nachdem es Stile oder DOM geändert hat. Der Browser berechnet Style und Layout sofort im Skript statt beim nächsten Frame. Auch „forced reflow“ genannt.' }
+  - { term: 'Layout Thrashing', definition: 'Viele erzwungene Layouts kurz hintereinander, typisch in einer Schleife, die abwechselnd liest und schreibt.' }
+  - { term: 'Ungültiges Layout', definition: 'Nach einer Änderung merkt sich der Browser nur, dass Style oder Layout neu berechnet werden müssen. Erst ein Lesezugriff oder das nächste Rendering-Update rechnet.' }
+  - { term: 'Lese- und Schreibphasen', definition: 'Architekturmuster: Alle Lesezugriffe eines Frames laufen gesammelt vor allen Schreibzugriffen. Umgesetzt z.B. in der Bibliothek fastdom oder in den Phasen von Angulars afterNextRender.' }
+  - { term: 'Long Animation Frame (LoAF)', definition: 'Ein Rendering-Update, das sich um mehr als 50 ms verzögert. Die gleichnamige API meldet pro Skript u.a. forcedStyleAndLayoutDuration. Laut MDN experimentell, bisher nur in Chromium.' }
+related:
+  - css/rendering-pipeline
+  - css/render-tree
+  - css/performante-animationen
+  - css/containment
+  - css/critical-css-devtools
+  - css/container-queries
+  - css/sticky
+interview:
+  - question: Was ist Layout Thrashing, und wie hängt es mit forced synchronous layout zusammen?
+    level: leicht
+    kind: Definition
+    short: |
+      Forced synchronous layout heißt: Ein Skript ändert etwas und liest danach Geometrie, z.B. `offsetWidth`. Der Browser muss Style und Layout sofort berechnen. Layout Thrashing ist dasselbe viele Male hintereinander, typisch in einer Schleife, die abwechselnd liest und schreibt.
+    detail: |
+      Normalerweise sammelt der Browser Änderungen und rechnet einmal pro Frame. Liest ein Skript Geometrie, muss der Wert stimmen. Ist seit dem letzten Layout etwas geändert worden, rechnet der Browser deshalb sofort. web.dev nennt das „forced synchronous layout“, die Chrome-Doku „forced reflow“.
+
+      Ein einzelnes erzwungenes Layout ist oft harmlos. Teuer wird es in Schleifen: Bei n Elementen rechnet der Browser n-mal statt einmal. Laut web.dev betrifft Layout fast immer das ganze Dokument. Mehr Elemente auf der Seite machen jeden Durchlauf also teurer.
+    pitfalls:
+      - 'Lesen allein ist nicht das Problem. Ohne vorherige Änderung liefert der Browser die Werte des letzten Layouts.'
+      - 'Reflow und Layout sind dasselbe. Reflow ist nicht „schlimmer“ als Layout.'
+  - question: 'Was ist an diesem Code schlecht, und wie reparierst du ihn?'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        // Alle Karten sollen so hoch werden wie ihr Inhalt plus 16px
+        for (const card of cards) {
+          const h = card.firstElementChild.offsetHeight;
+          card.style.height = `${h + 16}px`;
+        }
+    short: |
+      Ab der zweiten Karte folgt jedes `offsetHeight` auf ein `style.height`. Der Browser muss vor jedem Lesen Style und Layout berechnen: Layout Thrashing. Fix: erst alle Höhen in ein Array lesen, dann in einer zweiten Schleife alle schreiben. Noch besser ohne JavaScript, z.B. mit `padding-bottom: 16px` und `height: auto`.
+    detail: |
+      Gebündelt sieht es so aus:
+
+      - Schleife 1 liest alle Höhen. Weil vorher nichts geändert wurde, stammen alle Werte aus dem letzten Layout.
+      - Schleife 2 schreibt alle Höhen. Der Browser merkt sich das nur.
+      - Gerechnet wird einmal, beim nächsten Rendering-Update oder beim nächsten Lesezugriff.
+
+      Im Interview lohnt der zweite Gedanke: Braucht es hier überhaupt JavaScript? Eine Höhe aus Inhalt plus Abstand ist genau das, was CSS ohnehin berechnet.
+    example:
+      lang: js
+      code: |
+        const heights = cards.map((card) => card.firstElementChild.offsetHeight);
+        cards.forEach((card, i) => {
+          card.style.height = `${heights[i] + 16}px`;
+        });
+    pitfalls:
+      - 'Ein `try`/`finally` oder eine Hilfsfunktion zwischen Lesen und Schreiben ändert nichts. Entscheidend ist nur die Reihenfolge der DOM-Zugriffe.'
+  - question: Welche APIs erzwingen Layout? Steht das in einer Spezifikation?
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Nein. CSSOM View definiert, was `offsetWidth`, `getBoundingClientRect()` und Co. liefern, aber keine Liste, wann der Browser dafür rechnen muss. Die bekannte Liste von Paul Irish stammt aus dem Blink-Quelltext (Chrome, Edge). Darin stehen u.a. `offset*`, `client*`, `scroll*`, `getBoundingClientRect()`, `focus()`, `innerText` und `getComputedStyle()` für Layout-abhängige Werte.
+    detail: |
+      Die Spezifikation beschreibt die Werte über die Boxen eines Elements. Daraus folgt nur: Der Wert muss zum aktuellen Stand passen. Wie ein Browser das sicherstellt, ist seine Sache.
+
+      Die Liste von Paul Irish (verlinkt von web.dev) nennt u.a.:
+
+      - **Box-Maße:** `offsetLeft/Top/Width/Height`, `offsetParent`, `clientLeft/Top/Width/Height`, `getClientRects()`, `getBoundingClientRect()`
+      - **Scrollen:** `scrollWidth/Height`, `scrollLeft/Top` (auch beim Setzen), `scrollBy()`, `scrollTo()`, `scrollIntoView()`
+      - **Sonstiges:** `focus()`, `innerText`, `select()` bei Eingabefeldern, `window.scrollX/Y`, `innerWidth/Height`, `document.elementFromPoint()`, `offsetX/Y` von Mausereignissen
+      - **`getComputedStyle()`:** erzwingt laut Liste Style und für bestimmte Eigenschaften Layout, z.B. `width`, `height`, `top`, `transform`, `margin`/`padding` (unter Bedingungen)
+
+      Die Liste betont: Das kostet nur etwas, wenn seit dem letzten Layout etwas ungültig geworden ist. Für Firefox und Safari gibt es keine vergleichbare veröffentlichte Liste.
+    pitfalls:
+      - '`textContent` braucht kein Layout, `innerText` schon: Laut MDN berücksichtigt `innerText` das gerenderte Aussehen.'
+      - 'Auch Setzen kann Layout erzwingen: `el.scrollTop = 0` muss wissen, wie weit gescrollt werden kann.'
+  - question: 'Ein Kollege packt die Schleife in `requestAnimationFrame`, „damit der Browser es im richtigen Moment macht“. Ist das Thrashing danach weg?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        requestAnimationFrame(() => {
+          for (const bar of bars) {
+            bar.style.width = `${bar.offsetWidth + 10}px`;
+          }
+        });
+    short: |
+      Nein. `requestAnimationFrame` bestimmt nur, *wann* der Callback läuft: vor Style und Layout des nächsten Frames. Innerhalb des Callbacks folgt trotzdem jedes `offsetWidth` auf ein Schreiben. Es bleibt bei n erzwungenen Layouts. Hilfreich ist rAF erst, wenn du vorher liest und im Callback nur schreibst.
+    detail: |
+      Laut HTML-Standard laufen die Animation-Frame-Callbacks im Rendering-Update vor „Recalculate styles and update layout“. Schreiben dort landet im selben Frame. Lesen dort nach einem Schreiben muss aber sofort rechnen, wie überall sonst.
+
+      Das Muster, das wirklich hilft: Lesezugriffe zuerst, z.B. im Event-Handler, und alle Schreibzugriffe gesammelt in einem rAF-Callback. Genau so arbeitet die Bibliothek fastdom: zwei Warteschlangen, im nächsten Frame erst alle Lesezugriffe, dann alle Schreibzugriffe.
+    pitfalls:
+      - 'Das erste `offsetWidth` im Callback kann ebenfalls erzwingen, wenn vorher im selben Task etwas geändert wurde.'
+  - question: 'Beim Scrollen ruckelt eine Seite. Im Performance-Panel siehst du im Scroll-Handler viele lila Layout-Blöcke mit rotem Dreieck. Wie gehst du vor?'
+    level: schwer
+    kind: Debugging
+    short: |
+      Das rote Dreieck ist laut Chrome-Doku eine Warnung, hier zu Forced Reflow. In der Zusammenfassung des Blocks führt ein Link zur Codezeile, die das Layout erzwungen hat. Dann den Handler umbauen: Sichtbarkeit mit `IntersectionObserver` statt `getBoundingClientRect()`, festkleben mit `position: sticky` statt Scroll-Berechnung, Schreibzugriffe in `requestAnimationFrame` bündeln.
+    detail: |
+      Vorgehen:
+
+      - **Aufnehmen** mit CPU-Drosselung. Die Chrome-Doku empfiehlt das, um Mobilgeräte zu simulieren (4-fach, für schwache Geräte 20-fach).
+      - **Insight „Forced reflow“** öffnen. Laut Chrome-Doku besteht man ihn, wenn kein erzwungenes Layout länger als 30 ms dauert und Schreibzugriffe direkt vor Lesezugriffen vermieden werden.
+      - **Ursache finden.** Typisch: Der Handler liest pro Element `getBoundingClientRect()` und setzt dann eine Klasse. Beim nächsten Element ist das Layout ungültig.
+      - **Umbauen.** MDN beschreibt genau diesen Fall als Motivation für `IntersectionObserver`: Schleifen mit `getBoundingClientRect()` auf dem Hauptthread bei jedem Scroll-Ereignis.
+
+      Danach erneut aufnehmen und vergleichen. Im Feld zeigt die Long Animation Frames API pro Skript `forcedStyleAndLayoutDuration` (Chromium).
+    pitfalls:
+      - 'Ein einzelnes erzwungenes Layout pro Scroll-Ereignis ist oft unauffällig. Teuer wird es, wenn der Handler über viele Elemente läuft oder mehrere Bibliotheken jeweils eigene Handler haben.'
+  - question: 'In einer Angular- oder React-App messen viele Komponenten nach dem Rendern ihre Größe und passen danach Stile an. Wie verhinderst du, dass sich das gegenseitig zu Layout Thrashing aufschaukelt?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Lesen und Schreiben appweit in Phasen trennen. Angular bietet das direkt: `afterNextRender` und `afterEveryRender` mit den Phasen `earlyRead`, `write`, `mixedReadWrite` und `read`, die für alle Komponenten gesammelt in dieser Reihenfolge laufen. In React gibt es keine Phasen. Dort misst du in `useLayoutEffect` nur, wenn es vor dem Malen sein muss, und bündelst sonst über einen gemeinsamen Scheduler oder `ResizeObserver`.
+    detail: |
+      **Angular.** Laut angular.dev laufen die Render-Callbacks, nachdem Angular alle Komponenten in den DOM gerendert hat. Die Phasen gibt es, um Lese- und Schreibzugriffe zu ordnen und Layout Thrashing zu vermeiden. Ein Phasen-Callback kann einen Wert zurückgeben, den die nächste Phase bekommt. `mixedReadWrite` ist die Standardphase, die Doku rät, sie zu vermeiden. Angular kann laut API-Doku nicht prüfen, ob du die Phasen richtig nutzt. `afterRenderEffect` verbindet dieselben Phasen mit Signals und läuft nur, wenn sich Abhängigkeiten geändert haben. Alle drei laufen nicht auf dem Server. Hinweis: `afterRender` heißt seit Angular 20 `afterEveryRender`.
+
+      **React.** `useLayoutEffect` läuft laut react.dev nach dem Commit und bevor der Browser malt. State-Updates darin blockieren das Malen. Viele Komponenten, die jeweils lesen und schreiben, wechseln sich dabei ab: Komponente A schreibt, Komponente B liest. Abhilfe: Lesen und Schreiben über eine kleine gemeinsame Warteschlange (fastdom-Prinzip) oder Größen per `ResizeObserver` beobachten, der nach dem Layout liefert.
+
+      **Allgemein:** Erst prüfen, ob CSS die Aufgabe ohne Messen löst (Grid, Container Queries, `position: sticky`).
+    pitfalls:
+      - 'Die Phasen sind eine Absprache. Liest du in `write` oder schreibst du in `read`, erzwingst du trotzdem Layout.'
+      - '`useEffect` läuft laut react.dev meist nach dem Malen. Bei einem Klick kann React den Effekt aber auch vorher ausführen. Wer sicher vor dem Malen messen muss, nimmt `useLayoutEffect`.'
+exercises:
+  - title: Akkordeon-Höhen bündeln
+    task: |
+      Ein Akkordeon setzt beim Öffnen aller Bereiche die Höhe jedes Panels auf seine Inhaltshöhe, damit eine Transition auf `height` funktioniert. Mit 60 Panels ruckelt es. Bau den Code so um, dass Layout nur noch einmal berechnet werden muss.
+    start:
+      lang: js
+      code: |
+        function openAll(panels) {
+          for (const panel of panels) {
+            panel.classList.add('is-open');
+            panel.style.height = `${panel.scrollHeight}px`;
+          }
+        }
+    goal: |
+      Kein `scrollHeight` folgt mehr auf eine Änderung im selben Durchlauf. Im Performance-Panel siehst du nur noch einen Layout-Block statt vieler.
+    hint: |
+      Ändert `is-open` die Inhaltshöhe? Wenn nicht, kannst du alle Höhen lesen, bevor du irgendetwas änderst. Dann zwei Schleifen.
+    solution:
+      lang: js
+      code: |
+        function openAll(panels) {
+          // 1. lesen: alles aus dem letzten Layout
+          const heights = panels.map((panel) => panel.scrollHeight);
+          // 2. schreiben: nur vormerken, gerechnet wird einmal
+          panels.forEach((panel, i) => {
+            panel.classList.add('is-open');
+            panel.style.height = `${heights[i]}px`;
+          });
+        }
+    explanation: |
+      Im Original folgt ab dem zweiten Panel jedes `scrollHeight` auf eine Klasse und eine Höhe am Panel davor. Der Browser muss 59-mal Style und Layout sofort berechnen. Gebündelt stammen alle Höhen aus dem letzten Layout.
+
+      `scrollHeight` liefert die Höhe des Inhalts, auch wenn das Panel selbst gerade 0 hoch ist und `overflow: hidden` hat. Falls `is-open` doch die Inhaltshöhe ändert (z.B. über `padding`), musst du erst alle Klassen setzen, einmal lesen und dann alle Höhen schreiben. Das sind zwei Layouts statt 60.
+  - title: Schatten am Header ohne Scroll-Handler
+    task: |
+      Der Header bekommt einen Schatten, sobald die Seite gescrollt ist. Der Scroll-Handler liest bei jedem Ereignis Geometrie. Ersetze ihn durch eine Lösung, die nicht bei jedem Scroll-Ereignis misst.
+    start:
+      lang: js
+      code: |
+        window.addEventListener('scroll', () => {
+          const top = document.querySelector('#hero').getBoundingClientRect().bottom;
+          header.classList.toggle('has-shadow', top < header.offsetHeight);
+        });
+    goal: |
+      Kein `getBoundingClientRect()` und kein `offsetHeight` mehr im Scroll-Pfad. Der Schatten erscheint weiterhin, sobald der Hero-Bereich unter dem Header verschwindet.
+    hint: |
+      Beobachte den Hero-Bereich mit `IntersectionObserver`. Mit `rootMargin` ziehst du die Höhe des Headers vom Viewport ab. Die Höhe darf in CSS stehen.
+    solution:
+      lang: js
+      code: |
+        // Header ist per CSS 64px hoch (--header-h)
+        const observer = new IntersectionObserver(
+          ([entry]) => {
+            header.classList.toggle('has-shadow', !entry.isIntersecting);
+          },
+          { rootMargin: '-64px 0px 0px 0px' },
+        );
+        observer.observe(document.querySelector('#hero'));
+    explanation: |
+      Laut MDN wurde Sichtbarkeit früher mit Event-Handlern und Schleifen über `getBoundingClientRect()` bestimmt. Das läuft auf dem Hauptthread und kann die Seite träge machen. Mit `IntersectionObserver` meldet der Browser nur, wenn sich der Schnitt ändert, und kann intern optimieren.
+
+      Im Original misst der Handler bei jedem Scroll-Ereignis zweimal auf dem Hauptthread. Ändert anderer Code im selben Frame vorher etwas, wird daraus ein erzwungenes Layout. Der Observer rechnet im Rendering-Update nach dem Layout und meldet nur Änderungen. Der Callback schreibt nur.
+  - title: Gleich hohe Karten ohne Messen
+    task: |
+      In einer Kartenreihe sollen alle Karten so hoch sein wie die höchste. Bisher misst eine Funktion nach jedem Rendern alle Karten und setzt die Höhe. Löse es ohne JavaScript.
+    start:
+      lang: js
+      code: |
+        function equalize(cards) {
+          let max = 0;
+          for (const card of cards) {
+            card.style.height = '';
+            max = Math.max(max, card.offsetHeight);
+          }
+          cards.forEach((card) => (card.style.height = `${max}px`));
+        }
+    goal: |
+      Alle Karten einer Reihe sind gleich hoch, auch nach Textänderungen, Schriftwechsel und neuer Fensterbreite. Kein Skript misst mehr.
+    hint: |
+      Flex-Items und Grid-Items werden in der Querachse standardmäßig gestreckt. Achte auf `align-items`.
+    solution:
+      lang: css
+      code: |
+        .cards {
+          display: grid;
+          grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+          gap: 1rem;
+          /* align-items: stretch ist der Standard: alle Karten einer Zeile werden gleich hoch */
+        }
+        .card {
+          display: flex;
+          flex-direction: column;
+        }
+        .card .more {
+          margin-top: auto; /* Link unten festhalten */
+        }
+    explanation: |
+      Die Funktion hatte gleich zwei Probleme: In der ersten Schleife folgt jedes `offsetHeight` auf ein `style.height = ''`, also Layout Thrashing. Und sie musste bei jeder Größenänderung erneut laufen.
+
+      Grid-Items werden standardmäßig auf die Höhe ihrer Zeile gestreckt, solange sie keine feste Höhe haben. Die höchste Karte bestimmt die Zeile. Der Browser erledigt das in seinem normalen Layout, ohne erzwungene Zwischenschritte. Mehr dazu in [auto-fit und auto-fill](/css/auto-fit-auto-fill/).
+quiz:
+  - question: 'Vor der Schleife ist das Layout aktuell. Wie oft muss der Browser Style und Layout sofort berechnen, während die Schleife läuft?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        // 100 Elemente
+        for (const el of items) {
+          const h = el.offsetHeight;
+          el.style.height = `${h + 10}px`;
+        }
+    options:
+      - '0'
+      - '1'
+      - '99'
+      - '100'
+    answer: 2
+    explanation: |
+      Das erste `offsetHeight` liest aus dem aktuellen Layout. Jedes weitere folgt auf ein Schreiben und erzwingt Style und Layout: 99-mal. Nach der Schleife ist das Layout wieder ungültig. Das hundertste Layout passiert erst beim nächsten Rendering-Update oder Lesezugriff. Im Playground zählt die Seite diesen Abschluss mit.
+  - question: 'Welche Zugriffe können laut der Liste von Paul Irish (Blink) Layout erzwingen, wenn vorher etwas geändert wurde?'
+    options:
+      - '`el.offsetTop`'
+      - '`el.getBoundingClientRect()`'
+      - '`el.focus()`'
+      - '`el.textContent`'
+      - '`el.innerText`'
+      - '`el.classList.add(''open'')`'
+    answer: [0, 1, 2, 4]
+    explanation: |
+      `offsetTop` und `getBoundingClientRect()` liefern Geometrie. `focus()` steht auf der Liste, weil der Browser u.a. wissen muss, ob das Element fokussierbar und sichtbar ist. `innerText` hängt laut MDN vom gerenderten Aussehen ab. `textContent` liest nur den DOM. `classList.add()` ist ein Schreibzugriff: Er macht Style ungültig, erzwingt aber nichts.
+  - question: 'Richtig oder falsch: Die Spezifikation CSSOM View legt fest, welche Eigenschaften und Methoden ein synchrones Layout erzwingen.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. CSSOM View definiert, welche Werte `offsetWidth`, `getBoundingClientRect()` und Co. liefern, beschrieben über die Boxen eines Elements. Wann der Browser dafür rechnet, steht dort nicht. Die verbreitete Liste stammt aus dem Quelltext von Blink.
+  - question: 'Warum ruckelt diese Animation trotz `requestAnimationFrame`?'
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        function tick() {
+          for (const dot of dots) {
+            const x = dot.offsetLeft;
+            dot.style.left = `${x + 2}px`;
+          }
+          requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+    options:
+      - '`requestAnimationFrame` läuft nach dem Paint, deshalb kommt jede Änderung einen Frame zu spät.'
+      - 'In der Schleife folgt jedes `offsetLeft` auf ein Schreiben. Das ist Layout Thrashing, egal wann der Callback läuft.'
+      - 'Der Callback müsste mit `setTimeout` statt mit `requestAnimationFrame` laufen.'
+    answer: 1
+    explanation: |
+      rAF ist der richtige Ort für visuelle Änderungen, laut web.dev besser als `setTimeout`. Aber im Callback wechseln sich Lesen und Schreiben ab. Besser: Positionen in einem Array halten und nur schreiben, am besten `transform` statt `left`. Dann braucht die Animation gar kein Layout.
+  - question: 'Ein Skript setzt `el.style.width` und liest danach `getComputedStyle(el).color`. Was muss Blink laut der Liste von Paul Irish dafür sofort berechnen?'
+    options:
+      - 'Nichts, `getComputedStyle` liefert immer die Werte des letzten Frames.'
+      - 'Den Style, aber kein Layout: `color` hängt nicht vom Layout ab.'
+      - 'Style und Layout, wie bei jedem Aufruf von `getComputedStyle`.'
+    answer: 1
+    explanation: |
+      `getComputedStyle()` erzwingt laut Liste in der Regel eine Stilberechnung. Layout nur in bestimmten Fällen, z.B. für Eigenschaften wie `width`, `height` oder `transform`, deren Wert laut MDN vom Layout abhängt. `color` gehört nicht dazu. Im Playground siehst du den Unterschied an der Hintergrundfarbe: Dort muss vor jedem Lesen nur Style berechnet werden.
+  - question: Ein Tooltip muss seine eigene Höhe kennen, um sich über oder unter dem Auslöser zu platzieren. Der Nutzer soll nie die falsche Position sehen. Welcher React-Hook passt laut react.dev?
+    options:
+      - '`useEffect`'
+      - '`useLayoutEffect`'
+      - '`useMemo`'
+      - '`useInsertionEffect`'
+    answer: 1
+    explanation: |
+      `useLayoutEffect` läuft nach dem Commit und bevor der Browser malt. Das Beispiel in der React-Doku misst darin mit `getBoundingClientRect()` und rendert sofort neu. Der Preis: Das Malen wartet. Die Doku rät deshalb, wo möglich `useEffect` zu nehmen.
+  - question: In welcher Reihenfolge laufen die Phasen von `afterNextRender` und `afterEveryRender` in Angular?
+    options:
+      - 'read → write → mixedReadWrite → earlyRead'
+      - 'earlyRead → write → mixedReadWrite → read'
+      - 'write → read → earlyRead → mixedReadWrite'
+      - 'mixedReadWrite → earlyRead → write → read'
+    answer: 1
+    explanation: |
+      Laut angular.dev: `earlyRead`, `write`, `mixedReadWrite`, `read`. Die Phasen sammeln die Callbacks aller Komponenten. So laufen alle Schreibzugriffe vor allen späten Lesezugriffen, und der Browser muss nur einmal neu rechnen.
+sources:
+  - { title: 'web.dev: Avoid large, complex layouts and layout thrashing', url: 'https://web.dev/articles/avoid-large-complex-layouts-and-layout-thrashing' }
+  - { title: 'web.dev: Optimize JavaScript execution', url: 'https://web.dev/articles/optimize-javascript-execution' }
+  - { title: 'Chrome for Developers: Forced reflow (Performance Insight)', url: 'https://developer.chrome.com/docs/performance/insights/forced-reflow' }
+  - { title: 'Chrome DevTools: Analyze runtime performance', url: 'https://developer.chrome.com/docs/devtools/performance' }
+  - { title: 'Chrome for Developers: Long Animation Frames API', url: 'https://developer.chrome.com/docs/web-platform/long-animation-frames' }
+  - { title: 'Paul Irish: What forces layout / reflow (Gist)', url: 'https://gist.github.com/paulirish/5d52fb081b3570c81e3a' }
+  - { title: 'W3C: CSSOM View Module (Editor’s Draft)', url: 'https://drafts.csswg.org/cssom-view/' }
+  - { title: 'WHATWG HTML: Event loop processing model (update the rendering)', url: 'https://html.spec.whatwg.org/multipage/webappapis.html#event-loop-processing-model' }
+  - { title: 'MDN: Reflow (Glossar)', url: 'https://developer.mozilla.org/en-US/docs/Glossary/Reflow' }
+  - { title: 'MDN: Window.getComputedStyle()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/getComputedStyle' }
+  - { title: 'MDN: HTMLElement.innerText', url: 'https://developer.mozilla.org/en-US/docs/Web/API/HTMLElement/innerText' }
+  - { title: 'MDN: Resize Observer API', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Resize_Observer_API' }
+  - { title: 'MDN: ResizeObserver', url: 'https://developer.mozilla.org/en-US/docs/Web/API/ResizeObserver' }
+  - { title: 'MDN: Intersection Observer API', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Intersection_Observer_API' }
+  - { title: 'MDN: Long animation frame timing', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Performance_API/Long_animation_frame_timing' }
+  - { title: 'MDN: PerformanceScriptTiming.forcedStyleAndLayoutDuration', url: 'https://developer.mozilla.org/en-US/docs/Web/API/PerformanceScriptTiming/forcedStyleAndLayoutDuration' }
+  - { title: 'MDN browser-compat-data: PerformanceScriptTiming', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/PerformanceScriptTiming.json' }
+  - { title: 'fastdom (GitHub)', url: 'https://github.com/wilsonpage/fastdom' }
+  - { title: 'Angular: Component lifecycle (afterNextRender, afterEveryRender)', url: 'https://angular.dev/guide/components/lifecycle' }
+  - { title: 'Angular API: afterEveryRender', url: 'https://angular.dev/api/core/afterEveryRender' }
+  - { title: 'Angular API: afterRenderEffect', url: 'https://angular.dev/api/core/afterRenderEffect' }
+  - { title: 'React: useLayoutEffect', url: 'https://react.dev/reference/react/useLayoutEffect' }
+  - { title: 'React: useEffect', url: 'https://react.dev/reference/react/useEffect' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import LayoutThrashPlayground from '@/components/react/demos/css/LayoutThrashPlayground';
+
+## Kurz gesagt
+
+Ändert dein Skript eine Breite, rechnet der Browser nicht sofort. Er merkt sich nur, dass das Layout nicht mehr stimmt, und rechnet beim nächsten Frame einmal für alle Änderungen. Liest dein Skript aber direkt danach eine Größe oder Position, z.B. `offsetWidth`, muss die Antwort stimmen. Dann rechnet der Browser Style und Layout sofort, mitten im Skript. Das heißt **forced synchronous layout** oder **forced reflow**.
+
+Passiert das in einer Schleife immer wieder, lesen, schreiben, lesen, schreiben, rechnet der Browser bei n Elementen n-mal statt einmal. Das ist **Layout Thrashing**. Es ist ein typischer Grund für ruckelnde Listen, Akkordeons und Scroll-Effekte und eine häufige Frage in Frontend-Interviews.
+
+Diese Lektion erklärt, was Layout erzwingt (und warum das in keiner Spezifikation steht), lässt dich im Playground beide Muster auf dieser Seite messen und zeigt die Auswege: bündeln, merken, `requestAnimationFrame`, Observer, reines CSS und Lese-/Schreibphasen in Angular und React.
+
+Wie der Browser überhaupt rendert, steht in [Style, Layout, Paint und Composite](/css/rendering-pipeline/). Dort findest du auch das Grundbeispiel mit einem einzelnen erzwungenen Layout. Hier geht es um das, was in Schleifen und ganzen Anwendungen daraus wird.
+
+## Ungültig, nicht berechnet: was der Browser aufschiebt
+
+Schreibzugriffe wie `el.style.width = '200px'`, `classList.add()` oder neue DOM-Knoten ändern nur Daten. Der Browser markiert, was dadurch ungültig wird: den Style des Elements, eventuell das Layout. Gerechnet wird laut HTML-Standard im Rendering-Update („update the rendering“), wenn ein Frame fällig ist. Bis dahin können beliebig viele Änderungen zusammenkommen.
+
+Lesezugriffe ohne vorherige Änderung sind billig. Laut web.dev liefert der Browser dann die Layout-Werte des letzten Frames. Das ist der Normalfall, und er reicht fast immer.
+
+Teuer wird es nur in der Kombination: **erst schreiben, dann Geometrie lesen.** Der Browser kann nicht mit veralteten Werten antworten. web.dev beschreibt das so: Er muss erst die Stiländerungen anwenden und dann Layout ausführen. Erst danach bekommt dein Skript die Zahl.
+
+„Reflow“ ist dabei kein eigener Schritt. Das MDN-Glossar beschreibt Reflow als Neuberechnung von Position und Geometrie, also Layout. Die Chrome-Doku schreibt „forced reflows (another word for layout)“.
+
+## Was erzwingt Layout? Keine Liste in der Spezifikation
+
+Im Interview kommt oft die Frage: „Welche Eigenschaften lösen Reflow aus?“ Die ehrliche Antwort hat zwei Teile.
+
+**Was die Spezifikation sagt.** CSSOM View definiert, was `offsetWidth`, `clientHeight`, `scrollTop`, `getBoundingClientRect()` und Co. zurückgeben. Die Algorithmen sprechen von den Boxen eines Elements. Eine Liste, welche APIs den Browser zum sofortigen Rechnen zwingen, gibt es dort nicht. Dass er rechnen muss, folgt nur daraus, dass der Wert zum aktuellen Stand passen muss. Wie er das umsetzt, ist seine Sache.
+
+**Was Browser tun.** web.dev verweist für die vollständige Liste auf einen Gist von Paul Irish. Er ist aus dem Quelltext von Blink entstanden und gilt damit für Chrome, Edge und andere Chromium-Browser. Für Firefox nennt der Gist nur den internen Mechanismus, für Safari keine Daten. Eine Auswahl:
+
+| Bereich | Beispiele aus der Liste |
+|---|---|
+| Box-Maße | `offsetLeft`, `offsetTop`, `offsetWidth`, `offsetHeight`, `offsetParent`, `clientLeft`, `clientTop`, `clientWidth`, `clientHeight`, `getClientRects()`, `getBoundingClientRect()` |
+| Scrollen | `scrollWidth`, `scrollHeight`, `scrollLeft` und `scrollTop` (auch beim Setzen), `scrollBy()`, `scrollTo()`, `scrollIntoView()` |
+| Fokus und Text | `focus()`, `select()` bei `input` und `textarea`, `innerText` |
+| Fenster und Dokument | `window.scrollX`, `scrollY`, `innerWidth`, `innerHeight`, `document.elementFromPoint()` |
+| Ereignisse | `offsetX`, `offsetY`, `layerX`, `layerY` von Mausereignissen |
+| `getComputedStyle()` | Style fast immer. Layout, wenn die Eigenschaft vom Layout abhängt (z.B. `width`, `height`, `top`, `transform`), wenn viewport-abhängige Media Queries im Spiel sind oder das Element in einem Shadow Tree liegt |
+
+Zwei Einschränkungen nennt der Gist selbst: Der Aufruf kostet nur dann etwas, wenn seit dem letzten Layout etwas ungültig geworden ist. Und die Liste für SVG ist ausdrücklich unvollständig.
+
+Für einige Einträge gibt es auch einen Grund in den Web-Dokus:
+
+- **`getComputedStyle()`** liefert laut MDN „resolved values“. Für Eigenschaften, die vom Layout abhängen, ist das der benutzte Wert. Für `display`, `font-size` oder `line-height` reicht der berechnete Wert, Layout ist dafür nicht nötig.
+- **`innerText`** berücksichtigt laut MDN das gerenderte Aussehen, z.B. versteckte Elemente. `textContent` liest nur den DOM und erzwingt nichts.
+- **`scrollTop` setzen** ist ein Schreibzugriff, der trotzdem rechnen muss: Der Browser muss wissen, wie weit gescrollt werden kann.
+
+<Callout type="merke" title="So antwortest du im Interview">
+„Alles, was aktuelle Geometrie oder den gerenderten Zustand braucht, kann Layout erzwingen: `offset*`, `client*`, `scroll*`, `getBoundingClientRect()`, `focus()`, `innerText` und `getComputedStyle()` für Layout-abhängige Werte. Eine verbindliche Liste gibt es nicht, die bekannte stammt aus dem Blink-Quelltext. Teuer ist es nur nach einer Änderung.“
+</Callout>
+
+## Layout Thrashing: dasselbe in einer Schleife
+
+web.dev zeigt den Klassiker: Eine Schleife setzt die Breite vieler Absätze auf die Breite einer Box. Die Box ändert sich nie. Trotzdem fragt jeder Durchlauf `box.offsetWidth` ab, nachdem der vorige Durchlauf eine Breite geschrieben hat. Laut web.dev passiert das erzwungene Layout dann „bei jeder einzelnen Iteration“.
+
+<CodeCompare
+  lang="js"
+  badNote="Jeder Durchlauf liest nach dem Schreiben des vorigen. Der Wert ist immer derselbe, trotzdem rechnet der Browser jedes Mal."
+  goodNote="Einmal lesen, Wert merken, dann nur noch schreiben. Gerechnet wird einmal, wenn das nächste Bild fällig ist."
+  bad={`for (const p of paragraphs) {
+  p.style.width = \`\${box.offsetWidth}px\`;
+}`}
+  good={`const width = box.offsetWidth;
+for (const p of paragraphs) {
+  p.style.width = \`\${width}px\`;
+}`}
+/>
+
+Warum ist das so teuer? Laut web.dev betrifft Layout fast immer das ganze Dokument. Jedes erzwungene Layout kostet also so viel, wie die Seite groß ist, und es passiert n-mal. Beim Messen spielt außerdem eine Rolle, *was* geschrieben wird: Eine neue Breite macht das Layout ungültig, eine neue Hintergrundfarbe nur den Style. Dann muss der Browser vor dem Lesen nur Style berechnen.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 680 290" role="img" aria-labelledby="ltr-fig-title">
+    <title id="ltr-fig-title">Zwei Zeitachsen für vier Balken in einem einzigen Task. Oben „Im Wechsel“: lesen, schreiben, dann Style und Layout, lesen, schreiben, Style und Layout und so weiter. Vor jedem Lesen ab dem zweiten muss der Browser sofort Style und Layout berechnen, dazu kommt eines am Ende, insgesamt viermal. Unten „Erst lesen, dann schreiben“: viermal lesen, viermal schreiben, dann einmal Style und Layout. Die untere Zeile endet deutlich früher.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="24" y="30" fontSize="14" fontWeight="700">Im Wechsel</text>
+      <text x="24" y="146" fontSize="14" fontWeight="700">Erst lesen, dann schreiben</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11" textAnchor="middle">
+      <g>
+        <rect x="24" y="42" width="40" height="36" rx="6" fill="#dbeafe" stroke="#1d4ed8" strokeWidth="1.5" />
+        <text x="44" y="64" fill="#1e3a8a">lesen</text>
+        <rect x="67" y="42" width="52" height="36" rx="6" fill="#fde7c8" stroke="#b45309" strokeWidth="1.5" />
+        <text x="93" y="64" fill="#7a2e00">schreiben</text>
+        <rect x="122" y="42" width="46" height="36" rx="6" fill="#6d28d9" />
+        <text x="145" y="64" fill="#ffffff">Layout</text>
+      </g>
+      <g>
+        <rect x="174" y="42" width="40" height="36" rx="6" fill="#dbeafe" stroke="#1d4ed8" strokeWidth="1.5" />
+        <text x="194" y="64" fill="#1e3a8a">lesen</text>
+        <rect x="217" y="42" width="52" height="36" rx="6" fill="#fde7c8" stroke="#b45309" strokeWidth="1.5" />
+        <text x="243" y="64" fill="#7a2e00">schreiben</text>
+        <rect x="272" y="42" width="46" height="36" rx="6" fill="#6d28d9" />
+        <text x="295" y="64" fill="#ffffff">Layout</text>
+      </g>
+      <g>
+        <rect x="324" y="42" width="40" height="36" rx="6" fill="#dbeafe" stroke="#1d4ed8" strokeWidth="1.5" />
+        <text x="344" y="64" fill="#1e3a8a">lesen</text>
+        <rect x="367" y="42" width="52" height="36" rx="6" fill="#fde7c8" stroke="#b45309" strokeWidth="1.5" />
+        <text x="393" y="64" fill="#7a2e00">schreiben</text>
+        <rect x="422" y="42" width="46" height="36" rx="6" fill="#6d28d9" />
+        <text x="445" y="64" fill="#ffffff">Layout</text>
+      </g>
+      <g>
+        <rect x="474" y="42" width="40" height="36" rx="6" fill="#dbeafe" stroke="#1d4ed8" strokeWidth="1.5" />
+        <text x="494" y="64" fill="#1e3a8a">lesen</text>
+        <rect x="517" y="42" width="52" height="36" rx="6" fill="#fde7c8" stroke="#b45309" strokeWidth="1.5" />
+        <text x="543" y="64" fill="#7a2e00">schreiben</text>
+        <rect x="572" y="42" width="46" height="36" rx="6" fill="#6d28d9" />
+        <text x="595" y="64" fill="#ffffff">Layout</text>
+      </g>
+      <g>
+        <rect x="24" y="158" width="40" height="36" rx="6" fill="#dbeafe" stroke="#1d4ed8" strokeWidth="1.5" />
+        <text x="44" y="180" fill="#1e3a8a">lesen</text>
+        <rect x="67" y="158" width="40" height="36" rx="6" fill="#dbeafe" stroke="#1d4ed8" strokeWidth="1.5" />
+        <text x="87" y="180" fill="#1e3a8a">lesen</text>
+        <rect x="110" y="158" width="40" height="36" rx="6" fill="#dbeafe" stroke="#1d4ed8" strokeWidth="1.5" />
+        <text x="130" y="180" fill="#1e3a8a">lesen</text>
+        <rect x="153" y="158" width="40" height="36" rx="6" fill="#dbeafe" stroke="#1d4ed8" strokeWidth="1.5" />
+        <text x="173" y="180" fill="#1e3a8a">lesen</text>
+        <rect x="196" y="158" width="52" height="36" rx="6" fill="#fde7c8" stroke="#b45309" strokeWidth="1.5" />
+        <text x="222" y="180" fill="#7a2e00">schreiben</text>
+        <rect x="251" y="158" width="52" height="36" rx="6" fill="#fde7c8" stroke="#b45309" strokeWidth="1.5" />
+        <text x="277" y="180" fill="#7a2e00">schreiben</text>
+        <rect x="306" y="158" width="52" height="36" rx="6" fill="#fde7c8" stroke="#b45309" strokeWidth="1.5" />
+        <text x="332" y="180" fill="#7a2e00">schreiben</text>
+        <rect x="361" y="158" width="52" height="36" rx="6" fill="#fde7c8" stroke="#b45309" strokeWidth="1.5" />
+        <text x="387" y="180" fill="#7a2e00">schreiben</text>
+        <rect x="416" y="158" width="46" height="36" rx="6" fill="#6d28d9" />
+        <text x="439" y="180" fill="#ffffff">Layout</text>
+      </g>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#5b4a63">
+      <text x="24" y="98">Ab dem zweiten Lesen muss der Browser vorher rechnen.</text>
+      <text x="24" y="114">4 Balken: 3 × erzwungen + 1 × am Ende = 4 × Style und Layout.</text>
+      <text x="24" y="216">Alle Werte stammen aus dem letzten Layout. 4 Balken: 1 × Style und Layout.</text>
+      <text x="474" y="182" fontWeight="700" fill="#0f766e">schon fertig</text>
+    </g>
+    <line x1="24" y1="250" x2="640" y2="250" stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#ltr-arrow)" />
+    <defs>
+      <marker id="ltr-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <text x="24" y="272" fontFamily="system-ui, sans-serif" fontSize="12" fill="#5b4a63">Zeit innerhalb eines Tasks (vereinfacht, Breiten nicht maßstäblich)</text>
+  </svg>
+  <figcaption>Gleiche Arbeit, andere Reihenfolge. Lila ist Style und Layout, das der Browser sofort berechnen muss. Vereinfachtes Modell: Wie lange ein Layout dauert, hängt von der Seite ab.</figcaption>
+</figure>
+
+## Ausprobieren: Im Wechsel oder gebündelt?
+
+Die Balken im Playground sind echte Elemente dieser Seite, kein iframe. Beim Messen bekommt jeder Balken eine neue Breite (oder Farbe), die aus seiner aktuellen Breite berechnet wird. Beide Muster tun genau dasselbe, nur die Reihenfolge der Zugriffe unterscheidet sich:
+
+- **Im Wechsel:** pro Balken lesen, dann schreiben.
+- **Erst lesen, dann schreiben:** alle Breiten in ein Array, dann alle schreiben.
+
+Jedes Muster läuft dreimal, abwechselnd und jeweils in einem eigenen Task. Vor jeder Runde setzt die Seite die Balken zurück. Gemessen wird:
+
+- **Zeit** mit `performance.now()` um die Schleife und ein abschließendes Layout. Das Abschluss-Layout gehört in beiden Mustern dazu, sonst fiele es beim gebündelten Muster erst im nächsten Frame an. Angezeigt wird der Median, gemessen auf deinem Gerät.
+- **Gezählt** wird im Code selbst: jeder DOM-Lesezugriff, vor dem seit dem letzten Lesen geschrieben wurde. Diese Zahl ist auf jedem Gerät gleich. Ob dafür Layout oder nur Style nötig ist, folgt aus dem Geschriebenen. Das ist ein Modell, der Browser meldet es nicht.
+- **In Chromium** zusätzlich über einen `PerformanceObserver` die Long Animation Frames. Für jedes Skript über 5 ms in einem Frame über 50 ms meldet Chromium `forcedStyleAndLayoutDuration`, die Zeit für erzwungenes Style und Layout. Kurze Runden tauchen dort nicht auf.
+- **Kontrolle:** ob beide Muster am Ende dieselben Inline-Stile erzeugt haben.
+
+Die Anzahl ist auf 150 Balken begrenzt. Im Wechsel kann eine Runde auf dieser großen Seite trotzdem einige hundert Millisekunden dauern, auf einem Handy länger. Die Seite reagiert in dieser Zeit nicht. Genau das ist das Problem, das du misst.
+
+<div className="not-prose demo-island" data-pagefind-ignore><LayoutThrashPlayground /></div>
+
+Probier diese Fälle:
+
+1. **Standard: `offsetWidth` lesen, Breite schreiben.** Im Wechsel zählt die Seite so viele erzwungene Layouts wie Balken, gebündelt eins. Die Zeit im Wechsel liegt deutlich höher. Dauert eine Runde über 50 ms, meldet Chromium über die Long-Animation-Frames-API, wie viel davon erzwungenes Style und Layout war. In einem Test mit Headless-Chromium und sechsfacher CPU-Drosselung (Dezember 2026) waren es im Wechsel etwa 90 % der Rundenzeit. Ohne Drosselung blieben die Runden dort unter 50 ms und wurden nicht gemeldet.
+2. **`getBoundingClientRect()` und `getComputedStyle(el).width`.** Dasselbe Bild. `width` hängt vom Layout ab, deshalb erzwingt auch `getComputedStyle` hier Layout.
+3. **`widths[i]` lesen.** Kein DOM-Lesezugriff, nichts zu erzwingen. Beide Muster sind etwa gleich schnell. Das ist die Idee hinter „merken statt messen“.
+4. **Hintergrundfarbe schreiben.** Die Zählung zeigt „nur Style“ statt Layout. Der Abstand zwischen den Mustern schrumpft meist stark.
+5. **Anzahl erhöhen.** Im Wechsel kommt pro Balken ein erzwungenes Layout dazu, die Zeit wächst ungefähr mit der Anzahl. Gebündelt bleibt es bei einem Layout am Ende, die Zeit wächst kaum. In unseren Tests mit Chromium lag der Faktor bei 10 Balken etwa bei 3, bei 150 Balken über 20. Auf deinem Gerät können die Zahlen anders sein.
+
+<Callout type="achtung" title="Grenzen der Messung">
+Die Zeiten sind Messwerte von diesem Gerät in diesem Moment. Laut MDN ist `performance.now()` ohne Cross-Origin-Isolation vergröbert, und jede andere Arbeit auf der Seite (auch andere Tabs oder Erweiterungen) verfälscht sie. Vergleiche deshalb nur die beiden Muster miteinander und verlass dich auf die Zählung. Die Long-Animation-Frames-API ist laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) experimentell und nur in Chromium ab Version 123 verfügbar. In Firefox und Safari zeigt die letzte Spalte deshalb „nicht unterstützt“. Die Seite selbst ist groß. Das macht jedes einzelne Layout teurer als auf einer leeren Testseite.
+</Callout>
+
+## Die Auswege
+
+### Erst lesen, dann schreiben
+
+Die wichtigste Regel steht so bei web.dev: Lesezugriffe bündeln und zuerst ausführen, danach die Schreibzugriffe. Die gelesenen Werte stammen dann alle aus dem letzten Layout. Gerechnet wird einmal.
+
+In echtem Code liegen Lesen und Schreiben oft in verschiedenen Funktionen oder Komponenten. Dann hilft die Frage: Welche Funktion liest, nachdem eine andere schon geschrieben hat? Eine Funktion `measure()` und eine `apply()` zu trennen, macht das sichtbar.
+
+### Einmal lesen und merken
+
+Wenn sich ein Wert in der Schleife nicht ändert, lies ihn vor der Schleife. Noch besser: Wenn dein Code den Wert selbst gesetzt hat, halte ihn in einer Variablen oder im State, statt ihn aus dem DOM zurückzulesen. Im Playground ist das die Einstellung `widths[i]`.
+
+Der Haken: Der gemerkte Wert kann veralten. Lädt eine Webfont oder ändert sich die Fensterbreite, stimmt er nicht mehr. Dafür gibt es die Observer weiter unten.
+
+### Schreiben in requestAnimationFrame sammeln
+
+Laut web.dev ist `requestAnimationFrame` der einzige Weg, sicher am Anfang eines Frames zu laufen. Laut HTML-Standard laufen die Callbacks im Rendering-Update **vor** Style und Layout. Daraus ergibt sich ein Muster: Im Event-Handler lesen, die Schreibzugriffe in einem rAF-Callback sammeln.
+
+```js
+let pending = null;
+
+function onInput(event) {
+  // lesen: aus dem letzten Layout
+  const width = list.clientWidth;
+  // schreiben: gesammelt im nächsten Frame
+  pending = () => list.style.setProperty('--col', `${Math.floor(width / 200)}`);
+  requestAnimationFrame(() => {
+    pending?.();
+    pending = null;
+  });
+}
+```
+
+rAF ist dabei kein Zaubermittel. Wer im Callback abwechselnd liest und schreibt, erzwingt dort genauso Layout. Die Bibliothek fastdom macht aus dem Muster eine Infrastruktur: Mit `fastdom.measure()` und `fastdom.mutate()` landen Aufgaben in zwei Warteschlangen. Laut README werden sie im nächsten Frame geleert, erst alle Lesezugriffe, dann alle Schreibzugriffe.
+
+<Callout type="info" title="Lese- und Schreibphasen als Architektur">
+fastdom, die Phasen in Angular und das Trennen von `measure()` und `apply()` folgen derselben Idee: Pro Frame gibt es eine Lesephase und eine Schreibphase. Code, der beides braucht, wird aufgeteilt. In großen Anwendungen ist das wirksamer als einzelne Schleifen zu optimieren, weil Thrashing oft zwischen Komponenten entsteht, die nichts voneinander wissen. Das ist verbreitete Praxis, kein Standard.
+</Callout>
+
+### Beobachten statt abfragen
+
+Viele erzwungene Layouts entstehen durch Polling: Ein Scroll- oder Resize-Handler misst bei jedem Ereignis.
+
+- **`IntersectionObserver`:** MDN beschreibt die alte Lösung genau so, als Event-Handler und Schleifen mit `getBoundingClientRect()` auf dem Hauptthread. Der Observer meldet stattdessen, wenn sich die Überschneidung mit dem Viewport oder einem Container ändert. Der Browser darf das intern optimieren.
+- **`ResizeObserver`:** Laut MDN war die Alternative, auf `resize` des Fensters zu hören und dann mit `getBoundingClientRect()` oder `getComputedStyle()` zu messen, was „schlecht für die Performance“ sei. Der Observer liefert die neuen Maße im Eintrag mit (z.B. `borderBoxSize`, `contentRect`). Laut HTML-Standard laufen die Callbacks im Rendering-Update nach Style und Layout, laut MDN vor dem Malen.
+
+Beim `ResizeObserver` gibt es eine eigene Falle: Schreibst du im Callback etwas, das die beobachtete Größe ändert, laufen Style und Layout noch einmal. Laut MDN verhindert der Browser eine Endlosschleife, indem er pro Durchgang nur tiefer liegende Elemente nachmeldet, und feuert sonst den Fehler „ResizeObserver loop completed with undelivered notifications“.
+
+### Nur CSS
+
+Die beste Messung ist die, die du nicht brauchst. Viele Aufgaben, für die früher gemessen wurde, löst CSS im normalen Layout:
+
+- **Gleich hohe Karten:** Grid- und Flex-Items werden in der Querachse standardmäßig gestreckt.
+- **Header, der kleben bleibt:** [`position: sticky`](/css/sticky/) statt `scrollTop` im Scroll-Handler.
+- **Komponente passt sich an ihre Breite an:** [Container Queries](/css/container-queries/) statt `ResizeObserver` plus Klassen.
+- **Animationen:** `transform` und `opacity` statt `left` und `width`. Dann braucht die Animation kein Layout. Mehr in [Performante Animationen](/css/performante-animationen/).
+
+Mit [Containment](/css/containment/) kannst du dem Browser zusätzlich erlauben, Layout auf einen Teilbaum zu begrenzen. Das macht jedes einzelne Layout billiger, verhindert das wiederholte Erzwingen aber nicht.
+
+## Messen mit den DevTools
+
+**Performance-Panel.** Aufnehmen, die Interaktion auslösen, stoppen. Laut Chrome-Doku:
+
+- Ein **rotes Dreieck** an einem Ereignis ist eine Warnung. Wählst du einen lila Layout-Block mit Dreieck aus, steht in der Zusammenfassung eine Warnung zu „forced reflows“. Der Link darunter führt zur Codezeile, die das Layout erzwungen hat.
+- Der Insight **„Forced reflow“** fasst das zusammen. Bestanden ist er laut Chrome-Doku, wenn kein erzwungenes Layout länger als 30 ms dauert und Schreibzugriffe direkt vor Lesezugriffen vermieden werden.
+- **CPU-Drosselung** einschalten: laut Chrome-Doku 4-fach für Mobilgeräte, 20-fach für schwache Geräte. Thrashing, das auf dem Laptop kaum auffällt, wird so sichtbar.
+
+**Im Feld** misst die Long Animation Frames API laut web.dev und MDN pro Skript `forcedStyleAndLayoutDuration`. Damit findest du erzwungene Layouts bei echten Nutzern. Gemeldet werden nur Frames, die sich um mehr als 50 ms verzögern, und laut Chrome-Doku nur Skripte über 5 ms. Die API ist laut MDN experimentell und bisher nur in Chromium verfügbar. Mehr zur Analyse in [Critical CSS und Analyse mit DevTools](/css/critical-css-devtools/).
+
+## Angular, React und Next.js
+
+**Angular.** Für DOM-Messungen nach dem Rendern gibt es laut angular.dev `afterNextRender` (einmal) und `afterEveryRender` (nach jedem Rendern). Sie laufen, nachdem Angular *alle* Komponenten in den DOM gerendert hat, nur im Browser und nicht beim Server-Rendering. Optional teilst du die Arbeit in Phasen, die für alle Komponenten gesammelt in dieser Reihenfolge laufen:
+
+1. `earlyRead`: Layout-relevante Werte lesen, die vor dem Schreiben unbedingt nötig sind. Laut Doku möglichst vermeiden.
+2. `write`: Layout-relevante Eigenschaften schreiben.
+3. `mixedReadWrite`: die Standardphase für Code, der beides tut. Laut Doku möglichst vermeiden.
+4. `read`: Layout-relevante Werte lesen.
+
+```ts
+@Component({ /* … */ })
+export class Gauge {
+  private host = inject(ElementRef<HTMLElement>);
+
+  constructor() {
+    afterNextRender({
+      write: () => {
+        this.host.nativeElement.style.setProperty('--fill', '0.6');
+        return true;
+      },
+      // bekommt den Rückgabewert von write
+      read: (didWrite) => {
+        const { width } = this.host.nativeElement.getBoundingClientRect();
+        console.log(didWrite, width);
+      },
+    });
+  }
+}
+```
+
+Die Phasen verhindern Thrashing *zwischen* Komponenten: Alle `write`-Callbacks laufen vor allen `read`-Callbacks, egal wie viele Komponenten es gibt. Laut API-Doku kann Angular aber nicht prüfen, ob du dich daran hältst. `afterRenderEffect` bietet dieselben Phasen für Signals. Laut API-Doku läuft es nur, wenn sich seine Signal-Abhängigkeiten geändert haben, und bekommt die Werte der vorigen Phase als Signal. Seit Angular 20 heißt die frühere Funktion `afterRender` nun `afterEveryRender`.
+
+**React.** React kennt keine Lese- und Schreibphasen. `useLayoutEffect` läuft laut react.dev nach dem Commit und bevor der Browser neu malt. Das Beispiel der Doku: Ein Tooltip misst seine Höhe mit `getBoundingClientRect()` und rendert sofort neu, der Nutzer sieht nur die richtige Position. Der Preis: Code und State-Updates darin blockieren das Malen. Die Doku rät deshalb, wo möglich `useEffect` zu nehmen. Der läuft meist nach dem Malen. Laut react.dev kann React einen Effekt, der durch eine Interaktion wie einen Klick ausgelöst wurde, aber auch vorher ausführen.
+
+Für Thrashing heißt das: Jede Komponente, die in `useLayoutEffect` liest und dann schreibt, macht das Layout für die nächste ungültig. Bei Listen mit vielen solchen Komponenten sammelst du die Messungen besser zentral (eine Elternkomponente misst alle) oder beobachtest Größen mit `ResizeObserver`.
+
+**Next.js.** Server-Rendering und statischer Export ändern daran nichts. Effekte laufen laut react.dev nur im Client, und Layout gibt es auf dem Server nicht. Komponenten, die Maße brauchen, rendern auf dem Server ohne sie und korrigieren sich im Browser. Besser ist ein Layout, das ohne Messen auskommt.
+
+## Typische Fehler
+
+- **Lesen und Schreiben in einer Schleife mischen.** Der Klassiker. Zwei Schleifen: erst lesen, dann schreiben.
+- **Einen unveränderlichen Wert in der Schleife neu lesen.** `container.offsetWidth` gehört vor die Schleife.
+- **`requestAnimationFrame` für die Lösung halten.** rAF ändert nur den Zeitpunkt. Im Callback gilt dieselbe Regel.
+- **`getComputedStyle()` für harmlos halten.** Für `width`, `height`, `top` oder `transform` erzwingt es Layout wie `offsetWidth`.
+- **`innerText` statt `textContent` lesen.** `innerText` braucht das gerenderte Ergebnis, `textContent` nicht.
+- **Scroll-Handler, die Geometrie messen.** Besser `IntersectionObserver` oder `position: sticky`.
+- **Im ResizeObserver die beobachtete Größe ändern.** Das führt zu weiteren Layout-Runden und im Extremfall zum Fehler „ResizeObserver loop completed with undelivered notifications“.
+- **Angulars `mixedReadWrite` überall nutzen.** Das ist die Standardphase, aber die Doku rät, Lesen und Schreiben auf `read` und `write` aufzuteilen.
+- **`useLayoutEffect` für jede Messung.** Es blockiert das Malen. Nur nehmen, wenn der Nutzer sonst ein Flackern sähe.
+- **Ohne Messung optimieren.** Erst das Performance-Panel mit CPU-Drosselung, dann umbauen.
