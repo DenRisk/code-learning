@@ -3,7 +3,7 @@
 Arbeitsstand für die Erweiterung „HTML- und CSS-Kurse“. Wird nach jedem Arbeitsschritt aktualisiert, damit eine neue Session nahtlos weitermachen kann.
 Welche Lektionen fertig sind, zeigt immer aktuell: `npm run status`.
 
-Letzte Aktualisierung: 3. Dezember 2026
+Letzte Aktualisierung: 4. Dezember 2026
 
 ## Stand
 
@@ -15,7 +15,7 @@ Letzte Aktualisierung: 3. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 41 CSS- und 24 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grundlagen, HTML Formulare |
+| 7. Inhalte nach Kategorien | laufend: 62 CSS- und 27 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, Selektoren/Kaskade, Positionierung, Flexbox, Grid, Responsive Design, Interviewwissen; HTML Grundlagen, Formulare, HTML und der Browser |
 | 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
@@ -78,6 +78,30 @@ Fertig in voller Struktur (Text, Grafik, Codebeispiele, Interviewfragen, Übunge
 | `css/scoping-ansaetze` | Global, BEM, CSS Modules (Beispielausgabe), Angular Emulated (Beispielausgabe) und echter Shadow DOM aus Declarative Shadow DOM: was erreicht die Komponente, Vererbung, Custom Properties, Kontext-Schritt am Host; 48 Fälle |
 | `css/css-antipatterns` | Spezifitätskrieg: 6 Korrekturen an der Komponente × 6 am Altcode, gemessene Farbe gegen eigenes Kaskadenmodell, „Kosten“ der nächsten Überschreibung; 144 Fälle |
 | `html/native-statt-js` | Nativ gegen Nachbau (Akkordeon, Popover, Modal) mit 4 Ausbaustufen des Nachbaus: open, `:popover-open`, `:modal`, Fokus, echte Tasten, Light Dismiss, Rolle/Name vereinfacht berechnet; ca. 60 Fälle |
+| `html/html-in-frameworks` | „Was der Parser aus deinem Markup macht“: 10 Fälle plus eigenes Markup, gewollter Baum (XML-Parser) gegen DOM (HTML-Parser), für React echtes `createRoot` + `hydrateRoot` mit `onRecoverableError`; dazu 17 JSX-Props mit gemessenem Attribut/Property; ca. 50 Fälle |
+| `html/html-interviewfragen` | 64 Fragen in 7 Bereichen mit Links, 3 Praxisaufgaben; Markup-Check: eigenes HTML in LivePreview, Landmarks/Überschriften/Namen (vereinfacht berechnet), Labels, Button-Typen, Links, Alt-Texte als Checkliste ohne Punkte; ca. 40 Fälle |
+| `css/css-interviewfragen` | 46 Fragen in 8 Bereichen, 7 Vergleichstabellen; „Erklär es am lebenden Objekt“: 9 klassische Paare (em/rem, absolute/fixed/sticky, :is/:where …) mit gemessenem Unterschied; ca. 66 Fälle |
+| `css/css-vorhersagen` | Vorhersage-Methode in 8 Fragen, 14 Aufgaben; „Erst tippen, dann messen“: Vorschau erscheint erst nach dem Tipp, Ergebnis gemessen (Farbe, Maße, elementFromPoint, Scroll); ca. 90 Fälle |
+| `css/css-debugging` | 7 kaputte Layouts mit 5 Diagnose-Werkzeugen (Boxen, Computed-Werte, Vorfahren mit Stacking Context/Scroll-Container/Containing Block, überbreite Elemente, Trefferprüfung), Korrektur wählen und neu messen; ca. 150 Fälle |
+| `css/css-architektur-begruenden` | Antwortschema und 4 Szenarien; „Wie robust ist deine Architektur?“: Layers, Scoping, Tokens, Legacy-Position an einer Mini-App, Änderungswünsche (Theme, Fremd-CSS, Überschreiben) gemessen; 91 Fälle |
+| `html/html-abschlusstest` | 40 neue Fragen in 8 Bereichen über 25 HTML-Lektionen; 16 mit „Nachgeprüft“-Ausgabe aus festen Snippets (DOMParser, kurz eingehängte Elemente); Auswertung je Bereich mit Wiederholungs-Links, nichts gespeichert; ca. 60 Fälle |
+| `css/css-abschlusstest` | 44 neue Fragen in 11 Bereichen über alle 45 damaligen CSS-Lektionen; 39 mit „Im Browser nachmessen“ (Sandbox-iframe ohne Skripte); Auswertung je Bereich; 59 Fälle |
+| `css/flex-wrap` | Zeilen-Messer: eigener Zeilenumbruch und Flex-Auflösung pro Zeile, Zeilenhöhen und align-content gegen Messung, Effekt der letzten Zeile, `wrap balance` (experimentell); 101 Fälle |
+| `css/flexbox-aufgaben` | 10 Praxisaufgaben; „Löse die Aufgabe“: eigenes CSS nur in LivePreview (ohne `</style`, `url(`, `@import`, Backslashes), Zielbedingungen gemessen; 114 Fälle |
+| `css/grid-linien-bereiche` | grid-template-areas-Editor: eigener Parser nach Spezifikation gegen Urteil des Browsers (CSSOM), Linien und Namen aus gemessenen Spuren, Auflösung von grid-area vorhergesagt und gemessen; ca. 60 Fälle |
+| `css/grid-auto-flow-ausrichtung` | Auto-Placement-Labor (sparse/dense, Spans, feste Startlinien) gegen eigene Umsetzung von §8.5, Lücken und DOM- gegen Sichtreihenfolge; Ausrichtungs-Labor Box gegen Grid-Bereich; ca. 177 Fälle |
+| `css/grid-aufgaben` | 10 Praxisaufgaben; „Löse die Aufgabe“ mit 9 gemessenen Aufgaben: eigenes CSS nur in LivePreview (bereinigt wie bei flexbox-aufgaben), Messung bei 900 und 320 px Vorschaubreite, implizite Spuren, Überlauf, `elementFromPoint`, Sticky nach Scrollen; ca. 210 Fälle |
+| `css/subgrid` | Kanten-Messer: Subgrid gegen verschachteltes Grid, Flex mit `margin-top:auto` und `display: contents`; Kanten über alle Karten, Spurgrößen der Liste mit entscheidender Karte, Liniennamen, gap-Override; Chromium-Befunde (Span aus Namensliste, fieldset) im Text; ca. 120 Fälle |
+| `css/fluide-layouts` | Fluid-Rechner: clamp() aus zwei Punkten, Vorschau bei bis zu 13 Breiten gemessen gegen Formel (rem+vw, px+vw, nur vw), Schriftgrößen-Simulation über `:root`, Seiten-Zoom als gekennzeichnetes Modell; ca. 30 Einstellungen, rund 1000 Werte |
+| `css/viewport-einheiten` | 12 Viewport-Einheiten in der Vorschau gemessen (Breite, Höhe, Writing Mode, Scrollbar-Effekt, Overlay-Scrollbars erkannt); Adressleisten-Modell mit `interactive-widget` (als Modell gekennzeichnet) und echter Messbox der Lernseite; ca. 87 Fälle |
+| `css/logical-properties` | Seiten-Messer: logische gegen physische Karte bei dir, direction, 5 Writing Modes und text-orientation, physische Longhands gemessen gegen eigene Zuordnungstabelle; Kaskade logisch/physisch; Chrome-Abweichung bei `upright` + rtl dokumentiert; ca. 107 Läufe |
+| `css/responsive-komponenten` | Eine Komponente in drei Slots: Media Query, Container Query (inkl. `size`- und Selbst-Container-Falle) und intrinsisch; Variante, Slotbreite, cqi/cqb und Zeilen gemessen; 150 Fälle |
+| `css/schrift` | Schrift-Messer: Font-Stacks (auch Testfamilie nur 300/600), Gewicht inkl. bolder/lighter-Tabelle, Stil, line-height in 5 Einheiten mit Vererbungsfalle, Zeilenboxen aus Range-Rects, Content Area gegen Canvas-Metriken, `font`-Shorthand; Schriften aus `public/demos/schrift/` (OFL); ca. 160 Fälle |
+| `css/text-gestalten` | Text-Messer: Ausrichtung, Abstände, text-transform, text-wrap, Dekoration, Kürzen (Ellipsis, line-clamp, Flex-Falle); Kürzung, Zeilen und Ausrichtung gemessen, textContent gegen innerText; Chrome-Abweichung bei letter-spacing am Zeilenende dokumentiert; 143 Fälle je Breite |
+| `css/webfonts` | Font-Loading-Labor (font-display, FontFace-Status mit Zeitstempeln, Resource Timing, Verschiebung nach dem Swap, Verzögerung als gekennzeichnete Simulation) und Achsen-Labor (wght, font-variation-settings gegen font-weight); Montserrat aus `public/demos/webfonts/` (OFL); ca. 116 Fälle |
+| `css/farben` | Farblabor OKLCH gegen HSL: Serialisierung aus getComputedStyle, Pixel aus Canvas zurückgelesen, eigene Umrechnung und Gamut-Mapping nach CSS Color 4 §14.2; Chrome 156 clippt in der Canvas statt zu mappen; ca. 110 Fälle |
+| `css/verlaeufe-schatten` | Verlaufslabor: Pixel über SVG-foreignObject → Canvas gegen eigene Rechnung (Linienlänge, Ecken, Fixup, Hints, Farbräume); Radius-Labor: genutzte Radien nach Skalierungsregel per elementFromPoint gemessen, Schatten als Ink Overflow; Chrome-Abweichung bei Color Hints; 134 Fälle |
+| `css/object-fit-aspect-ratio` | object-fit-Labor mit selbst gezeichneten SVGs, berechnetes Bildrechteck als Overlay (per Screenshot geprüft); aspect-ratio-Labor in Block, Flex und Grid mit Begründung, wann das Verhältnis bricht; ca. 190 Fälle |
 | `css/flexbox-grundlagen` | Haupt- und Querachse: direction, writing-mode, justify/align, auto margin, gap, order (mit Hinweis auf Tab-Reihenfolge); Achsen und freier Platz gemessen; 115 Fälle |
 | `css/flex-groessen` | Flex-Rechner: Algorithmus §9.7 mit Mindestgrößen-Schleife Schritt für Schritt, gegen gemessene Breiten geprüft; Presets für flex: 1/auto/none/initial; 110 Fälle |
 | `css/flex-min-width` | „Warum läuft mein Flex-Item über?“: 8 Inhalte in Flex-Zeile, -Spalte und Grid, min-width/overflow/flex, Ellipsis-Kette; 143 Fälle |
@@ -100,15 +124,23 @@ Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grund
 
 Ab Runde 7 (Entscheidung vom 3. Dezember 2026): **zuerst alle Lektionen mit Priorität „Interviewrelevant“** über alle Kategorien, danach der Rest. Tests pro Playground auf eine gezielte Auswahl von höchstens etwa 150 Fällen begrenzt (siehe `docs/LEKTIONEN-SCHREIBEN.md`).
 
-Geplante Runden (je sechs Lektionen; 14 Interview-Lektionen offen):
+Geplante Runden (je sechs Lektionen; alle Interview-Lektionen fertig, 29 Praxis- und Vertiefungslektionen offen):
 
 7. ✓ erledigt: `flexbox-grundlagen`, `flex-groessen`, `flex-min-width`, `grid-grundlagen`, `grid-fr-minmax`, `auto-fit-auto-fill`
 8. ✓ erledigt: `flexbox-oder-grid`, `responsive-grundlagen`, `custom-properties`, `supports-fallbacks`, `transitions`, `performante-animationen`
 9. ✓ erledigt: HTML `seitenstruktur`, `textauszeichnung`, `links-buttons`, `dialog`, `responsive-bilder`, `iframes`
 10. ✓ erledigt: Laden und Rendern: `html/lade-events`, `html/script-laden`, `html/ressourcen-laden`, `html/resource-hints`, `css/render-tree`, `css/rendering-pipeline`
 11. ✓ erledigt: Architektur und mehr: `css/layout-thrashing`, `css/stylesheets-strukturieren`, `css/utility-first`, `css/scoping-ansaetze`, `css/css-antipatterns`, `html/native-statt-js`
-12. `html/html-in-frameworks`, `html/html-interviewfragen`, `css/css-interviewfragen`, `css/css-vorhersagen`, `css/css-debugging`, `css/css-architektur-begruenden`
-13. Abschlusstests (`html/html-abschlusstest`, `css/css-abschlusstest`), danach die übrigen 45 Lektionen (Praxis und Vertiefung) Kategorie für Kategorie.
+12. ✓ erledigt: Interviewwissen und Frameworks: `html/html-in-frameworks`, `html/html-interviewfragen`, `css/css-interviewfragen`, `css/css-vorhersagen`, `css/css-debugging`, `css/css-architektur-begruenden`
+13. ✓ erledigt: Abschlusstests und Flexbox/Grid: `html/html-abschlusstest`, `css/css-abschlusstest`, `css/flex-wrap`, `css/flexbox-aufgaben`, `css/grid-linien-bereiche`, `css/grid-auto-flow-ausrichtung`
+14. ✓ erledigt: Grid und Responsive: `css/grid-aufgaben`, `css/subgrid`, `css/fluide-layouts`, `css/viewport-einheiten`, `css/logical-properties`, `css/responsive-komponenten`
+15. ✓ erledigt: Gestaltung: `css/schrift`, `css/text-gestalten`, `css/webfonts`, `css/farben`, `css/verlaeufe-schatten`, `css/object-fit-aspect-ratio`
+16. Effekte und Animation: `css/filter-clip-path`, `css/keyframes`, `css/transforms`, `css/scroll-driven-animations`, `css/view-transitions`, `css/nesting`
+17. Modernes CSS und Architektur: `css/css-funktionen-farben`, `css/anchor-positioning`, `css/scope`, `css/at-property`, `css/sass-oder-css`, `css/design-tokens-theming`
+18. Rendering und HTML-Inhalte: `css/containment`, `css/critical-css-devtools`, `html/ueberschriften`, `html/listen`, `html/bilder`, `html/picture-formate`
+19. HTML Medien und native Elemente: `html/audio-video`, `html/svg`, `html/details-summary`, `html/popover`, `html/progress-meter`, `html/template-slot`
+20. HTML Rest (5): `html/contenteditable`, `html/title-meta-viewport`, `html/canonical-open-graph`, `html/strukturierte-daten`, `html/valides-html`
+Die Abschlusstests decken nur Lektionen ab, die es bei ihrer Erstellung gab. Nach Runde 20 um Fragen zu den neuen Lektionen ergänzen.
 
 ### Arbeitsweise mit Subagents
 
@@ -188,11 +220,26 @@ Nach dem ersten Laden werden HTML und CSS direkt ersetzt statt das iframe neu zu
 
 ## Bekannte offene Punkte
 
+- Die Lern-Seite selbst nutzt Tailwinds Basis-Stylesheet: `[hidden]` gewinnt dort per `!important` gegen jede `display`-Regel. In der Vorschau (LivePreview) gilt das Standardverhalten, wie in html/elemente-attribute beschrieben. Messungen zu `hidden` immer in der Vorschau machen, nicht auf der Seite.
+- `form.reset()` setzt in einem DOMParser-Dokument in Chrome die Felder nicht zurück, im Hauptdokument schon.
+- WHATWG nennt den Standardzustand von `button` ohne gültiges `type` inzwischen „Auto“ (wirkt wie Submit). Lektionen sagen „Standard ist submit“: im Effekt richtig.
+- Agents schreiben Escape-Sequenzen in Regex manchmal als echtes Tab/Zeilenumbruch auf die Platte (Runde 13: GridAreasPlayground, vom Agent behoben). Nach jeder Runde auch nach Tabs in TSX suchen.
+- Demo-CSS gilt seitenübergreifend: Next.js entfernt globales CSS beim Navigieren nicht, im Dev-Server sowieso. Klassen-Präfixe müssen eindeutig sein. In Runde 12 doppelt definiert und umbenannt: `.ap-warn` (jetzt `.apt-warn` in css-antipatterns), `.fs-warn`/`.fs-steps` (jetzt `.fsub-…` in form-submit), `.cp-warn` (jetzt `.cprop-warn` in custom-props). Nach jeder Runde nach doppelten Klassennamen in `src/styles/demos/` suchen.
+- Chrome 156: `innerHTML` auf einem `div` (und auf `body`) lässt `<button>` in `<button>` verschachtelt, DOMParser mit DOCTYPE, `template.innerHTML` und `setHTMLUnsafe` trennen sie wie vom Parser verlangt. LivePreview nutzt `body.innerHTML` und würde verschachtelte Buttons zeigen. html/html-in-frameworks nutzt deshalb DOMParser mit DOCTYPE.
+- `DOMParser` gibt es beim statischen Rendern auf dem Server nicht. Playgrounds, die in `useMemo` parsen, brauchen eine Abfrage `typeof DOMParser !== 'undefined'`.
+- Der Browser-Pane verweigert Agents manchmal die Navigation zu localhost oder läuft versteckt (Timer gedrosselt). Agents testen dann headless mit dem installierten Playwright-Chromium über CDP.
+- axe meldet in der Konsole „Blocked script execution in about:srcdoc“: axe versucht, sich in die Vorschau-iframes einzuschleusen, die Sandbox blockt das. Kein Fehler der Seite.
 - MDX entfernt in jeder Folgezeile eines `{…}`-Ausdrucks bis zu zwei führende Leerzeichen (micromark-factory-mdx-expression). Code in `<CodeCompare bad={`…`} />` verlor dadurch in 70 Lektionen Einrückung. Seit Runde 11 holt `src/mdx/remark-keep-expression-indent.mjs` den Originaltext zurück (nur wenn sich beide genau um diese Leerzeichen unterscheiden). Nicht mehr von Hand ausgleichen.
 - `LivePreview` fügt den Body per `innerHTML` ein. Declarative Shadow DOM (`<template shadowrootmode>`) entsteht so nicht. css/scoping-ansaetze nutzt deshalb ein eigenes iframe mit vollständigem srcdoc-Dokument (ebenfalls ohne allow-scripts).
 - `LivePreview` misst nicht zuverlässig neu, wenn sich nur die Breite des iframes ändert (ResizeObserver feuert nicht oder vor dem neuen Layout). css/utility-first misst deshalb nach einer Breitenänderung selbst nach 60 und 300 ms neu. Bei Gelegenheit zentral beheben.
+- `LivePreview` hat keine feste Höhe und keine Breiten-Option. Mit vh im Fluss wächst das iframe mit (css/viewport-einheiten überschreibt die Höhe per CSS), css/grid-aufgaben und css/fluide-layouts setzen die iframe-Größe selbst. Bei Gelegenheit `width`/`height`-Props ergänzen.
+- React-Warnung „Can't perform a React state update on a component that hasn't mounted yet“ nach langsamer Hydration (Runde 14 auf mehreren Seiten gesehen): Das `load`-Event des iframes kam vor dem Einhängen. `LivePreview` ignoriert `onLoad` jetzt bis zum Einhängen, die Prüfung im Effekt findet das fertige iframe.
+- Chrome 156 hält sich bei `text-orientation: upright` mit `direction: rtl` in vertikalen Writing Modes nicht an die Spezifikation (die erzwingt ltr). css/logical-properties zeigt das als gemessene Abweichung; bei neuen Chrome-Versionen nachprüfen.
+- `@font-face` im `css`-Prop von `LivePreview` wird bei jeder Änderung neu angelegt (neue FontFace-Objekte, neues Laden, Messungen zeitweise mit Ersatzschrift). css/schrift und css/webfonts setzen ihre Schriften deshalb in ein eigenes `<style>` im iframe-Kopf, einmal pro Dokument. Bei Gelegenheit eine Option für festes Kopf-CSS in `LivePreview` ergänzen.
+- `elementFromPoint` prüft in Chromium ein 1×1-px-Quadrat ab dem Punkt (gemessen in css/verlaeufe-schatten). Eine SVG-Data-URL mit `foreignObject` lässt sich in Chrome 156 in eine Canvas malen und mit `getImageData` lesen, ohne die Canvas zu sperren.
+- Der Headless-Runner (Scratchpad `vpu/cdp-other.mjs`) wartet auf `.pg-computed > div`. Auf Seiten, deren Messlisten schon auf dem Server gerendert werden, ist das zu früh: eigene Wartebedingung nehmen.
 - `src/lib/a11y.ts`: `getStates` leitet `expanded` nicht für `summary` (aus `details.open`) und für Buttons mit `popovertarget` ab, obwohl HTML-AAM das vorsieht. html/native-statt-js berechnet das selbst.
-- `CodeView` kennt kein JavaScript-Highlighting (`lang="text"` als Ausweg).
+- `CodeView` kennt kein JavaScript-Highlighting (`lang="text"` als Ausweg). Hex-Farben wie `#c62828` sind seit Runde 12 ein Token.
 - `IsWherePlayground`: Der Scroll-Container `.iw-table-wrap` hat kein tabindex, keine Rolle und kein Label (axe meldet es bisher nicht, weil er bei den getesteten Breiten nicht scrollt).
 - Der Dev-Server wird von der App nach einiger Zeit gestoppt. Vor dem Fortsetzen pausierter Agents `preview_start next-dev` aufrufen.
 - Accessibility-Lektionen nutzen weiterhin ihr eigenes Format (ohne Interviewfragen/Übungen). Das ist so gewollt und funktioniert mit dem neuen Schema.
