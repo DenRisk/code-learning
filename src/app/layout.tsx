@@ -28,6 +28,8 @@ const themeInit = `(() => {
   const dark = stored ? stored === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#1a0f22' : '#fbf3f1');
+  // Platz für „Weiter, wo du aufgehört hast“ auf der Startseite reservieren (siehe ResumeCard)
+  try { if (localStorage.getItem('cl-last-lesson-v1')) document.documentElement.dataset.resume = ''; } catch {}
 })();`;
 
 export default function RootLayout({ children }: { children: ReactNode }) {

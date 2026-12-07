@@ -8,6 +8,7 @@ import { InterviewQuestions } from '@/components/lesson/InterviewQuestions';
 import { LessonQuiz } from '@/components/lesson/LessonQuiz';
 import { LessonSummary } from '@/components/lesson/LessonSummary';
 import { PriorityBadges } from '@/components/lesson/PriorityBadges';
+import { RememberLesson } from '@/components/site/RememberLesson';
 import { Toc } from '@/components/site/Toc';
 import { getTopic } from '@/data/topics';
 import { getLesson, getLessons, lessonHref, lessonPriority } from '@/lib/content';
@@ -71,6 +72,7 @@ export default async function LessonPage({ params }: { params: Promise<Params> }
   return (
     <>
       <main id="inhalt" tabIndex={-1} className="min-w-0 pt-8 pb-10 outline-none lg:pt-12">
+        <RememberLesson id={lesson.id} href={lessonHref(lesson)} title={data.title} topicTitle={topic.title} />
         <nav aria-label="Brotkrumen" className="mb-8 text-[14px]">
           <ol className="flex flex-wrap items-center gap-2 text-fg-soft">
             <li>

@@ -66,3 +66,41 @@ export function paintProgress(root: ParentNode = document): void {
     if (bar) bar.style.transform = `scaleX(${ids.length ? count / ids.length : 0})`;
   });
 }
+
+// Zuletzt geöffnete Lektion, für „Weiter, wo du aufgehört hast“ auf der Startseite.
+// layout.tsx liest denselben Key vor dem ersten Zeichnen (data-resume am <html>),
+// damit die Startseite den Platz für die Karte ohne Layout-Sprung reserviert.
+export const LAST_LESSON_KEY = 'cl-last-lesson-v1';
+
+export interface LastLesson {
+  id: string;
+  href: string;
+  title: string;
+  topicTitle: string;
+  /** Zeitpunkt in Millisekunden seit 1970 */
+  at: number;
+}
+
+export function readLastLesson(): LastLesson | null {
+  try {
+    const raw = localStorage.getItem(LAST_LESSON_KEY);
+    const v: unknown = raw ? JSON.parse(raw) : null;
+    if (!v || typeof v !== 'object') return null;
+    const { id, href, title, topicTitle, at } = v as Record<string, unknown>;
+    if (typeof id !== 'string' || typeof href !== 'string' || !href.startsWith('/')) return null;
+    if (typeof title !== 'string' || typeof topicTitle !== 'string' || typeof at !== 'number') return null;
+    const newId = migrateId(id);
+    const newHref = newId === id ? href : `/${newId}/`;
+    return { id: newId, href: newHref, title, topicTitle, at };
+  } catch {
+    return null;
+  }
+}
+
+export function rememberLesson(entry: Omit<LastLesson, 'at'>): void {
+  try {
+    localStorage.setItem(LAST_LESSON_KEY, JSON.stringify({ ...entry, at: Date.now() }));
+  } catch {
+    /* Speichern nicht möglich: dann gibt es eben keine Karte auf der Startseite */
+  }
+}

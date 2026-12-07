@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { Icon } from '@/components/react/Icon';
+import { ResumeCard } from '@/components/site/ResumeCard';
 import { topics } from '@/data/topics';
 
 export default function HomePage() {
@@ -22,6 +23,10 @@ export default function HomePage() {
           <path className="sw-back" d="M800 0v560H120c250-40 420-170 510-330C690 120 730 40 760 0h40Z" fill="url(#sw-b)" />
           <path className="sw-main" d="M800 0v560H380c150-70 260-190 320-350C730 120 760 50 790 0h10Z" fill="url(#sw-a)" />
         </svg>
+
+        <div className="relative mx-auto max-w-[1440px] px-[var(--gutter)]">
+          <ResumeCard />
+        </div>
 
         <div className="relative mx-auto grid max-w-[1440px] items-center gap-6 px-[var(--gutter)] pt-12 pb-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:pt-20">
           <div>
