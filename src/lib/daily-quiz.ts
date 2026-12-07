@@ -18,9 +18,16 @@ interface Store {
   seen: Record<string, string>;
   /** Zuletzt falsch beantwortete Fragen */
   wrong: string[];
+  /** Antworten des aktuellen Tags: Frage-ID → gewählte Optionen und ob schon geprüft */
+  answers: Record<string, SavedAnswer>;
 }
 
-const empty = (): Store => ({ day: '', ids: [], seen: {}, wrong: [] });
+export interface SavedAnswer {
+  picked: number[];
+  checked: boolean;
+}
+
+const empty = (): Store => ({ day: '', ids: [], seen: {}, wrong: [], answers: {} });
 
 /** ID einer Quizfrage: Lektion plus Position, z.B. "css/grid#2" */
 export const questionId = (lessonId: string, index: number) => `${lessonId}#${index}`;
@@ -41,6 +48,7 @@ function read(): Store {
       ids: Array.isArray(s.ids) ? s.ids.filter((x): x is string => typeof x === 'string') : [],
       seen: s.seen && typeof s.seen === 'object' ? (s.seen as Record<string, string>) : {},
       wrong: Array.isArray(s.wrong) ? s.wrong.filter((x): x is string => typeof x === 'string') : [],
+      answers: s.answers && typeof s.answers === 'object' ? (s.answers as Record<string, SavedAnswer>) : {},
     };
   } catch {
     return empty();
@@ -95,7 +103,8 @@ export function pickDaily(available: string[], day = todayKey()): string[] {
   }
   ids = [...ids, ...extra];
   for (const id of extra) s.seen[id] = day;
-  write({ ...s, day, ids });
+  // Neuer Tag: Antworten von gestern verwerfen
+  write({ ...s, day, ids, answers: s.day === day ? s.answers : {} });
   return ids;
 }
 
@@ -106,4 +115,25 @@ export function recordResult(id: string, right: boolean): void {
   if (right) wrong.delete(id);
   else wrong.add(id);
   write({ ...s, wrong: [...wrong] });
+}
+
+/** Gespeicherte Antworten für heute (nach dem Neuladen wiederherstellen) */
+export function readAnswers(day = todayKey()): Record<string, SavedAnswer> {
+  const s = read();
+  if (s.day !== day) return {};
+  const out: Record<string, SavedAnswer> = {};
+  for (const [id, a] of Object.entries(s.answers)) {
+    if (a && Array.isArray(a.picked) && a.picked.every((n) => Number.isInteger(n))) {
+      out[id] = { picked: a.picked, checked: a.checked === true };
+    }
+  }
+  return out;
+}
+
+/** Speichert die Antworten von heute. Leere Antworten werden weggelassen. */
+export function saveAnswers(day: string, answers: Record<string, SavedAnswer>): void {
+  const s = read();
+  if (s.day !== day) return;
+  const kept = Object.fromEntries(Object.entries(answers).filter(([, a]) => a.picked.length > 0 || a.checked));
+  write({ ...s, answers: kept });
 }

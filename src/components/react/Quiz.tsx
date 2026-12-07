@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { CodeFrame } from '@/components/site/CodeFrame';
 import { Icon } from './Icon';
 
@@ -28,15 +28,25 @@ const sameSet = (a: number[], b: number[]) => a.length === b.length && a.every((
  */
 export default function Quiz({
   items,
+  initial,
   onResult,
+  onStateChange,
 }: {
   items: QuizItem[];
+  /** Gespeicherter Stand (täglicher Wissenstest), gleiche Reihenfolge wie items */
+  initial?: { picked: number[]; checked: boolean }[];
   /** Wird beim Prüfen einer Antwort aufgerufen */
   onResult?: (index: number, right: boolean) => void;
+  /** Wird nach jeder Änderung aufgerufen, z.B. zum Speichern */
+  onStateChange?: (picked: number[][], checked: boolean[]) => void;
 }) {
   const baseId = useId();
-  const [picked, setPicked] = useState<number[][]>(() => items.map(() => []));
-  const [checked, setChecked] = useState<boolean[]>(() => items.map(() => false));
+  const [picked, setPicked] = useState<number[][]>(() => items.map((_, i) => initial?.[i]?.picked ?? []));
+  const [checked, setChecked] = useState<boolean[]>(() => items.map((_, i) => initial?.[i]?.checked ?? false));
+
+  useEffect(() => {
+    onStateChange?.(picked, checked);
+  }, [picked, checked, onStateChange]);
 
   const correct = items.filter((q, i) => checked[i] && sameSet(picked[i], q.answers)).length;
   const answered = checked.filter(Boolean).length;
