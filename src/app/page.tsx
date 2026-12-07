@@ -1,9 +1,13 @@
 import Link from 'next/link';
 import { Icon } from '@/components/react/Icon';
+import { DailyQuizCard } from '@/components/site/DailyQuizCard';
 import { ResumeCard } from '@/components/site/ResumeCard';
 import { topics } from '@/data/topics';
+import { getLessons } from '@/lib/content';
 
 export default function HomePage() {
+  // Anzahl Quizfragen je Lektion, für die Karte „Täglicher Wissenstest“
+  const quizCounts = Object.fromEntries(getLessons().map((l) => [l.id, l.data.quiz.length]));
   return (
     <main id="inhalt" tabIndex={-1} className="outline-none">
       <section className="hero" aria-labelledby="hero-title">
@@ -24,8 +28,11 @@ export default function HomePage() {
           <path className="sw-main" d="M800 0v560H380c150-70 260-190 320-350C730 120 760 50 790 0h10Z" fill="url(#sw-a)" />
         </svg>
 
-        <div className="relative mx-auto max-w-[1440px] px-[var(--gutter)]">
-          <ResumeCard />
+        <div className="relative mx-auto max-w-[1440px] px-[var(--gutter)] pt-6">
+          <div className="grid max-w-[1140px] gap-4 md:grid-cols-2">
+            <ResumeCard />
+            <DailyQuizCard quizCounts={quizCounts} />
+          </div>
         </div>
 
         <div className="relative mx-auto grid max-w-[1440px] items-center gap-6 px-[var(--gutter)] pt-12 pb-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:pt-20">

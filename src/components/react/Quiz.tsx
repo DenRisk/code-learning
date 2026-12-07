@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useId, useState } from 'react';
 import { CodeFrame } from '@/components/site/CodeFrame';
 import { Icon } from './Icon';
@@ -15,6 +16,8 @@ export interface QuizItem {
   answers: number[];
   multiple: boolean;
   explanationHtml: string;
+  /** Lektion, aus der die Frage stammt (täglicher Wissenstest). Erscheint nach dem Prüfen. */
+  source?: { title: string; href: string };
 }
 
 const sameSet = (a: number[], b: number[]) => a.length === b.length && a.every((x) => b.includes(x));
@@ -23,7 +26,14 @@ const sameSet = (a: number[], b: number[]) => a.length === b.length && a.every((
  * Wissenstest ohne Punkte und ohne Speichern.
  * Einfachauswahl = Radio-Buttons, Mehrfachauswahl = Checkboxen. Nach dem Prüfen erscheint die Erklärung.
  */
-export default function Quiz({ items }: { items: QuizItem[] }) {
+export default function Quiz({
+  items,
+  onResult,
+}: {
+  items: QuizItem[];
+  /** Wird beim Prüfen einer Antwort aufgerufen */
+  onResult?: (index: number, right: boolean) => void;
+}) {
   const baseId = useId();
   const [picked, setPicked] = useState<number[][]>(() => items.map(() => []));
   const [checked, setChecked] = useState<boolean[]>(() => items.map(() => false));
@@ -105,7 +115,10 @@ export default function Quiz({ items }: { items: QuizItem[] }) {
                       type="button"
                       className="btn btn-ghost"
                       disabled={picked[qi].length === 0}
-                      onClick={() => setChecked((c) => c.map((v, i) => (i === qi ? true : v)))}
+                      onClick={() => {
+                        setChecked((c) => c.map((v, i) => (i === qi ? true : v)));
+                        onResult?.(qi, isRight);
+                      }}
                     >
                       Antwort prüfen
                     </button>
@@ -117,6 +130,11 @@ export default function Quiz({ items }: { items: QuizItem[] }) {
                           <strong>{isRight ? 'Richtig.' : 'Nicht ganz.'}</strong>
                         </p>
                         <div dangerouslySetInnerHTML={{ __html: q.explanationHtml }} />
+                        {q.source && (
+                          <p>
+                            Mehr dazu in der Lektion <Link href={q.source.href}>{q.source.title}</Link>.
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
