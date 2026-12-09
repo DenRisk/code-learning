@@ -29,9 +29,22 @@ export default function HomePage() {
         </svg>
 
         <div className="relative mx-auto max-w-[1440px] px-[var(--gutter)] pt-6">
-          <div className="grid max-w-[1140px] gap-4 md:grid-cols-2">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             <ResumeCard />
             <DailyQuizCard quizCounts={quizCounts} />
+            <Link href="/karteikarten/" className="resume-card">
+              <span className="resume-icon" aria-hidden="true">
+                <Icon name="layers" size={20} strokeWidth={2} />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="text-[13px] text-fg-soft">Karteikarten</span>
+                <span className="resume-title">Das Wichtigste lernen</span>
+                <span className="text-[13px] text-fg-soft">Ohne die Lektion neu zu lesen</span>
+              </span>
+              <span className="topic-chevron" aria-hidden="true">
+                <Icon name="chevronRight" size={16} strokeWidth={2.4} />
+              </span>
+            </Link>
           </div>
         </div>
 

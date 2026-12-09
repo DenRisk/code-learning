@@ -228,6 +228,10 @@ export default async function LessonPage({ params }: { params: Promise<Params> }
           <div className="flex flex-wrap items-center gap-4">
             <ProgressButton lessonId={lesson.id} />
             <p className="text-[14px] text-fg-soft">Wird nur in diesem Browser gespeichert.</p>
+            <Link href={`/karteikarten/${topic.id}/${lesson.slug}/`} className="btn btn-ghost">
+              <Icon name="layers" size={18} />
+              Als Karteikarten lernen
+            </Link>
           </div>
           <nav aria-label="Lektionen blättern" className="pager grid gap-4 sm:grid-cols-2">
             {prev ? (
