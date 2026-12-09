@@ -17,6 +17,114 @@ cheatsheet:
   - '`contain: layout` macht das Innere unabhängig, `contain: size` macht die Größe unabhängig vom Inhalt. `contain: content` = layout paint style, `contain: strict` = alle vier.'
   - '`content-visibility: auto` überspringt Inhalt, der für den Nutzer nicht relevant ist (weit weg vom Viewport, nicht fokussiert). Immer mit `contain-intrinsic-size: auto <Größe>`.'
   - 'DevTools: Performance-Panel (lila = Rendering), Rendering-Tab mit **Paint flashing** (grün), **Layout Shift Regions** (lila) und **Layer borders** (orange und olivgrün).'
+notes:
+  - point: 'Modell von web.dev pro Frame: **JavaScript → Style → Layout → Paint → Composite**. Eine Änderung steigt beim ersten betroffenen Schritt ein, alle späteren laufen mit.'
+    explain: 'web.dev beschreibt jeden Frame in fünf Schritten. Jeder Schritt baut auf dem Ergebnis des vorigen auf. Eine neue Breite beginnt deshalb bei Style und zieht Layout, Paint und Composite nach sich. Eine neue Farbe braucht kein Layout, und `transform` auf eigener Ebene geht laut web.dev von Style direkt zu Composite.'
+    code:
+      lang: text
+      code: |
+        width, height, top  →  Style → Layout → Paint → Composite
+        color, box-shadow   →  Style → Paint → Composite
+        transform, opacity  →  Style → Composite  (eigene Ebene)
+  - point: 'Im HTML-Standard ist Rendern ein eigener Task im Event Loop („update the rendering“): u.a. `requestAnimationFrame`-Callbacks → Style und Layout → ResizeObserver (Schleife) → IntersectionObserver → Darstellung aktualisieren.'
+    explain: 'Der HTML-Standard sagt, **wann** gerendert wird: in einem eigenen Schritt des Event Loops, nur wenn ein neues Bild fällig ist. Dort laufen zuerst die `requestAnimationFrame`-Callbacks, dann Style und Layout, dann ResizeObserver. Ändert ein ResizeObserver etwas, laufen Style und Layout noch einmal. `requestAnimationFrame` läuft also **vor** dem Layout, nicht nach dem Malen.'
+    code:
+      lang: js
+      code: |
+        requestAnimationFrame(() => {
+          box.style.width = '200px'; // landet noch im selben Frame
+        });
+        new ResizeObserver(() => {
+          // läuft nach Style und Layout desselben Updates
+        }).observe(box);
+  - point: 'Dein Skript ändert DOM und Stile nur. Gerechnet wird beim nächsten Rendering-Update, außer du liest vorher Geometrie: Dann erzwingst du Style und Layout sofort (forced synchronous layout).'
+    explain: 'Setzt dein Skript eine Klasse, merkt sich der Browser nur, was neu zu berechnen ist. Mehrere Änderungen hintereinander rechnet er beim nächsten Frame zusammen. Liest du nach einer Änderung aber Geometrie wie `offsetHeight`, muss der Wert stimmen. Dann rechnet der Browser Style und Layout sofort, mitten im Skript. Erst lesen, dann schreiben vermeidet das.'
+    code:
+      lang: js
+      code: |
+        // schlecht: schreiben, dann lesen
+        box.classList.add('super-big');
+        console.log(box.offsetHeight); // erzwingt Style + Layout
+
+        // besser: erst lesen, dann schreiben
+        console.log(box.offsetHeight);
+        box.classList.add('super-big');
+  - point: '**Style:** Selektoren abgleichen und berechnete Werte bilden. Im schlimmsten Fall kostet das laut web.dev Elemente mal Selektoren. Eine Klasse auf `body` kann Tausende Elemente betreffen.'
+    explain: 'Im Style-Schritt gleicht der Browser Selektoren mit Elementen ab und bildet daraus die berechneten Werte. Wie teuer das ist, hängt vor allem davon ab, wie viele Elemente betroffen sind. Eine Klasse auf `body` macht potenziell jedes Element zum Kandidaten, und Vererbung vervielfacht die geänderten Werte. Wechselt nur die Seitenleiste das Theme, setz die Klasse an die Seitenleiste.'
+    code:
+      lang: js
+      code: |
+        // potenziell jedes Element der Seite betroffen
+        document.body.classList.add('dark');
+
+        // nur die Seitenleiste und ihre Nachfahren
+        sidebar.classList.add('dark');
+  - point: '**Layout:** Größe und Position. Laut web.dev fast immer für das ganze Dokument. Auch Text, `font-size` und `font-weight` sind Geometrie.'
+    explain: 'Layout berechnet Größe und Position aller Boxen. Nicht nur `width` und `margin` lösen es aus, auch Textinhalt, `font-size` und `font-weight` ändern die Größe einer Box. Fettschrift wirkt wie eine reine Stiländerung, schiebt aber die Nachbarn. In der Vorschau steht unten derselbe Text fett, und der blaue Nachbar rückt nach rechts.'
+    code:
+      lang: css
+      code: |
+        .item { color: #d6186f; }   /* kein Layout, nur Paint */
+        .item { font-weight: 700; } /* Layout: Text wird breiter */
+    preview:
+      html: '<div class="row"><span class="item">Eintrag mit Text</span><span class="nb">Nachbar</span></div><div class="row"><span class="item bold">Eintrag mit Text</span><span class="nb">Nachbar</span></div>'
+      css: |
+        .row { display: flex; gap: 8px; margin-bottom: 8px; }
+        .item { padding: 2px 6px; background: #fde7f1; }
+        .bold { font-weight: 700; }
+        .nb { padding: 2px 6px; background: #dbeafe; }
+  - point: '**Paint:** Zeichenbefehle und Pixel, laut web.dev oft der teuerste Schritt. Unschärfe (Schatten, Blur) ist teurer als eine Fläche.'
+    explain: 'Beim Paint macht der Browser aus der Geometrie Zeichenbefehle und setzt sie in Pixel um. Laut web.dev ist das oft der teuerste Schritt. Teuer wird es bei großen Flächen und bei Effekten mit Unschärfe: Schatten und Blur brauchen länger als eine einfache Fläche, auch wenn das CSS ähnlich kurz aussieht.'
+    code:
+      lang: css
+      code: |
+        .card { background: #fde7f1; }                    /* einfache Fläche */
+        .card { box-shadow: 0 8px 24px rgb(0 0 0 / .3); } /* Unschärfe: teurer */
+        .card { filter: blur(4px); }                      /* Unschärfe: teurer */
+  - point: '**Composite:** Ebenen zusammensetzen. Der Compositor-Thread wartet laut Chrome-Doku nicht auf Style oder JavaScript.'
+    explain: 'Beim Compositing setzt der Browser fertig gemalte Ebenen zu einem Bild zusammen. In Chromium macht das ein eigener Compositor-Thread, der nicht auf Style oder JavaScript wartet. Deshalb können Scrollen und Animationen von `transform` und `opacity` flüssig bleiben, während der Hauptthread beschäftigt ist. Sobald Layout oder Paint nötig sind, braucht es wieder den Hauptthread.'
+    code:
+      lang: css
+      code: |
+        /* kann auf dem Compositor-Thread laufen */
+        .toast { transition: transform 0.3s, opacity 0.3s; }
+
+        /* braucht Layout, also den Hauptthread */
+        .toast { transition: top 0.3s; }
+  - point: '`contain: layout` macht das Innere unabhängig, `contain: size` macht die Größe unabhängig vom Inhalt. `contain: content` = layout paint style, `contain: strict` = alle vier.'
+    explain: '`contain` ist ein Versprechen an den Browser, dass ein Bereich unabhängig ist. Mit `layout` beeinflusst das Innere nichts draußen und umgekehrt, die Größe hängt aber weiter vom Inhalt ab. Erst `size` macht die Größe unabhängig vom Inhalt, dafür braucht die Box eine eigene Größe. In der Vorschau wächst die obere Box mit ihrem Text. Die untere mit `contain: size` fällt ohne Höhe zusammen, der Text ragt heraus.'
+    code:
+      lang: css
+      code: |
+        .a { contain: layout; }              /* wächst mit dem Inhalt */
+        .b { contain: size; height: 120px; } /* Größe fest */
+        .c { contain: content; } /* = layout paint style */
+        .d { contain: strict; }  /* = size layout paint style */
+    preview:
+      html: '<div class="box a">contain: layout<br>Zeile zwei</div><div class="box b">contain: size<br>Zeile zwei</div>'
+      css: |
+        .box { margin-bottom: 12px; padding: 4px 8px; border: 2px solid #d6186f; background: #fde7f1; }
+        .a { contain: layout; }
+        .b { contain: size; margin-bottom: 56px; }
+  - point: '`content-visibility: auto` überspringt Inhalt, der für den Nutzer nicht relevant ist (weit weg vom Viewport, nicht fokussiert). Immer mit `contain-intrinsic-size: auto <Größe>`.'
+    explain: 'Mit `content-visibility: auto` überspringt der Browser Style, Layout und Paint für den Inhalt, solange er nicht relevant ist, z.B. weit weg vom Viewport. Übersprungener Inhalt zählt dann als leer und wäre 0px hoch, die Scrollbar würde springen. `contain-intrinsic-size: auto 120px` gibt einen Platzhalter, danach merkt sich der Browser die echte Größe. Seitensuche, Fokus und Tab-Reihenfolge funktionieren laut Spezifikation weiter.'
+    code:
+      lang: css
+      code: |
+        .comment {
+          content-visibility: auto;
+          contain-intrinsic-size: auto 120px; /* Platzhalter */
+        }
+  - point: 'DevTools: Performance-Panel (lila = Rendering), Rendering-Tab mit **Paint flashing** (grün), **Layout Shift Regions** (lila) und **Layer borders** (orange und olivgrün).'
+    explain: 'Im Performance-Panel steht im Main-Track Lila für Rendering, darin findest du „Recalculate Style“ und „Layout“. Den Rendering-Tab öffnest du über das Command Menu mit „Show Rendering“. **Paint flashing** lässt neu gemalte Bereiche grün aufblitzen, **Layout Shift Regions** markiert Verschiebungen lila, **Layer borders** zeigt Ebenen orange und olivgrün. Erst messen, dann umbauen.'
+    code:
+      lang: text
+      code: |
+        Strg+Umschalt+P (Mac: Cmd+Umschalt+P) → „Show Rendering“
+
+        Paint flashing        grün: neu gemalt
+        Layout Shift Regions  lila: Layout-Verschiebung
+        Layer borders         orange/olivgrün: Ebenen
 terms:
   - { term: 'Frame', definition: 'Ein Bild, das der Browser anzeigt. Bei 60 Hz hat er laut web.dev etwa 16,7 ms pro Frame, für deine eigene Arbeit bleiben etwa 10 ms.' }
   - { term: 'update the rendering', definition: 'Der Schritt im Event Loop des HTML-Standards, in dem der Browser u.a. requestAnimationFrame-Callbacks ausführt, Style und Layout berechnet, ResizeObserver benachrichtigt und die Darstellung aktualisiert. Läuft nur, wenn ein Frame fällig ist.' }
