@@ -3,14 +3,14 @@ import Link from 'next/link';
 import { Icon } from '@/components/react/Icon';
 import { topics } from '@/data/topics';
 import { getLessons } from '@/lib/content';
-import { countFlashcards, flashcardsHref } from '@/lib/flashcards';
+import { notesHref } from '@/lib/notes';
 
 export const metadata: Metadata = {
   title: 'Karteikarten',
-  description: 'Das Wichtigste jeder Lektion als Karteikarten: Merksätze, Fachbegriffe, Interviewfragen und Übungen mit Code.',
+  description: 'Das Wichtigste jeder Lektion zum Lesen: Merksätze mit Erklärung, Codebeispielen und Live-Ergebnis.',
 };
 
-export default function FlashcardsOverviewPage() {
+export default function NotesOverviewPage() {
   const active = topics.filter((t) => t.status === 'active');
 
   return (
@@ -22,15 +22,13 @@ export default function FlashcardsOverviewPage() {
         </span>
       </h1>
       <p className="mt-4 max-w-[56ch] text-[17px] leading-[1.55] text-fg-soft">
-        Das Wichtigste jeder Lektion zum Wiederholen, ohne alles neu zu lesen: Merksätze als Lückentext, Fachbegriffe,
-        Interviewfragen und Übungen mit Code und Live-Ergebnis. Ein Haken zeigt Lektionen, die du schon gelesen hast.
+        Das Wichtigste jeder Lektion zum Durchlesen, ohne die ganze Lektion: alle Merksätze mit Codebeispielen und
+        Live-Ergebnis. „Ausführlich“ heißt: jeder Merksatz ist einzeln erklärt. Ein Haken zeigt gelesene Lektionen.
       </p>
 
       <div className="mt-8 flex flex-col gap-3" data-pagefind-ignore>
         {active.map((t) => {
-          const lessons = getLessons(t.id)
-            .map((l) => ({ l, count: countFlashcards(l) }))
-            .filter((x) => x.count > 0);
+          const lessons = getLessons(t.id);
           if (lessons.length === 0) return null;
           return (
             <details key={t.id} className="fc-topic">
@@ -41,15 +39,19 @@ export default function FlashcardsOverviewPage() {
                 <Icon name="chevronDown" size={18} className="fc-chev" />
               </summary>
               <ul className="fc-lessons">
-                {lessons.map(({ l, count }) => (
+                {lessons.map((l) => (
                   <li key={l.id}>
-                    <Link href={flashcardsHref(l)} className="fc-lesson" data-lesson-id={l.id}>
+                    <Link href={notesHref(l)} className="fc-lesson" data-lesson-id={l.id}>
                       <span className="min-w-0 flex-1">{l.data.navTitle ?? l.data.title}</span>
                       <span className="fc-read" aria-hidden="true">
                         <Icon name="check" size={16} strokeWidth={2.5} />
                       </span>
                       <span className="sr-only" data-done-label />
-                      <span className="text-[13px] text-fg-soft tabular-nums">{count} Karten</span>
+                      {l.data.notes.length > 0 ? (
+                        <span className="note-badge">ausführlich</span>
+                      ) : (
+                        <span className="text-[13px] text-fg-soft tabular-nums">{l.data.cheatsheet.length} Merksätze</span>
+                      )}
                     </Link>
                   </li>
                 ))}

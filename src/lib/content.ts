@@ -50,6 +50,21 @@ const lessonSchema = z.object({
     .default([]),
   /** Merksätze für die Zusammenfassung */
   cheatsheet: z.array(z.string()),
+  /**
+   * Ausführliche Merksätze für die Karteikarten-Ansicht (/karteikarten/…): pro Punkt eine
+   * verständliche Erklärung, optional Code und eine Live-Vorschau (HTML + CSS, ohne Skripte).
+   * Fehlt das Feld, zeigt die Ansicht automatisch Merksätze, Begriffe und Beispiele der Lektion.
+   */
+  notes: z
+    .array(
+      z.object({
+        point: z.string(),
+        explain: z.string(),
+        code: codeSchema.optional(),
+        preview: z.object({ html: z.string(), css: z.string().default('') }).optional(),
+      }),
+    )
+    .default([]),
   /** Fachbegriffe mit kurzer Erklärung (Zusammenfassung) */
   terms: z.array(z.object({ term: z.string(), definition: z.string() })).default([]),
   /** Verwandte Lektionen als "thema/slug". Dürfen auch geplante Lektionen aus dem Kursplan sein. */

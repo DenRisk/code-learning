@@ -39,7 +39,7 @@ export default function HomePage() {
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="text-[13px] text-fg-soft">Karteikarten</span>
                 <span className="resume-title">Das Wichtigste lernen</span>
-                <span className="text-[13px] text-fg-soft">Ohne die Lektion neu zu lesen</span>
+                <span className="text-[13px] text-fg-soft">Merksätze mit Code und Beispielen</span>
               </span>
               <span className="topic-chevron" aria-hidden="true">
                 <Icon name="chevronRight" size={16} strokeWidth={2.4} />
