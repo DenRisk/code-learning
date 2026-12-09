@@ -1,6 +1,7 @@
 import type { IconName } from '@/lib/icons';
 import { cssGroups } from './curriculum/css';
 import { htmlGroups } from './curriculum/html';
+import { performanceGroups } from './curriculum/performance';
 import type { TopicGroup } from './types';
 
 export type { OutlineLesson, Priority, TopicGroup } from './types';
@@ -98,11 +99,12 @@ export const topics: Topic[] = [
     id: 'performance',
     title: 'Performance',
     subtitle: 'Schnelle Seiten',
-    description: 'Core Web Vitals, Laden von Bildern und Schriften, Caching.',
+    description:
+      'Messen, laden, cachen, rendern: Core Web Vitals verstehen, Bilder, Schriften und JavaScript schlank halten und den Hauptthread frei machen. Von DevTools bis Memory Leaks.',
     short: 'Schnelle, effiziente und nutzerfreundliche Web-Apps.',
     icon: 'gauge',
-    status: 'planned',
-    groups: [],
+    status: 'active',
+    groups: performanceGroups,
   },
   {
     id: 'security',
