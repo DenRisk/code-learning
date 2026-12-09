@@ -3,7 +3,7 @@
 Arbeitsstand für die Erweiterung „HTML- und CSS-Kurse“. Wird nach jedem Arbeitsschritt aktualisiert, damit eine neue Session nahtlos weitermachen kann.
 Welche Lektionen fertig sind, zeigt immer aktuell: `npm run status`.
 
-Letzte Aktualisierung: 4. Dezember 2026
+Letzte Aktualisierung: 9. Dezember 2026
 
 ## Stand
 
@@ -15,7 +15,7 @@ Letzte Aktualisierung: 4. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 62 CSS- und 27 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, Selektoren/Kaskade, Positionierung, Flexbox, Grid, Responsive Design, Interviewwissen; HTML Grundlagen, Formulare, HTML und der Browser |
+| 7. Inhalte nach Kategorien | laufend: 68 CSS- und 27 HTML-Lektionen in voller Struktur. Komplett: CSS Grundlagen, Selektoren/Kaskade, Positionierung, Flexbox, Grid, Responsive Design, Interviewwissen; HTML Grundlagen, Formulare, HTML und der Browser |
 | 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
@@ -102,6 +102,12 @@ Fertig in voller Struktur (Text, Grafik, Codebeispiele, Interviewfragen, Übunge
 | `css/farben` | Farblabor OKLCH gegen HSL: Serialisierung aus getComputedStyle, Pixel aus Canvas zurückgelesen, eigene Umrechnung und Gamut-Mapping nach CSS Color 4 §14.2; Chrome 156 clippt in der Canvas statt zu mappen; ca. 110 Fälle |
 | `css/verlaeufe-schatten` | Verlaufslabor: Pixel über SVG-foreignObject → Canvas gegen eigene Rechnung (Linienlänge, Ecken, Fixup, Hints, Farbräume); Radius-Labor: genutzte Radien nach Skalierungsregel per elementFromPoint gemessen, Schatten als Ink Overflow; Chrome-Abweichung bei Color Hints; 134 Fälle |
 | `css/object-fit-aspect-ratio` | object-fit-Labor mit selbst gezeichneten SVGs, berechnetes Bildrechteck als Overlay (per Screenshot geprüft); aspect-ratio-Labor in Block, Flex und Grid mit Begründung, wann das Verhältnis bricht; ca. 190 Fälle |
+| `css/filter-clip-path` | Effekt-Labor (filter, backdrop-filter, clip-path, mask), Nebenwirkungs-Labor (Stacking Context, Containing Block, Hit-Testing) und Form-Interpolation; Chrome-Abweichungen dokumentiert (`url()` vor `brightness()`, Maske schneidet Klicks ab); 57 Fälle |
+| `css/keyframes` | Keyframes-Labor: Zeitmodell per Web Animations API an festen Zeiten gemessen, Events (inkl. negativem Delay); Chrome-Abweichung bei doppeltem Selektor mit Timing Function pro Keyframe dokumentiert; 42 Einstellungen, 94 Messpunkte |
+| `css/transforms` | Transform-Labor: Reihenfolge, transform-origin, Referenzbox, Einzeleigenschaften, 3D; Chrome rendert `transform-box` mit der content-box, getComputedStyle rechnet Prozente gegen die border-box; backface weicht von der m33-Regel ab |
+| `css/scroll-driven-animations` | Timeline-Labor: scroll()/view(), benannte Timelines, `timeline-scope`, Ranges; headless in Chrome 153 gemessen (der versteckte Pane liefert keine Frames); 34 Fälle |
+| `css/view-transitions` | Promises, Pseudo-Element-Baum und Geometrie gemessen; doppelter Name lässt `ready` mit InvalidStateError scheitern, Timeout nach ca. 4 s |
+| `css/nesting` | Nesting-Labor: & als :is(), Spezifität, CSSNestedDeclarations, @-Regeln; `&__x` wird verworfen, Lightning CSS macht daraus `__title.card` |
 | `css/flexbox-grundlagen` | Haupt- und Querachse: direction, writing-mode, justify/align, auto margin, gap, order (mit Hinweis auf Tab-Reihenfolge); Achsen und freier Platz gemessen; 115 Fälle |
 | `css/flex-groessen` | Flex-Rechner: Algorithmus §9.7 mit Mindestgrößen-Schleife Schritt für Schritt, gegen gemessene Breiten geprüft; Presets für flex: 1/auto/none/initial; 110 Fälle |
 | `css/flex-min-width` | „Warum läuft mein Flex-Item über?“: 8 Inhalte in Flex-Zeile, -Spalte und Grid, min-width/overflow/flex, Ellipsis-Kette; 143 Fälle |
@@ -124,7 +130,7 @@ Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grund
 
 Ab Runde 7 (Entscheidung vom 3. Dezember 2026): **zuerst alle Lektionen mit Priorität „Interviewrelevant“** über alle Kategorien, danach der Rest. Tests pro Playground auf eine gezielte Auswahl von höchstens etwa 150 Fällen begrenzt (siehe `docs/LEKTIONEN-SCHREIBEN.md`).
 
-Geplante Runden (je sechs Lektionen; alle Interview-Lektionen fertig, 29 Praxis- und Vertiefungslektionen offen):
+Geplante Runden (je sechs Lektionen; alle Interview-Lektionen fertig, 23 Praxis- und Vertiefungslektionen offen):
 
 7. ✓ erledigt: `flexbox-grundlagen`, `flex-groessen`, `flex-min-width`, `grid-grundlagen`, `grid-fr-minmax`, `auto-fit-auto-fill`
 8. ✓ erledigt: `flexbox-oder-grid`, `responsive-grundlagen`, `custom-properties`, `supports-fallbacks`, `transitions`, `performante-animationen`
@@ -135,7 +141,7 @@ Geplante Runden (je sechs Lektionen; alle Interview-Lektionen fertig, 29 Praxis-
 13. ✓ erledigt: Abschlusstests und Flexbox/Grid: `html/html-abschlusstest`, `css/css-abschlusstest`, `css/flex-wrap`, `css/flexbox-aufgaben`, `css/grid-linien-bereiche`, `css/grid-auto-flow-ausrichtung`
 14. ✓ erledigt: Grid und Responsive: `css/grid-aufgaben`, `css/subgrid`, `css/fluide-layouts`, `css/viewport-einheiten`, `css/logical-properties`, `css/responsive-komponenten`
 15. ✓ erledigt: Gestaltung: `css/schrift`, `css/text-gestalten`, `css/webfonts`, `css/farben`, `css/verlaeufe-schatten`, `css/object-fit-aspect-ratio`
-16. Effekte und Animation: `css/filter-clip-path`, `css/keyframes`, `css/transforms`, `css/scroll-driven-animations`, `css/view-transitions`, `css/nesting`
+16. ✓ erledigt: Effekte und Animation: `css/filter-clip-path`, `css/keyframes`, `css/transforms`, `css/scroll-driven-animations`, `css/view-transitions`, `css/nesting`
 17. Modernes CSS und Architektur: `css/css-funktionen-farben`, `css/anchor-positioning`, `css/scope`, `css/at-property`, `css/sass-oder-css`, `css/design-tokens-theming`
 18. Rendering und HTML-Inhalte: `css/containment`, `css/critical-css-devtools`, `html/ueberschriften`, `html/listen`, `html/bilder`, `html/picture-formate`
 19. HTML Medien und native Elemente: `html/audio-video`, `html/svg`, `html/details-summary`, `html/popover`, `html/progress-meter`, `html/template-slot`
@@ -238,6 +244,9 @@ Nach dem ersten Laden werden HTML und CSS direkt ersetzt statt das iframe neu zu
 - `@font-face` im `css`-Prop von `LivePreview` wird bei jeder Änderung neu angelegt (neue FontFace-Objekte, neues Laden, Messungen zeitweise mit Ersatzschrift). css/schrift und css/webfonts setzen ihre Schriften deshalb in ein eigenes `<style>` im iframe-Kopf, einmal pro Dokument. Bei Gelegenheit eine Option für festes Kopf-CSS in `LivePreview` ergänzen.
 - `elementFromPoint` prüft in Chromium ein 1×1-px-Quadrat ab dem Punkt (gemessen in css/verlaeufe-schatten). Eine SVG-Data-URL mit `foreignObject` lässt sich in Chrome 156 in eine Canvas malen und mit `getImageData` lesen, ohne die Canvas zu sperren.
 - Der Headless-Runner (Scratchpad `vpu/cdp-other.mjs`) wartet auf `.pg-computed > div`. Auf Seiten, deren Messlisten schon auf dem Server gerendert werden, ist das zu früh: eigene Wartebedingung nehmen.
+- `.pg-diagram` ist auch im Dunkelmodus hell. Text und `CodeView` darin (Kopier-Button, Label) brauchen feste dunkle Farben, sonst meldet axe Kontrastfehler (Runde 15 webfonts, Runde 16 view-transitions).
+- Karteikarten-Vorschauen (`notes[].preview`) laufen in LivePreview ohne die globale reduced-motion-Regel. Animationen dort nur per Checkbox oder :hover starten, nie automatisch.
+- css/scroll-driven-animations: Nach dem Aus- und Einschalten von `timeline-scope` im selben Vorschau-Dokument blieb die Animation in Chrome bei Fortschritt 0. Das Labor erzeugt deshalb je Timeline-Typ und Scope ein frisches Dokument.
 - `src/lib/a11y.ts`: `getStates` leitet `expanded` nicht für `summary` (aus `details.open`) und für Buttons mit `popovertarget` ab, obwohl HTML-AAM das vorsieht. html/native-statt-js berechnet das selbst.
 - `CodeView` kennt kein JavaScript-Highlighting (`lang="text"` als Ausweg). Hex-Farben wie `#c62828` sind seit Runde 12 ein Token.
 - `IsWherePlayground`: Der Scroll-Container `.iw-table-wrap` hat kein tabindex, keine Rolle und kein Label (axe meldet es bisher nicht, weil er bei den getesteten Breiten nicht scrollt).

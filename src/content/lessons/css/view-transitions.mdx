@@ -1,0 +1,914 @@
+---
+title: View Transitions API
+navTitle: View Transitions
+topic: css
+group: animation
+summary: Wie der Browser mit document.startViewTransition() zwischen zwei DOM-Zuständen animiert. Der Ablauf aus altem Schnappschuss, Update-Callback und neuem Zustand, der Pseudo-Element-Baum, die drei Promises des ViewTransition-Objekts, eindeutige Namen, view-transition-class, match-element und Typen. Dazu Übergänge zwischen Seiten mit @view-transition, Browser-Support, Fallback und die Integration in Angular, React und Next.js.
+level: Fortgeschritten
+tags: ['View Transitions', 'startViewTransition()', 'view-transition-name', '::view-transition-group()', '@view-transition']
+cheatsheet:
+  - '`document.startViewTransition(update)`: Der Browser macht einen Schnappschuss, ruft `update` auf, erfasst den neuen Zustand und animiert dazwischen. Du schreibst nur die DOM-Änderung.'
+  - 'Ablauf: alten Zustand erfassen → Rendering anhalten → Callback → neuen Zustand erfassen → Pseudo-Elemente aufbauen (`ready`) → animieren → aufräumen (`finished`).'
+  - 'Baum: `::view-transition` › `::view-transition-group(name)` › `::view-transition-image-pair(name)` › `::view-transition-old(name)` und `::view-transition-new(name)`.'
+  - 'Standard: Die Gruppe animiert `width`, `height` und `transform` von der alten zur neuen Box, alt blendet aus, neu blendet ein. Dauer laut UA-Stylesheet `0.25s`.'
+  - '`:root` heißt im UA-Stylesheet `view-transition-name: root`. Alles ohne eigenen Namen steckt in diesem einen Schnappschuss.'
+  - 'Namen müssen beim Erfassen eindeutig sein. Doppelte Namen: Die ganze Transition wird übersprungen, `ready` lehnt mit `InvalidStateError` ab. Der DOM wird trotzdem geändert.'
+  - '`updateCallbackDone` → Callback fertig. `ready` → Animation startet gleich (oder abgelehnt, wenn übersprungen). `finished` → fertig, auch nach dem Überspringen.'
+  - '`view-transition-class` für gemeinsame Regeln: `::view-transition-group(*.karte)`. `match-element` vergibt Namen pro Element, nur für Transitions im selben Dokument.'
+  - 'Typen: `startViewTransition({ update, types: [''vor''] })` und `:active-view-transition-type(vor)`. Zwischen Seiten: `@view-transition { navigation: auto; types: vor; }`.'
+  - 'Fallback: `if (!document.startViewTransition) { update(); return; }`. Bewegung bei `prefers-reduced-motion: reduce` abschalten oder auf Überblenden reduzieren.'
+notes:
+  - point: '`document.startViewTransition(update)`: Der Browser macht einen Schnappschuss, ruft `update` auf, erfasst den neuen Zustand und animiert dazwischen. Du schreibst nur die DOM-Änderung.'
+    explain: 'Der Browser animiert dabei **Bilder** der Elemente, nicht die Elemente selbst. Du änderst den DOM wie immer im Callback. Eine Vorschau mit Bewegung geht hier nicht, weil dafür JavaScript nötig ist.'
+    code:
+      lang: js
+      code: |
+        function update() {
+          list.replaceChildren(...sorted);
+        }
+        document.startViewTransition(update);
+  - point: 'Ablauf: alten Zustand erfassen → Rendering anhalten → Callback → neuen Zustand erfassen → Pseudo-Elemente aufbauen (`ready`) → animieren → aufräumen (`finished`).'
+    explain: 'Während des Callbacks friert die Seite im alten Zustand ein. Lade Daten deshalb **vor** dem Aufruf, nicht im Callback. Während der Transition gehen Klicks laut Spezifikation an das Wurzelelement. Halte Transitions kurz.'
+    code:
+      lang: js
+      code: |
+        const vt = document.startViewTransition(async () => {
+          // Rendering ist hier angehalten
+          renderList(next);
+        });
+        await vt.updateCallbackDone; // DOM ist geändert
+        await vt.ready;              // Pseudo-Elemente stehen
+        await vt.finished;           // alles vorbei
+  - point: 'Baum: `::view-transition` › `::view-transition-group(name)` › `::view-transition-image-pair(name)` › `::view-transition-old(name)` und `::view-transition-new(name)`.'
+    explain: 'Bei `ready` hängt der Browser diesen Baum an das Wurzelelement, für jeden Namen eine Gruppe. Diese Pseudo-Elemente stylst du mit ganz normalem CSS. Das Bildpaar hat im Standard keine eigene Animation, es erbt Dauer und Verzögerung der Gruppe.'
+    code:
+      lang: text
+      code: |
+        ::view-transition
+        ├─ ::view-transition-group(root)
+        │  └─ ::view-transition-image-pair(root)
+        │     ├─ ::view-transition-old(root)
+        │     └─ ::view-transition-new(root)
+        └─ ::view-transition-group(karte-b)
+           └─ ::view-transition-image-pair(karte-b)
+              ├─ ::view-transition-old(karte-b)
+              └─ ::view-transition-new(karte-b)
+  - point: 'Standard: Die Gruppe animiert `width`, `height` und `transform` von der alten zur neuen Box, alt blendet aus, neu blendet ein. Dauer laut UA-Stylesheet `0.25s`.'
+    explain: 'Dauer und Timing Function stellst du am besten an der Gruppe ein, denn Bildpaar, alt und neu erben sie. Für eigene Bewegungen ersetzt du die Animation von `-old` oder `-new` durch eigene Keyframes. Die Gruppenanimation erzeugt der Browser pro Transition selbst.'
+    code:
+      lang: css
+      code: |
+        ::view-transition-group(*) {
+          animation-duration: 400ms;
+          animation-timing-function: ease-out;
+        }
+        ::view-transition-new(root) {
+          animation: 300ms ease-out both einblenden;
+        }
+        @keyframes einblenden {
+          from { opacity: 0; translate: 0 12px; }
+        }
+  - point: '`:root` heißt im UA-Stylesheet `view-transition-name: root`. Alles ohne eigenen Namen steckt in diesem einen Schnappschuss.'
+    explain: 'Ohne eigenen Namen bewegt sich nichts für sich, die ganze Seite blendet nur über. Ein Name macht ein Element zum eigenen Teilnehmer mit eigener Gruppe. Ein Name bildet außerdem einen Stacking Context und eine Backdrop Root. Das gilt die ganze Zeit, nicht nur während der Transition.'
+    code:
+      lang: css
+      code: |
+        .hero {
+          view-transition-name: hero; /* eigene Gruppe, eigener Stacking Context */
+        }
+  - point: 'Namen müssen beim Erfassen eindeutig sein. Doppelte Namen: Die ganze Transition wird übersprungen, `ready` lehnt mit `InvalidStateError` ab. Der DOM wird trotzdem geändert.'
+    explain: 'Die Seite funktioniert weiter, nur die Animation fehlt, und das fällt leicht nicht auf. Es wird die ganze Transition übersprungen, nicht nur die zwei Elemente. In Listen nimmst du deshalb eindeutige Namen (z.B. mit der ID) oder `view-transition-name: match-element`.'
+    code:
+      lang: css
+      code: |
+        .item {
+          view-transition-name: card; /* gilt für jeden Eintrag: Fehler */
+        }
+        .item {
+          view-transition-name: match-element; /* eindeutig pro Element */
+        }
+  - point: '`updateCallbackDone` → Callback fertig. `ready` → Animation startet gleich (oder abgelehnt, wenn übersprungen). `finished` → fertig, auch nach dem Überspringen.'
+    explain: 'Hängst du an `ready` ein `.then()` ohne Fehlerbehandlung, bekommst du bei jedem übersprungenen Übergang einen Fehler in der Konsole. Fang `ready` deshalb mit `catch()` ab. Für Aufräumarbeiten nimmst du `finished`, weil es sich auch nach dem Überspringen erfüllt.'
+    code:
+      lang: js
+      code: |
+        const vt = document.startViewTransition(() => renderList(next));
+        vt.ready.catch((err) => console.warn('ohne Animation:', err.name));
+        await vt.finished; // jetzt z.B. Fokus setzen oder Namen entfernen
+  - point: '`view-transition-class` für gemeinsame Regeln: `::view-transition-group(*.karte)`. `match-element` vergibt Namen pro Element, nur für Transitions im selben Dokument.'
+    explain: 'So schreibst du für zehn Karten eine Regel statt zehn. Die Klasse wirkt nur zusammen mit einem Namen. `match-element` vergibt einen internen Namen nach der Identität des Elements, den du nicht aus dem DOM lesen kannst. Für ältere Browser setzt du eindeutige Namen pro Eintrag.'
+    code:
+      lang: css
+      code: |
+        .card {
+          view-transition-name: match-element;
+          view-transition-class: karte;
+        }
+        /* alle Gruppen mit der Klasse karte, egal welcher Name */
+        ::view-transition-group(*.karte) {
+          animation-duration: 400ms;
+        }
+  - point: 'Typen: `startViewTransition({ update, types: [''vor''] })` und `:active-view-transition-type(vor)`. Zwischen Seiten: `@view-transition { navigation: auto; types: vor; }`.'
+    explain: 'Mit Typen sieht derselbe Wechsel je nach Richtung anders aus. Die Pseudoklasse passt nur auf das Wurzelelement und nur, solange eine Transition mit diesem Typ läuft. Die Options-Form `{ update, types }` ist jünger als die Callback-Form: laut MDN ab Chrome 125, Firefox 147 und Safari 18.2.'
+    code:
+      lang: js
+      code: |
+        document.startViewTransition({
+          update: () => showPage(next),
+          types: ['vor'],
+        });
+        /* CSS:
+        :root:active-view-transition-type(vor)::view-transition-new(root) {
+          animation: 300ms ease-out both von-rechts;
+        } */
+  - point: 'Zwischen zwei Seiten: Beide Seiten brauchen `@view-transition { navigation: auto; }`. Es gilt nur bei gleicher Origin und den Navigationstypen `traverse`, `push` oder `replace`.'
+    explain: 'Statt eines Callbacks gibt es die Events `pageswap` auf der alten und `pagereveal` auf der neuen Seite, beide mit `event.viewTransition`. Die Regeln für die Pseudo-Elemente müssen laut MDN im Zieldokument stehen. Bei `push` und `replace` muss die Navigation von einer Interaktion mit der Seite kommen, nicht von der Adresszeile.'
+    code:
+      lang: css
+      code: |
+        /* auf der alten UND der neuen Seite */
+        @view-transition {
+          navigation: auto;
+        }
+  - point: 'Fallback: `if (!document.startViewTransition) { update(); return; }`. Bewegung bei `prefers-reduced-motion: reduce` abschalten oder auf Überblenden reduzieren.'
+    explain: 'Ohne Prüfung wirft der Aufruf in älteren Browsern einen `TypeError`, und die Änderung passiert gar nicht. Die Animation ist nur Dekoration, also reicht es, den DOM direkt zu ändern. Laut react.dev und angular.dev schalten weder React noch Angular die Bewegung bei reduzierter Bewegung von selbst ab. Das ist deine Aufgabe.'
+    code:
+      lang: js
+      code: |
+        if (!document.startViewTransition) {
+          toggleDetails();
+          return;
+        }
+        document.startViewTransition(() => toggleDetails());
+        /* CSS:
+        @media (prefers-reduced-motion: reduce) {
+          ::view-transition-group(*),
+          ::view-transition-old(*),
+          ::view-transition-new(*) { animation: none !important; }
+        } */
+terms:
+  - { term: 'View Transition', definition: 'Ein animierter Übergang zwischen zwei Zuständen eines Dokuments (oder zwischen zwei Dokumenten). Der Browser zeigt dabei Schnappschüsse als Pseudo-Elemente über der Seite.' }
+  - { term: 'Update-Callback', definition: 'Die Funktion, die du `startViewTransition()` übergibst. Sie ändert den DOM. Sie darf ein Promise zurückgeben, dann wartet der Browser darauf.' }
+  - { term: 'ViewTransition', definition: 'Das Objekt, das `startViewTransition()` zurückgibt. Es hat die Promises `updateCallbackDone`, `ready` und `finished`, die Methode `skipTransition()` und die Menge `types`.' }
+  - { term: 'view-transition-name', definition: 'CSS-Eigenschaft, die ein Element als eigenen Teilnehmer markiert. Es bekommt dann eine eigene Gruppe statt Teil des root-Schnappschusses zu sein.' }
+  - { term: 'view-transition-class', definition: 'Eine oder mehrere Klassen für die Pseudo-Elemente einer benannten Transition. Selektoren wie `::view-transition-group(*.karte)` treffen dann alle Gruppen dieser Klasse.' }
+  - { term: 'match-element', definition: 'Wert für `view-transition-name`. Der Browser vergibt jedem Element einen eigenen, internen Namen nach seiner Identität. Nur für Transitions im selben Dokument.' }
+  - { term: 'Rendering-Unterdrückung', definition: 'Während der Update-Callback läuft, zeigt der Browser keine neuen Frames des Dokuments. Laut Spezifikation das Flag *rendering suppression for view transitions*.' }
+  - { term: 'Cross-Document View Transition', definition: 'Ein Übergang bei einer Navigation zwischen zwei Seiten derselben Origin. Beide Seiten aktivieren ihn mit `@view-transition { navigation: auto; }`.' }
+related:
+  - css/keyframes
+  - css/transitions
+  - css/stacking-context
+  - accessibility/bewegung
+  - css/performante-animationen
+  - css/transforms
+  - css/scroll-driven-animations
+  - css/pseudoklassen-pseudoelemente
+interview:
+  - question: Was passiert technisch, wenn du `document.startViewTransition(update)` aufrufst?
+    level: mittel
+    kind: Definition
+    short: |
+      Der Browser erfasst den alten Zustand als Schnappschüsse, hält das Rendering an und ruft `update` auf. Danach erfasst er den neuen Zustand, baut einen Baum aus Pseudo-Elementen über der Seite auf und animiert alt zu neu. Am Ende entfernt er die Pseudo-Elemente wieder.
+    detail: |
+      Laut CSS View Transitions Level 1 läuft es so ab:
+
+      - **Alten Zustand erfassen:** Für jedes gerenderte Element mit `view-transition-name` (außer `none`) speichert der Browser ein Bild und die Geometrie. `:root` hat im UA-Stylesheet den Namen `root`.
+      - **Rendering anhalten:** Das Flag *rendering suppression for view transitions* ist gesetzt. Die Seite friert sichtbar ein.
+      - **Update-Callback:** Er ändert den DOM. Gibt er ein Promise zurück, wartet der Browser. Danach erfüllt sich `updateCallbackDone`.
+      - **Neuen Zustand erfassen**, Pseudo-Elemente aufbauen, Keyframes für jede Gruppe erzeugen. Dann erfüllt sich `ready`.
+      - **Animieren:** Die Pseudo-Elemente animieren mit normalen CSS-Animationen. Sind alle fertig, entfernt der Browser den Baum und erfüllt `finished`.
+
+      Das alte Bild ist ein statisches Foto. Das neue ist laut MDN ein „live“ Abbild des echten Elements. Während der Transition gehen Zeigerereignisse laut Spezifikation an das Wurzelelement.
+    pitfalls:
+      - 'Der Browser animiert keine DOM-Knoten, sondern Bilder davon. Die echten Elemente stehen schon im Endzustand.'
+      - 'Ohne `view-transition-name` gibt es nur den root-Schnappschuss: Die ganze Seite blendet über, nichts bewegt sich.'
+  - question: 'Zwei Listeneinträge haben beim Klick beide `view-transition-name: card`. Was passiert?'
+    level: mittel
+    kind: Vorhersage
+    short: |
+      Die Transition wird ganz übersprungen, nicht nur für diese zwei Elemente. `ready` wird mit `InvalidStateError` abgelehnt. Der Update-Callback läuft trotzdem, der DOM ist danach im neuen Zustand, und `finished` erfüllt sich.
+    detail: |
+      Laut Spezifikation scheitert das Erfassen (alt oder neu), sobald ein Name doppelt vorkommt. Der Browser überspringt dann die View Transition mit `InvalidStateError`.
+
+      Gemessen in Chrome 153 (Playground dieser Lektion): Doppelter Name im alten Zustand → `ready` lehnt mit „Snapshot capture failed“ ab, noch vor dem Callback-Ende. Doppelter Name erst im neuen Zustand → `ready` lehnt mit „Animation start failed“ ab. In beiden Fällen erfüllen sich `updateCallbackDone` und `finished`.
+
+      In Listen nimmst du deshalb eindeutige Namen (z.B. mit der ID) oder `view-transition-name: match-element`.
+    code:
+      lang: css
+      code: |
+        .item {
+          view-transition-name: card; /* gilt für jeden Eintrag */
+        }
+    pitfalls:
+      - 'Der Fehler fällt leicht nicht auf: Die Seite funktioniert, nur die Animation fehlt. Prüfe `ready` mit `.catch()` in der Konsole.'
+      - 'Auch ein verstecktes Duplikat zählt nicht: Elemente, die nicht gerendert werden (`display: none`), werden laut Spezifikation nicht erfasst.'
+  - question: Wofür sind die drei Promises `updateCallbackDone`, `ready` und `finished` gedacht?
+    level: mittel
+    kind: Vergleich
+    short: |
+      `updateCallbackDone`: Der DOM ist geändert, unabhängig von der Animation. `ready`: Die Pseudo-Elemente stehen, eigene Animationen per Web Animations API können starten. `finished`: Alles ist vorbei, die Pseudo-Elemente sind weg.
+    detail: |
+      - `updateCallbackDone` lehnt nur ab, wenn der Callback wirft oder sein Promise ablehnt. Für Code, der den neuen DOM braucht, aber egal ist, ob animiert wird.
+      - `ready` lehnt ab, wenn die Transition übersprungen wird: doppelte Namen (`InvalidStateError`), `skipTransition()` oder neue Transition (`AbortError`), Zeitüberschreitung (`TimeoutError`). Hier startest du z.B. `document.documentElement.animate(…, { pseudoElement: '::view-transition-new(root)' })`.
+      - `finished` erfüllt sich laut Spezifikation auch nach dem Überspringen, solange der Callback erfolgreich war. Es lehnt nur ab, wenn der Callback scheitert.
+
+      Gemessen in Chrome 153: Wirft der Callback, lehnen alle drei mit demselben Fehler ab.
+    example:
+      lang: js
+      code: |
+        const vt = document.startViewTransition(() => renderList(next));
+        vt.ready.catch((err) => console.warn('ohne Animation:', err.name));
+        await vt.finished; // jetzt z.B. Fokus setzen oder Namen entfernen
+    pitfalls:
+      - '`ready` ohne `catch()` erzeugt bei jedem übersprungenen Übergang einen „Uncaught (in promise)“-Fehler.'
+  - question: 'Wie passt du Dauer und Animation einer View Transition an, und warum zielt man meist auf `::view-transition-group()`?'
+    level: leicht
+    kind: Codeanalyse
+    short: |
+      Mit normalem CSS auf den Pseudo-Elementen: `animation-duration`, `animation-timing-function` oder eigene `@keyframes`. Die Gruppe ist der beste Ansatzpunkt, weil Bildpaar, alt und neu laut UA-Stylesheet Dauer und Verzögerung von ihr erben.
+    detail: |
+      Das UA-Stylesheet setzt für `::view-transition-group(*)` `animation-duration: 0.25s` und `animation-fill-mode: both`. Image-Pair, Old und New erben laut Spezifikation `animation-duration`, `animation-delay` und `animation-fill-mode`. Änderst du die Dauer an der Gruppe, laufen also alle vier gleich lang.
+
+      Für eigene Effekte ersetzt du die Animation von `::view-transition-old()` oder `::view-transition-new()` durch eigene [Keyframes](/css/keyframes/). Die Gruppenanimation mit Position und Größe erzeugt der Browser pro Transition selbst, weil er dafür die gemessenen Boxen braucht.
+    example:
+      lang: css
+      code: |
+        ::view-transition-group(*) {
+          animation-duration: 400ms;
+          animation-timing-function: ease-out;
+        }
+        ::view-transition-new(root) {
+          animation: 300ms ease-out both einblenden;
+        }
+        @keyframes einblenden {
+          from { opacity: 0; translate: 0 12px; }
+        }
+    pitfalls:
+      - '`::view-transition-old(root)` mit `animation: none` lässt das alte Bild bis zum Ende stehen, statt es auszublenden.'
+  - question: 'In einer Angular- oder React-App sollen Routenwechsel animiert werden. Wie gehst du vor, und was beachtest du?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Nicht selbst `startViewTransition()` um den Router bauen, sondern die Integration nutzen: in Angular `withViewTransitions()` im Router, in React `<ViewTransition>` mit Transitions (in Next.js funktioniert das ohne Konfiguration). Dazu globale CSS-Regeln für die Pseudo-Elemente, eindeutige Namen, Typen für die Richtung und eine Regel für `prefers-reduced-motion`.
+    detail: |
+      - **Angular:** Laut angular.dev startet der Router mit `provideRouter(routes, withViewTransitions())` Aktivierung und Deaktivierung der Routen in `document.startViewTransition`. Ohne Browser-Support navigiert er normal. Über `onViewTransitionCreated` bekommst du das `ViewTransition`-Objekt, etwa für `skipTransition()`. Die Regeln für die Pseudo-Elemente gehören laut Doku ins globale Stylesheet, weil die View Encapsulation Komponenten-Styles sonst nicht dorthin lässt.
+      - **React:** `<ViewTransition>` ist laut react.dev seit React 19.3 stabil. React ruft `startViewTransition` selbst auf, du sollst es laut Doku nicht selbst tun. Es reagiert nur auf Updates in `startTransition`, `<Suspense>` oder `useDeferredValue`, nicht auf normales `setState`. React setzt `view-transition-name` und Klassen selbst.
+      - **Next.js:** Laut Next.js-Doku (16.5) funktionieren View Transitions im App Router ohne Konfiguration. Das alte Flag `experimental.viewTransition` gab es von 15.2 bis 16.3. `<Link transitionTypes={['nav-forward']}>` setzt Typen.
+
+      In allen drei Fällen: Laut Doku schalten weder Angular noch React Bewegung bei `prefers-reduced-motion` ab. Das ist deine Aufgabe.
+    pitfalls:
+      - 'In React ruft man `document.startViewTransition()` laut react.dev nicht selbst auf. Ein zweiter Aufruf bricht eine laufende Transition mit `AbortError` ab (gemessen in Chrome 153), also auch die von React.'
+      - 'Laut Next.js-Doku animieren Zurück und Vor des Browsers (popstate) nicht. React überspringt die Animation dort.'
+  - question: Wie funktionieren View Transitions zwischen zwei normalen HTML-Seiten, ganz ohne SPA?
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Beide Seiten schreiben `@view-transition { navigation: auto; }`. Bei einer Navigation innerhalb derselben Origin erfasst der Browser die alte Seite, lädt die neue und animiert dazwischen. `pageswap` auf der alten und `pagereveal` auf der neuen Seite geben dir das `ViewTransition`-Objekt für Namen und Typen.
+    detail: |
+      Laut MDN gilt `navigation: auto` nur, wenn die Navigation same-origin ist, keine Weiterleitung über eine fremde Origin hat und ihr Typ `traverse`, `push` oder `replace` ist. Bei `push` und `replace` muss die Navigation von einer Interaktion mit der Seite kommen, nicht von der Browser-Oberfläche.
+
+      - `pageswap` feuert laut MDN, kurz bevor die alte Seite entladen wird. `event.viewTransition` ist die Transition (oder `null`), `event.activation` beschreibt die Navigation.
+      - `pagereveal` feuert, wenn die neue Seite zum ersten Mal gerendert wird, auch aus dem bfcache oder Prerendering.
+      - Mit `<link rel="expect" href="#inhalt" blocking="render">` hält die neue Seite das erste Rendern an, bis ein Element geparst ist.
+
+      Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026): Chrome und Edge ab 126, Safari ab 18.2, Firefox ab 162 (zur Zeit der Prüfung in Beta).
+    example:
+      lang: css
+      code: |
+        /* in beiden Seiten */
+        @view-transition {
+          navigation: auto;
+        }
+    pitfalls:
+      - 'Namen, die du in `pageswap` setzt, gelten für den Schnappschuss der alten Seite. Laut MDN danach wieder entfernen, sonst stecken sie im bfcache.'
+exercises:
+  - title: Liste mit Fallback und eindeutigen Namen
+    task: |
+      Ein Filter blendet Einträge einer Liste aus. Die Einträge sollen an ihre neue Position gleiten. Der Code wirft in Browsern ohne API einen Fehler, und alle Einträge haben denselben Namen.
+    start:
+      lang: js
+      code: |
+        // CSS: .item { view-transition-name: item; }
+        function applyFilter(filter) {
+          document.startViewTransition(() => {
+            for (const li of list.children) {
+              li.hidden = !li.dataset.tags.includes(filter);
+            }
+          });
+        }
+    goal: |
+      Ohne API wird der Filter sofort angewendet. Mit API gleitet jeder Eintrag an seine neue Stelle. Die Transition wird nicht wegen doppelter Namen übersprungen.
+    hint: |
+      Prüfe `document.startViewTransition`, bevor du es aufrufst. Für die Namen gibt es einen Wert, mit dem der Browser jedem Element selbst einen Namen gibt, oder du setzt sie pro Eintrag.
+    solution:
+      lang: js
+      code: |
+        // CSS: .item { view-transition-name: match-element; }
+        // oder pro Eintrag: li.style.viewTransitionName = `item-${li.dataset.id}`;
+        function applyFilter(filter) {
+          const update = () => {
+            for (const li of list.children) {
+              li.hidden = !li.dataset.tags.includes(filter);
+            }
+          };
+          if (!document.startViewTransition) {
+            update();
+            return;
+          }
+          const vt = document.startViewTransition(update);
+          vt.ready.catch((err) => console.warn('Übergang übersprungen:', err.name));
+        }
+    explanation: |
+      Der Fallback ist das Muster von MDN: Ohne API ruft man nur die Änderung auf. `match-element` gibt laut MDN jedem Element einen internen, eindeutigen Namen (Chrome 137, Firefox 144, Safari 18.4). Für ältere Browser setzt du eindeutige Namen pro Eintrag, z.B. aus einer ID. Ausgeblendete Einträge werden laut Spezifikation nicht erfasst, weil sie nicht gerendert werden. Sie blenden einfach aus.
+  - title: Richtung mit Typen
+    task: |
+      Ein Bildwechsler hat „Zurück“ und „Weiter“. Beim Weiterblättern soll das neue Bild von rechts kommen, beim Zurückblättern von links. Bisher gibt es nur die Standard-Überblendung.
+    start:
+      lang: js
+      code: |
+        function go(direction) {
+          document.startViewTransition(() => show(index + direction));
+        }
+    goal: |
+      Die Transition trägt den Typ `vor` oder `zurueck`. Das CSS wählt anhand des Typs die Richtung. Andere Transitions auf der Seite sind nicht betroffen.
+    hint: |
+      `startViewTransition()` nimmt auch ein Objekt mit `update` und `types`. Im CSS hilft `:active-view-transition-type()` auf `:root`.
+    solution:
+      lang: css
+      code: |
+        /* JS: document.startViewTransition({
+             update: () => show(index + direction),
+             types: [direction > 0 ? 'vor' : 'zurueck'],
+           }); */
+        @keyframes rein {
+          from { translate: var(--von) 0; opacity: 0; }
+        }
+        :root:active-view-transition-type(vor) {
+          --von: 40px;
+        }
+        :root:active-view-transition-type(zurueck) {
+          --von: -40px;
+        }
+        :root:active-view-transition-type(vor, zurueck)::view-transition-new(root) {
+          animation: 300ms ease-out both rein;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          :root:active-view-transition-type(vor, zurueck)::view-transition-new(root) {
+            animation: none;
+          }
+        }
+    explanation: |
+      Die Options-Form mit `types` gibt es laut MDN-Kompatibilitätsdaten ab Chrome 125, Firefox 147 und Safari 18.2. `:active-view-transition-type()` passt laut Spezifikation nur, solange eine Transition mit diesem Typ aktiv ist, danach nicht mehr (im Playground gemessen). Custom Properties auf `:root` erbt `::view-transition-new(root)`, weil der Pseudo-Element-Baum am Wurzelelement hängt. Bei reduzierter Bewegung bleibt nur der Standard: alt blendet aus, neu blendet ein.
+  - title: Kopfzeile stehen lassen
+    task: |
+      Bei einem Seitenwechsel (Cross-Document) gleitet die ganze Seite. Die Kopfzeile sieht auf beiden Seiten gleich aus und soll still stehen.
+    start:
+      lang: css
+      code: |
+        @view-transition {
+          navigation: auto;
+        }
+        ::view-transition-old(root) {
+          animation: 300ms ease-in both raus;
+        }
+        ::view-transition-new(root) {
+          animation: 300ms ease-out both rein;
+        }
+    goal: |
+      Die Kopfzeile ist ein eigener Teilnehmer ohne Animation. Nur der Rest gleitet.
+    hint: |
+      Gib der Kopfzeile auf beiden Seiten denselben Namen. Dann schalte die Animationen ihrer Gruppe und ihrer Bilder ab.
+    solution:
+      lang: css
+      code: |
+        @view-transition {
+          navigation: auto;
+        }
+        .site-header {
+          view-transition-name: site-header;
+        }
+        ::view-transition-group(site-header) {
+          animation: none;
+        }
+        ::view-transition-old(site-header) {
+          display: none;
+        }
+        ::view-transition-new(site-header) {
+          animation: none;
+        }
+    explanation: |
+      Mit eigenem Namen ist die Kopfzeile nicht mehr Teil des root-Schnappschusses. Das Muster stammt aus der Next.js-Doku: Ohne Animation der Gruppe bleibt sie stehen, das alte Bild wird ausgeblendet, damit nicht zwei Kopfzeilen übereinander liegen. Die Next.js-Doku setzt zusätzlich `z-index` auf die Gruppe, damit sie über dem gleitenden Inhalt liegt. Beide Seiten brauchen die Regeln, weil `@view-transition` auf beiden Seiten nötig ist und die Pseudo-Elemente laut MDN im Zieldokument gestylt werden.
+quiz:
+  - question: Was ruft der Browser zwischen „alten Zustand erfassen“ und „neuen Zustand erfassen“ auf?
+    options:
+      - Den Update-Callback, während das Rendering angehalten ist
+      - '`requestAnimationFrame()` für jedes benannte Element'
+      - Nichts, beide Schnappschüsse entstehen im selben Frame
+      - Die `transitionend`-Handler der beteiligten Elemente
+    answer: 0
+    explanation: |
+      Laut Spezifikation wird nach dem Erfassen des alten Zustands das Rendering unterdrückt und der Update-Callback aufgerufen. Erst wenn er (bzw. sein Promise) fertig ist, erfasst der Browser den neuen Zustand. Im Playground siehst du das mit dem async Callback: `ready` kommt erst rund 400 ms später.
+  - question: 'Karte B und Karte C haben beide `view-transition-name: karte-b`. Was misst du?'
+    kind: Vorhersage
+    options:
+      - Nur B und C animieren nicht, die anderen Karten schon.
+      - '`ready` lehnt mit `InvalidStateError` ab, keine Karte animiert, der DOM ist trotzdem geändert.'
+      - '`startViewTransition()` wirft sofort eine Exception, der DOM bleibt unverändert.'
+      - Der Browser hängt automatisch eine Nummer an den zweiten Namen.
+    answer: 1
+    explanation: |
+      Doppelte Namen lassen das Erfassen scheitern, die ganze Transition wird mit `InvalidStateError` übersprungen. Der Callback läuft trotzdem, `updateCallbackDone` und `finished` erfüllen sich. Gemessen in Chrome 153.
+  - question: 'Welche Eigenschaften animiert die Standardanimation von `::view-transition-group(name)`?'
+    options:
+      - opacity
+      - width
+      - height
+      - transform
+      - filter
+    answer: [1, 2, 3]
+    explanation: |
+      Der Browser erzeugt pro Gruppe Keyframes von der alten zur neuen Box mit `width`, `height` und `transform` (laut Spezifikation auch `backdrop-filter`). Die Überblendung mit `opacity` steckt in `::view-transition-old()` und `::view-transition-new()`.
+  - question: 'Richtig oder falsch: Nach `vt.skipTransition()` wird der Update-Callback nicht mehr aufgerufen.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Laut MDN überspringt `skipTransition()` nur die Animation, nicht die Änderung des DOM. Gemessen in Chrome 153: `ready` lehnt mit `AbortError` ab, `updateCallbackDone` und `finished` erfüllen sich.
+  - question: 'Was bewirkt dieses CSS, wenn nur `.card`-Elemente `view-transition-class: karte` haben?'
+    kind: Vorhersage
+    code:
+      lang: css
+      code: |
+        ::view-transition-group(*.karte) {
+          animation-duration: 1s;
+        }
+    options:
+      - Alle Gruppen dauern 1 s, auch root.
+      - Nur die Gruppen der Karten dauern 1 s, root bleibt beim Standard von 250 ms.
+      - Nichts, Klassen gibt es nur für echte Elemente, nicht für Pseudo-Elemente.
+    answer: 1
+    explanation: |
+      `*.karte` trifft jede Gruppe mit der View-Transition-Klasse `karte`, egal wie sie heißt. root hat diese Klasse nicht. Im Playground kannst du die Dauern mit `getComputedTiming()` vergleichen.
+  - question: 'Welche Bedingungen nennt MDN für eine Cross-Document View Transition mit `navigation: auto`?'
+    options:
+      - Beide Seiten haben dieselbe Origin.
+      - Keine Weiterleitung über eine fremde Origin.
+      - Die Navigation kommt aus der Adresszeile.
+      - Der Navigationstyp ist `traverse`, `push` oder `replace`.
+    answer: [0, 1, 3]
+    explanation: |
+      Laut MDN braucht es same-origin, keine Cross-Origin-Weiterleitungen und den Typ `traverse`, `push` oder `replace`. Bei `push` und `replace` muss die Navigation von einer Interaktion mit der Seite kommen, nicht von der Browser-Oberfläche wie der Adresszeile.
+  - question: 'Richtig oder falsch: Ein Element mit `view-transition-name: hero` bildet einen eigenen Stacking Context.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 0
+    explanation: |
+      Laut CSS View Transitions bildet ein Element mit einem Namen außer `none` einen Stacking Context und eine Backdrop Root. Das kann `z-index`-Verhältnisse auf der Seite ändern, siehe [Stacking Context](/css/stacking-context/).
+sources:
+  - { title: 'W3C: CSS View Transitions Module Level 1 (Editor''s Draft)', url: 'https://drafts.csswg.org/css-view-transitions-1/' }
+  - { title: 'W3C: CSS View Transitions Module Level 2 (Editor''s Draft)', url: 'https://drafts.csswg.org/css-view-transitions-2/' }
+  - { title: 'MDN: Using the View Transition API', url: 'https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API/Using' }
+  - { title: 'MDN: Document.startViewTransition()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Document/startViewTransition' }
+  - { title: 'MDN: ViewTransition.skipTransition()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/ViewTransition/skipTransition' }
+  - { title: 'MDN: view-transition-name', url: 'https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/view-transition-name' }
+  - { title: 'MDN: @view-transition', url: 'https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@view-transition' }
+  - { title: 'MDN Browser Compat Data (api.Document.startViewTransition, css.at-rules.view-transition, api.Element.startViewTransition)', url: 'https://github.com/mdn/browser-compat-data' }
+  - { title: 'react.dev: ViewTransition', url: 'https://react.dev/reference/react/ViewTransition' }
+  - { title: 'react.dev: React 19.3', url: 'https://react.dev/blog/2026/09/09/react-19-3' }
+  - { title: 'angular.dev: withViewTransitions', url: 'https://angular.dev/api/router/withViewTransitions' }
+  - { title: 'angular.dev: Route transition animations', url: 'https://angular.dev/guide/routing/route-transition-animations' }
+  - { title: 'Next.js: Designing view transitions (Doku in node_modules/next/dist/docs, 16.5)', url: 'https://nextjs.org/docs/app/guides/view-transitions' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import ViewTransitionPlayground from '@/components/react/demos/css/ViewTransitionPlayground';
+
+## Kurz gesagt
+
+Ändert sich der DOM, springt die Seite normalerweise in den neuen Zustand. Eine Karte rutscht an eine andere Stelle, ein Bild wird groß, eine Liste sortiert sich neu. Mit der **View Transitions API** animiert der Browser diesen Sprung selbst. Du rufst `document.startViewTransition()` auf und änderst darin den DOM wie immer. Der Browser macht vorher und nachher Schnappschüsse und blendet dazwischen über.
+
+Der Trick: Der Browser animiert **Bilder** der Elemente, nicht die Elemente selbst. Er baut dafür einen Baum aus Pseudo-Elementen über der Seite. Diese Pseudo-Elemente animierst du mit ganz normalem CSS, also mit [Keyframe-Animationen](/css/keyframes/). Welche Elemente sich einzeln bewegen, bestimmst du mit `view-transition-name`.
+
+Die API gibt es in zwei Formen. **Im selben Dokument** (Same-Document, typisch für SPAs) mit `startViewTransition()`. Und **zwischen zwei Seiten** (Cross-Document, typisch für klassische Websites) mit `@view-transition`. Für Interviews wichtig sind der Ablauf, die drei Promises, die Regel mit den eindeutigen Namen und wie Angular, React und Next.js die API einbinden.
+
+## Der Ablauf in fünf Schritten
+
+```js
+// Muster von MDN: ohne API einfach nur ändern
+function update() {
+  list.replaceChildren(...sorted);
+}
+if (!document.startViewTransition) {
+  update();
+} else {
+  document.startViewTransition(update);
+}
+```
+
+Laut CSS View Transitions Level 1 passiert nach dem Aufruf Folgendes:
+
+1. **Alten Zustand erfassen.** Für jedes gerenderte Element mit einem `view-transition-name` außer `none` speichert der Browser ein Bild und seine Geometrie (Position, Größe, Transform). `:root` hat im UA-Stylesheet den Namen `root`. Alles ohne eigenen Namen landet in diesem einen Bild.
+2. **Rendering anhalten.** Die Spezifikation setzt dafür das Flag *rendering suppression for view transitions*. Du siehst die Seite eingefroren im alten Zustand.
+3. **Update-Callback.** Er ändert den DOM. Gibt er ein Promise zurück, wartet der Browser darauf. Dann erfüllt sich `updateCallbackDone`.
+4. **Neuen Zustand erfassen und Pseudo-Elemente aufbauen.** Der Browser erzeugt für jeden Namen Keyframes von alt nach neu. Dann erfüllt sich `ready`.
+5. **Animieren und aufräumen.** Die Pseudo-Elemente animieren. Sind alle Animationen fertig, entfernt der Browser sie und erfüllt `finished`.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 640 230" role="img" aria-labelledby="vt-flow-title">
+    <title id="vt-flow-title">Zeitleiste einer View Transition. Nach dem Aufruf erfasst der Browser den alten Zustand. Dann hält er das Rendering an und ruft den Update-Callback auf, bis dieser fertig ist: updateCallbackDone. Danach erfasst er den neuen Zustand und baut die Pseudo-Elemente auf: ready. Dann laufen die Animationen. Am Ende entfernt er die Pseudo-Elemente: finished. Während des Callbacks zeigt die Seite den eingefrorenen alten Zustand, während der Animation die Pseudo-Elemente über der Seite.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">
+      <rect x="20" y="70" width="90" height="40" rx="6" fill="#efe7f3" stroke="#5b4a63" />
+      <text x="65" y="88" textAnchor="middle">alten Zustand</text>
+      <text x="65" y="102" textAnchor="middle">erfassen</text>
+      <rect x="120" y="70" width="150" height="40" rx="6" fill="#fde7c8" stroke="#5b4a63" />
+      <text x="195" y="88" textAnchor="middle">Update-Callback</text>
+      <text x="195" y="102" textAnchor="middle">(Rendering angehalten)</text>
+      <rect x="280" y="70" width="100" height="40" rx="6" fill="#efe7f3" stroke="#5b4a63" />
+      <text x="330" y="88" textAnchor="middle">neuen Zustand</text>
+      <text x="330" y="102" textAnchor="middle">erfassen</text>
+      <rect x="390" y="70" width="190" height="40" rx="6" fill="#fbd3e4" stroke="#5b4a63" />
+      <text x="485" y="88" textAnchor="middle">Pseudo-Elemente</text>
+      <text x="485" y="102" textAnchor="middle">animieren</text>
+    </g>
+    <g stroke="#c21366" strokeWidth="2">
+      <line x1="20" y1="40" x2="20" y2="122" />
+      <line x1="270" y1="40" x2="270" y2="122" />
+      <line x1="390" y1="40" x2="390" y2="122" />
+      <line x1="580" y1="40" x2="580" y2="122" />
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="12" fontWeight="700" fill="#c21366">
+      <text x="20" y="32">startViewTransition()</text>
+      <text x="268" y="32" textAnchor="end">updateCallbackDone</text>
+      <text x="394" y="32">ready</text>
+      <text x="580" y="32" textAnchor="end">finished</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#5b4a63">
+      <text x="20" y="150">Sichtbar: alte Seite, dann eingefroren</text>
+      <text x="390" y="150">Sichtbar: ::view-transition über der Seite</text>
+      <text x="20" y="178">Die echten Elemente stehen ab dem Callback schon im neuen Zustand.</text>
+      <text x="20" y="200">Zeigerereignisse gehen während der Transition an das Wurzelelement (laut Spezifikation).</text>
+    </g>
+  </svg>
+  <figcaption>Vereinfachtes Modell nach CSS View Transitions Level 1. Wird die Transition übersprungen, lehnt `ready` ab, `finished` erfüllt sich trotzdem.</figcaption>
+</figure>
+
+Daraus folgen zwei Dinge, die oft überraschen:
+
+- **Während des Callbacks friert die Seite ein.** Wartet der Callback auf Daten, sieht der Nutzer so lange nichts Neues. Die Spezifikation erlaubt dem Browser, nach einer selbst gewählten Zeit mit `TimeoutError` abzubrechen. Gemessen in Chrome 153: Ein Callback, der 12 s braucht, lässt `ready` nach rund 4 s mit `TimeoutError` ablehnen. Der Callback läuft trotzdem zu Ende. Lade deshalb Daten **vor** dem Aufruf.
+- **Klicks gehen während der Transition ins Leere.** Laut Spezifikation trifft jeder Hit-Test das Wurzelelement. Gemessen in Chrome 153: `elementFromPoint()` liefert während der Transition `html`, danach wieder die Karte. Halte Transitions deshalb kurz.
+
+## Der Pseudo-Element-Baum
+
+Bei `ready` hängt der Browser einen Baum aus Pseudo-Elementen an das Wurzelelement. Für jeden Namen gibt es eine Gruppe:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 560 250" role="img" aria-labelledby="vt-tree-title">
+    <title id="vt-tree-title">Pseudo-Element-Baum. Ganz oben ::view-transition, ein Overlay über der ganzen Seite. Darunter je Name eine ::view-transition-group, hier root und karte-b. Jede Gruppe enthält ein ::view-transition-image-pair, das wiederum ::view-transition-old und ::view-transition-new enthält. Die Gruppe animiert Position und Größe, old blendet aus, new blendet ein.</title>
+    <g fontFamily="ui-monospace, monospace" fontSize="12" fill="#1e1226">
+      <rect x="180" y="12" width="200" height="30" rx="6" fill="#efe7f3" stroke="#5b4a63" />
+      <text x="280" y="32" textAnchor="middle">::view-transition</text>
+      <rect x="40" y="70" width="210" height="30" rx="6" fill="#fde7c8" stroke="#5b4a63" />
+      <text x="145" y="90" textAnchor="middle">::view-transition-group(root)</text>
+      <rect x="300" y="70" width="230" height="30" rx="6" fill="#fde7c8" stroke="#5b4a63" />
+      <text x="415" y="90" textAnchor="middle">::view-transition-group(karte-b)</text>
+      <rect x="300" y="126" width="230" height="30" rx="6" fill="#f3eef6" stroke="#5b4a63" />
+      <text x="415" y="146" textAnchor="middle">::view-transition-image-pair(…)</text>
+      <rect x="300" y="182" width="110" height="30" rx="6" fill="#fbd3e4" stroke="#5b4a63" />
+      <text x="355" y="202" textAnchor="middle">-old(karte-b)</text>
+      <rect x="420" y="182" width="110" height="30" rx="6" fill="#d7f0e4" stroke="#5b4a63" />
+      <text x="475" y="202" textAnchor="middle">-new(karte-b)</text>
+      <text x="145" y="128" textAnchor="middle" fontFamily="system-ui, sans-serif" fill="#5b4a63">… gleich aufgebaut</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" fill="none">
+      <path d="M280 42 V56 H145 V70" />
+      <path d="M280 56 H415 V70" />
+      <path d="M415 100 V126" />
+      <path d="M415 156 V170 H355 V182" />
+      <path d="M415 170 H475 V182" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#5b4a63">
+      <text x="20" y="180">Gruppe: width, height, transform</text>
+      <text x="20" y="198">old: opacity 1 → 0</text>
+      <text x="20" y="216">new: opacity 0 → 1</text>
+      <text x="20" y="234">beide: mix-blend-mode: plus-lighter</text>
+    </g>
+  </svg>
+  <figcaption>Laut Spezifikation und gemessen mit `document.getAnimations()` in Chrome 153. Das Bildpaar hat im Standard keine eigene Animation, nur `isolation: isolate`, damit das Mischen mit `plus-lighter` innerhalb des Paares bleibt.</figcaption>
+</figure>
+
+| Pseudo-Element | Rolle | Standardanimation laut UA-Stylesheet |
+|---|---|---|
+| `::view-transition` | Overlay über dem ganzen Viewport, Wurzel des Baums | keine |
+| `::view-transition-group(name)` | Box, die von der alten zur neuen Geometrie wandert | `width`, `height`, `transform` (dazu `backdrop-filter`), `0.25s` |
+| `::view-transition-image-pair(name)` | Container für die beiden Bilder | keine, erbt Dauer und Verzögerung |
+| `::view-transition-old(name)` | Bild des alten Zustands (statisch) | `opacity` 1 → 0 |
+| `::view-transition-new(name)` | Abbild des neuen Zustands (laut MDN „live“) | `opacity` 0 → 1 |
+
+Die Gruppen-Keyframes erzeugt der Browser für jede Transition neu. Der erste Keyframe hat die Box des alten Zustands, der letzte die des neuen. Im Playground unten vergleichst du sie mit `getBoundingClientRect()`. Gibt es nur ein altes Bild (Element verschwindet) oder nur ein neues (Element erscheint), blendet nur dieses eine aus bzw. ein.
+
+`::view-transition-group(*)` trifft alle Gruppen, `::view-transition-group(root)` nur die Seite. Laut MDN ist die Gruppe der beste Ansatzpunkt: Bildpaar, alt und neu erben ihre Dauer. Gemessen in Chrome 153 übernehmen sie auch ihre `animation-timing-function`.
+
+## Das ViewTransition-Objekt
+
+`startViewTransition()` gibt ein `ViewTransition`-Objekt zurück:
+
+| Mitglied | Bedeutung |
+|---|---|
+| `updateCallbackDone` | erfüllt, wenn der Callback fertig ist. Lehnt nur ab, wenn er scheitert. |
+| `ready` | erfüllt, wenn die Pseudo-Elemente stehen und die Animation gleich startet. Lehnt ab, wenn die Transition übersprungen wird. |
+| `finished` | erfüllt, wenn alles vorbei ist, auch nach dem Überspringen. Lehnt nur ab, wenn der Callback scheitert. |
+| `skipTransition()` | überspringt die Animation. Der Callback läuft laut MDN trotzdem. |
+| `types` | eine `ViewTransitionTypeSet` mit den Typen (siehe unten) |
+
+Gemessen in Chrome 153 mit fester Testseite (die Zeiten in ms schwanken je Gerät, die Reihenfolge nicht):
+
+| Fall | `updateCallbackDone` | `ready` | `finished` | DOM geändert? |
+|---|---|---|---|---|
+| normal | erfüllt | erfüllt | erfüllt (nach der Dauer) | ja |
+| doppelter Name im alten Zustand | erfüllt | `InvalidStateError` („Snapshot capture failed“) | erfüllt | ja |
+| doppelter Name erst im neuen Zustand | erfüllt | `InvalidStateError` („Animation start failed“) | erfüllt | ja |
+| `skipTransition()` direkt nach dem Aufruf | erfüllt | `AbortError` | erfüllt | ja |
+| zweiter `startViewTransition()`-Aufruf | erfüllt (erste) | `AbortError` „New ViewTransition started“ (erste) | erfüllt (erste) | ja |
+| Callback wirft | abgelehnt | abgelehnt | abgelehnt | nein |
+| Callback braucht 12 s | erfüllt (nach 12 s) | `TimeoutError` (nach rund 4 s) | erfüllt | ja, spät |
+
+Seit Chrome 142, Firefox 147 und Safari 26.2 gibt es laut MDN-Kompatibilitätsdaten außerdem `document.activeViewTransition`. Es zeigt auf die laufende Transition oder ist `null`.
+
+<Callout type="merke" title="ready immer abfangen">
+Wird eine Transition übersprungen, lehnt `ready` ab. Hängst du an `ready` ein `.then()` ohne Fehlerbehandlung, bekommst du „Uncaught (in promise)“ in der Konsole. Für Aufräumarbeiten nimm `finished`: Es erfüllt sich auch nach dem Überspringen.
+</Callout>
+
+## Namen, Klassen und match-element
+
+### view-transition-name
+
+Ein Name macht ein Element zum eigenen Teilnehmer. Ohne Namen ist es nur ein Teil des root-Bildes und bewegt sich nicht für sich. Laut MDN gilt: Der Name muss **eindeutig** unter allen gerenderten Elementen sein, die an der Transition teilnehmen. Sonst lehnt `ready` ab, und die ganze Transition wird übersprungen, nicht nur für die beiden Elemente.
+
+Elemente, die nicht gerendert werden (`display: none`), erfasst der Browser laut Spezifikation nicht. Ein Element, das nur im alten Zustand existiert, bekommt nur `::view-transition-old()` und blendet aus.
+
+<Callout type="achtung" title="Ein Name bildet einen Stacking Context">
+Laut CSS View Transitions bildet ein Element mit `view-transition-name` (außer `none`) einen **Stacking Context** und eine **Backdrop Root**. Das gilt die ganze Zeit, nicht nur während der Transition. `z-index` von Kindern wirkt dann nur noch innerhalb des Elements. Mehr dazu in [Stacking Context](/css/stacking-context/). Setz Namen deshalb gezielt, notfalls erst kurz vor dem Aufruf.
+</Callout>
+
+### view-transition-class
+
+Für zehn Karten willst du nicht zehn Regeln schreiben. `view-transition-class` aus CSS View Transitions Level 2 gibt benannten Elementen eine oder mehrere Klassen. Im Selektor schreibst du sie mit Punkt:
+
+```css
+.card {
+  view-transition-name: match-element;
+  view-transition-class: karte;
+}
+/* alle Gruppen mit der Klasse karte, egal welcher Name */
+::view-transition-group(*.karte) {
+  animation-duration: 400ms;
+}
+```
+
+Die Klasse wirkt nur zusammen mit einem Namen. React nutzt genau diesen Mechanismus: Die Props `enter`, `exit`, `update` und `share` von `<ViewTransition>` setzen laut react.dev View-Transition-Klassen.
+
+### match-element und auto
+
+`view-transition-name: match-element` gibt laut MDN jedem Element einen eigenen, **internen** Namen nach seiner Identität. Du kannst ihn nicht aus dem DOM lesen. Weil er an der Identität hängt, funktioniert das laut MDN nur im selben Dokument, nicht zwischen zwei Seiten. Gemessen in Chrome 153: `effect.pseudoElement` meldet für jede dieser Gruppen `::view-transition-group(match-element)`. Die Gruppen lassen sich über den Namen also nicht unterscheiden.
+
+Die Spezifikation Level 2 nennt außerdem den Wert `auto`. In den MDN-Kompatibilitätsdaten steht `auto` nicht (geprüft Dezember 2026), und in Chrome 153 liefert `CSS.supports('view-transition-name', 'auto')` `false`. Nimm also `match-element` oder eigene Namen.
+
+## Eigene Animationen
+
+Die Pseudo-Elemente sind normale Ziele für CSS. Dauer, Timing Function und Verzögerung setzt du an der Gruppe. Eigene Bewegungen schreibst du als [@keyframes](/css/keyframes/) für `-old` und `-new`:
+
+```css
+::view-transition-group(*) {
+  animation-duration: 350ms;
+  animation-timing-function: ease-out;
+}
+/* Die neue Seite gleitet ein, die alte blendet nur aus */
+::view-transition-new(root) {
+  animation: 350ms ease-out both von-unten;
+}
+@keyframes von-unten {
+  from {
+    opacity: 0;
+    translate: 0 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+```
+
+Die Animationen sind echte CSS-Animationen. Du findest sie mit `document.getAnimations()`, ihr `effect.pseudoElement` nennt das Pseudo-Element. Du kannst sie anhalten, an eine Stelle springen und auslesen. Genau das macht der Playground. Eigene Animationen per Web Animations API startest du nach `ready`:
+
+```js
+const vt = document.startViewTransition(update);
+await vt.ready;
+document.documentElement.animate(
+  { clipPath: ['circle(0% at 50% 50%)', 'circle(75% at 50% 50%)'] },
+  { duration: 400, easing: 'ease-out', pseudoElement: '::view-transition-new(root)' },
+);
+```
+
+Was auf dem Compositor läuft und was nicht, gilt hier wie überall: Die Gruppe animiert `width` und `height` eines Pseudo-Elements mit einem Bild darin, nicht das Layout der Seite. Grundlagen zu Kosten von Animationen stehen in [Performante Animationen](/css/performante-animationen/).
+
+## Typen: eine Transition markieren
+
+Oft soll derselbe Wechsel je nach Richtung anders aussehen. Dafür gibt es **Typen**. Du gibst sie beim Start mit und fragst sie im CSS mit `:active-view-transition-type()` ab:
+
+```js
+document.startViewTransition({
+  update: () => showPage(next),
+  types: ['vor'],
+});
+```
+
+```css
+:root:active-view-transition-type(vor)::view-transition-new(root) {
+  animation: 300ms ease-out both von-rechts;
+}
+```
+
+Die Pseudoklasse passt nur auf das Wurzelelement und nur, solange eine Transition mit diesem Typ läuft. Gemessen in Chrome 153: während der Transition `true`, danach `false`. Ohne Typ gibt es `:active-view-transition`, das während jeder Transition passt. Die Typen stehen außerdem in `vt.types`, einer Menge, die du noch ändern kannst, solange die Transition läuft.
+
+Die Options-Form `{ update, types }` ist jünger als die Callback-Form: laut MDN-Kompatibilitätsdaten ab Chrome 125, Firefox 147 und Safari 18.2.
+
+## Ausprobieren: Promises, Pseudo-Elemente und Geometrie messen
+
+Die Lern-Seite ruft `startViewTransition()` direkt auf dem Dokument der Vorschau auf. In der Vorschau läuft kein JavaScript, der Update-Callback ist fester Code dieser Seite. Gemessen in Chrome 153 funktioniert das auch im Sandbox-iframe ohne `allow-scripts`.
+
+**Messen** startet die Transition, hält bei `ready` sofort alle Animationen an, setzt `currentTime` auf 0, 25, 50, 75 und 100 % der Dauer und liest bei jedem Halt die berechneten Werte der Gruppe von Karte B. Danach ist die Transition sofort fertig, es ist keine Bewegung zu sehen. **Abspielen** zeigt den Übergang in echter Zeit, mit Pause-Knopf. Bei reduzierter Bewegung gibt es zuerst nur „Messen“.
+
+<div className="not-prose demo-island" data-pagefind-ignore><ViewTransitionPlayground /></div>
+
+Probier diese Fälle:
+
+1. **Eindeutige Namen, Messen.** Der erste Keyframe der Gruppe hat die Box von B vor dem Aufruf, der letzte die Box danach. Gemessen in Chrome 153 ist die Position im Keyframe auf ganze Pixel gerundet (x 277,5 wird 278), Breite und Höhe nicht. Mit `linear` stehen alt und neu bei 50 % beide auf `opacity: 0.5`, mit `ease` bei rund 0,2 und 0,8.
+2. **Keine Namen.** Es gibt nur `root`. Die Karten bewegen sich nicht, die ganze Vorschau blendet über.
+3. **Doppelter Name.** `ready` lehnt mit `InvalidStateError` ab. Unter „DOM geändert?“ steht trotzdem „ja“.
+4. **B aufklappen.** Jetzt ändern sich auch `width` und `height` der Gruppe.
+5. **`view-transition-class: karte`.** In der Tabelle behält `root` 250 ms, die Karten haben deine Dauer.
+6. **Typ `['langsam']`.** `:active-view-transition-type(langsam)` ist während der Transition `true`, die Dauer verdoppelt sich.
+7. **Callback wartet 400 ms.** `ready` kommt erst danach. So lange zeigt die Vorschau den eingefrorenen alten Zustand.
+8. **`cubic-bezier(0.34, 1.56, 0.64, 1)`.** Bei 50 % liegt die Gruppe schon hinter dem Ziel. Die Opacity von alt und neu folgt derselben Kurve, wird aber bei 0 und 1 abgeschnitten: Die Bilder übernehmen die Timing Function der Gruppe.
+9. **Mit `skipTransition()`.** `ready` lehnt mit `AbortError` ab, `finished` erfüllt sich.
+
+## Zwischen Seiten: Cross-Document View Transitions
+
+Klassische Websites ohne SPA-Router können ebenfalls animieren. Beide Seiten aktivieren das mit einer At-Regel aus Level 2:
+
+```css
+/* auf der alten UND der neuen Seite */
+@view-transition {
+  navigation: auto;
+}
+```
+
+Laut MDN läuft dann bei einer Navigation eine View Transition, wenn **alle** Bedingungen gelten:
+
+- Alte und neue Seite haben dieselbe **Origin**.
+- Es gibt keine Weiterleitung über eine fremde Origin.
+- Der Navigationstyp ist `traverse` (Zurück/Vor), `push` oder `replace`. Bei `push` und `replace` muss die Navigation von einer Interaktion mit der Seite kommen (Link, Formular), nicht von der Browser-Oberfläche.
+
+Statt eines Callbacks gibt es zwei Events, beide mit `event.viewTransition`:
+
+- **`pageswap`** feuert laut MDN auf der alten Seite, kurz bevor sie entladen wird. `event.activation` sagt, wohin es geht. Hier setzt du Namen für den alten Schnappschuss.
+- **`pagereveal`** feuert auf der neuen Seite, wenn sie zum ersten Mal gerendert wird, auch aus dem bfcache oder nach Prerendering. Hier setzt du Namen oder `types` für den neuen Zustand.
+
+```js
+// Muster nach MDN, vereinfacht: Namen nur für diese eine Navigation setzen
+window.addEventListener('pageswap', async (event) => {
+  if (!event.viewTransition) return;
+  hero.style.viewTransitionName = 'hero';
+  await event.viewTransition.finished;
+  hero.style.viewTransitionName = 'none';
+});
+window.addEventListener('pagereveal', async (event) => {
+  if (!event.viewTransition) return;
+  hero.style.viewTransitionName = 'hero';
+  await event.viewTransition.ready;
+  hero.style.viewTransitionName = 'none';
+});
+```
+
+Die Regeln für die Pseudo-Elemente müssen laut MDN nur im **Zieldokument** stehen. Für beide Richtungen schreibst du sie in beide Seiten. Typen setzt du mit `@view-transition { navigation: auto; types: slide; }` oder per `event.viewTransition.types`. Damit die neue Seite nicht zu früh gezeigt wird, kann sie laut MDN das erste Rendern blockieren: `<link rel="expect" href="#inhalt" blocking="render">` im `head`.
+
+<Callout type="info" title="Hier nicht vorführbar">
+Eine Navigation zwischen zwei Seiten lässt sich in der Vorschau dieser Lektion nicht sicher zeigen: Das iframe darf keine Skripte ausführen und soll nicht selbst navigieren. Der Abschnitt beschreibt das Verhalten deshalb nur nach Spezifikation und MDN.
+</Callout>
+
+## Browser-Support und Fallback
+
+Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026; Edge folgt Chrome):
+
+| Funktion | Chrome/Edge | Firefox | Safari |
+|---|---|---|---|
+| `document.startViewTransition()`, `view-transition-name`, Pseudo-Elemente | 111 | 144 | 18 |
+| `{ update, types }`, `vt.types`, `:active-view-transition-type()` | 125 | 147 | 18.2 |
+| `view-transition-class` | 125 | 144 | 18.2 |
+| `view-transition-name: match-element` | 137 | 144 | 18.4 |
+| `document.activeViewTransition` | 142 | 147 | 26.2 |
+| `@view-transition` (Cross-Document) | 126 | 162 | 18.2 |
+| `pagereveal` / `pageswap` | 123 / 124 | 162 | 18.2 |
+
+Laut MDN ist `document.startViewTransition()` seit Oktober 2025 Baseline („neu verfügbar“). Firefox 162 ist laut den Kompatibilitätsdaten zur Zeit der Prüfung eine Beta-Version mit Erscheinungsdatum 8. Dezember 2026. Safari feuert `pageswap` laut den Daten bei Navigationen zu fremden Origins nicht.
+
+<Callout type="achtung" title="Experimentell: Transitions auf einzelnen Elementen">
+CSS View Transitions Level 2 beschreibt auch `Element.startViewTransition()`: eine Transition, die nur ein Element und seinen Inhalt erfasst statt das ganze Dokument. Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) gibt es das nur in Chrome ab 147, als experimentell markiert, Firefox und Safari fehlen. Ähnlich steht es um verschachtelte Gruppen mit der Eigenschaft `view-transition-group` (Chrome ab 140, experimentell). Für Produktion noch nicht einplanen.
+</Callout>
+
+Der Fallback ist einfach, weil die Animation nur Dekoration ist. Fehlt die API, änderst du den DOM direkt:
+
+<CodeCompare
+  bad={`button.addEventListener('click', () => {
+  // TypeError in Browsern ohne API
+  document.startViewTransition(() => toggleDetails());
+});`}
+  good={`button.addEventListener('click', () => {
+  if (!document.startViewTransition) {
+    toggleDetails();
+    return;
+  }
+  document.startViewTransition(() => toggleDetails());
+});`}
+/>
+
+Für die Typen gilt dasselbe in klein: Ältere Browser mit Callback-Form, aber ohne Options-Form, werfen bei `{ update, types }` einen Fehler (WebIDL erwartet dort eine Funktion). Der Playground fängt das mit `try`/`catch` ab und startet dann ohne Typen.
+
+### Rücksicht auf Bewegung
+
+Eine View Transition kann große Flächen über den Bildschirm schieben. Laut react.dev und angular.dev schalten weder React noch Angular das bei `prefers-reduced-motion: reduce` von selbst ab. Zwei übliche Wege:
+
+- Im CSS die Animationen der Pseudo-Elemente abschalten (siehe oben) oder auf eine kurze Überblendung reduzieren.
+- Im JavaScript bei `matchMedia('(prefers-reduced-motion: reduce)').matches` die Änderung ohne Transition machen oder `skipTransition()` aufrufen, wie es angular.dev zeigt.
+
+Die Hintergründe, auch zu WCAG 2.3.3 (Animation durch Interaktionen), stehen in [Bewegung und Animation](/accessibility/bewegung/).
+
+## In Angular, React und Next.js
+
+**Angular.** Laut angular.dev aktiviert `withViewTransitions()` die API im Router. Er ruft dann bei jeder Navigation `document.startViewTransition` auf, um Routen zu aktivieren und zu deaktivieren. Ohne Browser-Support navigiert er normal weiter. Die Funktion ist laut angular.dev seit v22.3 als stabil markiert.
+
+```ts
+bootstrapApplication(App, {
+  providers: [
+    provideRouter(
+      routes,
+      withViewTransitions({
+        onViewTransitionCreated: ({ transition }) => {
+          if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            transition.skipTransition();
+          }
+        },
+      }),
+    ),
+  ],
+});
+```
+
+Mit NgModule heißt die Option `RouterModule.forRoot(routes, { enableViewTransitions: true })`. Die Regeln für die Pseudo-Elemente gehören laut angular.dev in globale Styles: Die View Encapsulation lässt Komponenten-Styles nicht bis zu `::view-transition-old()` durch.
+
+**React.** `<ViewTransition>` ist laut react.dev seit **React 19.3 stabil** (vorher experimentell bzw. Canary). React ruft `startViewTransition` selbst auf, du sollst es laut Doku nicht selbst aufrufen. Wichtig fürs Verständnis:
+
+- Nur Updates in `startTransition`, `<Suspense>` oder `useDeferredValue` lösen eine View Transition aus, normales `setState` nicht.
+- React setzt `view-transition-name` als Inline-Style auf den nächsten DOM-Knoten und vergibt ohne `name` selbst einen eindeutigen Namen. `name` brauchst du nur für gemeinsame Elemente zwischen zwei Bäumen (`share`).
+- `enter`, `exit`, `update`, `share` und `default` setzen View-Transition-Klassen, die du mit `::view-transition-new(.slide-in)` usw. stylst. `addTransitionType()` in `startTransition` setzt Typen.
+- Bei `popstate` (Zurück-Button mit klassischer History) überspringt React die Animation.
+
+```tsx
+import { ViewTransition, startTransition } from 'react';
+
+function Details({ open, onToggle }) {
+  return (
+    <>
+      <button onClick={() => startTransition(() => onToggle())}>Details</button>
+      {open && (
+        <ViewTransition enter="einblenden" exit="ausblenden">
+          <section>…</section>
+        </ViewTransition>
+      )}
+    </>
+  );
+}
+```
+
+**Next.js.** Laut der Next.js-Doku in diesem Projekt (16.5) funktionieren View Transitions im App Router **ohne Konfiguration**. Das Flag `experimental.viewTransition` wurde in 15.2.0 eingeführt und in 16.3.0 entfernt. Navigationen mit `<Link>`, `router.push()` und `router.replace()` sind Transitions und lösen `<ViewTransition>` aus. `<Link transitionTypes={['nav-forward']}>` (seit 16.2.0) setzt Typen. Zurück und Vor des Browsers animieren laut Doku nicht. Diese Lernseite selbst nutzt keine View Transitions.
+
+## Typische Fehler
+
+- **Doppelte Namen**, etwa `view-transition-name: card` auf jedem Listeneintrag. Die ganze Transition fällt aus, ohne sichtbaren Fehler. Eindeutige Namen pro Element oder `match-element`.
+- **Kein Fallback.** `document.startViewTransition(…)` ohne Prüfung wirft in älteren Browsern einen `TypeError`, und die Änderung passiert gar nicht.
+- **Daten im Callback laden.** Das Rendering bleibt so lange angehalten, die Seite wirkt eingefroren. Nach einer vom Browser bestimmten Zeit bricht er ab (Chrome 153: rund 4 s, gemessen). Erst laden, dann `startViewTransition()`.
+- **`ready` ohne `catch()`.** Jede übersprungene Transition erzeugt einen unbehandelten Fehler.
+- **Namen dauerhaft an vielen Elementen.** Jeder Name bildet einen Stacking Context und ist ein eigener Schnappschuss. Setz sie gezielt, ggf. erst kurz vor dem Aufruf, und entferne sie danach.
+- **Regeln für die Pseudo-Elemente im Komponenten-CSS.** In Angular kommen sie wegen der View Encapsulation nicht an. Auch CSS Modules oder Scoping-Tools schreiben Selektoren um. Globale Styles nehmen.
+- **Klicks während der Transition.** Sie treffen das Wurzelelement. Transitions kurz halten. Die Next.js-Doku nennt als Ausweg `::view-transition { pointer-events: none; }` für unbenannte Inhalte.
+- **Bewegung ohne Rücksicht.** Große Slides gehören hinter `prefers-reduced-motion: no-preference`. Siehe [Bewegung und Animation](/accessibility/bewegung/).
+- **Eigenen `startViewTransition()`-Aufruf in React.** Laut react.dev macht React das selbst, du sollst es nicht tun. Ein neuer Aufruf bricht eine laufende Transition ab. `<ViewTransition>` und `startTransition` nutzen.
