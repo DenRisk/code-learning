@@ -1,0 +1,799 @@
+---
+title: 'Bundle-Größe: Tree Shaking, Side Effects und Analyse'
+navTitle: Bundle-Größe
+topic: performance
+group: bundle
+summary: 'Was in einem Bundle landet und warum: Modulgraph, ES-Module gegen CommonJS, Tree Shaking und Dead Code Elimination. Dazu Side Effects, das Feld `sideEffects` in package.json, `/*#__PURE__*/` und Barrel-Dateien. Typischer Ballast (ganze Bibliotheken, Locales, Polyfills, doppelte Pakete, Entwicklungs-Code), roh gegen gzip und Brotli, Analyse mit Treemap, Coverage und Budgets. Mit echten Messwerten aus webpack und diesem Projekt.'
+level: Fortgeschritten
+tags: [Tree Shaking, sideEffects, Barrel-Dateien, Bundle Analyzer, Kompression]
+cheatsheet:
+  - 'Ein **Bundle** entsteht aus dem **Modulgraph**: Der Bundler startet beim Einstiegspunkt (Entry) und folgt jedem `import`. Was nicht erreichbar ist, kommt nicht hinein.'
+  - '**Tree Shaking** entfernt ungenutzte Exporte. Es braucht die statische Struktur von ES-Modulen (`import`/`export`). CommonJS (`require`, `module.exports`) ist ein Objekt zur Laufzeit und lässt sich kaum schütteln.'
+  - 'Arbeitsteilung in webpack: Der Bundler markiert ungenutzte Exporte (`usedExports`), der Minifier (terser) entfernt dann den toten Code (**Dead Code Elimination**).'
+  - 'Ein **Side Effect** ist Code, der beim Import etwas tut, außer Exporte bereitzustellen: Listener, Polyfills, globale CSS-Importe. So ein Modul darf der Bundler nicht einfach weglassen.'
+  - '`"sideEffects": false` in package.json verspricht: Jedes Modul darf ganz wegfallen, wenn keiner seiner Exporte genutzt wird. Als Liste nennst du die Ausnahmen, z.B. `["*.css"]`.'
+  - '`/*#__PURE__*/` direkt vor einem Aufruf sagt: Dieser Aufruf darf wegfallen, wenn sein Ergebnis ungenutzt ist.'
+  - '**Barrel-Dateien** (`index.ts` mit `export * from …`) sind bequem, zwingen den Bundler aber, viele Module zu prüfen. Ohne `sideEffects` bleibt deren Top-Level-Code drin.'
+  - 'Typischer Ballast: ganze Bibliotheken statt einzelner Funktionen (`lodash` statt `lodash-es`), alle Locales von moment, unnötige Polyfills, dieselbe Bibliothek in zwei Versionen, Entwicklungs-Code.'
+  - 'Größe hat drei Zahlen: roh, minifiziert, komprimiert (gzip/Brotli). Die Leitung sieht die komprimierte Größe, der Hauptthread muss die entpackte Größe parsen.'
+  - 'Analyse: Treemap (`next analyze`, webpack Bundle Analyzer, esbuild Analyzer), DevTools **Coverage** und Lighthouse „Reduce unused JavaScript“. In CI wachen **Budgets** über die Größe.'
+notes:
+  - point: 'Ein Bundle ist der **Modulgraph** ab dem Einstiegspunkt: Was kein `import` erreicht, kommt nicht hinein.'
+    explain: 'Der Bundler startet beim Entry und folgt jedem Import. Eine Barrel-Datei reicht nur weiter. In der Beispielbibliothek blieb ohne `sideEffects`-Feld mehr übrig, als du importiert hast.'
+    code:
+      lang: js
+      code: |
+        // main.js: der Entry
+        import { sum } from 'shop-lib';      // → shop-lib/index.js (Barrel)
+        console.log(sum([1, 2, 3]));         //   → math.js, format.js, analytics.js, table.js
+    preview:
+      html: '<div class="g"><b class="k">math.js<i>sum bleibt</i></b><b class="k">format.js<i>Top-Level bleibt</i></b><b class="k">analytics.js<i>Listener bleibt</i></b><b class="r">table.js<i>ganz weg</i></b></div><p>Ohne sideEffects: 281 B</p>'
+      css: |
+        .g { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font: 700 12px ui-monospace, monospace; color: #1e1226; }
+        .g b { padding: 8px; border-radius: 5px; }
+        .g i { display: block; margin-top: 2px; font: 400 11px system-ui, sans-serif; }
+        .k { background: #f3e8f7; border: 1.5px solid #8f7ab8; }
+        .r { background: #fff; border: 1.5px dashed #9c8fa6; color: #5b4a63; }
+        p { margin: 8px 0 0; font: 12px system-ui, sans-serif; color: #3d2f45; }
+  - point: '**Tree Shaking** braucht ES-Module: `import` und `export` sind statisch, CommonJS entsteht erst zur Laufzeit.'
+    explain: 'Bei `require` weiß der Bundler nicht sicher, welcher Teil gebraucht wird. In der Messung (webpack 5.98) brachte `require(''shop-lib-cjs'')` für eine Funktion 1.442 B statt 100 B. Wandle ES-Module deshalb nicht vorher in CommonJS um.'
+    code:
+      lang: js
+      code: |
+        // CommonJS: Exporte entstehen zur Laufzeit
+        const { sum } = require('shop-lib-cjs');
+
+        // ES-Modul: der Bundler sieht, dass nur sum gebraucht wird
+        import { sum } from 'shop-lib';
+  - point: 'Zwei Schritte: Der Bundler **markiert** ungenutzte Exporte, der Minifier **entfernt** sie (Dead Code Elimination).'
+    explain: 'In webpack heißt das Markieren `usedExports`, den Rest erledigt terser. Im Production-Modus kommen `sideEffects`, `concatenateModules` und `innerGraph` dazu. Im Entwicklungs-Build fehlt das meiste, miss darum immer den Production-Build.'
+    code:
+      lang: js
+      code: |
+        // Was webpack an terser übergibt (vereinfacht):
+        function sum(list) { /* … */ }     // genutzt
+        function median(list) { /* … */ }  // kein Export mehr, nie aufgerufen
+        console.log(sum([1, 2, 3]));
+        // terser: median ist toter Code und fliegt raus
+  - point: 'Ein **Side Effect** tut beim Import etwas, außer Exporte bereitzustellen. Solchen Code darf der Bundler nicht entfernen.'
+    explain: 'Beispiele sind Polyfills, Listener und CSS-Importe. Oft weiß der Bundler es nicht genau: `new Intl.NumberFormat(…)` auf oberster Ebene lässt ein Minifier stehen, weil er nicht beweisen kann, dass es harmlos ist.'
+    code:
+      lang: js
+      code: |
+        // analytics.js
+        const queue = [];
+        window.addEventListener('pagehide', () => {  // Side Effect: läuft beim Import
+          if (queue.length) navigator.sendBeacon('/collect', JSON.stringify(queue));
+        });
+        export function track(name) { queue.push({ name, time: Date.now() }); }
+  - point: '`"sideEffects": false` ist ein **Versprechen**, keine Prüfung. Die Liste nennt die Ausnahmen.'
+    explain: 'Mit `false` darf jedes Modul samt Unterbaum wegfallen, wenn kein Export genutzt wird. Stimmt das nicht, fehlt im Production-Build still Code. Im Beispiel schrumpfte das Bundle von 281 B auf 100 B.'
+    code:
+      lang: json
+      code: |
+        { "sideEffects": false }
+        { "sideEffects": ["./index.js", "./analytics.js"] }
+  - point: 'Steht nur `["./analytics.js"]` in der Liste, fiel der **Listener** trotzdem weg: Das Barrel `index.js` fehlte.'
+    explain: 'Laut Messung überspringt webpack das Barrel und folgt direkt dem Re-Export zu math.js. Dann erreicht niemand analytics.js mehr. Die webpack-Doku beschreibt das: Ein ausgeschlossenes Modul nimmt seine Abhängigkeiten mit. Erst mit `./index.js` in der Liste blieb der Listener.'
+    code:
+      lang: json
+      code: |
+        { "sideEffects": ["./analytics.js"] }              // Listener weg
+        { "sideEffects": ["./index.js", "./analytics.js"] } // Listener bleibt
+  - point: '**CSS-Importe** gehören in die `sideEffects`-Liste, sonst rendert der Button ohne Styles.'
+    explain: 'Ein `import ''./button.css''` hat keinen Export und fällt mit `false` weg. Laut webpack-Doku gelten Muster ohne `/` wie `*.css` als `**/*.css`. Polyfills trägst du ebenfalls ein.'
+    code:
+      lang: json
+      code: |
+        {
+          "sideEffects": ["*.css", "./src/polyfills.js"]
+        }
+  - point: '`/*#__PURE__*/` direkt vor einem Aufruf erlaubt, ihn zu entfernen, wenn sein **Ergebnis ungenutzt** bleibt.'
+    explain: 'Im Beispiel schrumpfte das Bundle mit dieser Zeile von 281 B auf 216 B: Der Formatter fiel weg, der Listener blieb. Die Annotation sagt nur etwas über den Aufruf, nicht darüber, ob die Funktion selbst rein ist.'
+    code:
+      lang: js
+      code: |
+        const euro = /*#__PURE__*/ new Intl.NumberFormat('de-DE', {
+          style: 'currency',
+          currency: 'EUR',
+        });
+  - point: 'Ein **fester** Namespace-Zugriff ist klein, ein **dynamischer** zieht alles mit: `lib.sum` gegen `lib[name]`.'
+    explain: 'In der Messung war `lib.sum` genauso klein wie der benannte Import. Dynamischer Zugriff und CommonJS brachten die ganze Bibliothek mit, auch mit `sideEffects: false`. Direkt aus der Datei zu importieren geht nur, wenn `exports` in package.json den Pfad freigibt.'
+    code:
+      lang: js
+      code: |
+        import { sum } from 'shop-lib';          // gut, mit sideEffects: false
+        import * as lib from 'shop-lib';         // gut, solange lib.sum fest ist
+        const fn = lib[name];                    // schlecht: alles bleibt drin
+  - point: 'Eine Datei hat drei Größen: **roh**, **minifiziert**, **komprimiert**. Der Browser parst die entpackte.'
+    explain: 'Die Leitung sieht gzip oder Brotli, der Hauptthread muss die minifizierte Größe parsen. Bei winzigen Dateien kann gzip sogar größer sein als roh: 100 B minifiziert waren 110 B gzip. Im Playground misst `CompressionStream` direkt im Browser.'
+    code:
+      lang: js
+      code: |
+        const blob = new Blob([code]);
+        const gz = blob.stream().pipeThrough(new CompressionStream('gzip'));
+        const bytes = (await new Response(gz).arrayBuffer()).byteLength;
+  - point: 'Treemap zeigt, was **drin** ist, Coverage zeigt, was **läuft**, ein Budget sorgt dafür, dass es **so bleibt**.'
+    explain: 'Ungenutzt beim Laden heißt nicht überflüssig: Ein Klick-Handler läuft erst beim Klick. Bediene die Seite deshalb während der Coverage-Aufnahme. Angular warnt für `initial` laut angular.dev ab 500 kB und meldet einen Fehler ab 1 MB.'
+    code:
+      lang: json
+      code: |
+        "budgets": [
+          { "type": "initial", "maximumWarning": "500kb", "maximumError": "1mb" },
+          { "type": "anyComponentStyle", "maximumWarning": "4kb", "maximumError": "8kb" }
+        ]
+terms:
+  - { term: 'Bundle', definition: 'Eine oder mehrere Dateien, die der Bundler aus deinen Modulen und Abhängigkeiten baut und an den Browser ausliefert.' }
+  - { term: 'Modulgraph', definition: 'Alle Module, die vom Einstiegspunkt aus über Importe erreichbar sind, mit ihren Verbindungen.' }
+  - { term: 'Tree Shaking', definition: 'Ungenutzte Exporte von ES-Modulen aus dem Bundle entfernen. Ein Sonderfall der Dead Code Elimination.' }
+  - { term: 'Dead Code Elimination', definition: 'Der Minifier entfernt Code, der nie läuft oder dessen Ergebnis niemand nutzt, z.B. `if (false) { … }`.' }
+  - { term: 'Side Effect', definition: 'Code, der beim Laden eines Moduls etwas bewirkt, außer Exporte bereitzustellen: globale Variablen, Listener, Polyfills, CSS.' }
+  - { term: 'Barrel-Datei', definition: 'Eine Datei, die nur Exporte anderer Dateien weiterreicht, meist `index.ts` mit `export * from ''./x''`.' }
+  - { term: 'CommonJS', definition: 'Das ältere Modulformat von Node.js mit `require()` und `module.exports`. Exporte entstehen erst zur Laufzeit.' }
+  - { term: 'Treemap', definition: 'Diagramm aus verschachtelten Rechtecken. Die Fläche zeigt die Größe eines Moduls im Bundle.' }
+  - { term: 'Budget', definition: 'Eine Obergrenze für die Größe von Bundles. Wird sie überschritten, warnt der Build oder bricht ab.' }
+related:
+  - performance/code-splitting
+  - performance/hauptthread-long-tasks
+  - performance/cache-busting
+  - performance/http-caching
+  - performance/third-party-skripte
+  - performance/performance-apis
+  - performance/lighthouse-crux
+interview:
+  - question: Was ist Tree Shaking, und warum funktioniert es mit CommonJS schlecht?
+    level: leicht
+    kind: Definition
+    short: |
+      Tree Shaking entfernt ungenutzte Exporte aus dem Bundle. Es nutzt die statische Struktur von ES-Modulen: `import` und `export` stehen oben und sind beim Bauen bekannt. Bei CommonJS ist `module.exports` ein Objekt, das erst zur Laufzeit entsteht, und `require()` kann überall stehen. Der Bundler weiß dann nicht sicher, was genutzt wird, und behält meist alles.
+    detail: |
+      webpack beschreibt Tree Shaking als Dead Code Elimination, die auf der statischen Struktur von ES2015-Modulen beruht. esbuild sagt ausdrücklich, dass sein Tree Shaking mit CommonJS nicht funktioniert.
+
+      In einer Messung für diese Lektion (webpack 5.98) brachte `require('shop-lib-cjs')` für eine einzige Funktion die ganze Bibliothek mit: 1.442 B statt 100 B.
+
+      Deshalb soll ein Compiler wie Babel ES-Module nicht vorher in CommonJS umwandeln (`modules: false` in `@babel/preset-env`, laut web.dev).
+    pitfalls:
+      - 'Tree Shaking ist kein eigener Schritt eines Werkzeugs. In webpack markiert der Bundler, der Minifier entfernt.'
+      - 'Auch ES-Module verlieren Tree Shaking, wenn du dynamisch zugreifst, z.B. `lib[name]`.'
+  - question: 'Was bewirkt `"sideEffects": false` in package.json, und wann ist es gefährlich?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Es verspricht dem Bundler: Kein Modul dieses Pakets tut beim Import etwas Wichtiges. Wird kein Export eines Moduls genutzt, darf der Bundler das ganze Modul samt Unterbaum weglassen. Gefährlich ist es, wenn das nicht stimmt: Polyfills, globale Listener oder `import './styles.css'` verschwinden dann still im Production-Build.
+    detail: |
+      webpack unterscheidet zwei Mechanismen. `usedExports` verlässt sich auf terser, um Side Effects in Anweisungen zu erkennen, und kann keine Module überspringen, weil laut Spezifikation Side Effects ausgewertet werden müssen. `sideEffects` ist laut webpack-Doku wirksamer, weil es ganze Module und Unterbäume überspringen kann.
+
+      Für CSS empfiehlt webpack eine Liste wie `["*.css"]`. Rollup liest das Feld nicht selbst, das macht `@rollup/plugin-node-resolve`.
+    pitfalls:
+      - 'Das Flag ist eine Behauptung, keine Prüfung. Der Bundler kontrolliert nicht, ob sie stimmt.'
+      - 'Ein Modul in der Liste fällt trotzdem weg, wenn es nur über ein ausgelassenes Barrel erreichbar ist.'
+  - question: 'In einem Projekt steht `import { debounce } from ''lodash''`. Das Bundle wächst stark. Warum, und was tust du?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Das Paket `lodash` ist CommonJS, es lässt sich kaum tree-shaken. Ich prüfe in der Treemap, wie groß es ist, und wechsle auf `lodash-es` (ES-Module, `sideEffects: false`) oder importiere die einzelne Funktion. Angular warnt bei CommonJS-Abhängigkeiten sogar im Build.
+    detail: |
+      `lodash-es` ist laut seiner package.json „Lodash exported as ES modules“, mit `"type": "module"` und `"sideEffects": false`. Next.js optimiert `lodash-es` laut Doku automatisch über `optimizePackageImports`.
+
+      Danach messe ich wieder: in der Treemap und mit Lighthouse „Reduce unused JavaScript“.
+    pitfalls:
+      - 'Nicht raten, sondern vorher und nachher messen. Vielleicht kommt lodash über eine andere Abhängigkeit trotzdem ins Bundle.'
+  - question: Was sind Barrel-Dateien, und warum können sie ein Bundle oder den Build verlangsamen?
+    level: mittel
+    kind: Architektur
+    short: |
+      Eine Barrel-Datei reicht Exporte weiter, z.B. `export * from './button'`. Für einen Import muss der Bundler alle weitergereichten Module lesen und prüfen, ob sie Side Effects haben. Ohne `sideEffects`-Flag bleibt deren Top-Level-Code im Bundle. Und der Build wird langsamer, weil er viel mehr Dateien parsen muss.
+    detail: |
+      Die Next.js-Doku nennt Barrel-Dateien als Grund für langsame Builds und rät, direkt aus der Datei zu importieren. Für Pakete mit vielen Exporten gibt es `experimental.optimizePackageImports`. Laut Doku analysiert Turbopack Importe automatisch und braucht diese Einstellung nicht.
+
+      In eigenem Code sind Barrels oft okay. Bei großen Bibliotheken (Icons, Utilities) lohnen sich Importe aus der einzelnen Datei.
+    pitfalls:
+      - 'Barrels sind nicht per se schlecht. Problematisch werden sie mit Top-Level-Code oder bei Tausenden Modulen.'
+  - question: 'Das Bundle ist 300 kB gzip groß. Ist das viel?'
+    level: schwer
+    kind: Vergleich
+    short: |
+      Die Frage ist unvollständig. Gzip ist die Größe auf der Leitung, der Browser muss aber die entpackte Größe parsen, kompilieren und ausführen, die oft mehrfach so groß ist. Wichtig ist außerdem, wie viel davon für den ersten Bildschirm nötig ist und wie viel Coverage als ungenutzt zeigt. Ich messe auf einem schwachen Gerät und setze ein Budget.
+    detail: |
+      Die Kosten von JavaScript enden nicht mit dem Download, siehe [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/). In Resource Timing siehst du beide Zahlen: `encodedBodySize` (komprimiert) und `decodedBodySize` (entpackt).
+
+      Angular erzeugt laut angular.dev für `initial` eine Warnung ab 500 kB und einen Fehler ab 1 MB. Das ist ein Startwert, kein allgemeines Ziel.
+    pitfalls:
+      - 'Komprimierte und entpackte Größe vergleichen, als wären sie dasselbe.'
+  - question: 'Was passiert mit diesem Code im Production-Build?'
+    level: schwer
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        if (process.env.NODE_ENV !== 'production') {
+          validateProps(props); // nur Warnungen
+        }
+    short: |
+      Der Bundler ersetzt `process.env.NODE_ENV` beim Bauen durch den Text `"production"`. Die Bedingung wird zu `"production" !== "production"`, also immer falsch. Der Minifier entfernt den Block als toten Code, und `validateProps` fällt weg, wenn es sonst niemand nutzt.
+    detail: |
+      webpack macht das mit `optimization.nodeEnv` (über DefinePlugin), im Production-Modus ist der Wert `'production'`. esbuild setzt `process.env.NODE_ENV` automatisch auf `"production"`, wenn alle Minify-Optionen aktiv sind.
+
+      Liest der Code den Wert dynamisch (`process.env[key]`), klappt das Ersetzen nicht.
+    pitfalls:
+      - 'Den Entwicklungs-Build messen und sich über die Größe wundern.'
+exercises:
+  - title: Side Effects finden
+    task: |
+      In einer Bibliothek steht `"sideEffects": false`. Nach dem Production-Build fehlen die Styles der Buttons, und ein globaler Fehler-Listener meldet nichts mehr. Finde die betroffenen Dateien und repariere package.json.
+    start:
+      lang: json
+      code: |
+        {
+          "name": "ui-kit",
+          "type": "module",
+          "sideEffects": false
+        }
+        // src/button.js:     import './button.css'; export function Button() { … }
+        // src/errors.js:     window.addEventListener('error', report);
+        // src/polyfills.js:  if (!Array.prototype.at) { Array.prototype.at = … }
+    goal: |
+      CSS, Listener und Polyfill bleiben im Bundle, alle anderen Module dürfen weiter wegfallen.
+    hint: |
+      Welche Dateien tun beim Import etwas, außer Exporte bereitzustellen? Die Liste nimmt einfache Glob-Muster.
+    solution:
+      lang: json
+      code: |
+        {
+          "name": "ui-kit",
+          "type": "module",
+          "sideEffects": ["*.css", "./src/errors.js", "./src/polyfills.js"]
+        }
+    explanation: |
+      CSS-Importe, der Listener und der Polyfill sind Side Effects. Laut webpack werden Muster ohne `/` wie `*.css` als `**/*.css` behandelt. Prüf danach, ob diese Dateien direkt importiert werden: Ein gelistetes Modul, das nur über ein weggelassenes Barrel erreichbar ist, fällt trotzdem weg.
+  - title: Imports umstellen
+    task: |
+      Das Bundle enthält ganz lodash und alle Icons einer Icon-Bibliothek. Stell die Importe so um, dass nur das Gebrauchte im Bundle landet.
+    start:
+      lang: js
+      code: |
+        import _ from 'lodash';
+        import * as Icons from 'icon-library';
+
+        const save = _.debounce(saveDraft, 300);
+        const icon = Icons[props.name];
+    goal: |
+      Statische, benannte Importe aus ES-Modulen. Kein dynamischer Zugriff auf den Namespace.
+    hint: |
+      `Icons[props.name]` kann jedes Icon sein. Der Bundler muss dann alle behalten.
+    solution:
+      lang: js
+      code: |
+        import { debounce } from 'lodash-es';
+        import { SaveIcon, TrashIcon } from 'icon-library';
+
+        const save = debounce(saveDraft, 300);
+        const icons = { save: SaveIcon, trash: TrashIcon }; // feste Auswahl
+        const icon = icons[props.name];
+    explanation: |
+      `lodash-es` ist als ES-Modul tree-shakebar. Eine feste Map mit den wirklich gebrauchten Icons macht den Bedarf statisch. In der Messung dieser Lektion kostete ein dynamischer Zugriff `lib[name]` die ganze Bibliothek (1.580 B statt 100 B). In Next.js kannst du die Icon-Bibliothek zusätzlich in `optimizePackageImports` eintragen.
+  - title: Ein Budget setzen
+    task: |
+      Dein Angular-Projekt soll im Build warnen, wenn das initiale Bundle über 400 kB wächst, und bei 600 kB abbrechen. Kein Komponenten-Stylesheet soll größer als 6 kB werden.
+    goal: |
+      Ein `budgets`-Abschnitt in angular.json mit zwei Einträgen.
+    hint: |
+      Die Typen heißen `initial` und `anyComponentStyle`.
+    solution:
+      lang: json
+      code: |
+        "configurations": {
+          "production": {
+            "budgets": [
+              { "type": "initial", "maximumWarning": "400kb", "maximumError": "600kb" },
+              { "type": "anyComponentStyle", "maximumError": "6kb" }
+            ]
+          }
+        }
+    explanation: |
+      Laut angular.dev misst `initial` das JavaScript und CSS für den Start der App, `anyComponentStyle` jedes einzelne Komponenten-Stylesheet. Läuft `ng build` in CI, bricht ein überschrittenes `maximumError` den Build ab. So fällt Wachstum im Pull Request auf, nicht erst bei Nutzern.
+quiz:
+  - question: 'Worauf beruht Tree Shaking?'
+    options:
+      - 'Auf der statischen Struktur von `import` und `export`'
+      - 'Auf Messungen, welche Funktionen im Browser laufen'
+      - 'Auf der Kompression mit gzip'
+      - 'Auf dem HTTP-Cache'
+    answer: 0
+    explanation: |
+      webpack beschreibt Tree Shaking als Dead Code Elimination, die auf der statischen Struktur von ES2015-Modulen beruht. Der Bundler sieht beim Bauen, welche Exporte importiert werden. Was im Browser wirklich läuft, zeigt erst die Coverage.
+  - question: 'shop-lib hat kein `sideEffects`-Feld. format.js enthält oben `const euro = new Intl.NumberFormat(…)`. Du importierst nur `sum` aus math.js über das Barrel. Was bleibt laut Messung von format.js im Bundle?'
+    kind: Vorhersage
+    options:
+      - 'Nichts, das Modul wird nicht genutzt.'
+      - 'Der Aufruf `new Intl.NumberFormat(…)`, aber nicht die Exporte.'
+      - 'Das ganze Modul mit allen Exporten.'
+      - 'Nur `formatPrice`.'
+    answer: 1
+    explanation: |
+      Die ungenutzten Exporte entfernt terser. Den Konstruktor-Aufruf darf er nicht entfernen, weil er etwas bewirken könnte. Mit `/*#__PURE__*/` davor oder `sideEffects: false` fiel er in der Messung weg. Probier es im ersten Playground.
+  - question: 'Welche Dateien gehören in die `sideEffects`-Liste? (Mehrfachauswahl)'
+    options:
+      - 'Ein CSS-Import wie `import ''./button.css''`'
+      - 'Ein Modul, das beim Laden `window.addEventListener(…)` aufruft'
+      - 'Ein Modul, das nur reine Funktionen exportiert'
+      - 'Ein Polyfill, der `Array.prototype` erweitert'
+    answer: [0, 1, 3]
+    explanation: |
+      Alle drei tun beim Import etwas, außer Exporte bereitzustellen. webpack nennt Polyfills als Beispiel und warnt ausdrücklich vor CSS-Importen. Ein Modul mit reinen Funktionen darf wegfallen.
+  - question: 'Was bewirkt `/*#__PURE__*/` vor einem Funktionsaufruf?'
+    options:
+      - 'Die Funktion wird zur Build-Zeit ausgeführt.'
+      - 'Der Aufruf darf entfernt werden, wenn sein Ergebnis ungenutzt bleibt.'
+      - 'Die Funktion wird nie entfernt.'
+      - 'Die Funktion wird in einen Web Worker verschoben.'
+    answer: 1
+    explanation: |
+      Rollup: Die Annotation markiert einen Funktions- oder Konstruktoraufruf als frei von Side Effects und muss direkt davor stehen. esbuild nennt das „ok to be removed if unused“. Ob die Funktion selbst rein ist, sagt die Annotation nicht.
+  - question: 'table.js hat als Quelltext 865 B, minifiziert 481 B. Nach gzip sind es 440 B und 317 B. Warum schrumpft der Abstand?'
+    options:
+      - 'gzip entfernt Kommentare.'
+      - 'gzip ersetzt Wiederholungen durch Verweise. Lange Namen und Einrückung im Quelltext wiederholen sich und komprimieren gut.'
+      - 'Minifizierung macht Dateien größer.'
+      - 'Der Browser entpackt Dateien nicht.'
+    answer: 1
+    explanation: |
+      Minifizierung und Kompression nutzen teils dieselbe Redundanz. Deshalb ist der Abstand nach gzip kleiner als vorher. Minifizierung lohnt trotzdem: Der Browser parst die entpackte Größe. Probier es im Kompressions-Playground.
+  - question: 'Richtig oder falsch? `import * as lib from ''x''; lib.sum()` verhindert immer Tree Shaking.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Bei festem Namen (`lib.sum`) erkennt webpack, welcher Export gebraucht wird. In der Messung war der Namespace-Import genauso klein wie der benannte Import. Erst ein dynamischer Zugriff wie `lib[name]` zwingt den Bundler, alles zu behalten.
+  - question: 'Welches Werkzeug zeigt dir, wie viel vom geladenen JavaScript beim Laden und Bedienen der Seite wirklich lief?'
+    options:
+      - 'Die Treemap eines Bundle Analyzers'
+      - 'Das Coverage-Panel in Chrome DevTools'
+      - 'Ein Budget in angular.json'
+      - '`npm ls`'
+    answer: 1
+    explanation: |
+      Coverage zeigt pro Datei Total Bytes, Unused Bytes und eine Leiste mit genutztem und ungenutztem Anteil. Die Treemap zeigt, woraus das Bundle besteht, aber nicht, was läuft. Budgets prüfen nur die Größe.
+sources:
+  - { title: 'webpack: Tree Shaking', url: 'https://webpack.js.org/guides/tree-shaking/' }
+  - { title: 'webpack: Optimization (usedExports, sideEffects, nodeEnv)', url: 'https://webpack.js.org/configuration/optimization/' }
+  - { title: 'webpack: IgnorePlugin (moment locales)', url: 'https://webpack.js.org/plugins/ignore-plugin/' }
+  - { title: 'Rollup: treeshake options', url: 'https://rollupjs.org/configuration-options/#treeshake' }
+  - { title: 'esbuild: API (tree shaking, pure, metafile, analyze)', url: 'https://esbuild.github.io/api/' }
+  - { title: 'Vite: Building for Production', url: 'https://vite.dev/guide/build' }
+  - { title: 'Node.js: Packages (exports, type, conditions)', url: 'https://nodejs.org/api/packages.html' }
+  - { title: 'npm: lodash-es (package.json)', url: 'https://registry.npmjs.org/lodash-es/latest' }
+  - { title: 'web.dev: Reduce JavaScript payloads with tree shaking', url: 'https://web.dev/articles/reduce-javascript-payloads-with-tree-shaking' }
+  - { title: 'web.dev: Remove unused code', url: 'https://web.dev/articles/remove-unused-code' }
+  - { title: 'Chrome for Developers: Coverage panel', url: 'https://developer.chrome.com/docs/devtools/coverage' }
+  - { title: 'Chrome for Developers: Moving Lighthouse to insights', url: 'https://developer.chrome.com/blog/moving-lighthouse-to-insights' }
+  - { title: 'Next.js: Package Bundling (lokale Doku, v16.5)', url: 'https://nextjs.org/docs/app/guides/package-bundling' }
+  - { title: 'Next.js: optimizePackageImports', url: 'https://nextjs.org/docs/app/api-reference/config/next-config-js/optimizePackageImports' }
+  - { title: 'Next.js: next CLI (next analyze)', url: 'https://nextjs.org/docs/app/api-reference/cli/next' }
+  - { title: 'angular.dev: Configuring size budgets', url: 'https://angular.dev/tools/cli/build#configuring-size-budgets' }
+  - { title: 'angular.dev: ng build (--stats-json)', url: 'https://angular.dev/cli/build' }
+  - { title: 'WHATWG: Compression Standard', url: 'https://compression.spec.whatwg.org/' }
+  - { title: 'MDN browser-compat-data: CompressionStream', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/CompressionStream.json' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  CompressionPlayground,
+  ImportStylePlayground,
+  PageScriptsPlayground,
+  SideEffectsPlayground,
+} from '@/components/react/demos/performance/BundleGroessePlaygrounds';
+
+## Kurz gesagt
+
+Jede Zeile JavaScript, die du auslieferst, muss geladen, entpackt, geparst und ausgeführt werden. Die Kosten nach dem Download stehen in [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/). Diese Lektion fragt vorher: Was landet überhaupt im Bundle, und was davon brauchst du?
+
+```js
+import { debounce } from 'lodash-es'; // eine Funktion, wenig Code
+import _ from 'lodash';               // CommonJS: meist die ganze Bibliothek
+import './polyfills.js';              // nur Side Effect, darf nie wegfallen
+```
+
+Drei Werkzeuge helfen: **Tree Shaking** wirft ungenutzte Exporte raus, das Feld **`sideEffects`** erlaubt das Weglassen ganzer Module, und **Analyse** zeigt dir, wo die Bytes stecken. Wie du Code auf mehrere Dateien verteilst und später lädst, steht in [Code Splitting](/performance/code-splitting/).
+
+Alle Zahlen zu webpack in dieser Lektion sind echt: Eine kleine Beispielbibliothek wurde einmal mit webpack 5.98 (aus Next.js 16.5.0) im Production-Modus gebaut, mit terser minifiziert und mit Node gemessen.
+
+## Was im Bundle landet
+
+### Der Modulgraph
+
+Der Bundler beginnt beim **Einstiegspunkt** (Entry) und folgt jedem `import`. So entsteht der **Modulgraph**. Was von dort nicht erreichbar ist, kommt nicht ins Bundle.
+
+```js
+// main.js: der Entry
+import { sum } from 'shop-lib';      // → shop-lib/index.js (Barrel)
+console.log(sum([1, 2, 3]));         //   → math.js, format.js, analytics.js, table.js
+```
+
+Die Beispielbibliothek `shop-lib` hat eine **Barrel-Datei** `index.js`, die vier Module weiterreicht. Die Abbildung zeigt, was davon ohne weitere Einstellungen übrig blieb.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 400 250" role="img" aria-labelledby="bgr-fig-title">
+    <title id="bgr-fig-title">Modulgraph: main.js importiert sum aus index.js, dem Barrel von shop-lib. index.js reicht math.js, format.js, analytics.js und table.js weiter. Ohne sideEffects-Feld bleiben im Bundle: sum aus math.js, der Top-Level-Code von format.js und analytics.js. table.js und alle anderen Exporte fallen weg.</title>
+    <defs>
+      <marker id="bgr-ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g fill="#f3e8f7" stroke="#8f7ab8" strokeWidth="1.5">
+      <rect x="140" y="8" width="120" height="40" rx="5" />
+      <rect x="4" y="138" width="92" height="60" rx="5" />
+      <rect x="104" y="138" width="92" height="60" rx="5" />
+      <rect x="204" y="138" width="92" height="60" rx="5" />
+    </g>
+    <rect x="140" y="72" width="120" height="36" rx="5" fill="#ffffff" stroke="#8f7ab8" strokeWidth="1.5" />
+    <rect x="304" y="138" width="92" height="60" rx="5" fill="#ffffff" stroke="#9c8fa6" strokeWidth="1.5" strokeDasharray="5 4" />
+    <g stroke="#5b4a63" strokeWidth="1.5" fill="none" markerEnd="url(#bgr-ah)">
+      <path d="M200 48 V69" />
+      <path d="M170 108 L60 135" />
+      <path d="M190 108 L150 135" />
+      <path d="M210 108 L250 135" />
+      <path d="M230 108 L340 135" />
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="200" y="26" textAnchor="middle">main.js</text>
+      <text x="200" y="94" textAnchor="middle">index.js</text>
+      <text x="50" y="156" textAnchor="middle">math.js</text>
+      <text x="150" y="156" textAnchor="middle">format.js</text>
+      <text x="250" y="156" textAnchor="middle">analytics.js</text>
+      <text x="350" y="156" textAnchor="middle" fill="#5b4a63">table.js</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#3d2f45">
+      <text x="200" y="41" textAnchor="middle">{'import { sum }'}</text>
+      <text x="50" y="174" textAnchor="middle">sum bleibt</text>
+      <text x="50" y="189" textAnchor="middle">Rest weg</text>
+      <text x="150" y="174" textAnchor="middle">Exporte weg</text>
+      <text x="150" y="189" textAnchor="middle">Top-Level bleibt</text>
+      <text x="250" y="174" textAnchor="middle">track weg</text>
+      <text x="250" y="189" textAnchor="middle">Listener bleibt</text>
+      <text x="350" y="174" textAnchor="middle">ganz weg</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#3d2f45">
+      <text x="4" y="226">Gefüllt: Code im Bundle. Gestrichelt: entfernt.</text>
+      <text x="4" y="244">Minifiziert 281 B, mit sideEffects: false nur 100 B.</text>
+    </g>
+  </svg>
+  <figcaption>Gemessen mit webpack 5.98 ohne sideEffects-Feld. Das Barrel selbst enthält keinen Code.</figcaption>
+</figure>
+
+### ES-Module gegen CommonJS
+
+**ES-Module** (`import`/`export`) sind statisch: Sie stehen oben in der Datei, die Namen sind beim Bauen bekannt. **CommonJS** (`require`, `module.exports`) ist ein normales Objekt, das erst zur Laufzeit entsteht. Der Bundler kann nicht sicher sagen, welcher Teil gebraucht wird.
+
+<CodeCompare
+  lang="js"
+  badNote="CommonJS: Exporte entstehen zur Laufzeit, der Bundler behält alles."
+  goodNote="ES-Modul: Der Bundler sieht, dass nur sum gebraucht wird."
+  bad={`const { sum } = require('shop-lib-cjs');
+// module.exports = { ...math, ...format, ... }`}
+  good={`import { sum } from 'shop-lib';
+// export function sum(list) { … }`}
+/>
+
+esbuild schreibt dazu, dass sein Tree Shaking mit CommonJS nicht funktioniert. webpack rät, ES-Module nicht vorher in CommonJS umzuwandeln, z.B. durch `@babel/preset-env`. Neuere webpack-Versionen (laut Doku ab 5.113) lassen ein CommonJS-Modul weg, wenn es nur reine Werte exportiert und keiner davon genutzt wird. Einzelne Exporte daraus entfernen sie nicht.
+
+Paketautoren bieten deshalb oft beide Formate an. Node.js wählt über `exports` und Bedingungen wie `import` und `require` die passende Datei. Das Feld `module` kennt Node.js nicht. Es ist eine Konvention der Bundler für die ESM-Fassung.
+
+```json
+{
+  "name": "shop-lib",
+  "type": "module",
+  "exports": {
+    "import": "./dist/index.js",
+    "require": "./dist/index.cjs"
+  }
+}
+```
+
+### Tree Shaking und Dead Code Elimination
+
+Zwei Schritte arbeiten zusammen. Der Bundler stellt fest, welche Exporte gebraucht werden (`optimization.usedExports` in webpack). Der Minifier, etwa terser, entfernt dann Code, den niemand mehr erreicht: **Dead Code Elimination**.
+
+```js
+// Was webpack an terser übergibt (vereinfacht):
+function sum(list) { /* … */ }     // genutzt
+function median(list) { /* … */ }  // kein Export mehr, nie aufgerufen
+console.log(sum([1, 2, 3]));
+// terser: median ist toter Code und fliegt raus
+```
+
+webpack aktiviert das im Modus `production`. Dazu gehören auch `sideEffects`, das Zusammenfügen von Modulen (`concatenateModules`) und `innerGraph`. Im Entwicklungs-Build fehlt das meiste davon. Miss deshalb immer den Production-Build.
+
+## Side Effects
+
+### Was ein Side Effect ist
+
+Für Bundler ist ein **Side Effect** Code, der beim Import etwas tut, außer Exporte bereitzustellen. webpack nennt Polyfills als Beispiel. Solchen Code darf der Bundler nicht entfernen, auch wenn kein Export gebraucht wird.
+
+```js
+// analytics.js
+const queue = [];
+window.addEventListener('pagehide', () => {  // Side Effect: läuft beim Import
+  if (queue.length) navigator.sendBeacon('/collect', JSON.stringify(queue));
+});
+export function track(name) { queue.push({ name, time: Date.now() }); }
+```
+
+Oft weiß der Bundler es nicht genau. `new Intl.NumberFormat(…)` auf oberster Ebene hat keinen sichtbaren Effekt. Ein Minifier kann das aber nicht beweisen und lässt den Aufruf stehen.
+
+### `sideEffects` in package.json
+
+Mit dem Feld `sideEffects` beantwortet die Bibliothek die Frage selbst. `false` heißt: Kein Modul tut beim Import etwas. Wird kein Export eines Moduls genutzt, darf es samt Unterbaum wegfallen. Die Liste nennt die Ausnahmen.
+
+```json
+{ "sideEffects": false }
+{ "sideEffects": ["./index.js", "./analytics.js"] }
+```
+
+Probier aus, was in der Beispielbibliothek passiert. Achte auf den Listener in analytics.js.
+
+<div className="not-prose demo-island" data-pagefind-ignore><SideEffectsPlayground /></div>
+
+Zwei Beobachtungen aus der Messung:
+
+- Ohne Flag blieben `new Intl.NumberFormat` und der Listener immer drin, selbst bei einem einzigen kleinen Import.
+- Mit nur `["./analytics.js"]` in der Liste fiel der Listener trotzdem weg, wenn `track` nicht importiert war. Der Grund: webpack überspringt das Barrel `index.js` und folgt direkt dem Re-Export zu math.js. analytics.js wird dann von niemandem mehr erreicht. Die webpack-Doku beschreibt diesen Fall: Ein ausgeschlossenes Modul nimmt seine Abhängigkeiten mit, auch wenn sie in der Liste stehen. Erst mit `./index.js` in der Liste blieb der Listener.
+
+`false` ist ein Versprechen, keine Prüfung. Stimmt es nicht, fehlt im Production-Build still Code.
+
+### CSS-Importe gehören in die Liste
+
+Ein `import './button.css'` hat keinen Export. Mit `"sideEffects": false` fällt es weg. webpack zeigt genau dieses Beispiel: Der Button rendert, aber ohne Styles.
+
+```json
+{
+  "sideEffects": ["*.css", "./src/polyfills.js"]
+}
+```
+
+Laut webpack-Doku gelten Muster ohne `/` wie `*.css` als `**/*.css`. Rollup liest das Feld nicht selbst. Das übernimmt `@rollup/plugin-node-resolve`, alternativ `treeshake.moduleSideEffects` als Funktion.
+
+### `/*#__PURE__*/`: ein einzelner Aufruf
+
+Das Flag gilt für ganze Dateien. Für einen einzelnen Aufruf gibt es die Annotation `/*#__PURE__*/`. Laut Rollup markiert sie einen Funktions- oder Konstruktoraufruf als frei von Side Effects und muss direkt davor stehen. Bleibt das Ergebnis ungenutzt, darf der Aufruf weg.
+
+```js
+const euro = /*#__PURE__*/ new Intl.NumberFormat('de-DE', {
+  style: 'currency',
+  currency: 'EUR',
+});
+export const Button = /*#__PURE__*/ styled('button')({ padding: 8 });
+```
+
+Im Beispiel oben schrumpfte das Bundle mit dieser Zeile von 281 B auf 216 B. Der Formatter fiel weg, der Listener blieb. esbuild beschreibt die Annotation als „ok to be removed if unused“. Ob die Funktion selbst rein ist, sagt sie nicht. Rollup und webpack (laut Doku ab 5.107) kennen außerdem `/*#__NO_SIDE_EFFECTS__*/` vor einer Funktionsdeklaration: Dann gilt jeder Aufruf dieser Funktion als rein.
+
+### Barrel-Dateien
+
+Eine **Barrel-Datei** reicht Exporte weiter. Bequem für Importe, teuer für den Bundler: Er muss jedes weitergereichte Modul lesen und prüfen. Die Next.js-Doku nennt Barrels als Grund für langsame Builds und rät, direkt aus der Datei zu importieren.
+
+<CodeCompare
+  lang="ts"
+  badNote="Importiert über das Barrel: alle Module werden geprüft."
+  goodNote="Direkt aus der Datei: nur dieses Modul."
+  bad={`// components/index.ts
+export * from './button';
+export * from './chart';  // groß, mit Top-Level-Code
+
+// app.ts
+import { Button } from './components';`}
+  good={`// app.ts
+import { Button } from './components/button';`}
+/>
+
+Für Pakete mit sehr vielen Exporten (Icons, Utilities) hat Next.js die Einstellung `experimental.optimizePackageImports`. Laut Doku lädt sie nur die Module, die du wirklich nutzt. Einige Pakete wie `lodash-es`, `date-fns` und `lucide-react` sind schon voreingestellt. Die Doku zu Next.js 16.5 schreibt außerdem: Turbopack analysiert Importe automatisch und braucht diese Einstellung nicht.
+
+```js
+// next.config.js
+module.exports = {
+  experimental: {
+    optimizePackageImports: ['icon-library'],
+  },
+};
+```
+
+## Wie du importierst
+
+Die Schreibweise des Imports entscheidet mit. Im Playground braucht der Code immer nur `sum`. Vergleich, was jeweils mitkommt.
+
+<div className="not-prose demo-island" data-pagefind-ignore><ImportStylePlayground /></div>
+
+Merke dir aus der Messung:
+
+- **Namespace mit festem Namen** (`lib.sum`) war genauso klein wie der benannte Import. webpack erkennt den Zugriff.
+- **Dynamischer Zugriff** (`lib[name]`) und **CommonJS** brachten die ganze Bibliothek mit, auch mit `sideEffects: false`.
+- **Direkt aus der Datei** war immer klein. Das funktioniert nur, wenn `exports` in package.json den Pfad freigibt. Sonst meldet Node.js `ERR_PACKAGE_PATH_NOT_EXPORTED`.
+
+```js
+import { sum } from 'shop-lib';          // gut, mit sideEffects: false
+import * as lib from 'shop-lib';         // gut, solange lib.sum fest ist
+const fn = lib[name];                    // schlecht: alles bleibt drin
+```
+
+## Typischer Ballast
+
+### Ganze Bibliotheken
+
+Der Klassiker ist `lodash`. Das Paket ist CommonJS. Angular warnt im Build ausdrücklich, wenn deine App von CommonJS-Modulen abhängt, und nennt als Grund, dass Bundler und Minifier sie schlechter optimieren können.
+
+<CodeCompare
+  lang="js"
+  badNote="CommonJS-Paket: viel mehr als debounce."
+  goodNote="ES-Module mit sideEffects: false."
+  bad={`import _ from 'lodash';
+const save = _.debounce(saveDraft, 300);`}
+  good={`import { debounce } from 'lodash-es';
+const save = debounce(saveDraft, 300);`}
+/>
+
+`lodash-es` ist laut seiner package.json „Lodash exported as ES modules“, mit `"type": "module"` und `"sideEffects": false` (geprüft Dezember 2026). Oft ist eine kleine eigene Funktion oder eine Web-API die bessere Wahl. web.dev rät: Was du nicht nutzt, entfernst du. Was der erste Bildschirm nicht braucht, lädst du später.
+
+### Locales: das Beispiel moment
+
+Laut webpack-Doku bündelt moment seit Version 2.18 alle Locales mit. moment lädt sie mit einem Pfad aus einer Variablen. webpack kann beim Bauen nicht wissen, welche Sprache gebraucht wird, und nimmt alle Dateien aus dem Ordner. Die Doku zeigt `IgnorePlugin` als Abhilfe:
+
+```js
+// webpack.config.js
+new webpack.IgnorePlugin({
+  resourceRegExp: /^\.\/locale$/, // der String im Import
+  contextRegExp: /moment$/,       // nur aus dem Ordner moment
+});
+// gebrauchte Sprache dann selbst importieren:
+// import 'moment/locale/de';
+```
+
+Dasselbe Muster gilt für jeden Import mit variablem Pfad. Für neue Projekte bietet `Intl.DateTimeFormat` vieles davon ohne Bibliothek.
+
+### Polyfills und alte Syntax
+
+Polyfills für Funktionen, die alle deine Zielbrowser schon können, sind Ballast. Vite zielt laut Doku standardmäßig auf Browser, die zu **Baseline Widely Available** passen (Chrome und Edge ab 111, Firefox ab 114, Safari ab 16.4), und wandelt nur Syntax um. Polyfills fügt Vite nicht ein, dafür gibt es `@vitejs/plugin-legacy`.
+
+```js
+// vite.config.js: nur ändern, wenn du wirklich ältere Browser brauchst
+export default {
+  build: { target: 'es2020' }, // niedrigeres Ziel = mehr umgewandelter Code
+};
+```
+
+Lighthouse meldet unnötige Umwandlungen und Polyfills im Insight `legacy-javascript-insight` (früher `legacy-javascript`).
+
+### Doppelte Pakete
+
+Brauchen zwei Abhängigkeiten dieselbe Bibliothek in verschiedenen Versionen, landet sie zweimal im Bundle. Lighthouse hat dafür `duplicated-javascript-insight`. In der Treemap siehst du denselben Paketnamen an zwei Stellen.
+
+```bash
+npm ls date-fns     # zeigt jede installierte Version und wer sie braucht
+npm dedupe          # versucht, Versionen zusammenzulegen
+```
+
+### Entwicklungs-Code
+
+Bibliotheken prüfen oft `process.env.NODE_ENV`, um Warnungen nur in der Entwicklung zu zeigen. webpack ersetzt den Ausdruck im Production-Modus über `optimization.nodeEnv` durch `"production"`. esbuild tut das automatisch, wenn alle Minify-Optionen aktiv sind. Der Minifier entfernt den toten Zweig.
+
+```js
+if (process.env.NODE_ENV !== 'production') {
+  checkProps(props);
+}
+// nach dem Ersetzen: if ("production" !== "production") { … } → entfernt
+```
+
+Das klappt nur mit genau dieser Schreibweise. `process.env[name]` bleibt stehen. In Next.js landen außerdem Server Components gar nicht im Client-Bundle. Laut Doku setzt du `'use client'` deshalb nur an die interaktiven Blätter des Baums, nicht an große Teile der Oberfläche.
+
+## Größe richtig messen
+
+### Roh, minifiziert, komprimiert
+
+Eine Datei hat mehrere Größen. **Roh** ist der Quelltext. **Minifiziert** sind Leerzeichen, Kommentare und lange Namen weg. **Komprimiert** (gzip oder Brotli) ist, was über die Leitung geht. Der Browser entpackt wieder und muss die minifizierte Größe parsen.
+
+```js
+const blob = new Blob([code]);
+const gz = blob.stream().pipeThrough(new CompressionStream('gzip'));
+const bytes = (await new Response(gz).arrayBuffer()).byteLength;
+```
+
+Der Playground misst mit `CompressionStream` direkt in deinem Browser. Die WHATWG-Spezifikation kennt die Formate `gzip`, `deflate`, `deflate-raw` und `brotli`. Laut MDN-Daten unterstützt Chrome `brotli` dort noch nicht, Firefox ab 147 und Safari ab 18.4 schon (geprüft Dezember 2026).
+
+<div className="not-prose demo-island" data-pagefind-ignore><CompressionPlayground /></div>
+
+Bei winzigen Dateien kann gzip sogar größer sein als roh. Im ersten Playground waren 100 B minifiziert 110 B gzip. Das spricht nicht gegen Kompression, sondern gegen sehr viele winzige Dateien.
+
+### Dieses Projekt als Beispiel
+
+Für diese Lektion wurde der letzte Build dieser Website im Ordner `out/` gemessen (Stand Dezember 2026, gzip und Brotli mit den Standardstufen von Node zlib). Gezählt sind die Skripte, die das HTML einer Seite per `<script async>` nennt.
+
+| Seite | JS-Dateien | roh | gzip | Brotli |
+|---|---|---|---|---|
+| Startseite | 9 | 602 kB | 188 kB | 162 kB |
+| Lektionsseite vorher | 53 | 3,3 MB | 1,06 MB | 0,92 MB |
+| Lektionsseite nachher | 9 | 624 kB | 196 kB | 169 kB |
+
+**Vorher** nannten alle Lektionsseiten dieselben 53 Dateien. Der Code der Playgrounds aus [Cache Busting](/performance/cache-busting/) steckte zum Beispiel in einer Datei, die auch die Flexbox-Lektion lud. Der Grund: Alle Lektionen teilten sich eine Route, und die Seite lud ihre MDX per `import()` mit Template-String. Laut Next.js-Doku teilt Next Client-Code pro Route auf, aber nicht, wenn eine Server Component dynamisch importiert. So landeten die Playgrounds aller Lektionen in jeder Lektionsseite.
+
+**Nachher** hat jede Lektion eine eigene, erzeugte Route mit einem statischen Import. Jede Seite lädt nur noch ihre eigenen Demos, rund 80 % weniger JavaScript. Mehr zum Aufteilen steht in [Code Splitting](/performance/code-splitting/).
+
+```tsx
+// vorher: eine Route für alle Lektionen
+const { default: Content } = await import(`@/content/lessons/${topic}/${slug}.mdx`);
+
+// nachher: eine erzeugte Route pro Lektion, z. B. app/(lessons)/css/box-model/page.tsx
+import Content from '@/content/lessons/css/box-model.mdx';
+```
+
+```bash
+# so wurde gezählt (vereinfacht)
+grep -o '_next/static/chunks/[^"]*\.js' out/css/flexbox-grundlagen/index.html | sort -u | wc -l
+# vorher 53, nachher 9
+```
+
+Miss die Seite, auf der du gerade bist. Im Dev-Server sind die Zahlen viel größer, weil nichts minifiziert ist. Wie Resource Timing funktioniert, steht in [PerformanceObserver und Timing-APIs](/performance/performance-apis/).
+
+<div className="not-prose demo-island" data-pagefind-ignore><PageScriptsPlayground /></div>
+
+## Analysewerkzeuge
+
+### Treemap: woraus das Bundle besteht
+
+Ein Bundle Analyzer zeigt jedes Modul als Rechteck, die Fläche steht für die Größe. So findest du große Abhängigkeiten und doppelte Pakete. Seit Next.js 16.1 gibt es einen eingebauten Analyzer für Turbopack, der auch die Importkette eines Moduls zeigt.
+
+```bash
+npx next analyze                 # Next.js 16: interaktive Treemap im Browser
+npx next analyze --output        # schreibt nach .next/diagnostics/analyze
+ng build --stats-json            # Angular: browser-stats.json für den esbuild Analyzer
+esbuild app.js --bundle --metafile=meta.json   # esbuild: Metadaten für den Analyzer
+```
+
+Für webpack-Builds nennt Next.js das Plugin `@next/bundle-analyzer`. web.dev nennt außerdem webpack Bundle Analyzer und source-map-explorer. Laut Next.js-Doku zeigt `next build` seit Version 16.0 keine JS-Größen mehr an. Größen findest du jetzt im Analyzer.
+
+### Coverage und Lighthouse: was davon läuft
+
+Die Treemap sagt, was geladen wird. Ob es läuft, zeigt das **Coverage-Panel** in Chrome DevTools: Befehlsmenü öffnen, „Show Coverage“ wählen, dann **Reload**. Die Tabelle zeigt pro Datei Total Bytes, Unused Bytes und eine Leiste mit genutztem (grün) und ungenutztem (grau) Anteil.
+
+```text
+DevTools → Strg+Umschalt+P → "Show Coverage" → Reload
+  URL                  Type  Total Bytes  Unused Bytes
+  /_next/…/chunk.js    JS    …            …
+Seite bedienen, dann Aufnahme stoppen
+```
+
+Ungenutzt beim Laden heißt nicht überflüssig: Ein Klick-Handler läuft erst beim Klick. Bediene die Seite während der Aufnahme. Lighthouse fasst dasselbe im Audit „Reduce unused JavaScript“ zusammen, mehr dazu in [Lighthouse und CrUX](/performance/lighthouse-crux/).
+
+### Budgets in CI
+
+Ein **Budget** ist eine Obergrenze, die der Build prüft. So fällt Wachstum im Pull Request auf. Angular hat Budgets in angular.json eingebaut. Für `initial` warnt die CLI laut angular.dev ab 500 kB und meldet einen Fehler ab 1 MB, wenn du nichts anderes einstellst.
+
+```json
+"budgets": [
+  { "type": "initial", "maximumWarning": "500kb", "maximumError": "1mb" },
+  { "type": "anyComponentStyle", "maximumWarning": "4kb", "maximumError": "8kb" },
+  { "type": "bundle", "name": "admin", "maximumError": "200kb" }
+]
+```
+
+`bundle` mit `name` prüft ein bestimmtes, auch nachgeladenes Bundle. Weitere Typen sind `all`, `allScript`, `any` und `anyScript`. Für andere Werkzeuge vergleichst du die Ausgabe von `next analyze --output` oder einer Metafile vor und nach einer Änderung.
+
+<Callout type="merke" title="Erst messen, dann schütteln">
+Treemap zeigt, was drin ist. Coverage zeigt, was läuft. Ein Budget sorgt dafür, dass es so bleibt.
+</Callout>
+
+## Typische Fehler
+
+- **Den Entwicklungs-Build messen.** Ohne `production` fehlen Tree Shaking, Minifizierung und das Ersetzen von `process.env.NODE_ENV`.
+- **`"sideEffects": false` ohne Prüfung setzen.** CSS-Importe, Polyfills und globale Listener verschwinden still.
+- **ES-Module vorher in CommonJS umwandeln.** Dann hat der Bundler nichts mehr zu schütteln.
+- **Dynamisch auf einen Namespace zugreifen.** `Icons[name]` behält alle Icons.
+- **Nur gzip anschauen.** Der Hauptthread parst die entpackte Größe.
+- **Optimieren ohne Vorher-Nachher-Messung.** Oft kommt dieselbe Bibliothek über einen anderen Weg wieder ins Bundle.
+
+```js
+// typisch und teuer:
+import * as Icons from 'icon-library';
+import _ from 'lodash';
+export const Icon = ({ name }) => Icons[name]();
+```

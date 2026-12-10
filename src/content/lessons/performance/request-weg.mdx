@@ -1,0 +1,678 @@
+---
+title: 'Vom Request zur Antwort: DNS, TLS, HTTP/2, HTTP/3 und CDN'
+navTitle: Der Weg eines Requests
+topic: performance
+group: netzwerk
+summary: 'Was zwischen URL und erstem Byte passiert: DNS, TCP- und TLS-Handshake, 0-RTT mit seinem Replay-Risiko, HTTP/1.1 mit mehreren Verbindungen, HTTP/2 mit Streams auf einer Verbindung und HTTP/3 über QUIC ohne TCP-Head-of-Line-Blocking. Dazu Verbindungen wiederverwenden, CDNs und wie du mit Resource Timing nachsiehst, wie deine Seite wirklich kam.'
+level: Fortgeschritten
+tags: [DNS, TLS 1.3, HTTP/2, HTTP/3, QUIC, CDN, Latenz]
+cheatsheet:
+  - 'Eine **neue** HTTPS-Verbindung kostet vor dem ersten Byte: DNS (falls nicht im Cache), TCP-Handshake (1 RTT), TLS (1.3: 1 RTT, 1.2: 2 RTT), dann die Anfrage (1 RTT).'
+  - '**DNS** übersetzt den Namen in eine IP-Adresse. Die **TTL** eines Eintrags sagt, wie lange Resolver ihn cachen dürfen.'
+  - '**TLS 1.3** braucht für den vollen Handshake eine Rundreise. Bei Wiederaufnahme kann der Client mit **0-RTT** Daten im ersten Paket schicken. Diese Daten sind laut RFC **nicht gegen Wiederholung (Replay) geschützt**: nur sichere Anfragen wie GET.'
+  - '**HTTP/1.1**: pro Verbindung eine Anfrage zur Zeit. Die Spezifikation nennt keine feste Grenze, Browser öffnen in der Praxis bis zu **sechs Verbindungen pro Host**.'
+  - '**HTTP/2**: viele **Streams** parallel über **eine** TCP-Verbindung, Header komprimiert mit **HPACK**. Laut RFC 9113 bleibt das **Head-of-Line-Blocking von TCP**: Ein verlorenes Paket hält alle Streams auf.'
+  - '**HTTP/3** läuft über **QUIC** auf UDP. Reihenfolge gilt nur pro Stream, ein Verlust bremst nur seinen Stream. Transport- und TLS-Handshake sind kombiniert (1 RTT), dazu **Connection Migration** per Connection-ID.'
+  - 'Den Weg zu HTTP/3 findet der Browser über den Header `Alt-Svc: h3=":443"` (erst nach einer ersten Antwort) oder über einen **HTTPS-DNS-Eintrag** mit `alpn=h3` (schon vor der ersten Verbindung).'
+  - '**Server Push** von HTTP/2 ist in Chrome seit Version 106 standardmäßig aus. Ersatz: `103 Early Hints` und `preload`.'
+  - 'Die meisten Dateien laufen über eine **schon offene Verbindung**. Dann sind DNS- und Connect-Phase in Resource Timing **0**, das ist kein Messfehler.'
+  - 'Ein **CDN** bringt Server nah an die Nutzer: kürzere RTT für jeden Handshake, Verbindung endet am Edge, Dateien kommen aus dem Edge-Cache.'
+notes:
+  - point: 'Eine **neue** HTTPS-Verbindung mit TCP und TLS 1.3 braucht **drei Rundreisen** bis zum ersten Byte: TCP (1), TLS (1), Anfrage (1). Mit TLS 1.2 sind es vier, mit QUIC zwei.'
+    explain: 'Jede Rundreise kostet die volle RTT, egal wie schnell die Leitung ist. Die HTTP-Version selbst ändert die Handshakes nicht. Entscheidend sind TLS-Version und Transport: TCP oder QUIC.'
+    code:
+      lang: js
+      code: |
+        const rtt = 100; // ms
+        const tcpTls12 = (1 + 2 + 1) * rtt; // TCP, TLS 1.2, Anfrage = 400 ms
+        const tcpTls13 = (1 + 1 + 1) * rtt; // TCP, TLS 1.3, Anfrage = 300 ms
+        const quic     = (1 + 1) * rtt;     // QUIC mit TLS, Anfrage = 200 ms
+        const zeroRtt  = 1 * rtt;           // Anfrage im ersten Paket = 100 ms
+    preview:
+      html: '<div class="r"><b>TLS 1.2</b><i style="width:100%">4 RTT</i></div><div class="r"><b>TLS 1.3</b><i style="width:75%">3 RTT</i></div><div class="r"><b>QUIC</b><i style="width:50%">2 RTT</i></div><div class="r"><b>0-RTT</b><i style="width:25%">1 RTT</i></div>'
+      css: |
+        .r { display: flex; align-items: center; margin: 0 0 6px; font-size: 12px; color: #1e1226; }
+        b { width: 54px; }
+        .r i { box-sizing: border-box; flex: none; max-width: calc(100% - 54px); padding: 6px; font-style: normal; background: #f3e8f7; border-left: 4px solid #c21366; }
+  - point: '**DNS** übersetzt den Namen in eine IP-Adresse. Die **TTL** sagt, wie lange ein Eintrag gecacht werden darf.'
+    explain: 'Browser, Betriebssystem und Resolver halten Einträge vor, deshalb brauchen die meisten Aufrufe gar keine DNS-Rundreise. Eine kurze TTL macht Umzüge schnell sichtbar, führt aber öfter zu neuen Anfragen beim Resolver.'
+    code:
+      lang: text
+      code: |
+        ; Name          TTL   Typ   Wert
+        example.com.    300   IN A  192.0.2.10   ; 5 Minuten cachebar
+  - point: '**0-RTT** (Early Data) schickt Daten schon im ersten Paket. Sie sind laut RFC **nicht gegen Wiederholung (Replay) geschützt**: nur sichere Anfragen wie GET.'
+    explain: 'Ein Angreifer kann ein abgefangenes Paket noch einmal einspielen. Darum darfst du darüber kein `POST /bestellen` schicken. Ein Server, der eine Anfrage nicht riskieren will, antwortet mit `425 Too Early`, der Client wiederholt sie nach dem Handshake.'
+    code:
+      lang: text
+      code: |
+        GET /artikel/42          ← sicher, darf in Early Data
+        POST /bestellen          ← unsicher, nie in Early Data
+
+        HTTP/1.1 425 Too Early   ← Server lehnt ab, Client wiederholt nach dem Handshake
+  - point: '**HTTP/1.1**: pro Verbindung eine Anfrage zur Zeit. Browser öffnen in der Praxis bis zu **sechs Verbindungen pro Host**.'
+    explain: 'Die Spezifikation nennt keine feste Grenze. Jede Verbindung braucht ihren eigenen TCP- und TLS-Handshake. Die siebte Anfrage wartet, bis eine Verbindung frei ist.'
+    code:
+      lang: text
+      code: |
+        Verbindung 1:  GET /app.css   ────── Antwort
+        Verbindung 2:  GET /app.js    ────────── Antwort
+        …
+        Verbindung 6:  GET /logo.svg  ── Antwort
+        Anfrage 7:     wartet, bis eine Verbindung frei ist
+  - point: '**HTTP/2** schickt viele **Streams** über **eine** Verbindung und komprimiert Header mit **HPACK**.'
+    explain: 'Die Frames vieler Streams wechseln sich ab (Multiplexing). Damit sind Domain Sharding und Bild-Sprites aus HTTP/1.1-Zeiten überflüssig oder schädlich.'
+    code:
+      lang: text
+      code: |
+        eine TCP-Verbindung:
+        [HEADERS s1][HEADERS s3][DATA s1][DATA s3][DATA s5][DATA s1] …
+           app.css     app.js     app.css   app.js   logo   app.css
+  - point: 'HTTP/2 löst das **Head-of-Line-Blocking von TCP** nicht (RFC 9113): Ein verlorenes Paket hält **alle** Streams auf.'
+    explain: 'TCP liefert einen einzigen Bytestrom in fester Reihenfolge. Fehlt ein Paket, wartet alles dahinter, auch Daten anderer Streams. Erst HTTP/3 löst das, weil QUIC die Reihenfolge nur pro Stream einhält.'
+    code:
+      lang: text
+      code: |
+        gesendet:   1(css) 2(js) 3(bild) 4(css) 5(js) …
+        angekommen: 1      ✗     3       4      5
+        TCP gibt an den Browser: nur 1. Dann warten 3, 4, 5 auf die 2.
+  - point: '**HTTP/3** läuft über **QUIC** auf UDP: unabhängige Streams, kombinierter Handshake in 1 RTT, **Connection Migration** per Connection-ID, Verschlüsselung Pflicht.'
+    explain: 'Ein Verlust hält nur seinen eigenen Stream auf. Wechselt das Handy vom WLAN ins Mobilfunknetz, kann die QUIC-Verbindung weiterlaufen, weil sie an einer Connection-ID hängt und nicht an IP und Port. Eine TCP-Verbindung bricht dabei ab.'
+  - point: 'Der Browser findet HTTP/3 über `Alt-Svc` (erst nach einer ersten Antwort) oder über einen **HTTPS-DNS-Eintrag** mit `alpn=h3` (schon vor der ersten Verbindung).'
+    explain: 'Der Header `Alt-Svc` kommt mit einer Antwort, die erste Verbindung läuft also noch über TCP. Der HTTPS-Eintrag (RFC 9460) steht im DNS und ist da, bevor der Browser verbindet.'
+    code:
+      lang: text
+      code: |
+        # 1. In einer Antwort (über HTTP/2 oder HTTP/1.1):
+        Alt-Svc: h3=":443"; ma=86400
+
+        # 2. Schon im DNS, vor der ersten Verbindung (RFC 9460):
+        example.com.  3600  IN HTTPS  1 . alpn=h3,h2
+  - point: '**Server Push** ist in Chrome seit Version 106 standardmäßig aus. Ersatz: `103 Early Hints` und `preload`.'
+    explain: 'Laut Chrome-Team war der Nutzen schwer zu erreichen, und kaum eine Website nutzte es. Schon RFC 9113 warnt, dass falsch vorhergesagte Pushes Bandbreite verschwenden.'
+    code:
+      lang: html
+      code: |
+        <link rel="preload" href="/assets/app.css" as="style">
+  - point: 'In Resource Timing sind `dns` und `connect` bei den meisten Dateien **0**. Das ist kein Messfehler: Die Verbindung war schon offen.'
+    explain: 'Laut Fetch-Standard setzt der Browser bei einer offenen Verbindung alle Verbindungs-Zeitpunkte auf den Start der Anfrage. Nur die erste Anfrage zu einer Herkunft zahlt DNS und Connect. Das Protokoll steht trotzdem in `nextHopProtocol`.'
+    code:
+      lang: js
+      code: |
+        for (const e of performance.getEntriesByType('resource')) {
+          const dns = e.domainLookupEnd - e.domainLookupStart;
+          const connect = e.connectEnd - e.connectStart;   // TCP + TLS
+          console.log(e.nextHopProtocol, dns, connect, e.name);
+        }
+  - point: 'Ein **CDN** bringt Server nah an die Nutzer: kürzere RTT für jeden Handshake, Verbindung endet am Edge, Dateien kommen aus dem Edge-Cache.'
+    explain: 'Zum Ursprungsserver nutzt das CDN schon offene, vorgewärmte Verbindungen. Die Zahlen im Beispiel sind ein Rechenbeispiel, keine Messung. Eine langsame Serverantwort macht ein CDN nicht schneller.'
+    code:
+      lang: js
+      code: |
+        // Neue Verbindung mit TLS 1.3: 2 RTT Handshake, 1 RTT Anfrage
+        const ohneCdn = 3 * 280;       // Nutzer in Sydney, Server in Frankfurt: 840 ms
+        const mitCdn  = 2 * 20 + 20;   // Edge in Sydney, Antwort aus dem Edge-Cache: 60 ms
+terms:
+  - { term: 'DNS', definition: 'Domain Name System. Übersetzt einen Namen wie `example.com` in eine IP-Adresse.' }
+  - { term: 'TTL (DNS)', definition: 'Time to Live eines DNS-Eintrags in Sekunden: So lange darf er gecacht werden, bevor neu gefragt wird.' }
+  - { term: 'Handshake', definition: 'Austausch von Nachrichten, bevor Nutzdaten fließen. TCP vereinbart die Verbindung, TLS die Schlüssel.' }
+  - { term: 'TLS 1.3', definition: 'Aktuelle Version von Transport Layer Security. Voller Handshake in einer Rundreise. Spezifiziert in RFC 8446, seit Juli 2026 abgelöst durch RFC 9846 (gleiche Version, kleine Korrekturen).' }
+  - { term: '0-RTT (Early Data)', definition: 'Daten, die ein Client bei Wiederaufnahme schon mit dem ersten Paket schickt. Spart eine Rundreise, ist aber nicht gegen Replay geschützt.' }
+  - { term: 'Replay', definition: 'Ein Angreifer schickt eine abgefangene Nachricht noch einmal. Bei 0-RTT-Daten kann der Server das nicht sicher erkennen.' }
+  - { term: 'ALPN', definition: 'Application-Layer Protocol Negotiation. Im TLS-Handshake einigen sich Client und Server auf das Protokoll, z.B. `http/1.1`, `h2` oder `h3`.' }
+  - { term: 'Stream', definition: 'Eine Anfrage mit Antwort innerhalb einer HTTP/2- oder HTTP/3-Verbindung. Viele Streams laufen parallel.' }
+  - { term: 'Head-of-Line-Blocking', definition: 'Etwas Vorderes in einer Reihe hält alles dahinter auf. Bei TCP: Ein verlorenes Paket blockiert alle späteren Bytes, auch die anderer Streams.' }
+  - { term: 'QUIC', definition: 'Transportprotokoll über UDP mit eingebautem TLS 1.3, unabhängigen Streams und Connection-IDs. Grundlage von HTTP/3.' }
+  - { term: 'Connection Coalescing', definition: 'Eine HTTP/2- oder HTTP/3-Verbindung auch für eine andere Herkunft nutzen, wenn das Zertifikat des Servers auch für sie gilt.' }
+  - { term: 'CDN', definition: 'Content Delivery Network. Viele Server (Edges, PoPs) nah an den Nutzern, die Antworten cachen und Verbindungen dort annehmen.' }
+related:
+  - performance/performance-arten
+  - performance/waterfalls-prioritaeten
+  - performance/http-caching
+  - performance/cache-busting
+  - performance/performance-apis
+  - performance/metriken-lab-feld
+  - html/resource-hints
+interview:
+  - question: Was passiert zwischen dem Eintippen einer URL und dem ersten Byte der Antwort?
+    level: leicht
+    kind: Definition
+    short: |
+      Der Browser löst den Namen per DNS in eine IP-Adresse auf, falls er sie nicht im Cache hat. Dann baut er eine Verbindung auf: TCP-Handshake und TLS-Handshake, bei HTTP/3 beides kombiniert über QUIC. Danach schickt er die Anfrage, und nach Serverzeit plus einer Rundreise kommt das erste Byte (TTFB).
+    detail: |
+      Bei einer neuen HTTPS-Verbindung über TCP mit TLS 1.3 sind das drei Rundreisen ohne DNS: TCP (1), TLS (1), Anfrage und Antwort (1). Mit TLS 1.2 vier, mit QUIC zwei.
+
+      Danach folgt der Download. Auf einer frischen TCP-Verbindung startet er mit Slow Start, wie in [Arten von Performance](/performance/performance-arten/) beschrieben.
+
+      Für alle weiteren Dateien derselben Herkunft fällt der Verbindungsaufbau meist weg, weil der Browser die Verbindung wiederverwendet.
+    pitfalls:
+      - 'DNS ist nicht immer dabei: Browser, Betriebssystem und Resolver cachen Einträge für die Dauer der TTL.'
+  - question: Was löst HTTP/2 gegenüber HTTP/1.1, und welches Problem bleibt?
+    level: mittel
+    kind: Vergleich
+    short: |
+      HTTP/2 schickt viele Anfragen als Streams parallel über eine Verbindung und komprimiert Header mit HPACK. Damit braucht der Browser keine sechs Verbindungen pro Host mehr. Es bleibt das Head-of-Line-Blocking von TCP: Geht ein Paket verloren, wartet alles dahinter, auch Daten anderer Streams.
+    detail: |
+      HTTP/1.1 hat keine Multiplexing-Funktion. Pipelining verlangt laut RFC 9112, dass Antworten in der Reihenfolge der Anfragen zurückkommen, und ist in Browsern kaum genutzt. Darum öffnen Browser mehrere Verbindungen, in der Praxis bis zu sechs pro Host.
+
+      RFC 9113 sagt selbst, dass HTTP/2 das TCP-Head-of-Line-Blocking nicht löst. TCP liefert einen einzigen Bytestrom in Reihenfolge. Eine Lücke blockiert alles dahinter, egal zu welchem Stream es gehört.
+
+      Das löst erst HTTP/3: QUIC hält die Reihenfolge nur innerhalb eines Streams ein.
+    pitfalls:
+      - 'Domain Sharding (Dateien auf mehrere Hosts verteilen) war ein Trick für HTTP/1.1. Mit HTTP/2 kostet es zusätzliche Verbindungen und verhindert, dass alles über eine läuft.'
+  - question: 'Was ist 0-RTT, und warum darfst du darüber kein `POST /bestellen` schicken?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Bei Wiederaufnahme einer TLS-1.3- oder QUIC-Verbindung kann der Client Anwendungsdaten schon im ersten Paket schicken, also ohne Wartezeit für den Handshake. Laut RFC gibt es für diese Daten keinen Schutz gegen Wiederholung zwischen Verbindungen. Ein Angreifer kann eine abgefangene Bestellung noch einmal einspielen. Darum nur sichere Methoden wie GET.
+    detail: |
+      RFC 8446 (und der Nachfolger RFC 9846) sagt in Abschnitt 2.3: Early Data ist nicht forward secret und hat keine Garantie gegen Replay zwischen Verbindungen. Abschnitt 8 beschreibt, wie Server die Folgen begrenzen können.
+
+      RFC 8470 regelt das für HTTP: Clients dürfen keine unsicheren Methoden in Early Data schicken. Ein Server, der eine Anfrage nicht riskieren will, antwortet mit `425 Too Early`, der Client wiederholt sie dann nach dem Handshake. Ein CDN, das Early Data annimmt, kann die Anfrage mit `Early-Data: 1` an den Ursprungsserver weitergeben.
+    pitfalls:
+      - 'Auch eine GET-Anfrage kann Seiteneffekte haben, z.B. ein Zähler oder ein Abmelde-Link. Sicher heißt laut HTTP nur: Der Client erwartet keine Änderung.'
+  - question: 'In Resource Timing sind bei fast allen Dateien deiner Seite `domainLookupStart`, `domainLookupEnd`, `connectStart` und `connectEnd` gleich. Kaputt?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Nein. Die Dateien liefen über eine schon offene Verbindung. Laut Fetch-Standard setzt der Browser dann alle Verbindungs-Zeitpunkte auf den Startzeitpunkt der Anfrage, die Differenzen sind 0. Nur die erste Anfrage zu einer Herkunft hat echte DNS- und Connect-Zeiten.
+    detail: |
+      Im Fetch-Standard heißt der Schritt „clamp and coarsen connection timing info“: Begann die Verbindung vor dieser Anfrage, werden Domain-Lookup, Connect und Secure-Connect auf den Start der Anfrage gesetzt. Das ausgehandelte Protokoll (`nextHopProtocol`) bleibt erhalten.
+
+      Weitere Gründe für leere Werte: Die Datei kam aus dem Cache (`transferSize` 0), oder sie kam von einer fremden Herkunft ohne `Timing-Allow-Origin`. Mehr dazu in [Performance-APIs](/performance/performance-apis/).
+  - question: 'Deine Nutzer sitzen in Australien, der Server steht in Frankfurt. Was bringt ein CDN, auch für Antworten, die es nicht cachen kann?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Die Handshakes laufen zum nahen Edge-Server statt um die halbe Welt. Jede Rundreise für TCP und TLS wird also kurz. Vom Edge zum Ursprung nutzt das CDN schon offene Verbindungen. Cachebare Dateien liefert der Edge sogar ganz ohne Weg zum Ursprung.
+    detail: |
+      web.dev nennt das: CDN-Server stehen näher an den Nutzern und haben deshalb eine kürzere RTT. Die neue Verbindung so nah wie möglich am Nutzer anzunehmen, spart Kosten für den Verbindungsaufbau. Zum Ursprung laufen die Daten über bestehende, „vorgewärmte“ Verbindungen.
+
+      Rechne es: Drei Rundreisen für TCP, TLS und Anfrage mit 280 ms RTT sind 840 ms. Endet die Verbindung am Edge mit 20 ms RTT, kosten TCP und TLS 40 ms. Die Anfrage selbst muss bei einer nicht cachebaren Antwort trotzdem zum Ursprung, über die offene Verbindung.
+
+      Wie lange der Edge cachen darf, steuern `Cache-Control` und Co., siehe [HTTP-Caching](/performance/http-caching/) und [Cache Busting](/performance/cache-busting/).
+    pitfalls:
+      - 'Ein CDN macht eine langsame Serverantwort nicht schneller. Rechenzeit am Ursprung bleibt.'
+  - question: Was passiert hier, wenn das Handy vom WLAN ins Mobilfunknetz wechselt?
+    level: schwer
+    kind: Vorhersage
+    code:
+      lang: text
+      code: |
+        Verbindung A: HTTP/2 über TCP zu cdn.example
+        Verbindung B: HTTP/3 über QUIC zu cdn.example
+        Das Handy wechselt vom WLAN ins Mobilfunknetz (neue IP-Adresse).
+    short: |
+      Die TCP-Verbindung A bricht ab, weil TCP eine Verbindung an IP-Adressen und Ports bindet. Der Browser braucht eine neue Verbindung mit neuen Handshakes. Die QUIC-Verbindung B kann weiterlaufen: QUIC erkennt Verbindungen an einer Connection-ID und kann auf den neuen Pfad umziehen (Connection Migration).
+    detail: |
+      RFC 9000 nennt als Aufgabe der Connection-ID, dass Pakete trotz Änderungen der Adressen auf unteren Schichten (UDP, IP) beim richtigen Endpunkt ankommen. Laut Abschnitt 1 können Verbindungen so Änderungen der Netztopologie überstehen.
+
+      Ob die Migration klappt, hängt davon ab, ob Client und Server sie unterstützen. Der Server kann sie per Transportparameter ablehnen.
+exercises:
+  - title: Rundreisen zählen
+    task: |
+      Ein Nutzer hat 150 ms RTT. Der DNS-Eintrag ist nicht im Cache (nimm vereinfacht auch 150 ms an). Wie lange dauert es bis zum ersten Byte des HTML, wenn der Server sofort antwortet?
+
+      1. TCP mit TLS 1.2
+      2. TCP mit TLS 1.3
+      3. QUIC (HTTP/3), neue Verbindung
+      4. QUIC mit 0-RTT, DNS im Cache
+    goal: |
+      Vier Zeiten mit der Zahl der Rundreisen, und ein Satz, warum 4. nicht für ein Formular-POST gilt.
+    hint: |
+      TCP: 1 Rundreise. TLS 1.2: 2. TLS 1.3: 1. QUIC: 1 für beides zusammen. Die Anfrage selbst: 1.
+    solution:
+      lang: js
+      code: |
+        const rtt = 150;
+        const tls12 = (1 + 1 + 2 + 1) * rtt; // DNS, TCP, TLS 1.2, Anfrage = 750 ms
+        const tls13 = (1 + 1 + 1 + 1) * rtt; // DNS, TCP, TLS 1.3, Anfrage = 600 ms
+        const quic = (1 + 1 + 1) * rtt;      // DNS, QUIC+TLS, Anfrage = 450 ms
+        const zeroRtt = 1 * rtt;             // Anfrage im ersten Paket = 150 ms
+    explanation: |
+      Jede Rundreise kostet die volle RTT, egal wie schnell die Leitung ist. 0-RTT spart den ganzen Handshake, die Anfrage im ersten Paket ist aber nicht gegen Replay geschützt. Ein POST, das etwas bestellt oder ändert, gehört laut RFC 8470 nicht in Early Data.
+  - title: Wie kam die Datei?
+    task: |
+      Schreib eine Funktion, die für jeden Resource-Eintrag sagt: „Cache“, „neue Verbindung“ oder „wiederverwendet“, und das Protokoll dazu.
+    start:
+      lang: js
+      code: |
+        function wieGeladen(entry) {
+          // entry ist ein PerformanceResourceTiming
+        }
+        performance.getEntriesByType('resource').map(wieGeladen);
+    goal: |
+      Eine Datei aus dem lokalen Cache wird als „Cache“ erkannt, eine mit DNS- oder Connect-Zeit als „neue Verbindung“, der Rest als „wiederverwendet“.
+    hint: |
+      `transferSize` ist 0 bei Antworten aus dem lokalen Cache. Bei einer wiederverwendeten Verbindung sind die Differenzen von DNS und Connect 0.
+    solution:
+      lang: js
+      code: |
+        function wieGeladen(e) {
+          const dns = e.domainLookupEnd - e.domainLookupStart;
+          const connect = e.connectEnd - e.connectStart;
+          let weg = 'wiederverwendet';
+          if (e.transferSize === 0 && e.decodedBodySize > 0) weg = 'Cache';
+          else if (dns > 0 || connect > 0) weg = 'neue Verbindung';
+          return { file: e.name, weg, protocol: e.nextHopProtocol };
+        }
+    explanation: |
+      Die Prüfung auf `decodedBodySize > 0` trennt den Cache von fremden Dateien ohne `Timing-Allow-Origin`, bei denen alle Größen 0 sind. Auf localhost kann ein Verbindungsaufbau kürzer als die Zeitauflösung sein und dann wie „wiederverwendet“ aussehen. Miss deshalb auf der echten Seite.
+  - title: Zu viele Herkünfte
+    task: |
+      Eine Seite lädt Schriften von `fonts.example`, ein Skript von `cdn-a.example`, Bilder von `img.example` und Analytics von `stats.example`. Alle vier werden früh gebraucht. Was kostet das, und was änderst du?
+    goal: |
+      Du nennst die Kosten pro neuer Herkunft und mindestens zwei Maßnahmen.
+    hint: |
+      Jede neue Herkunft heißt: DNS, TCP, TLS. Welche Dateien kannst du selbst ausliefern?
+    solution:
+      lang: html
+      code: |
+        <!-- Schriften und Skript selbst hosten: läuft über die offene Verbindung -->
+        <link rel="stylesheet" href="/assets/fonts.css">
+        <script src="/assets/lib.js" defer></script>
+        <!-- Bilder-Herkunft früh verbinden, weil sie sicher gebraucht wird -->
+        <link rel="preconnect" href="https://img.example">
+        <!-- Analytics ist nicht kritisch: später laden -->
+    explanation: |
+      Jede fremde Herkunft braucht eine eigene Verbindung, also eigene Rundreisen für DNS, TCP und TLS. Selbst gehostete Dateien laufen über die schon offene Verbindung des HTML. Für Herkünfte, die bleiben, hilft `preconnect`, wie in [Resource Hints](/html/resource-hints/) beschrieben. Bei Schriften braucht `preconnect` zusätzlich `crossorigin`.
+quiz:
+  - question: Wie viele Rundreisen braucht eine neue Verbindung mit TCP und TLS 1.3, bis das erste Byte der Antwort da ist (ohne DNS, Server antwortet sofort)?
+    kind: Vorhersage
+    options:
+      - '1'
+      - '2'
+      - '3'
+      - '4'
+    answer: 2
+    explanation: |
+      TCP-Handshake (1), TLS-1.3-Handshake (1), Anfrage und Antwort (1). Mit TLS 1.2 wären es 4, mit QUIC 2.
+  - question: 'Richtig oder falsch: HTTP/2 löst das Head-of-Line-Blocking vollständig.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. HTTP/2 löst das Warten auf HTTP-Ebene, weil Streams sich abwechseln. RFC 9113 sagt aber ausdrücklich, dass das Head-of-Line-Blocking von TCP bleibt: Ein verlorenes Paket hält alle Streams auf.
+  - question: Was ist das Risiko von 0-RTT-Daten?
+    options:
+      - 'Sie sind unverschlüsselt.'
+      - 'Ein Angreifer kann sie wiederholen (Replay).'
+      - 'Sie funktionieren nur mit HTTP/1.1.'
+      - 'Der Server kann sie nicht lesen.'
+    answer: 1
+    explanation: |
+      Early Data ist verschlüsselt, aber laut RFC 8446 nicht gegen Wiederholung zwischen Verbindungen geschützt und nicht forward secret. Darum nur sichere Anfragen wie GET.
+  - question: Woher kann ein Browser schon vor der ersten Verbindung wissen, dass ein Server HTTP/3 kann?
+    options:
+      - 'Aus dem Header `Alt-Svc`'
+      - 'Aus einem HTTPS-Eintrag im DNS mit `alpn=h3`'
+      - 'Aus dem Header `Upgrade: h3`'
+      - 'Gar nicht, er probiert immer zuerst UDP'
+    answer: 1
+    explanation: |
+      `Alt-Svc` kommt in einer HTTP-Antwort, also erst nach einer ersten Verbindung. Der HTTPS-Eintrag (RFC 9460) steht im DNS und ist da, bevor der Browser verbindet.
+  - question: 'Welche Aussagen über HTTP/3 stimmen?'
+    options:
+      - 'Es läuft über QUIC auf UDP.'
+      - 'Ein verlorenes Paket hält nur seinen eigenen Stream auf.'
+      - 'Es verzichtet auf Verschlüsselung, um schneller zu sein.'
+      - 'Eine Verbindung kann einen Wechsel der IP-Adresse überstehen.'
+    answer: [0, 1, 3]
+    explanation: |
+      QUIC hat TLS 1.3 eingebaut, Verschlüsselung ist Pflicht. Reihenfolge gilt nur pro Stream, und dank Connection-ID kann eine Verbindung den Netzwechsel überstehen.
+  - question: 'Ein Resource-Eintrag hat `connectEnd - connectStart` gleich 0 und `transferSize` 1840. Was ist am wahrscheinlichsten?'
+    options:
+      - 'Die Datei kam aus dem lokalen Cache.'
+      - 'Die Datei lief über eine schon offene Verbindung.'
+      - 'Der Server hat nicht geantwortet.'
+    answer: 1
+    explanation: |
+      `transferSize` über 0 heißt: Es ging etwas übers Netz. Sind die Connect-Zeiten gleich, wurde keine neue Verbindung aufgebaut. Laut Fetch-Standard werden die Zeitpunkte dann auf den Start der Anfrage gesetzt.
+  - question: Was bringt ein CDN für eine Antwort, die es nicht cachen darf?
+    options:
+      - 'Nichts, der Weg zum Ursprung ist derselbe.'
+      - 'Kürzere Handshakes zum nahen Edge, und vom Edge zum Ursprung eine schon offene Verbindung.'
+      - 'Die Rechenzeit des Servers sinkt.'
+    answer: 1
+    explanation: |
+      TCP und TLS laufen nur bis zum nahen Edge. Die Anfrage geht über eine vorgewärmte Verbindung weiter. Die Rechenzeit am Ursprung bleibt gleich.
+sources:
+  - { title: 'RFC 9846: The Transport Layer Security (TLS) Protocol Version 1.3 (Juli 2026)', url: 'https://www.rfc-editor.org/rfc/rfc9846' }
+  - { title: 'RFC 8446: TLS 1.3 (ursprüngliche Fassung)', url: 'https://www.rfc-editor.org/rfc/rfc8446' }
+  - { title: 'RFC 8470: Using Early Data in HTTP', url: 'https://www.rfc-editor.org/rfc/rfc8470' }
+  - { title: 'RFC 9112: HTTP/1.1', url: 'https://www.rfc-editor.org/rfc/rfc9112' }
+  - { title: 'RFC 9113: HTTP/2', url: 'https://www.rfc-editor.org/rfc/rfc9113' }
+  - { title: 'RFC 9114: HTTP/3', url: 'https://www.rfc-editor.org/rfc/rfc9114' }
+  - { title: 'RFC 9000: QUIC', url: 'https://www.rfc-editor.org/rfc/rfc9000' }
+  - { title: 'RFC 9001: Using TLS to Secure QUIC', url: 'https://www.rfc-editor.org/rfc/rfc9001' }
+  - { title: 'RFC 9460: SVCB and HTTPS DNS Resource Records', url: 'https://www.rfc-editor.org/rfc/rfc9460' }
+  - { title: 'RFC 1035: Domain Names (TTL)', url: 'https://www.rfc-editor.org/rfc/rfc1035' }
+  - { title: 'WHATWG Fetch: Connections', url: 'https://fetch.spec.whatwg.org/#connections' }
+  - { title: 'W3C: Resource Timing', url: 'https://www.w3.org/TR/resource-timing/' }
+  - { title: 'MDN: PerformanceResourceTiming.nextHopProtocol', url: 'https://developer.mozilla.org/en-US/docs/Web/API/PerformanceResourceTiming/nextHopProtocol' }
+  - { title: 'Chrome for Developers: Removing HTTP/2 Server Push from Chrome', url: 'https://developer.chrome.com/blog/removing-push' }
+  - { title: 'web.dev: Content delivery networks (CDNs)', url: 'https://web.dev/articles/content-delivery-networks' }
+  - { title: 'High Performance Browser Networking: HTTP/1.X', url: 'https://hpbn.co/http1x/' }
+  - { title: 'High Performance Browser Networking: Transport Layer Security', url: 'https://hpbn.co/transport-layer-security-tls/' }
+  - { title: 'Angular: Getting started with NgOptimizedImage', url: 'https://angular.dev/guide/image-optimization' }
+  - { title: 'Next.js: Font Module', url: 'https://nextjs.org/docs/app/api-reference/components/font' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  HolBlockingPlayground,
+  PageProtocolPlayground,
+  RoundTripPlayground,
+} from '@/components/react/demos/performance/RequestWegPlaygrounds';
+
+## Kurz gesagt
+
+Bevor das erste Byte HTML ankommt, muss der Browser einiges erledigen: den Namen auflösen, eine Verbindung aufbauen, sie verschlüsseln und dann erst fragen. Jeder dieser Schritte kostet Rundreisen. Mit `curl` siehst du die Stationen einzeln:
+
+```bash
+curl -o /dev/null -s -w "DNS     %{time_namelookup}s
+Connect %{time_connect}s
+TLS     %{time_appconnect}s
+1. Byte %{time_starttransfer}s
+" https://example.com/
+```
+
+Warum Rundreisen (Latenz) mehr zählen als Bandbreite und was TCP Slow Start ist, steht in [Arten von Performance](/performance/performance-arten/). Hier geht es eine Schicht tiefer: was in jedem Handshake passiert, wie HTTP/1.1, HTTP/2 und HTTP/3 eine Verbindung nutzen und was ein CDN daran ändert.
+
+## Die Stationen eines Requests
+
+Für eine neue HTTPS-Verbindung über TCP mit TLS 1.3 sieht der Weg so aus:
+
+```text
+URL → DNS (Name → IP) → TCP (1 RTT) → TLS 1.3 (1 RTT)
+    → Anfrage → Serverzeit → erstes Byte (TTFB) → Download
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 300" role="img" aria-labelledby="rqw-seq-title">
+    <title id="rqw-seq-title">Ablauf einer neuen Verbindung mit TCP und TLS 1.3 zwischen Browser links und Server rechts. Erste Rundreise TCP: SYN hin, SYN-ACK zurück. Zweite Rundreise TLS 1.3: ACK und ClientHello hin, ServerHello bis Finished zurück. Dritte Rundreise HTTP: Finished und GET hin, 200 OK mit dem ersten Byte zurück.</title>
+    <defs>
+      <marker id="rqw-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fontSize="14" fontWeight="700" fill="#1e1226" textAnchor="middle">
+      <text x="110" y="22">Browser</text>
+      <text x="320" y="22">Server</text>
+    </g>
+    <g stroke="#8c7799" strokeWidth="2">
+      <line x1="110" y1="32" x2="110" y2="282" />
+      <line x1="320" y1="32" x2="320" y2="282" />
+    </g>
+    <g fill="none" strokeWidth="6" strokeLinecap="round">
+      <line x1="72" y1="44" x2="72" y2="114" stroke="#8c7799" />
+      <line x1="72" y1="124" x2="72" y2="194" stroke="#c21366" />
+      <line x1="72" y1="204" x2="72" y2="274" stroke="#0e5c4b" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" textAnchor="end">
+      <text x="62" y="76" fill="#4a3a55">TCP</text>
+      <text x="62" y="92" fill="#4a3a55" fontWeight="400">1 RTT</text>
+      <text x="62" y="156" fill="#c21366">TLS 1.3</text>
+      <text x="62" y="172" fill="#c21366" fontWeight="400">1 RTT</text>
+      <text x="62" y="236" fill="#0e5c4b">HTTP</text>
+      <text x="62" y="252" fill="#0e5c4b" fontWeight="400">1 RTT</text>
+    </g>
+    <g stroke="#1e1226" strokeWidth="1.6" markerEnd="url(#rqw-ah)">
+      <line x1="110" y1="44" x2="318" y2="76" />
+      <line x1="320" y1="82" x2="112" y2="114" />
+      <line x1="110" y1="124" x2="318" y2="156" />
+      <line x1="320" y1="162" x2="112" y2="194" />
+      <line x1="110" y1="204" x2="318" y2="236" />
+      <line x1="320" y1="242" x2="112" y2="274" />
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="13" fill="#1e1226" textAnchor="middle" stroke="#ffffff" strokeWidth="4" paintOrder="stroke">
+      <text x="215" y="56">SYN</text>
+      <text x="215" y="94">SYN-ACK</text>
+      <text x="215" y="136">ACK + ClientHello</text>
+      <text x="215" y="174">ServerHello … Finished</text>
+      <text x="215" y="216">Finished + GET /</text>
+      <text x="215" y="254">200 OK (1. Byte)</text>
+    </g>
+  </svg>
+  <figcaption>Drei Rundreisen bis zum ersten Byte. Davor kommt bei Bedarf DNS, danach der Download. Die Serverzeit zwischen GET und Antwort ist hier 0.</figcaption>
+</figure>
+
+### DNS: vom Namen zur Adresse
+
+Der Browser kennt nur `example.com`, verbinden kann er sich aber nur mit einer IP-Adresse. Die liefert das **DNS**. Jeder Eintrag hat eine **TTL** (Time to Live) in Sekunden. Laut RFC 1035 darf er so lange gecacht werden, bevor neu gefragt wird. Browser, Betriebssystem und Resolver halten ihn deshalb vor, und die meisten Aufrufe brauchen gar keine DNS-Rundreise.
+
+```text
+; Name          TTL   Typ   Wert
+example.com.    300   IN A  192.0.2.10   ; 5 Minuten cachebar
+```
+
+Eine kurze TTL macht Umzüge schnell sichtbar, führt aber öfter zu neuen Anfragen beim Resolver.
+
+### TCP: eine Rundreise für den Handshake
+
+TCP vereinbart die Verbindung mit drei Nachrichten. Nach einer Rundreise darf der Browser senden: Direkt mit der dritten Nachricht (ACK) gehen die ersten Daten raus.
+
+```text
+Browser → Server   SYN
+Server  → Browser  SYN-ACK        ← nach 1 RTT
+Browser → Server   ACK + Daten    (z.B. TLS ClientHello)
+```
+
+### TLS 1.3: eine Rundreise für die Schlüssel
+
+Ab hier wird verschlüsselt. Im **ClientHello** schickt der Browser schon seinen Schlüsselanteil mit, der Server antwortet mit seinem Anteil, dem Zertifikat und `Finished`. Danach darf der Browser seine Anfrage schicken. Der volle Handshake von TLS 1.3 kostet also **eine** Rundreise, TLS 1.2 brauchte **zwei**. TLS 1.3 stand in RFC 8446, seit Juli 2026 gilt RFC 9846: gleiche Version, kleine Korrekturen.
+
+Im Handshake einigen sich beide auch per **ALPN** auf das Protokoll:
+
+```text
+ClientHello:  ALPN = [h2, http/1.1]   // was der Browser kann
+ServerHello:  ALPN = h2               // was der Server wählt
+```
+
+Dieses Ergebnis findest du später in `nextHopProtocol` wieder.
+
+### 0-RTT und das Replay-Risiko
+
+Kennen sich Browser und Server schon (gemeinsamer Schlüssel aus einer früheren Verbindung), kann der Browser Daten gleich im ersten Paket mitschicken: **0-RTT** oder **Early Data**. Die Anfrage wartet dann auf gar keinen Handshake.
+
+Der Preis steht in RFC 8446, Abschnitt 2.3: Diese Daten sind **nicht forward secret**, und es gibt **keinen Schutz gegen Wiederholung** zwischen Verbindungen. Ein Angreifer kann ein abgefangenes Paket noch einmal einspielen. RFC 8470 regelt deshalb für HTTP:
+
+```text
+GET /artikel/42          ← sicher, darf in Early Data
+POST /bestellen          ← unsicher, nie in Early Data
+
+HTTP/1.1 425 Too Early   ← Server lehnt ab, Client wiederholt nach dem Handshake
+```
+
+<Callout type="achtung" title="0-RTT nur für sichere Anfragen">
+Ob 0-RTT genutzt wird, entscheiden Browser, Server oder CDN, nicht dein Frontend-Code. Wichtig wird es, wenn du ein Backend oder CDN konfigurierst: Early Data nur für sichere Methoden annehmen, und auch ein GET mit Seiteneffekt (z.B. ein Abmelde-Link) ist dort falsch.
+</Callout>
+
+### Rundreisen zählen
+
+Rechne die Schritte zusammen. Jede Rundreise kostet die volle RTT, egal wie schnell die Leitung ist:
+
+```js
+const rtt = 100; // ms
+const tcpTls12 = (1 + 2 + 1) * rtt; // TCP, TLS 1.2, Anfrage = 400 ms
+const tcpTls13 = (1 + 1 + 1) * rtt; // TCP, TLS 1.3, Anfrage = 300 ms
+const quic     = (1 + 1) * rtt;     // QUIC mit TLS, Anfrage = 200 ms
+const zeroRtt  = 1 * rtt;           // Anfrage im ersten Paket = 100 ms
+```
+
+Die HTTP-Version selbst ändert die Handshakes nicht. Entscheidend sind TLS-Version und Transport: TCP oder QUIC.
+
+<div className="not-prose demo-island" data-pagefind-ignore><RoundTripPlayground /></div>
+
+Nach dem ersten Byte folgt der Download. Wie TTFB gemessen wird und woraus es besteht, steht in [FCP, TTFB, TBT](/performance/metriken-lab-feld/).
+
+## HTTP/1.1, HTTP/2 und HTTP/3
+
+### HTTP/1.1: eine Anfrage pro Verbindung
+
+Auf einer HTTP/1.1-Verbindung läuft immer nur eine Anfrage zur Zeit. Pipelining gibt es zwar, aber laut RFC 9112 müssen die Antworten in der Reihenfolge der Anfragen zurückkommen, und Browser nutzen es kaum. Für Parallelität öffnen Browser deshalb **mehrere Verbindungen**:
+
+```text
+Verbindung 1:  GET /app.css   ────── Antwort
+Verbindung 2:  GET /app.js    ────────── Antwort
+…
+Verbindung 6:  GET /logo.svg  ── Antwort
+Anfrage 7:     wartet, bis eine Verbindung frei ist
+```
+
+RFC 9112 nennt keine feste Grenze und rät nur zur Zurückhaltung. In der Praxis öffnen Browser bis zu **sechs Verbindungen pro Host** (High Performance Browser Networking). Jede davon braucht ihren eigenen TCP- und TLS-Handshake.
+
+### HTTP/2: viele Streams auf einer Verbindung
+
+HTTP/2 teilt Anfragen und Antworten in kleine **Frames** und ordnet jeden einem **Stream** zu. Die Frames vieler Streams wechseln sich auf **einer** Verbindung ab (Multiplexing). Header komprimiert HTTP/2 mit **HPACK** (RFC 7541), wiederholte Header wie Cookies kosten damit kaum noch Bytes.
+
+```text
+eine TCP-Verbindung:
+[HEADERS s1][HEADERS s3][DATA s1][DATA s3][DATA s5][DATA s1] …
+   app.css     app.js     app.css   app.js   logo   app.css
+```
+
+Damit sind Tricks aus HTTP/1.1-Zeiten überflüssig oder schädlich: Domain Sharding (Dateien auf mehrere Hosts verteilen, um mehr Verbindungen zu bekommen) und das Zusammenkleben vieler kleiner Bilder zu Sprites.
+
+<Callout type="info" title="Server Push ist Geschichte">
+HTTP/2 erlaubte dem Server, Dateien ungefragt mitzuschicken. Chrome hat Server Push in Version 106 standardmäßig abgeschaltet: Laut Chrome-Team war der Nutzen schwer zu erreichen, und kaum eine Website nutzte es. Schon RFC 9113 warnt, dass falsch vorhergesagte Pushes Bandbreite verschwenden. Ersatz sind `103 Early Hints` und `<link rel="preload">`, siehe [Resource Hints](/html/resource-hints/).
+</Callout>
+
+### Head-of-Line-Blocking: das Problem, das bleibt
+
+RFC 9113 sagt es selbst: Das **Head-of-Line-Blocking von TCP** löst HTTP/2 nicht. TCP liefert einen einzigen Bytestrom in fester Reihenfolge. Fehlt ein Paket, hält TCP alles dahinter zurück, bis die Neusendung da ist. Auch Pakete, die zu ganz anderen Streams gehören.
+
+```text
+gesendet:   1(css) 2(js) 3(bild) 4(css) 5(js) …
+angekommen: 1      ✗     3       4      5
+TCP gibt an den Browser: nur 1. Dann warten 3, 4, 5 auf die 2.
+```
+
+Probier es aus: Bei TCP warten alle drei Dateien, bei QUIC nur die mit dem verlorenen Paket.
+
+<div className="not-prose demo-island" data-pagefind-ignore><HolBlockingPlayground /></div>
+
+Ohne Verlust fällt das nicht auf. Je mehr Pakete verloren gehen, desto öfter steht bei HTTP/2 die ganze Verbindung. Bei mehreren HTTP/1.1-Verbindungen trifft ein Verlust dagegen nur eine davon.
+
+### HTTP/3 über QUIC
+
+HTTP/3 (RFC 9114) läuft nicht über TCP, sondern über **QUIC** (RFC 9000), das seine Pakete in **UDP** verpackt. QUIC bringt mit, was sonst TCP und TLS getrennt machen:
+
+- **Unabhängige Streams:** Reihenfolge gilt nur innerhalb eines Streams. Ein Verlust hält nur seinen Stream auf.
+- **Kombinierter Handshake:** Transport und TLS 1.3 in einem, nach einer Rundreise darf die Anfrage los. Bei Wiederaufnahme geht 0-RTT, mit demselben Replay-Risiko.
+- **Connection Migration:** Verbindungen hängen an einer **Connection-ID**, nicht an IP und Port. Wechselt das Handy vom WLAN ins Mobilfunknetz, kann die Verbindung weiterlaufen.
+- **Pflicht-Verschlüsselung:** Ohne TLS gibt es kein QUIC.
+
+Woher weiß der Browser, dass ein Server HTTP/3 kann? Zwei Wege:
+
+```text
+# 1. In einer Antwort (über HTTP/2 oder HTTP/1.1):
+Alt-Svc: h3=":443"; ma=86400
+
+# 2. Schon im DNS, vor der ersten Verbindung (RFC 9460):
+example.com.  3600  IN HTTPS  1 . alpn=h3,h2
+```
+
+`Alt-Svc` kommt erst mit einer Antwort, die erste Verbindung läuft also noch über TCP. Der **HTTPS-Eintrag** im DNS ist schon da, bevor der Browser verbindet. HTTP/3 hat zwar auch Server Push in der Spezifikation, laut Chrome-Team ist es aber in vielen Servern und Clients nie umgesetzt worden.
+
+## Verbindungen wiederverwenden
+
+Der teuerste Teil ist der Aufbau. Darum hält der Browser Verbindungen offen und nutzt sie weiter. Laut Fetch-Standard sucht er für jede Anfrage zuerst im **Verbindungspool**. Eine Verbindung passt, wenn drei Dinge übereinstimmen: der **Network Partition Key** (grob: die Website, von der die Anfrage kommt), die **Herkunft** und ob **Credentials** mitgehen.
+
+```js
+// Gleiche Herkunft wie die Seite: läuft über die offene Verbindung
+fetch('/api/user');
+// Gleiche Herkunft, aber ohne Credentials: eigene Verbindung
+fetch('/api/public', { credentials: 'omit' });
+```
+
+HTTP/2 und HTTP/3 erlauben zusätzlich **Connection Coalescing**: Eine Verbindung darf auch für eine andere Herkunft dienen. Laut RFC 9113 (Abschnitt 9.1.1) und RFC 9114 (Abschnitt 3.3) muss der Browser dafür prüfen, dass das Zertifikat des Servers auch für diese Herkunft gilt. Ob er wirklich zusammenlegt, entscheidet der Browser. Will der Server eine Anfrage auf dieser Verbindung nicht, antwortet er mit `421 Misdirected Request`.
+
+```text
+Zertifikat von cdn.example gilt für: cdn.example, img.example
+→ img.example darf die offene Verbindung zu cdn.example mitbenutzen
+```
+
+Für fremde Herkünfte, die du sicher und bald brauchst, kannst du die Verbindung vorab öffnen lassen. Details, auch warum `crossorigin` dabei zählt, stehen in [Resource Hints](/html/resource-hints/):
+
+```html
+<link rel="preconnect" href="https://img.example">
+<link rel="dns-prefetch" href="https://stats.example">
+```
+
+## CDN: der Server rückt näher
+
+Ein **Content Delivery Network** stellt viele Server (Edges, auch Points of Presence) nah an die Nutzer. Laut web.dev bringt das drei Dinge:
+
+- **Kürzere RTT:** Jeder Handshake läuft nur bis zum nahen Edge.
+- **Verbindung endet am Edge:** TCP und TLS werden dort angenommen. Zum Ursprungsserver nutzt das CDN schon offene, „vorgewärmte“ Verbindungen.
+- **Edge-Cache:** Cachebare Antworten kommen direkt vom Edge, ohne Weg zum Ursprung.
+
+```js
+// Neue Verbindung mit TLS 1.3: 2 RTT Handshake, 1 RTT Anfrage
+const ohneCdn = 3 * 280;       // Nutzer in Sydney, Server in Frankfurt: 840 ms
+const mitCdn  = 2 * 20 + 20;   // Edge in Sydney, Antwort aus dem Edge-Cache: 60 ms
+```
+
+Die Zahlen sind ein Rechenbeispiel, keine Messung. Kann der Edge nicht cachen, geht die Anfrage weiter zum Ursprung, aber über eine offene Verbindung. Was und wie lange ein CDN cachen darf, steuerst du mit Headern: [HTTP-Caching](/performance/http-caching/) und [Cache Busting und CDN-Caching](/performance/cache-busting/).
+
+## Nachsehen: Wie kam diese Seite?
+
+Resource Timing verrät für jede Datei das ausgehandelte Protokoll und ob eine neue Verbindung nötig war. Die API selbst erklärt [Performance-APIs](/performance/performance-apis/).
+
+```js
+for (const e of performance.getEntriesByType('resource')) {
+  const dns = e.domainLookupEnd - e.domainLookupStart;
+  const connect = e.connectEnd - e.connectStart;   // TCP + TLS
+  const tls = e.secureConnectionStart > 0 ? e.connectEnd - e.secureConnectionStart : 0;
+  console.log(e.nextHopProtocol, dns, connect, tls, e.name);
+}
+```
+
+Bei den meisten Dateien sind `dns` und `connect` **0**. Das ist kein Messfehler: Laut Fetch-Standard setzt der Browser bei einer schon offenen Verbindung alle Verbindungs-Zeitpunkte auf den Start der Anfrage. Das Protokoll bleibt trotzdem eingetragen. Leer ist `nextHopProtocol` laut Spezifikation bei fremden Dateien ohne `Timing-Allow-Origin`. In Chrome war es in unseren Tests auch bei Antworten aus dem Cache und bei 304-Revalidierungen leer (geprüft Dezember 2026). Lade die Seite deshalb einmal ohne Cache neu, wenn du Protokolle vergleichen willst.
+
+<div className="not-prose demo-island" data-pagefind-ignore><PageProtocolPlayground /></div>
+
+Im Dev-Server auf deinem Rechner siehst du nur `http/1.1`. Lädst du dort ohne Cache, zeigt „Verbindung“ mehrere neue Verbindungen zur selben Herkunft: Genau so arbeitet HTTP/1.1, eine Anfrage pro Verbindung. Die veröffentlichte Seite läuft über das Protokoll, das ihr Host anbietet. In den DevTools zeigt dir die Spalte **Protocol** im Network-Panel dasselbe, du blendest sie per Rechtsklick auf die Spaltenköpfe ein.
+
+## In Angular, React und Next.js
+
+Frameworks ändern die Protokolle nicht, aber wie viele Herkünfte deine Seite braucht. **Next.js** lädt Schriften mit `next/font` beim Build herunter und liefert sie selbst aus. Laut Doku schickt der Browser dann keine Anfragen an Google:
+
+```tsx
+import { Inter } from 'next/font/google';
+// Schriftdateien liegen danach bei deinen eigenen Assets: keine neue Herkunft
+const inter = Inter({ subsets: ['latin'] });
+```
+
+**Angular** erzeugt mit `NgOptimizedImage` `preconnect`-Links automatisch für die Domain, die du einem Image-Loader direkt übergibst. Fehlt ein `preconnect` für die Herkunft des LCP-Bilds, warnt Angular in der Entwicklung:
+
+```ts
+// app.config.ts: Domain steht direkt im Aufruf, Angular kann preconnect erzeugen
+providers: [provideImgixLoader('https://my-images.imgix.net/')]
+```
+
+**React** 19 bringt `preconnect()` und `prefetchDNS()` aus `react-dom` mit. Wie die Hinweise in allen drei Frameworks entstehen, zeigt [Resource Hints](/html/resource-hints/).
+
+## Typische Fehler
+
+- **Viele fremde Herkünfte für kritische Dateien.** Jede kostet DNS, TCP und TLS. Was du selbst hosten kannst, läuft über die schon offene Verbindung.
+- **HTTP/1.1-Tricks unter HTTP/2.** Domain Sharding verteilt Dateien auf mehrere Verbindungen und verhindert genau das, was HTTP/2 schnell macht.
+- **Unsichere Anfragen in 0-RTT annehmen.** Early Data kann wiederholt werden. Nur sichere Methoden, sonst `425 Too Early`.
+- **0 ms für DNS und Connect für einen Messfehler halten.** Die Verbindung war schon offen. Nur die erste Anfrage pro Herkunft zahlt den Aufbau.
+- **Vom CDN erwarten, dass es langsame Server rettet.** Es verkürzt Wege und cacht, aber Rechenzeit am Ursprung bleibt.
+
+<CodeCompare
+  lang="html"
+  badNote="Drei fremde Herkünfte im kritischen Pfad: drei neue Verbindungen mit DNS, TCP und TLS."
+  goodNote="Alles von der eigenen Herkunft: läuft über die Verbindung, die das HTML schon geöffnet hat."
+  bad={`<link rel="stylesheet" href="https://fonts.example/css?family=Inter">
+<link rel="stylesheet" href="https://cdn-a.example/ui.css">
+<script src="https://cdn-b.example/lib.js" defer></script>`}
+  good={`<link rel="stylesheet" href="/assets/fonts.css">
+<link rel="stylesheet" href="/assets/ui.css">
+<script src="/assets/lib.js" defer></script>`}
+/>

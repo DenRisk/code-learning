@@ -1,0 +1,854 @@
+---
+title: 'INP verbessern: Yielding, scheduler.yield und Web Worker'
+navTitle: INP verbessern
+topic: performance
+group: javascript
+summary: 'Wie du langsame Interaktionen schneller machst: je nach Phase den richtigen Hebel finden, lange Arbeit mit setTimeout oder scheduler.yield() aufteilen, Prioritäten mit postTask und requestIdleCallback setzen, erst Rückmeldung zeigen und dann rechnen, und CPU-Arbeit in einen Web Worker verlagern. Dazu startTransition, useDeferredValue und runOutsideAngular.'
+level: Fortgeschritten
+tags: [INP, Yielding, scheduler.yield, scheduler.postTask, requestIdleCallback, Web Worker, Transferable, startTransition]
+cheatsheet:
+  - 'Erst die Phase finden: Große **Eingabeverzögerung** heißt, andere Arbeit blockiert. Große **Verarbeitung** heißt, dein Handler tut zu viel. Große **Darstellungsverzögerung** heißt, das Rendern danach ist teuer.'
+  - '**Yielden** heißt: die aktuelle Task beenden und den Rest in einer neuen Task fortsetzen. Dazwischen darf der Browser Eingaben verarbeiten und ein Bild zeichnen.'
+  - '`setTimeout(fn, 0)` yieldet, stellt den Rest aber **hinten** in die Warteschlange. Nach fünf verschachtelten Timern gilt laut HTML-Spezifikation mindestens 4 ms.'
+  - '`await scheduler.yield()` setzt die Fortsetzung **vor** andere Tasks gleicher Priorität. Laut MDN-Kompatibilitätsdaten ab Chrome 129 und Firefox 142, nicht in Safari (geprüft Dezember 2026).'
+  - 'Rückfall: `globalThis.scheduler?.yield ? scheduler.yield() : new Promise((r) => setTimeout(r, 0))`.'
+  - '`scheduler.postTask(fn, { priority })` kennt `user-blocking`, `user-visible` (Standard) und `background`. `requestIdleCallback` läuft nur in Leerlaufzeit, Leerlaufphasen sind höchstens 50 ms lang.'
+  - 'Muster: **erst die sichtbare Rückmeldung**, dann yielden, dann die teure Arbeit. INP misst bis zum nächsten Bild, nicht bis alles fertig ist.'
+  - 'Lange Schleifen in Häppchen: nur yielden, wenn seit dem letzten Yield etwa **50 ms** vergangen sind. Nach jedem Element zu yielden kostet unnötig Zeit.'
+  - '**Web Worker** rechnen auf einem eigenen Thread, haben aber kein DOM. `postMessage` kopiert per Structured Clone. Ein `ArrayBuffer` in der Transfer-Liste wechselt ohne Kopie den Besitzer und ist danach beim Sender leer.'
+  - 'React: `startTransition` und `useDeferredValue` machen Rendern unterbrechbar. Angular: `runOutsideAngular` für Arbeit ohne Change Detection, ab v21 ist zoneless Standard.'
+notes:
+  - point: 'Erst die **Phase** finden: Eingabeverzögerung, Verarbeitung oder Darstellungsverzögerung.'
+    explain: 'Jede Phase hat eine andere Ursache und einen anderen Hebel. Große Eingabeverzögerung heißt, andere Arbeit blockiert. Große Verarbeitung heißt, dein Handler tut zu viel. Große Darstellungsverzögerung heißt, das Rendern danach ist teuer.'
+    code:
+      lang: js
+      code: |
+        // e ist ein PerformanceEventTiming-Eintrag (Typ "event")
+        const inputDelay = e.processingStart - e.startTime;
+        const processing = e.processingEnd - e.processingStart;
+        const presentation = e.startTime + e.duration - e.processingEnd;
+        // Die größte Phase entscheidet, wo du ansetzt
+  - point: '**Yielden** heißt: die aktuelle Task beenden und den Rest in einer neuen Task fortsetzen.'
+    explain: 'Dazwischen darf der Browser Eingaben verarbeiten und ein Bild zeichnen. Die Gesamtarbeit wird dadurch nicht kürzer, aber die Seite bleibt reaktionsfähig.'
+    code:
+      lang: js
+      code: |
+        async function runJob(parts) {
+          for (const part of parts) {
+            part();              // ein Häppchen Arbeit
+            await yieldToMain(); // Task beenden, Rest später
+          }
+        }
+    preview:
+      html: '<p>Am Stück</p><div class="r"><i class="j" style="width:100%">Job 400 ms</i></div><p>In Häppchen mit Yield</p><div class="r"><i class="j"></i><i class="j"></i><i class="c"></i><i class="j"></i><i class="j"></i><i class="j"></i><i class="j"></i></div><p>Rot: der Klick kommt nach einem Häppchen dran.</p>'
+      css: |
+        p { margin: 0 0 4px; font-size: 12px; color: #1e1226; }
+        .r { display: flex; gap: 2px; margin-bottom: 10px; }
+        .r i { display: block; height: 24px; flex: 1; border-radius: 3px; padding: 4px; box-sizing: border-box; font-style: normal; font-size: 12px; color: #ffffff; }
+        .j { background: #7b3fb8; }
+        .c { background: #d24b3e; flex: 0 0 14px !important; }
+  - point: '`await Promise.resolve()` ist **kein** Yield. Microtasks laufen noch in derselben Task.'
+    explain: 'Der Browser kommt dazwischen weder an Eingaben noch ans Rendern. Zum Yielden brauchst du eine neue Task: `scheduler.yield()`, `setTimeout` oder `postTask`.'
+    code:
+      lang: js
+      code: |
+        for (const item of items) {
+          processItem(item);
+          await Promise.resolve(); // bleibt eine einzige lange Task
+        }
+  - point: '`setTimeout(fn, 0)` yieldet, stellt den Rest aber **hinten** in die Warteschlange.'
+    explain: 'Haben andere Skripte schon Tasks eingeplant, laufen die zuerst, und dein Job wird später fertig. Nach fünf verschachtelten Timern gilt laut HTML-Spezifikation außerdem mindestens 4 ms.'
+    code:
+      lang: js
+      code: |
+        function yieldWithTimeout() {
+          return new Promise((resolve) => setTimeout(resolve, 0));
+        }
+  - point: '`await scheduler.yield()` setzt die Fortsetzung **vor** andere Tasks gleicher Priorität.'
+    explain: 'Ein fremdes Skript kann sich so nicht mehr zwischen deine Häppchen drängeln, ein Klick aber schon. Laut MDN-Kompatibilitätsdaten gibt es es ab Chrome 129 und Firefox 142, nicht in Safari (geprüft Dezember 2026).'
+    code:
+      lang: js
+      code: |
+        async function myJob() {
+          partOne();
+          await scheduler.yield(); // Fortsetzung vor anderen wartenden Tasks
+          partTwo();
+        }
+  - point: '`scheduler.postTask()` kennt `user-blocking`, `user-visible` (Standard) und `background`.'
+    explain: 'Tasks eines Schedulers laufen streng nach Priorität. Optional gibt es `delay` und ein `signal` zum Abbrechen.'
+    code:
+      lang: js
+      code: |
+        scheduler.postTask(updateResults, { priority: 'user-blocking' });
+        scheduler.postTask(prefetchNextPage);                    // user-visible
+        scheduler.postTask(sendAnalytics, { priority: 'background' });
+
+        const controller = new TaskController({ priority: 'background' });
+        scheduler.postTask(buildIndex, { signal: controller.signal });
+        controller.abort(); // Task wird nicht mehr ausgeführt
+  - point: '`requestIdleCallback` läuft nur in **Leerlaufzeit**. Für nötige Arbeit brauchst du ein `timeout`.'
+    explain: 'Das passt für Arbeit, die niemand sieht, z.B. Analytics. Leerlaufphasen sind höchstens 50 ms lang. Ohne `timeout` können laut MDN mehrere Sekunden vergehen.'
+    code:
+      lang: js
+      code: |
+        requestIdleCallback(function work(deadline) {
+          while (deadline.timeRemaining() > 0 && queue.length) {
+            runTask(queue.shift());
+          }
+          if (queue.length) requestIdleCallback(work, { timeout: 2000 });
+        }, { timeout: 2000 }); // spätestens nach 2 s, auch ohne Leerlauf
+  - point: 'Erst die **sichtbare Rückmeldung**, dann yielden, dann die teure Arbeit.'
+    explain: 'INP misst bis zum nächsten Bild nach der Eingabe, nicht bis alles fertig ist. Ohne Yield steht der Text zwar im DOM, gezeichnet wird er aber erst nach der ganzen Arbeit.'
+    code:
+      lang: js
+      code: |
+        async function onSaveClick() {
+          validateForm();
+          showSpinner();        // was der Nutzer sofort sehen soll
+          await yieldToMain();  // Browser zeichnet
+          saveToDatabase();     // was warten kann
+          sendAnalytics();
+        }
+  - point: 'Lange Schleifen in Häppchen: yielde erst, wenn seit dem letzten Yield etwa **50 ms** vergangen sind.'
+    explain: 'Jede neue Task hat etwas Verwaltungsaufwand. Nach jedem Element zu yielden kostet darum unnötig Zeit. Mit dem Zeitbudget wird keine Task zum Long Task.'
+    code:
+      lang: js
+      code: |
+        async function processAll(items) {
+          let lastYield = performance.now();
+          for (const item of items) {
+            processItem(item);
+            if (performance.now() - lastYield > 50) {
+              await yieldToMain();
+              lastYield = performance.now();
+            }
+          }
+        }
+  - point: 'Ein **Web Worker** rechnet auf einem eigenen Thread, hat aber **kein DOM**. Ein `ArrayBuffer` wechselt per Transfer ohne Kopie den Besitzer.'
+    explain: '`postMessage` kopiert sonst per Structured Clone. Nach dem Transfer ist der Puffer beim Sender leer (detached), `byteLength` ist 0. Ein Typed Array ist selbst nicht transferierbar, sein `.buffer` schon.'
+    code:
+      lang: js
+      code: |
+        const bytes = new Uint8Array(8 * 1024 * 1024);
+        worker.postMessage(bytes);                 // Kopie: beide haben 8 MiB
+        worker.postMessage(bytes, [bytes.buffer]); // Transfer: keine Kopie
+        console.log(bytes.byteLength);             // 0
+  - point: 'React: **`startTransition`** und **`useDeferredValue`** machen Rendern unterbrechbar.'
+    explain: 'Kommt während einer Transition ein anderes Update, rendert React erst das. Für `useDeferredValue` braucht die langsame Komponente `memo`. Beides hilft nur gegen teures Rendern in React, teure Rechnungen teilst du selbst auf.'
+    code:
+      lang: jsx
+      code: |
+        const [isPending, startTransition] = useTransition();
+
+        function selectTab(tab) {
+          startTransition(() => {
+            setTab(tab); // teures Rendern, unterbrechbar
+          });
+        }
+terms:
+  - { term: 'Yielding', definition: 'Die laufende Task absichtlich beenden und den Rest später fortsetzen, damit der Browser dazwischen Eingaben verarbeiten und rendern kann.' }
+  - { term: 'Task', definition: 'Eine Arbeitseinheit des Event Loops, z.B. ein Event-Handler, ein Timer-Callback oder ein Skript. Während einer Task kann der Browser nichts anderes auf dem Hauptthread tun.' }
+  - { term: 'Fortsetzung (Continuation)', definition: 'Der Rest einer Funktion nach einem Yield. Bei scheduler.yield() läuft er laut Spezifikation vor anderen Tasks gleicher Priorität.' }
+  - { term: 'scheduler.postTask()', definition: 'Plant eine Task mit Priorität user-blocking, user-visible oder background. Teil der Prioritized Task Scheduling API.' }
+  - { term: 'requestIdleCallback()', definition: 'Ruft eine Funktion in einer Leerlaufphase des Browsers auf. Für unwichtige Arbeit wie Analytics oder Vorberechnungen.' }
+  - { term: 'Web Worker', definition: 'Ein Skript auf einem eigenen Thread. Kein Zugriff auf das DOM, Kommunikation nur über Nachrichten.' }
+  - { term: 'Structured Clone', definition: 'Der Algorithmus, mit dem postMessage Daten kopiert. Kann mehr als JSON (Map, Date, ArrayBuffer), aber keine Funktionen und keine DOM-Knoten.' }
+  - { term: 'Transferable', definition: 'Ein Objekt wie ArrayBuffer, das per postMessage ohne Kopie übergeben werden kann. Danach ist es beim Sender nicht mehr nutzbar (detached).' }
+related:
+  - performance/core-web-vitals
+  - performance/hauptthread-long-tasks
+  - performance/devtools-performance
+  - performance/events-effizient
+  - performance/third-party-skripte
+  - css/containment
+  - css/layout-thrashing
+interview:
+  - question: Wie gehst du vor, wenn eine Seite einen schlechten INP hat?
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Erst die langsame Interaktion finden, am besten aus Felddaten, dann ihre drei Phasen anschauen. Ist die Eingabeverzögerung groß, blockiert andere Arbeit, z.B. Skripte beim Laden: aufteilen oder später starten. Ist die Verarbeitung groß, tut der Handler zu viel: weniger tun, erst Feedback zeigen, Rest nach einem Yield. Ist die Darstellungsverzögerung groß, ist das Rendern teuer: kleineres DOM, weniger Layout, `content-visibility`.
+    detail: |
+      INP ist die Summe aus Eingabeverzögerung, Verarbeitung und Darstellungsverzögerung. Jede Phase hat eine andere Ursache:
+
+      - **Eingabeverzögerung:** Laut web.dev oft Skriptarbeit beim Laden, wiederkehrende Timer (`setInterval`), überlappende Interaktionen beim schnellen Tippen oder JavaScript-Animationen.
+      - **Verarbeitung:** teure Handler, unnötiges Neu-Rendern, erzwungene synchrone Layouts.
+      - **Darstellungsverzögerung:** großes DOM, viel HTML auf einmal per JavaScript, teure Styles und Layouts.
+
+      Die drei Phasen liest du aus `event`-Einträgen ab, siehe [Core Web Vitals](/performance/core-web-vitals/). Welche Funktion bremst, zeigt das [Performance-Panel](/performance/devtools-performance/).
+    pitfalls:
+      - 'Sofort Code umbauen, ohne zu wissen, welche Phase groß ist. Yielding hilft z.B. kaum, wenn das Rendern selbst teuer ist.'
+  - question: 'Was ist der Unterschied zwischen `setTimeout(fn, 0)` und `await scheduler.yield()`?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Beide beenden die aktuelle Task, damit der Browser dazwischen Eingaben verarbeiten kann. `setTimeout` stellt den Rest ans Ende der Warteschlange, andere wartende Tasks laufen zuerst. `scheduler.yield()` gibt der Fortsetzung eine höhere Priorität als anderen Tasks gleicher Priorität, der Rest deiner Arbeit kommt also früher dran.
+    detail: |
+      Laut Prioritized Task Scheduling hat jede Priorität zwei Stufen: Tasks und Fortsetzungen. Eine Fortsetzung mit `user-visible` liegt über normalen `user-visible`-Tasks, aber unter `user-blocking`.
+
+      Dazu kommt bei `setTimeout` die Drosselung: Laut HTML-Spezifikation gilt nach fünf verschachtelten Timern mindestens 4 ms Wartezeit.
+
+      Laut MDN-Kompatibilitätsdaten gibt es `scheduler.yield()` ab Chrome 129 und Firefox 142, in Safari nicht (geprüft Dezember 2026). Darum braucht man einen Rückfall.
+    pitfalls:
+      - '`await Promise.resolve()` ist kein Yield. Microtasks laufen noch in derselben Task, der Browser kommt nicht dazwischen.'
+  - question: Was passiert hier, und wie verbesserst du den INP?
+    level: schwer
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        saveButton.addEventListener('click', () => {
+          const data = collectForm();
+          const report = buildReport(data); // ca. 300 ms
+          sendAnalytics(report);
+          status.textContent = 'Gespeichert';
+        });
+    short: |
+      Alles läuft in einer Task. Der Browser kann erst nach 300 ms ein Bild zeichnen, die Interaktion dauert also mindestens so lange. Besser: sofort eine Rückmeldung setzen, yielden, dann `buildReport` ausführen. `sendAnalytics` hat keine Eile und kann mit niedriger Priorität laufen.
+    detail: |
+      INP misst bis zum nächsten Bild nach der Eingabe. Steht die sichtbare Änderung vor dem Yield, endet die Interaktion mit diesem Bild. Die teure Arbeit läuft danach in neuen Tasks.
+
+      Ist `buildReport` selbst lang, teilst du es zusätzlich in Häppchen oder verschiebst es in einen Web Worker. Dann kann auch ein zweiter Klick während der Arbeit sofort reagieren.
+    example:
+      lang: js
+      code: |
+        saveButton.addEventListener('click', async () => {
+          status.textContent = 'Speichert …';
+          await yieldToMain();
+          const report = buildReport(collectForm());
+          status.textContent = 'Gespeichert';
+          scheduler.postTask(() => sendAnalytics(report), { priority: 'background' });
+        });
+    pitfalls:
+      - 'Die Arbeit wird durch Yielden nicht kürzer. Sie blockiert nur nicht mehr das nächste Bild.'
+  - question: Wann lohnt sich ein Web Worker, und wann nicht?
+    level: mittel
+    kind: Architektur
+    short: |
+      Wenn reine Rechenarbeit lange dauert und wenig Daten hin und her muss: Parsen, Filtern großer Listen, Bildverarbeitung, Kompression. Nicht, wenn die Arbeit das DOM braucht, wenn sie nur wenige Millisekunden dauert oder wenn bei jeder Nachricht große Objekte kopiert werden müssen.
+    detail: |
+      Ein Worker hat keinen Zugriff auf das DOM. `postMessage` kopiert die Daten per Structured Clone, und diese Kopie kostet Zeit auf beiden Threads. Große Binärdaten überträgst du als Transferable, z.B. einen `ArrayBuffer`. Dann gibt es keine Kopie, aber der Sender verliert den Zugriff.
+
+      web.dev betont: Arbeit außerhalb des Hauptthreads macht eine App nicht schneller, sie hält aber den Hauptthread frei. Bibliotheken wie Comlink verstecken `postMessage` hinter Funktionsaufrufen, die Promises zurückgeben.
+    pitfalls:
+      - 'Erwarten, dass ein Worker das Rendern beschleunigt. Style, Layout und Paint bleiben auf dem Hauptthread.'
+  - question: Was bedeutet Yielding?
+    level: leicht
+    kind: Definition
+    short: |
+      Lange Arbeit absichtlich unterbrechen, damit der Browser dazwischen auf Eingaben reagieren und ein Bild zeichnen kann. Technisch beendest du die aktuelle Task und setzt den Rest in einer neuen Task fort, z.B. mit `await scheduler.yield()`.
+    detail: |
+      Der Browser arbeitet Tasks nacheinander ab. Während einer Task kommt er nicht an Eingaben oder ans Rendern. Eine Task über 50 ms gilt als Long Task, mehr dazu in [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+
+      Yielding macht die Gesamtarbeit nicht kleiner, oft wird sie sogar etwas länger. Dafür bleibt die Seite reaktionsfähig.
+  - question: 'React-Seite: Beim Tippen in ein Suchfeld hakt jeder Buchstabe, weil darunter eine große Liste neu rendert. Was tust du?'
+    level: schwer
+    kind: Debugging
+    short: |
+      Das Eingabefeld muss sofort reagieren, die Liste darf nachziehen. Ich übergebe der Liste `useDeferredValue(query)` und packe die Liste in `memo`. Dann rendert React erst das Feld und die Liste im Hintergrund. Kommt ein neuer Buchstabe, bricht React das alte Rendern ab.
+    detail: |
+      Laut react.dev lässt sich ein Eingabefeld nicht selbst per Transition steuern, weil es synchron reagieren muss. Deshalb wird nicht `setQuery` verzögert, sondern der Wert für die Liste.
+
+      Ohne `memo` würde die Liste trotzdem bei jedem Tastendruck mit dem alten Wert neu rendern, und der Vorteil wäre weg. `useDeferredValue` verhindert auch keine zusätzlichen Netzwerkanfragen. Dafür brauchst du Debounce oder Abbrechen.
+    example:
+      lang: jsx
+      code: |
+        const SlowList = memo(function SlowList({ query }) { /* … */ });
+
+        function Search() {
+          const [query, setQuery] = useState('');
+          const deferredQuery = useDeferredValue(query);
+          return (
+            <>
+              <input value={query} onChange={(e) => setQuery(e.target.value)} />
+              <SlowList query={deferredQuery} />
+            </>
+          );
+        }
+exercises:
+  - title: Handler mit Rückmeldung zuerst
+    task: |
+      Der Handler unten blockiert etwa 250 ms. Bau ihn so um, dass „Filtert …“ sofort zu sehen ist und die Arbeit danach läuft. Schreib dafür eine Funktion `yieldToMain()` mit Rückfall für Browser ohne `scheduler.yield()`.
+    start:
+      lang: js
+      code: |
+        filterButton.addEventListener('click', () => {
+          status.textContent = 'Filtert …';
+          const rows = applyFilters(allRows); // ca. 250 ms
+          renderRows(rows);
+          status.textContent = `${rows.length} Treffer`;
+        });
+    goal: |
+      „Filtert …“ erscheint im nächsten Bild. Die Interaktion dauert nicht mehr so lange wie `applyFilters`.
+    hint: |
+      `status.textContent` steht schon vorne, aber ohne Yield zeichnet der Browser erst am Ende. Prüf beim Rückfall, ob `globalThis.scheduler?.yield` existiert.
+    solution:
+      lang: js
+      code: |
+        function yieldToMain() {
+          if (globalThis.scheduler?.yield) return scheduler.yield();
+          return new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        filterButton.addEventListener('click', async () => {
+          status.textContent = 'Filtert …';
+          await yieldToMain(); // Browser darf jetzt zeichnen
+          const rows = applyFilters(allRows);
+          renderRows(rows);
+          status.textContent = `${rows.length} Treffer`;
+        });
+    explanation: |
+      Ohne Yield läuft alles in einer Task, der Browser zeichnet erst danach. Mit Yield endet die Task nach der Textänderung. Der Browser kann das Bild mit „Filtert …“ zeichnen, und INP endet dort. Die Arbeit dauert weiter 250 ms. Klickt jemand währenddessen, wartet dieser Klick allerdings noch. Dagegen hilft, `applyFilters` selbst in Häppchen zu teilen (nächste Übung) oder in einen Worker zu verschieben.
+  - title: Eine lange Schleife in Häppchen
+    task: |
+      `items` hat 20.000 Einträge, `processItem` braucht je etwa 0,05 ms. Teile die Schleife so auf, dass keine Task länger als etwa 50 ms dauert. Yielde aber nicht nach jedem Eintrag.
+    start:
+      lang: js
+      code: |
+        function processAll(items) {
+          for (const item of items) {
+            processItem(item);
+          }
+        }
+    goal: |
+      Die Schleife yieldet nur, wenn seit dem letzten Yield mindestens 50 ms vergangen sind.
+    hint: |
+      Merk dir `performance.now()` beim letzten Yield. Die Funktion muss `async` werden.
+    solution:
+      lang: js
+      code: |
+        async function processAll(items) {
+          let lastYield = performance.now();
+          for (const item of items) {
+            processItem(item);
+            if (performance.now() - lastYield > 50) {
+              await yieldToMain();
+              lastYield = performance.now();
+            }
+          }
+        }
+    explanation: |
+      20.000 × 0,05 ms sind etwa 1 s Arbeit. Am Stück wäre das ein einziger Long Task. Mit dem Zeitbudget entstehen etwa 20 Tasks zu je 50 ms, dazwischen kann der Browser reagieren. Nach jedem Eintrag zu yielden hieße 20.000 Tasks, und jeder Yield kostet etwas Zeit. web.dev nennt 50 ms als üblichen Wert, du kannst ihn anpassen.
+  - title: Rechnen im Worker, Ergebnis ohne Kopie
+    task: |
+      `makeHistogram(pixels)` rechnet auf einem `Uint8ClampedArray` mit mehreren Megabyte und blockiert den Hauptthread. Verschieb die Berechnung in einen Worker. Die Pixeldaten sollen nicht kopiert werden.
+    start:
+      lang: js
+      code: |
+        const pixels = ctx.getImageData(0, 0, w, h).data;
+        const histogram = makeHistogram(pixels); // blockiert
+        drawHistogram(histogram);
+    goal: |
+      Der Hauptthread schickt die Pixel ohne Kopie und zeichnet das Ergebnis, wenn die Antwort kommt.
+    hint: |
+      Ein Typed Array selbst ist nicht transferierbar, sein `.buffer` schon.
+    solution:
+      lang: js
+      code: |
+        // main.js
+        const worker = new Worker(new URL('./histogram.worker.js', import.meta.url), { type: 'module' });
+        const pixels = ctx.getImageData(0, 0, w, h).data;
+        worker.postMessage(pixels, [pixels.buffer]); // übertragen, nicht kopieren
+        worker.onmessage = (e) => drawHistogram(e.data);
+
+        // histogram.worker.js
+        self.onmessage = (e) => {
+          self.postMessage(makeHistogram(e.data));
+        };
+    explanation: |
+      Laut MDN sind Typed Arrays zwar serialisierbar, aber nicht transferierbar. Du überträgst deshalb ihren `ArrayBuffer`. Danach hat `pixels.byteLength` im Hauptthread den Wert 0. Brauchst du die Pixel später noch, schickt der Worker sie wieder zurück, ebenfalls per Transfer. Das Histogramm selbst ist klein, die Kopie bei der Antwort kostet kaum etwas.
+quiz:
+  - question: 'In welcher Reihenfolge erscheinen die Ausgaben in Chrome?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        setTimeout(() => console.log('A'), 0);
+        (async () => {
+          console.log('B');
+          await scheduler.yield();
+          console.log('C');
+        })();
+    options:
+      - 'B, A, C'
+      - 'B, C, A'
+      - 'A, B, C'
+      - 'C, B, A'
+    answer: 1
+    explanation: |
+      `B` läuft sofort. Danach warten zwei Tasks: der Timer für `A` und die Fortsetzung für `C`. Die Fortsetzung von `scheduler.yield()` kommt vor andere wartende Tasks, deshalb `C` vor `A`. Mit `setTimeout` statt `scheduler.yield()` wäre es B, A, C.
+  - question: 'Richtig oder falsch: `await Promise.resolve()` in einer langen Schleife gibt dem Browser Gelegenheit, einen Klick zu verarbeiten.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Ein aufgelöstes Promise setzt den Rest als Microtask fort. Microtasks laufen noch innerhalb derselben Task, bevor der Browser zur nächsten Task oder zum Rendern kommt. Zum Yielden brauchst du eine neue Task: `scheduler.yield()`, `setTimeout` oder `postTask`.
+  - question: 'Ein Klick-Handler setzt `status.textContent = ''Lädt …''` und rechnet dann 300 ms. Was sieht der Nutzer?'
+    kind: Vorhersage
+    options:
+      - 'Sofort „Lädt …“, nach 300 ms das Ergebnis'
+      - '300 ms lang nichts, dann direkt das Ergebnis'
+      - 'Erst das Ergebnis, dann „Lädt …“'
+      - 'Je nach Browser sofort „Lädt …“'
+    answer: 1
+    explanation: |
+      Die Textänderung steht zwar im DOM, aber gezeichnet wird erst nach der Task. Weil die Rechnung in derselben Task läuft, kommt „Lädt …“ nie auf den Bildschirm. Erst ein Yield nach der Textänderung lässt den Browser zeichnen.
+  - question: 'Welche Prioritäten kennt `scheduler.postTask()`? (Mehrere richtig)'
+    options:
+      - '`user-blocking`'
+      - '`user-visible`'
+      - '`idle`'
+      - '`background`'
+    answer: [0, 1, 3]
+    explanation: |
+      Laut Prioritized Task Scheduling gibt es `user-blocking` (höchste), `user-visible` (Standard) und `background` (niedrigste). Für Arbeit im Leerlauf gibt es das getrennte `requestIdleCallback`.
+  - question: 'Nach `worker.postMessage(bytes, [bytes.buffer])` liest der Hauptthread `bytes.byteLength`. Was kommt heraus?'
+    kind: Vorhersage
+    options:
+      - 'Die ursprüngliche Länge'
+      - '0'
+      - 'Ein Fehler wird geworfen'
+      - 'undefined'
+    answer: 1
+    explanation: |
+      Der `ArrayBuffer` wurde übertragen, nicht kopiert. Laut MDN ist er danach beim Sender detached: Lesen oder Schreiben der Daten wirft, `byteLength` ist 0.
+  - question: Wo steckt der Fehler?
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        // Analytics sollen den Klick nicht ausbremsen
+        button.addEventListener('click', () => {
+          openMenu();
+          requestIdleCallback(() => sendAnalytics('menu'));
+          requestIdleCallback(() => saveDraft(form));
+        });
+    options:
+      - '`requestIdleCallback` gibt es nur in Workern.'
+      - '`saveDraft` ist wichtig und hat kein `timeout`. Es kann sehr lange dauern, bis es läuft.'
+      - '`openMenu` müsste in `requestIdleCallback` stehen.'
+      - 'Zwei Idle-Callbacks in einem Handler sind nicht erlaubt.'
+    answer: 1
+    explanation: |
+      Idle-Callbacks laufen nur, wenn der Browser Leerlauf hat. MDN empfiehlt für nötige Arbeit ausdrücklich ein `timeout`, sonst können mehrere Sekunden vergehen. Wird die Seite vorher geschlossen, ist der Entwurf weg. Analytics im Leerlauf sind dagegen in Ordnung. Außerdem kennt Safari `requestIdleCallback` laut MDN-Kompatibilitätsdaten nur in der Technology Preview hinter einer Einstellung (geprüft Dezember 2026).
+  - question: 'Richtig oder falsch: Ein Web Worker kann eine lange Liste direkt ins DOM schreiben und so das Rendern vom Hauptthread nehmen.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Worker haben keinen Zugriff auf das DOM. Sie können Daten vorbereiten und per Nachricht zurückschicken. Das Einfügen ins DOM, Style, Layout und Paint bleiben auf dem Hauptthread.
+sources:
+  - { title: 'web.dev: Optimize Interaction to Next Paint', url: 'https://web.dev/articles/optimize-inp' }
+  - { title: 'web.dev: Optimize long tasks', url: 'https://web.dev/articles/optimize-long-tasks' }
+  - { title: 'web.dev: Optimize input delay', url: 'https://web.dev/articles/optimize-input-delay' }
+  - { title: 'web.dev: Use web workers to run JavaScript off the main thread', url: 'https://web.dev/articles/off-main-thread' }
+  - { title: 'Chrome for Developers: Use scheduler.yield() to break up long tasks', url: 'https://developer.chrome.com/blog/use-scheduler-yield' }
+  - { title: 'WICG: Prioritized Task Scheduling', url: 'https://wicg.github.io/scheduling-apis/' }
+  - { title: 'WHATWG HTML: Timers (Verschachtelung und 4 ms)', url: 'https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html' }
+  - { title: 'W3C: Cooperative Scheduling of Background Tasks (requestIdleCallback)', url: 'https://w3c.github.io/requestidlecallback/' }
+  - { title: 'MDN: Window.requestIdleCallback()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/requestIdleCallback' }
+  - { title: 'MDN: Transferable objects', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Transferable_objects' }
+  - { title: 'MDN browser-compat-data: Scheduler', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/Scheduler.json' }
+  - { title: 'react.dev: useTransition', url: 'https://react.dev/reference/react/useTransition' }
+  - { title: 'react.dev: useDeferredValue', url: 'https://react.dev/reference/react/useDeferredValue' }
+  - { title: 'angular.dev: NgZone', url: 'https://angular.dev/api/core/NgZone' }
+  - { title: 'angular.dev: Angular without ZoneJS (Zoneless)', url: 'https://angular.dev/guide/zoneless' }
+  - { title: 'Next.js: Script Component (strategy)', url: 'https://nextjs.org/docs/app/api-reference/components/script' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  FeedbackFirstPlayground,
+  TransferPlayground,
+  WorkerPlayground,
+  YieldingPlayground,
+} from '@/components/react/demos/performance/InpVerbessernPlaygrounds';
+
+## Kurz gesagt
+
+INP misst, wie lange es von einem Klick, Tap oder Tastendruck bis zum **nächsten Bild** dauert. Um ihn zu verbessern, hältst du den Hauptthread frei: Rückmeldung zuerst, teure Arbeit danach, in kleinen Häppchen oder auf einem anderen Thread.
+
+```js
+button.addEventListener('click', async () => {
+  showSpinner();           // sichtbare Rückmeldung zuerst
+  await scheduler.yield(); // Browser darf zeichnen und Eingaben verarbeiten
+  doExpensiveWork();       // der Rest läuft in einer neuen Task
+});
+```
+
+Was INP genau misst, die Schwellen und die drei Phasen stehen in [Core Web Vitals](/performance/core-web-vitals/). Warum JavaScript den Hauptthread so stark belegt und was Long Tasks und Long Animation Frames sind, erklärt [Hauptthread, Long Tasks und die Kosten von JavaScript](/performance/hauptthread-long-tasks/). Wie du die langsame Funktion findest, zeigt [Das Performance-Panel lesen](/performance/devtools-performance/). Hier geht es darum, **was du dann änderst**.
+
+## Erst die Phase finden
+
+Eine Interaktion besteht aus drei Phasen. Jede hat eine andere Ursache und einen anderen Hebel:
+
+| Phase | Typische Ursache | Was hilft |
+|---|---|---|
+| Eingabeverzögerung | Andere Arbeit läuft noch: Skripte beim Laden, Timer, vorige Interaktion | Lange Tasks aufteilen, Timer reduzieren, Arbeit später starten |
+| Verarbeitung | Dein Handler tut zu viel | Weniger tun, erst Feedback, Rest nach einem Yield oder im Worker |
+| Darstellungsverzögerung | Teures Rendern danach: großes DOM, viel Layout | Kleineres DOM, `content-visibility`, weniger HTML auf einmal |
+
+```js
+// e ist ein PerformanceEventTiming-Eintrag (Typ "event")
+const inputDelay = e.processingStart - e.startTime;
+const processing = e.processingEnd - e.processingStart;
+const presentation = e.startTime + e.duration - e.processingEnd;
+// Die größte Phase entscheidet, wo du ansetzt
+```
+
+### Eingabeverzögerung
+
+Der Klick ist da, aber der Hauptthread ist noch mit etwas anderem beschäftigt. Laut web.dev passiert das oft beim Laden: Skripte werden geladen, geparst, kompiliert und ausgeführt, z.B. beim Hydrieren einer App. Weitere Ursachen sind wiederkehrende Timer, JavaScript-Animationen und Interaktionen, die sich überlappen, etwa beim schnellen Tippen.
+
+<CodeCompare
+  lang="js"
+  badNote="Läuft alle 100 ms, auch wenn sich nichts geändert hat. Trifft ein Klick auf diesen Timer, wartet er."
+  goodNote="Rechnet nur bei neuen Daten. Teure Teile laufen in Häppchen mit Yield."
+  bad={`setInterval(() => {
+  recalculateDashboard(); // ca. 80 ms
+}, 100);`}
+  good={`store.subscribe(async () => {
+  await yieldToMain();
+  recalculateDashboard();
+});`}
+/>
+
+Gegen überlappende Eingaben helfen Debounce und das Abbrechen veralteter Anfragen mit `AbortController`. Beides behandelt [Debounce, Throttle, passive Listener und requestAnimationFrame](/performance/events-effizient/).
+
+### Verarbeitung
+
+Der beste allgemeine Rat von web.dev: **Tu weniger im Handler.** Ändere nur, was sich wirklich ändert, statt alles neu zu bauen. Vermeide erzwungene synchrone Layouts (Schreiben, dann Lesen von Layoutwerten), siehe [Layout Thrashing](/css/layout-thrashing/).
+
+```js
+list.addEventListener('click', (e) => {
+  const row = e.target.closest('li');
+  row?.classList.toggle('selected'); // nur diese eine Zeile ändern
+  // nicht: renderWholeList(items);   // alle 5000 Zeilen neu bauen
+});
+```
+
+Was danach noch übrig ist, verschiebst du hinter das nächste Bild. Wie das geht, zeigen die nächsten Abschnitte.
+
+### Darstellungsverzögerung
+
+Der Handler ist fertig, aber Style, Layout und Paint für das nächste Bild dauern lange. Laut web.dev helfen ein kleineres DOM, `content-visibility` für Inhalte außerhalb des Viewports und Vorsicht beim Erzeugen großer HTML-Mengen per JavaScript. Mehr zu `content-visibility` steht in [Containment](/css/containment/).
+
+```css
+.comment-list > li {
+  content-visibility: auto;           /* außerhalb des Viewports nicht rendern */
+  contain-intrinsic-size: auto 120px; /* geschätzte Höhe als Platzhalter */
+}
+```
+
+## Yielding: dem Browser Platz machen
+
+Der Browser arbeitet auf dem Hauptthread **Tasks** nacheinander ab: einen Event-Handler, einen Timer, ein Skript. Laut HTML-Spezifikation darf er zwischen zwei Tasks frei wählen, aus welcher Warteschlange er die nächste nimmt, und er kann rendern. **Während** einer Task geht beides nicht. Den Event Loop selbst behandelt später das Thema JavaScript.
+
+**Yielden** heißt: Du beendest die aktuelle Task absichtlich und setzt den Rest in einer neuen Task fort. Dazwischen kommt ein wartender Klick dran.
+
+```js
+async function runJob(parts) {
+  for (const part of parts) {
+    part();              // ein Häppchen Arbeit
+    await yieldToMain(); // Task beenden, Rest später
+  }
+}
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 420 176" role="img" aria-labelledby="inpv-fig-title">
+    <title id="inpv-fig-title">Oben ein Job von 400 ms am Stück: Ein Klick nach 60 ms wartet bis zum Ende, also etwa 340 ms. Unten derselbe Job in acht Häppchen zu 50 ms: Der Klick läuft nach dem aktuellen Häppchen, er wartet höchstens etwa 50 ms.</title>
+    <text x="10" y="20" fontSize="13" fontWeight="700" fill="#1e1226">Am Stück</text>
+    <rect x="10" y="30" width="320" height="28" rx="4" fill="#7b3fb8" />
+    <text x="170" y="49" fontSize="12" fill="#ffffff" textAnchor="middle">Job 400 ms</text>
+    <rect x="330" y="30" width="24" height="28" rx="4" fill="#d24b3e" />
+    <line x1="58" y1="24" x2="58" y2="64" stroke="#d24b3e" strokeWidth="3" />
+    <line x1="58" y1="68" x2="330" y2="68" stroke="#d24b3e" strokeWidth="2" strokeDasharray="4 3" />
+    <text x="194" y="82" fontSize="12" fill="#8b1f16" textAnchor="middle">Klick wartet ca. 340 ms</text>
+    <text x="10" y="108" fontSize="13" fontWeight="700" fill="#1e1226">In Häppchen mit Yield</text>
+    <rect x="10" y="118" width="38" height="28" rx="3" fill="#7b3fb8" />
+    <rect x="50" y="118" width="38" height="28" rx="3" fill="#7b3fb8" />
+    <rect x="90" y="118" width="20" height="28" rx="3" fill="#d24b3e" />
+    <rect x="112" y="118" width="38" height="28" rx="3" fill="#7b3fb8" />
+    <rect x="152" y="118" width="38" height="28" rx="3" fill="#7b3fb8" />
+    <rect x="192" y="118" width="38" height="28" rx="3" fill="#7b3fb8" />
+    <rect x="232" y="118" width="38" height="28" rx="3" fill="#7b3fb8" />
+    <rect x="272" y="118" width="38" height="28" rx="3" fill="#7b3fb8" />
+    <rect x="312" y="118" width="38" height="28" rx="3" fill="#7b3fb8" />
+    <line x1="58" y1="112" x2="58" y2="152" stroke="#d24b3e" strokeWidth="3" />
+    <text x="100" y="166" fontSize="12" fill="#8b1f16" textAnchor="middle">Klick nach dem Häppchen</text>
+  </svg>
+  <figcaption>Vereinfachtes Modell: Derselbe Job am Stück und in Häppchen zu 50 ms. Rot: der Klick und sein Handler.</figcaption>
+</figure>
+
+<Callout type="achtung" title="Ein Promise ist kein Yield">
+`await Promise.resolve()` oder `queueMicrotask()` setzen den Rest als **Microtask** fort. Microtasks laufen noch innerhalb derselben Task. Der Browser kommt dazwischen weder an Eingaben noch ans Rendern.
+</Callout>
+
+### setTimeout(0): hinten anstellen
+
+Der älteste Weg zu yielden ist `setTimeout` mit 0 ms. Der Callback wird eine eigene Task, auch bei 0. Laut web.dev hat das einen Nachteil: Die neue Task kommt ans **Ende** der Warteschlange. Haben andere Skripte schon Tasks eingeplant, laufen die zuerst, und dein Job wird später fertig.
+
+```js
+function yieldWithTimeout() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+// Laut HTML-Spezifikation: Nach fünf verschachtelten Timern
+// wird ein Timeout unter 4 ms auf 4 ms angehoben.
+```
+
+Die Regel in der HTML-Spezifikation lautet: Ist die Verschachtelungstiefe größer als 5 und das Timeout kleiner als 4, wird es auf 4 gesetzt. Eine Kette aus Timern, die sich jeweils selbst neu planen, wartet also nach fünf Schritten mindestens 4 ms pro Schritt.
+
+### scheduler.yield(): die Fortsetzung zuerst
+
+`scheduler.yield()` gehört zur Prioritized Task Scheduling API. Es gibt ein Promise zurück, das in einer **neuen Task** aufgelöst wird. Laut Spezifikation hat diese Fortsetzung eine höhere Priorität als normale Tasks derselben Stufe:
+
+| Stufe (effektive Priorität) | Task | Fortsetzung |
+|---|---|---|
+| `user-blocking` | 4 | 5 |
+| `user-visible` | 2 | 3 |
+| `background` | 0 | 1 |
+
+Ohne umgebende `postTask`-Task gilt `user-visible`. Die Fortsetzung kommt also vor normalen Tasks dieser Stufe dran. Ein fremdes Skript kann sich nicht mehr zwischen deine Häppchen drängeln, ein Klick aber schon.
+
+```js
+async function myJob() {
+  partOne();
+  await scheduler.yield(); // Fortsetzung vor anderen wartenden Tasks
+  partTwo();
+}
+```
+
+Probier beides aus. Die fremden Tasks stehen schon in der Warteschlange, bevor der Job startet:
+
+<div className="not-prose demo-island" data-pagefind-ignore><YieldingPlayground /></div>
+
+<Callout type="achtung" title="Browser-Unterstützung von scheduler">
+Laut MDN-Kompatibilitätsdaten gibt es `scheduler.yield()` ab Chrome 129 und Firefox 142, `scheduler.postTask()` ab Chrome 94 und Firefox 142. Safari unterstützt beide nicht (geprüft Dezember 2026). Du brauchst also immer einen Rückfall.
+</Callout>
+
+### Feature Detection und Rückfall
+
+web.dev empfiehlt eine kleine Hilfsfunktion: `scheduler.yield()`, wenn vorhanden, sonst `setTimeout`. Im Rückfall verlierst du nur die Vorfahrt der Fortsetzung, das Yielden selbst funktioniert.
+
+```js
+function yieldToMain() {
+  if (globalThis.scheduler?.yield) {
+    return scheduler.yield();
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+```
+
+Für Typprüfung in TypeScript gibt es laut Chrome-Doku das Paket `wicg-task-scheduling`, als Polyfill `scheduler-polyfill`. Der Polyfill vererbt die Priorität bei `scheduler.yield()` nicht.
+
+<Callout type="info" title="isInputPending wird nicht mehr empfohlen">
+Chromium hatte `navigator.scheduling.isInputPending()`: Yielde nur, wenn eine Eingabe wartet. Laut web.dev ist die API nicht mehr empfohlen. Sie kann `false` liefern, obwohl eine Eingabe da war, und Eingaben sind nicht der einzige Grund zu yielden. Yielde regelmäßig, egal ob gerade eine Eingabe wartet.
+</Callout>
+
+### scheduler.postTask() und Prioritäten
+
+Mit `scheduler.postTask()` planst du eine Task mit Priorität. Laut Spezifikation laufen Tasks eines Schedulers streng nach Priorität: erst `user-blocking`, dann `user-visible` (Standard), dann `background`. Optional gibt es `delay` und ein `signal` zum Abbrechen.
+
+```js
+scheduler.postTask(updateResults, { priority: 'user-blocking' });
+scheduler.postTask(prefetchNextPage);                    // user-visible
+scheduler.postTask(sendAnalytics, { priority: 'background' });
+
+const controller = new TaskController({ priority: 'background' });
+scheduler.postTask(buildIndex, { signal: controller.signal });
+controller.abort(); // Task wird nicht mehr ausgeführt
+```
+
+Ruft eine `postTask`-Task selbst `scheduler.yield()` auf, erbt die Fortsetzung deren Priorität. In einer `background`-Task läuft die Fortsetzung also vor anderer Hintergrundarbeit, aber nach allem mit höherer Priorität.
+
+### requestIdleCallback für Unwichtiges
+
+`requestIdleCallback` ruft deine Funktion erst auf, wenn der Browser nichts anderes zu tun hat. Das passt für Arbeit, die niemand sieht: Analytics, Vorberechnungen, Aufräumen. Laut Spezifikation sind Leerlaufphasen höchstens 50 ms lang, damit eine neue Eingabe nicht lange warten muss.
+
+```js
+requestIdleCallback(function work(deadline) {
+  while (deadline.timeRemaining() > 0 && queue.length) {
+    runTask(queue.shift());
+  }
+  if (queue.length) requestIdleCallback(work, { timeout: 2000 });
+}, { timeout: 2000 }); // spätestens nach 2 s, auch ohne Leerlauf
+```
+
+Ohne `timeout` können laut MDN mehrere Sekunden vergehen. Für nötige Arbeit empfiehlt MDN deshalb ein `timeout`. Laut MDN-Kompatibilitätsdaten gibt es `requestIdleCallback` ab Chrome 47 und Firefox 55, in Safari nur in der Technology Preview hinter einer Einstellung (geprüft Dezember 2026).
+
+## Erst die Oberfläche, dann die Arbeit
+
+INP endet mit dem nächsten Bild nach der Eingabe. Zeigst du **zuerst** eine Rückmeldung und yieldest dann, endet die Interaktion mit diesem Bild. Die teure Arbeit läuft danach. Sie wird dadurch nicht kürzer, aber der Nutzer sieht sofort, dass etwas passiert.
+
+```js
+async function onSaveClick() {
+  validateForm();
+  showSpinner();        // was der Nutzer sofort sehen soll
+  await yieldToMain();  // Browser zeichnet
+  saveToDatabase();     // was warten kann
+  sendAnalytics();
+}
+```
+
+web.dev zeigt noch einen zweiten Weg, der in allen Browsern funktioniert: `setTimeout` innerhalb von `requestAnimationFrame`. Der rAF-Callback läuft direkt vor dem nächsten Bild, der Timer erst danach.
+
+```js
+textBox.addEventListener('input', (e) => {
+  updateTextBox(e);                 // sofort sichtbar
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      updateWordCount();            // erst nach dem nächsten Bild
+      saveDraft();
+    }, 0);
+  });
+});
+```
+
+Vergleich die drei Varianten. Gemessen wird der echte Event-Timing-Eintrag deines Tipps:
+
+<div className="not-prose demo-island" data-pagefind-ignore><FeedbackFirstPlayground /></div>
+
+### Häppchen mit Zeitbudget
+
+Nach jedem kleinen Schritt zu yielden kostet Zeit, denn jede neue Task hat etwas Verwaltungsaufwand. web.dev schlägt vor, erst nach einem Zeitbudget zu yielden. Üblich sind **50 ms**, damit keine Task zum Long Task wird.
+
+```js
+async function processAll(items) {
+  let lastYield = performance.now();
+  for (const item of items) {
+    processItem(item);
+    if (performance.now() - lastYield > 50) {
+      await yieldToMain();
+      lastYield = performance.now();
+    }
+  }
+}
+```
+
+## Web Worker: rechnen neben dem Hauptthread
+
+Yielding verteilt die Arbeit auf dem Hauptthread. Ein **Web Worker** nimmt sie ganz herunter: Er läuft auf einem eigenen Thread. Der Hauptthread schickt eine Nachricht, der Worker rechnet und schickt das Ergebnis zurück. Laut web.dev kann das den INP verbessern, weil der Hauptthread weniger zu tun hat.
+
+```js
+// main.js
+const worker = new Worker(new URL('./primes.worker.js', import.meta.url), { type: 'module' });
+worker.postMessage({ limit: 5_000_000 });
+worker.onmessage = (e) => showResult(e.data);
+
+// primes.worker.js
+self.onmessage = (e) => self.postMessage(countPrimes(e.data.limit));
+```
+
+Probier es aus. Der Frame-Zähler läuft per `requestAnimationFrame` auf dem Hauptthread. Er zählt nur weiter, wenn der Hauptthread frei ist:
+
+<div className="not-prose demo-island" data-pagefind-ignore><WorkerPlayground /></div>
+
+### postMessage kopiert: Structured Clone und Transfer
+
+`postMessage` kopiert die Daten mit dem **Structured-Clone-Algorithmus**. Bei großen Objekten kostet das Zeit, und zwar auf dem Hauptthread. Bestimmte Objekte kannst du stattdessen **übertragen**, z.B. einen `ArrayBuffer`. Laut MDN wechselt der Speicher dann den Besitzer, ohne Kopie. Beim Sender ist der Puffer danach unbrauchbar (detached).
+
+```js
+const bytes = new Uint8Array(8 * 1024 * 1024);
+worker.postMessage(bytes);                 // Kopie: beide haben 8 MiB
+worker.postMessage(bytes, [bytes.buffer]); // Transfer: keine Kopie
+console.log(bytes.byteLength);             // 0
+```
+
+Ein Typed Array wie `Uint8Array` ist selbst nicht transferierbar, sein `.buffer` schon. Weitere Transferables sind laut MDN z.B. `MessagePort`, `ImageBitmap`, `OffscreenCanvas` und Streams.
+
+<div className="not-prose demo-island" data-pagefind-ignore><TransferPlayground /></div>
+
+### Wann sich ein Worker nicht lohnt
+
+Ein Worker hat **kein DOM**. Laut web.dev fehlen dort auch einige andere APIs. Arbeit, die Elemente liest oder ändert, bleibt auf dem Hauptthread.
+
+```js
+// primes.worker.js
+console.log(typeof document); // "undefined": kein DOM im Worker
+console.log(typeof fetch);    // "function": fetch geht
+```
+
+Ein Worker lohnt sich meist nicht, wenn:
+
+- die Arbeit nur wenige Millisekunden dauert und die Nachrichten mehr kosten als sie sparen,
+- bei jeder Nachricht große Objekte kopiert werden müssen,
+- die Arbeit eigentlich Rendern ist. Style, Layout und Paint bleiben auf dem Hauptthread.
+
+web.dev formuliert es so: Arbeit außerhalb des Hauptthreads macht eine App nicht schneller, aber auf mehr Geräten zuverlässig reaktionsfähig. Bibliotheken wie **Comlink** verstecken `postMessage` hinter Funktionen, die Promises zurückgeben.
+
+## In React, Angular und Next.js
+
+**React** kann Rendern unterbrechen. Ein Update in `startTransition` ist laut react.dev nicht blockierend: Kommt währenddessen ein anderes Update, z.B. eine Eingabe, rendert React erst das und beginnt die Transition danach neu. Die Funktion in `startTransition` läuft sofort, sie wird nicht wie bei `setTimeout` verschoben.
+
+```jsx
+const [isPending, startTransition] = useTransition();
+
+function selectTab(tab) {
+  startTransition(() => {
+    setTab(tab); // teures Rendern, unterbrechbar
+  });
+}
+```
+
+Für Werte aus Props oder Eingabefeldern gibt es `useDeferredValue`. Laut react.dev braucht die langsame Komponente dafür `memo`, sonst rendert sie trotzdem bei jedem Tastendruck. Ein Eingabefeld selbst darf nicht per Transition aktualisiert werden, es muss synchron reagieren. Beides hilft nur gegen teures **Rendern** in React. Teure Rechnungen außerhalb von React teilst du weiterhin selbst auf oder verschiebst sie in einen Worker.
+
+```jsx
+const deferredQuery = useDeferredValue(query);
+// <input> nutzt query, die langsame Liste deferredQuery
+return <SlowList query={deferredQuery} />;
+```
+
+**Angular** mit Zone.js startet nach jedem Event, Timer oder Promise eine Change Detection. Arbeit, die die Oberfläche nicht ändert, läuft laut angular.dev mit `runOutsideAngular` außerhalb der Zone und löst keine Change Detection aus. Ab Angular v21 ist **zoneless** laut angular.dev Standard. Dann lösen nur bestimmte Benachrichtigungen Change Detection aus, z.B. ein geändertes Signal im Template oder `markForCheck`.
+
+```ts
+private ngZone = inject(NgZone);
+
+startPolling() {
+  this.ngZone.runOutsideAngular(() => {
+    setInterval(() => this.checkSilently(), 1000); // keine Change Detection
+  });
+}
+```
+
+**Next.js:** Client Components hydrieren im Browser, die Regeln oben gelten genauso. Für Skripte von Drittanbietern lädt `<Script strategy="lazyOnload">` laut Next.js-Doku erst in Leerlaufzeit. Die Strategie `worker` ist experimentell und funktioniert laut Doku nicht mit dem App Router. Mehr in [Skripte von Drittanbietern](/performance/third-party-skripte/).
+
+```jsx
+import Script from 'next/script';
+
+<Script src="/vendor/chat-widget.js" strategy="lazyOnload" />
+```
+
+## Typische Fehler
+
+- **Mit Microtasks yielden.** `await Promise.resolve()` und `queueMicrotask` bleiben in derselben Task.
+- **Feedback setzen, aber nicht yielden.** Der Text steht im DOM, gezeichnet wird er erst nach der ganzen Arbeit.
+- **Nach jedem Element yielden.** Tausende Mini-Tasks kosten mehr, als sie bringen. Yielde nach einem Zeitbudget.
+- **`scheduler.yield()` ohne Rückfall.** Safari kennt es nicht (geprüft Dezember 2026), ohne Prüfung gibt es einen TypeError.
+- **Wichtige Arbeit in `requestIdleCallback` ohne `timeout`.** Sie kann lange liegen bleiben.
+- **Große Daten bei jeder Nachricht an den Worker kopieren.** Binärdaten übertragen statt kopieren.
+- **Nur den Handler anschauen.** Ist die Eingabeverzögerung oder die Darstellung groß, hilft ein schnellerer Handler wenig.
+
+<CodeCompare
+  lang="js"
+  badNote="Kein echter Yield: Die Schleife bleibt eine einzige lange Task."
+  goodNote="Neue Task nach etwa 50 ms. Ein Klick kommt dazwischen dran."
+  bad={`for (const item of items) {
+  processItem(item);
+  await Promise.resolve();
+}`}
+  good={`let last = performance.now();
+for (const item of items) {
+  processItem(item);
+  if (performance.now() - last > 50) {
+    await yieldToMain();
+    last = performance.now();
+  }
+}`}
+/>

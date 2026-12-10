@@ -56,6 +56,7 @@ Texte in diesen Feldern sind Mini-Markdown: Absätze, `- ` Listen, `` `code` ``,
 - Quiz-Optionen, die nur aus einer Zahl bestehen (`1.5`, `20`), oder `true`/`false`/`ja`/`nein` ebenfalls quoten: YAML macht sonst eine Zahl oder einen Wahrheitswert daraus, und die Prüfung schlägt fehl.
 - Links im Text auf Lektionen, die es noch nicht gibt, sind erlaubt: Sie erscheinen als Text mit „geplant“ und werden automatisch zum Link, sobald die Lektion existiert.
 - Mehrzeilige Texte mit `|` als Block schreiben.
+- Neue `.mdx`-Datei bei laufendem Dev-Server: einmal `node scripts/gen-lesson-routes.mjs` ausführen, sonst gibt es für die Lektion noch keine Route (404).
 - Prüfen: `npm run check` und Seite im Dev-Server öffnen. Ungültiges Frontmatter bricht mit klarer Meldung ab.
 
 ## Playgrounds

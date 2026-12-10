@@ -1,0 +1,755 @@
+---
+title: Skripte von Drittanbietern
+navTitle: Drittanbieter-Skripte
+topic: performance
+group: javascript
+summary: 'Analyse, Tag Manager, Chat, Videos und Werbung: Warum fremder Code bremst (Verbindungen, Hauptthread, document.write, Layout Shifts), wie du ihn misst (Lighthouse, DevTools, Resource Timing, LoAF) und wie du ihn zähmst: entfernen, später laden, Fassaden, selbst hosten, Einwilligung, Tag-Manager-Hygiene und Web Worker. Dazu SRI, CSP und Sandbox kurz, next/script, @next/third-parties und @defer in Angular.'
+level: Fortgeschritten
+tags: [Drittanbieter, Fassade, Tag Manager, Lazy Loading, Partytown]
+cheatsheet:
+  - 'Ein **Drittanbieter-Skript** ist Code, den du nicht geschrieben hast und der von fremden Servern kommt: Analyse, Tag Manager, Chat, Video-Player, Werbung, A/B-Tests.'
+  - 'Fremder Code kostet **Verbindungen** zu neuen Herkünften, **Arbeit auf deinem Hauptthread** und oft **Layout Shifts**. Du kontrollierst weder Größe noch Updates.'
+  - 'Ein klassisches `<script src>` im `head` von einem langsamen fremden Server hält Parser und erstes Rendern auf. Fällt der Server aus, wartet die Seite laut web.dev bis zum Timeout.'
+  - 'Chrome blockiert per `document.write()` eingefügte, parser-blockierende Skripte von fremden Sites unter Bedingungen wie 2G-Verbindung und kein Cache-Treffer (laut Chrome-Blog seit Chrome 55).'
+  - 'Messen: Lighthouse „Reduce the impact of third-party code“ (ab 250 ms Blockade durch fremden Code), in Lighthouse 13 als `third-parties-insight`. In DevTools die 1st/3rd-party-Tabelle im Summary-Tab, im Feld LoAF mit `scripts[].sourceURL`.'
+  - '**Fassade:** ein statisches Bild mit Button statt des echten Embeds. Erst der Klick lädt den echten Player oder Chat. Bekanntes Beispiel: `lite-youtube-embed`.'
+  - 'Später laden: `async`/`defer`, nach einer Interaktion, im Leerlauf nach `load`. Je später, desto weniger stört es, desto später ist es aber auch bereit.'
+  - '`preconnect` nur für wenige fremde Herkünfte, die du sicher früh brauchst. Selbst hosten gibt Kontrolle, aber keine automatischen Updates.'
+  - 'Tag Manager: ungenutzte Tags entfernen oder pausieren, nicht nur blockieren. Pixel vor Templates vor Custom HTML. Unwichtige Tags erst nach `Window Loaded`.'
+  - 'Partytown verlagert Skripte in einen Web Worker. Abwägungen laut Doku: gedrosselte DOM-Zugriffe, CORS-Proxy, kein `preventDefault()` auf Hauptthread-Events. Geeignet für Analyse, nicht für UI.'
+  - 'Sicherheit: SRI (`integrity`) nur für Dateien, die sich nicht ändern, CSP für erlaubte Herkünfte, fremde Inhalte in ein `sandbox`-iframe.'
+notes:
+  - point: 'Ein **Drittanbieter-Skript** ist Code, den du nicht geschrieben hast und der von fremden Servern kommt.'
+    explain: 'Dazu gehören Analyse, Tag Manager, Chat, Video-Player, Werbung und A/B-Tests. Der Code läuft auf **deinem** Hauptthread, braucht eigene Verbindungen und ändert dein Layout. Du kontrollierst aber weder Größe noch Updates.'
+    code:
+      lang: html
+      code: |
+        <head>
+          <script src="https://tags.example/container.js"></script>   <!-- blockiert -->
+          <script async src="https://analytics.example/a.js"></script>
+        </head>
+        <body>
+          <iframe src="https://video.example/embed/123"></iframe>      <!-- ganzer Player -->
+        </body>
+  - point: 'Fremder Code kostet **Verbindungen**, **Hauptthread-Zeit** und oft **Layout Shifts**.'
+    explain: 'Jede neue Herkunft braucht DNS, TCP und TLS, bevor die erste Anfrage losgeht. Viele Anbieter laden außerdem weitere Dateien von weiteren Hosts nach. Das Skript läuft mit denselben Rechten und auf demselben Thread wie dein Code: Rechnet es 200 ms, wartet jeder Klick 200 ms.'
+    code:
+      lang: text
+      code: |
+        tags.example        → lädt Container
+          analytics.example → lädt Messskript
+          pixel.example     → sendet Pixel
+          cdn.chat.example  → lädt Chat-Bundle
+        Jeder neue Host: eigene Verbindung
+  - point: 'Ein klassisches `<script src>` im `head` macht den fremden Server zum **Single Point of Failure**.'
+    explain: 'Ohne `async` oder `defer` hält das Skript den Parser an. Im `head` gibt es dann auch kein erstes Rendern. Fällt der fremde Server aus, blockiert das Rendern laut web.dev bis zum Timeout.'
+    code:
+      lang: html
+      code: |
+        <!-- Die ganze Seite wartet auf diesen Server -->
+        <script src="https://ab-test.example/x.js"></script>
+  - point: 'Reserviere den Platz für Embeds, sonst verschieben sie deinen Inhalt.'
+    explain: 'Banner, Werbung und Embeds kommen oft spät und schieben den Inhalt nach unten. Das kostet CLS. web.dev rät, den Platz vorher zu reservieren, zum Beispiel mit einer festen Größe am Container.'
+    code:
+      lang: html
+      code: |
+        <div id="ad-slot" style="min-height: 250px"></div>
+        <p>Artikeltext …</p>
+    preview:
+      html: |
+        <div class="slot">Werbung (reserviert)</div>
+        <p>Artikeltext …</p>
+      css: |
+        body { font-family: system-ui, sans-serif; margin: 0; padding: 12px; }
+        .slot { min-height: 120px; border: 2px dashed #8f7ab8; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #3b2650; background: #f3eefb; }
+        p { margin: 12px 0 0; }
+  - point: 'Messen: Lighthouse **„Reduce the impact of third-party code“**, in Lighthouse 13 `third-parties-insight`.'
+    explain: 'Die Prüfung schlägt laut Doku fehl, wenn fremder Code den Hauptthread insgesamt 250 ms oder länger blockiert. In den DevTools zeigt der Summary-Tab eine Tabelle pro Anbieter. Am direktesten ist der Gegentest: einzelne URLs im Network-Panel blockieren und neu messen.'
+    code:
+      lang: bash
+      code: |
+        # nur die Drittanbieter-Auswertung, Ergebnis im Browser öffnen
+        npx lighthouse https://www.shop.example --only-audits=third-parties-insight --view
+  - point: 'Im Feld zeigt **LoAF** mit `scripts[].sourceURL`, welche Herkunft Frames bremst.'
+    explain: 'Resource Timing zeigt, welche Herkünfte wie viele Requests machen. Long Animation Frames nennt pro langem Frame die Skripte mit Quelle. Gruppiere nach Herkunft und sende die Dauer mit. Im Labor allein siehst du nicht alles, etwa Skripte, die erst nach Einwilligung laden.'
+    code:
+      lang: js
+      code: |
+        new PerformanceObserver((list) => {
+          for (const frame of list.getEntries()) {
+            for (const s of frame.scripts) {
+              const origin = s.sourceURL ? new URL(s.sourceURL).origin : '(unbekannt)';
+              report(origin, s.duration); // eigene Sammelfunktion
+            }
+          }
+        }).observe({ type: 'long-animation-frame', buffered: true });
+  - point: 'Eine **Fassade** ist ein statisches Bild mit Button. Erst der Klick lädt das echte Embed.'
+    explain: 'Viele Besucher benutzen einen Video-Player oder Chat nie. Beim Laden steht nur der Platzhalter da, bei Hover oder Fokus kann er per `preconnect` vorverbinden, und der Klick ersetzt ihn durch das echte Embed. Bekanntes Beispiel: `lite-youtube-embed`.'
+    code:
+      lang: html
+      code: |
+        <button class="video-facade" data-id="123" style="aspect-ratio: 16 / 9">
+          <img src="/poster-123.jpg" alt="" width="640" height="360">
+          <span class="visually-hidden">Video abspielen: Produkt-Tour</span>
+        </button>
+        <!-- Klick: Button durch <iframe src="https://video.example/embed/123"> ersetzen -->
+    preview:
+      html: |
+        <div class="facade">
+          <span class="play"></span>
+        </div>
+        <p>Vorschaubild und Button, kein Player-Code</p>
+      css: |
+        body { font-family: system-ui, sans-serif; margin: 0; padding: 12px; }
+        .facade { aspect-ratio: 16 / 9; background: #3b2650; border-radius: 8px; display: flex; align-items: center; justify-content: center; }
+        .play { width: 56px; height: 40px; background: #fff; border-radius: 10px; position: relative; }
+        .play::after { content: ''; position: absolute; left: 22px; top: 10px; border-style: solid; border-width: 10px 0 10px 16px; border-color: transparent transparent transparent #3b2650; }
+        p { margin: 8px 0 0; font-size: 14px; color: #1e1226; }
+  - point: 'Später laden: `async`/`defer`, nach einer Interaktion oder im Leerlauf nach `load`.'
+    explain: 'Je später ein Skript lädt, desto weniger stört es, desto später ist es aber auch bereit. Bei Analyse fehlen sonst Daten vom frühen Seitenaufruf. `requestIdleCallback` fehlt laut MDN-Kompatibilitätsdaten in Safari (nur Vorschau hinter einer Einstellung), darum der Rückfall auf `setTimeout`.'
+    code:
+      lang: js
+      code: |
+        function loadScript(src) {
+          const s = document.createElement('script');
+          s.src = src; // per JS eingefügt: lädt automatisch async
+          document.head.append(s);
+        }
+        const idle = window.requestIdleCallback ?? ((cb) => setTimeout(cb, 1));
+        addEventListener('load', () => idle(() => loadScript('https://social.example/w.js')));
+  - point: 'In Next.js steuerst du Skripte mit `next/script` und `strategy="lazyOnload"`.'
+    explain: 'Die Strategie `lazyOnload` lädt laut Doku in Leerlaufzeit, nachdem alle Ressourcen geladen sind. Sie ist für Chat und Social-Widgets gedacht. `afterInteractive` ist der Standard. `worker` nutzt Partytown, ist laut Doku experimentell und funktioniert nicht im App Router.'
+    code:
+      lang: tsx
+      code: |
+        import Script from 'next/script';
+        import { YouTubeEmbed } from '@next/third-parties/google';
+
+        <Script src="https://chat.example/widget.js" strategy="lazyOnload" />
+        <YouTubeEmbed videoid="abc123" height={400} />
+  - point: 'In Angular lädt `@defer (on interaction)` einen Block erst nach Klick oder Tastendruck.'
+    explain: 'Laut Doku lädt `on interaction` den Block nach Klick oder Tastendruck auf den Platzhalter, `on idle` (Standard) im Leerlauf. `@defer` verschiebt nur den Code der Komponente. Lädt die Komponente selbst ein fremdes Skript, passiert das jetzt auch erst nach dem Klick.'
+    code:
+      lang: html
+      code: |
+        @defer (on interaction; prefetch on idle) {
+          <app-chat-widget />
+        } @placeholder {
+          <button type="button">Chat öffnen</button>
+        }
+  - point: '**SRI** (`integrity`) nur für feste, versionierte Dateien, dazu CSP und `sandbox`-iframe.'
+    explain: 'Passt der Hash nicht zur Datei, führt der Browser sie nicht aus. Für fremde Herkünfte braucht SRI CORS und `crossorigin`. Ein Tag-Manager-Container, der sich ändert, passt nicht zu einem festen Hash. Eine CSP erlaubt Skripte nur von Herkünften, die du nennst.'
+    code:
+      lang: html
+      code: |
+        <script
+          src="https://cdn.example/lib@4.2.1/lib.min.js"
+          integrity="sha384-…"
+          crossorigin="anonymous"></script>
+        <!-- HTTP-Header: Content-Security-Policy: script-src 'self' https://cdn.example -->
+terms:
+  - { term: 'Drittanbieter-Skript (Third Party)', definition: 'Code, den du nicht selbst geschrieben hast und der von fremden Servern geladen wird, z.B. Analyse, Werbung, Chat oder Video-Player.' }
+  - { term: 'Herkunft (Origin)', definition: 'Schema, Host und Port einer URL. https://img.shop.example und https://www.shop.example sind verschiedene Herkünfte.' }
+  - { term: 'Site', definition: 'Schema und registrierbare Domain (eTLD+1), z.B. shop.example. img.shop.example und www.shop.example gehören zur selben Site.' }
+  - { term: 'Fassade (Facade)', definition: 'Statischer Platzhalter für ein Embed, meist Bild und Button. Erst eine Interaktion lädt das echte Embed.' }
+  - { term: 'Tag Manager', definition: 'Ein Skript, das weitere Skripte und Pixel („Tags“) nach Regeln („Triggers“) nachlädt. Wird oft ohne Code-Review gepflegt.' }
+  - { term: 'Subresource Integrity (SRI)', definition: 'Das Attribut integrity mit einem Hash. Passt der Inhalt der geladenen Datei nicht, lädt der Browser sie nicht.' }
+  - { term: 'Single Point of Failure (SPOF)', definition: 'Ein Teil, dessen Ausfall das Ganze stoppt. Ein blockierendes fremdes Skript kann die ganze Seite aufhalten.' }
+  - { term: 'Partytown', definition: 'Bibliothek, die Drittanbieter-Skripte in einem Web Worker ausführt und DOM-Zugriffe zum Hauptthread weiterleitet.' }
+related:
+  - html/script-laden
+  - html/resource-hints
+  - html/iframes
+  - performance/hauptthread-long-tasks
+  - performance/inp-verbessern
+  - performance/request-weg
+  - performance/devtools-performance
+  - performance/performance-apis
+  - performance/lcp-bild-layout-shifts
+interview:
+  - question: Warum machen Drittanbieter-Skripte eine Seite langsam, obwohl dein eigener Code optimiert ist?
+    level: leicht
+    kind: Zusammenhang
+    short: |
+      Sie brauchen Verbindungen zu neuen Herkünften (DNS, TCP, TLS), laufen auf demselben Hauptthread wie deine App und fügen oft Inhalte ein, die das Layout verschieben. Größe, Updates und Server kontrollierst du nicht. Eingebunden als blockierendes Skript im `head`, hält ein langsamer fremder Server sogar das erste Rendern auf.
+    detail: |
+      web.dev nennt unter anderem: viele Anfragen an mehrere Server, zu viel JavaScript auf dem Hauptthread, große unoptimierte Bilder und Videos, schwaches Caching, mehrfach geladene Bibliotheken, alte APIs wie `document.write()` und blockierte Anzeige durch A/B-Test-Skripte.
+
+      Fällt ein synchron geladener Anbieter aus, blockiert das Rendern laut web.dev bis zum Timeout. Das macht ihn zum Single Point of Failure.
+    pitfalls:
+      - 'Nur auf die Dateigröße schauen. Ein kleines Skript kann viel Arbeit auf dem Hauptthread auslösen oder weitere Dateien nachladen.'
+  - question: Was ist eine Fassade, und wann lohnt sie sich?
+    level: mittel
+    kind: Definition
+    short: |
+      Ein statischer Platzhalter, meist ein Bild mit Button, an der Stelle eines teuren Embeds wie Video-Player oder Chat. Beim Laden steht nur die Fassade da, bei Hover oder Fokus kann sie zum Anbieter vorverbinden, und erst der Klick lädt das echte Embed. Das lohnt sich bei allem, was nicht jede Person benutzt.
+    detail: |
+      Die Lighthouse-Doku beschreibt den Ablauf: Fassade beim Laden, `preconnect` bei Mouseover, Austausch beim Klick. Bekannte Bausteine: `lite-youtube-embed` für YouTube, `react-live-chat-loader` für Chat-Widgets. `@next/third-parties` nutzt für `YouTubeEmbed` laut Next.js-Doku `lite-youtube-embed`.
+
+      Grenzen laut Lighthouse-Doku: Fassaden haben nicht alle Funktionen des echten Embeds, und Autoplay funktioniert nach verzögertem Laden nicht immer zuverlässig.
+    pitfalls:
+      - 'Keinen Platz reservieren. Dann springt das Layout beim Austausch.'
+      - 'Das Lighthouse-Audit `third-party-facades` gibt es seit Lighthouse 13 nicht mehr. Die Technik bleibt sinnvoll.'
+  - question: 'Wie findest du heraus, welches fremde Skript bei echten Nutzern die Interaktionen bremst?'
+    level: schwer
+    kind: Debugging
+    short: |
+      Mit Long Animation Frames im Feld: Für jeden langen Frame sammle ich `scripts[].sourceURL` und `duration`, gruppiere nach Herkunft und sende das mit. Im Labor zeigt Lighthouse die Blockade pro Anbieter, DevTools die 1st/3rd-party-Tabelle im Summary-Tab, und Request Blocking zeigt, was ohne das Skript passiert.
+    detail: |
+      Die Long Tasks API nennt nur den Container, LoAF nennt Datei und Auslöser, siehe [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/). Mit Resource Timing siehst du zusätzlich, welche Herkünfte wie viele Requests machen. Bei fremden Dateien ohne `Timing-Allow-Origin` sind die Größen 0, siehe [PerformanceObserver und RUM](/performance/performance-apis/).
+
+      LoAF gibt es laut MDN-Kompatibilitätsdaten nur in Chromium. Für andere Browser bleiben Labormessungen.
+    example:
+      lang: js
+      code: |
+        new PerformanceObserver((list) => {
+          for (const frame of list.getEntries()) {
+            for (const s of frame.scripts) {
+              const origin = s.sourceURL ? new URL(s.sourceURL).origin : '(unbekannt)';
+              report(origin, s.duration); // eigene Sammelfunktion
+            }
+          }
+        }).observe({ type: 'long-animation-frame', buffered: true });
+    pitfalls:
+      - 'Nur Lighthouse ansehen. Ein Chat oder Tag Manager lädt im Labor manchmal anders als bei echten Besuchen, etwa erst nach Einwilligung.'
+  - question: 'Wann bindest du ein fremdes Skript mit `async`, wann mit `defer` und wann erst nach einer Interaktion ein?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `async` für unabhängige Skripte, die früh laufen sollen, z.B. Messung. `defer`, wenn die Reihenfolge zählt oder das Skript den fertigen DOM braucht. Erst nach Interaktion oder im Leerlauf alles, was nicht für den ersten Eindruck nötig ist, z.B. Chat oder Social-Widgets. Nie als blockierendes Skript im `head`.
+    detail: |
+      `async` blockiert das Laden nicht, läuft aber, sobald es da ist, auch mitten im Parsen. `defer` läuft nach dem Parsen vor `DOMContentLoaded`. Details stehen in [script, async, defer](/html/script-laden/).
+
+      Später laden hat einen Preis: Das Skript ist später bereit. Analyse verpasst dann frühe Ereignisse, ein Chat braucht beim ersten Klick eine Ladezeit. Eine Fassade überbrückt das.
+  - question: Welche Vor- und Nachteile hat Partytown?
+    level: schwer
+    kind: Architektur
+    short: |
+      Partytown führt Drittanbieter-Skripte in einem Web Worker aus und leitet ihre DOM-Zugriffe zum Hauptthread. Dein Hauptthread bleibt frei. Die Doku nennt aber Abwägungen: absichtlich gedrosselte DOM-Zugriffe, ein Proxy für Skripte ohne passende CORS-Header, kein wirksames `preventDefault()` auf Events des Hauptthreads, unzuverlässige Exit-Events. Gut für Analyse und Tracking, schlecht für UI-lastige Skripte.
+    detail: |
+      Laut Partytown-Doku eignet es sich für Skripte, die Ereignisse verarbeiten und Daten im Hintergrund senden. Skripte, die Popups bauen, viele DOM-Knoten einfügen oder ständig das ganze Dokument durchsuchen, passen nicht. Man wählt pro Skript, ob es in Partytown läuft.
+
+      In Next.js nutzt die Strategie `worker` von `next/script` Partytown. Laut Next.js-Doku ist sie experimentell und funktioniert nicht im App Router.
+    pitfalls:
+      - 'Partytown als Pauschallösung sehen. Erst prüfen, ob du das Skript überhaupt brauchst.'
+  - question: 'Wie schützt du die Seite, wenn du fremden Code einbindest?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Für feste Dateien mit Version SRI: `integrity` mit Hash und `crossorigin`. Eine Content Security Policy erlaubt Skripte nur von bestimmten Herkünften. Fremde Inhalte, die nicht auf die Seite zugreifen müssen, gehören in ein `iframe` mit `sandbox`.
+    detail: |
+      Laut MDN lädt der Browser eine Datei mit `integrity` nicht, wenn der Hash nicht passt, und führt sie nicht aus. Für fremde Herkünfte braucht SRI CORS, sonst schlägt die Anfrage immer fehl. Dateien, die der Anbieter laufend ändert (z.B. ein Tag-Manager-Container), passen nicht zu einem festen Hash.
+
+      Ein Skript, das du mit `<script src>` einbindest, läuft mit allen Rechten deiner Seite. Es kann DOM, Cookies ohne `HttpOnly` und Eingaben lesen. Mehr zur Sandbox in [iframes](/html/iframes/).
+exercises:
+  - title: Chat-Widget mit Fassade nachladen
+    task: |
+      Ein Chat-Widget wird heute mit `<script src="https://chat.example/widget.js"></script>` im `head` geladen. Schreib eine Fassade: ein Button „Chat öffnen“. Bei Hover oder Fokus soll eine Verbindung vorbereitet werden, beim Klick lädt das Skript genau einmal.
+    start:
+      lang: html
+      code: |
+        <head>
+          <script src="https://chat.example/widget.js"></script>
+        </head>
+        <body>
+          <!-- Chat-Fassade hier -->
+        </body>
+    goal: |
+      Beim Laden der Seite gibt es keine Anfrage an `chat.example`. Erst Hover oder Fokus baut eine Verbindung auf, erst der Klick lädt `widget.js`, auch bei mehreren Klicks nur einmal.
+    hint: |
+      Ein `link rel="preconnect"` lässt sich per JavaScript einfügen. `{ once: true }` entfernt einen Listener nach dem ersten Aufruf.
+    solution:
+      lang: html
+      code: |
+        <button type="button" class="chat-facade">Chat öffnen</button>
+        <script>
+          const btn = document.querySelector('.chat-facade');
+          const warm = () => {
+            const l = document.createElement('link');
+            l.rel = 'preconnect';
+            l.href = 'https://chat.example';
+            document.head.append(l);
+          };
+          btn.addEventListener('pointerenter', warm, { once: true });
+          btn.addEventListener('focus', warm, { once: true });
+          btn.addEventListener('click', () => {
+            btn.textContent = 'Chat lädt …';
+            const s = document.createElement('script');
+            s.src = 'https://chat.example/widget.js';
+            document.head.append(s);
+          }, { once: true });
+        </script>
+    explanation: |
+      Das blockierende Skript im `head` ist weg. Der Button reserviert seinen Platz selbst, nichts springt. Hover und Fokus erzeugen je höchstens einen `preconnect`, doppelte Hinweise schaden nicht. Der Klick-Listener läuft dank `once` nur einmal. Viele Anbieter haben eine eigene API zum Öffnen, die du nach dem Laden aufrufst.
+  - title: Fremde Herkünfte zählen
+    task: |
+      Schreib ein Snippet für die Konsole, das alle Requests der aktuellen Seite nach Herkunft gruppiert und für jede fremde Herkunft Anzahl und `transferSize` in kB ausgibt.
+    goal: |
+      Eine Tabelle in der Konsole, nur mit Herkünften außer `location.origin`.
+    hint: |
+      `performance.getEntriesByType('resource')`, `new URL(entry.name).origin` und `console.table`.
+    solution:
+      lang: js
+      code: |
+        const groups = {};
+        for (const e of performance.getEntriesByType('resource')) {
+          const origin = new URL(e.name).origin;
+          if (origin === location.origin) continue;
+          groups[origin] ??= { requests: 0, kB: 0 };
+          groups[origin].requests++;
+          groups[origin].kB += e.transferSize / 1024;
+        }
+        console.table(groups);
+    explanation: |
+      Ohne `Timing-Allow-Origin` vom fremden Server ist `transferSize` 0, die Anzahl stimmt trotzdem. Tools wie Lighthouse und DevTools ordnen Hosts außerdem bekannten Anbietern zu, damit z.B. zwei Hosts eines Chat-Anbieters zusammen erscheinen.
+  - title: Tag-Manager-Container aufräumen
+    task: |
+      Ein Container hat diese Tags: ein Custom-HTML-Tag, das ein Analyse-Skript per eingefügtem Code lädt (das Skript steht zusätzlich direkt im HTML), ein Remarketing-Pixel auf allen Seiten, ein blockiertes altes A/B-Test-Tag, einen Heatmap-Tag mit Timer-Trigger alle 2 s. Was änderst du nach den Empfehlungen von web.dev?
+    goal: |
+      Eine Liste mit einer Maßnahme pro Tag und einer Begründung.
+    solution:
+      lang: text
+      code: |
+        Analyse: Duplikat entfernen, nur einmal laden.
+                 Wenn möglich Template statt Custom HTML.
+        Pixel:   behalten (Pixel sind am günstigsten),
+                 Trigger auf die Seiten begrenzen, die es brauchen.
+        A/B alt: entfernen oder pausieren, nicht nur blockieren.
+        Heatmap: Timer-Trigger ersetzen oder Tag entfernen;
+                 unwichtige Tags erst nach Window Loaded.
+    explanation: |
+      Laut web.dev sind Pixel am günstigsten, dann Custom Templates, zuletzt Custom HTML. Pausieren oder Entfernen nimmt den Code aus dem Container, Blockieren nicht. Viele Klick- oder Timer-Trigger erhöhen die Arbeit des Tag Managers. Doppelte Einbindung (HTML und Tag Manager) fällt oft erst im Request-Log auf.
+quiz:
+  - question: 'Ein `<script src="https://ab-test.example/x.js">` steht ohne Attribute im `head`. Der Server von ab-test.example antwortet 1,5 s lang nicht. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Der Browser rendert sofort, das Skript läuft später.'
+      - 'Parser und erstes Rendern warten, bis das Skript geladen und ausgeführt ist.'
+      - 'Der Browser überspringt das Skript nach 50 ms automatisch.'
+      - 'Nur das `load`-Event wartet, sonst nichts.'
+    answer: 1
+    explanation: |
+      Ein klassisches Skript ohne `async` oder `defer` hält den Parser an. Im `head` gibt es noch keinen `body`, also auch kein erstes Rendern. Der fremde Server bestimmt damit, wann deine Seite erscheint. Probier „sync im head“ mit langsamem Server im zweiten Playground aus.
+  - question: 'Unter welchen Bedingungen blockiert Chrome ein per `document.write()` eingefügtes Skript? (Mehrfachauswahl)'
+    options:
+      - 'Das Skript ist parser-blockierend (ohne `async`/`defer`).'
+      - 'Es kommt von einer anderen Site (eTLD+1).'
+      - 'Die Verbindung ist 2G.'
+      - 'Das Skript liegt schon im HTTP-Cache.'
+    answer: [0, 1, 2]
+    explanation: |
+      Laut Chrome-Blog greift der Eingriff nur, wenn alles zutrifft: 2G, Hauptdokument, parser-blockierend, fremde Site, nicht im Cache und kein Neuladen. Skripte aus dem Cache laufen weiter.
+  - question: Was lädt eine Fassade für einen Video-Player beim Laden der Seite?
+    options:
+      - 'Den kompletten Player, aber unsichtbar'
+      - 'Nur einen Platzhalter, z.B. Vorschaubild und Button'
+      - 'Den Player in einem Web Worker'
+      - 'Nichts, nicht einmal einen Platzhalter'
+    answer: 1
+    explanation: |
+      Die Fassade ist statisch. Bei Hover kann sie vorverbinden, erst der Klick ersetzt sie durch den echten Player. Im ersten Playground siehst du, wie viele Requests der Klick auslöst.
+  - question: 'Richtig oder falsch: SRI mit `integrity` eignet sich gut für das Skript eines Tag Managers, dessen Container das Marketing-Team regelmäßig ändert.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Der Hash muss genau zum Inhalt passen. Ändert sich die Datei, lädt der Browser sie nicht mehr. SRI passt zu festen, versionierten Dateien. Für wechselnde Skripte bleiben CSP und Kontrolle über den Container.
+  - question: 'Was zeigt die Lighthouse-Prüfung „Reduce the impact of third-party code“ als Fehler an?'
+    options:
+      - 'Jede Anfrage an eine fremde Herkunft'
+      - 'Wenn fremder Code den Hauptthread insgesamt 250 ms oder länger blockiert'
+      - 'Wenn ein fremdes Skript kein `async` hat'
+      - 'Wenn mehr als 10 fremde Herkünfte vorkommen'
+    answer: 1
+    explanation: |
+      Laut Lighthouse-Doku schlägt die Prüfung fehl, wenn die Blockade des Hauptthreads durch fremden Code 250 ms erreicht. In Lighthouse 13 heißt sie `third-parties-insight`.
+  - question: 'Ein Chat-Skript wird per `requestIdleCallback` nach `load` geladen. Was ist der Nachteil?'
+    options:
+      - 'Es blockiert das erste Rendern.'
+      - 'Es ist später bereit. Wer früh klickt, wartet auf den Chat.'
+      - 'Es läuft in einem anderen Thread und kann den DOM nicht ändern.'
+      - 'Es lädt doppelt.'
+    answer: 1
+    explanation: |
+      Leerlauf-Laden hält FCP und LCP frei, verschiebt aber die Bereitschaft. Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) fehlt `requestIdleCallback` in Safari außerdem noch (nur in der Vorschau hinter einer Einstellung). Du brauchst einen Rückfall mit `setTimeout`.
+  - question: 'Welche Next.js-Strategie von `next/script` lädt laut Doku in Leerlaufzeit, nachdem alle Ressourcen geladen sind?'
+    options:
+      - '`beforeInteractive`'
+      - '`afterInteractive`'
+      - '`lazyOnload`'
+      - '`worker`'
+    answer: 2
+    explanation: |
+      `lazyOnload` ist für Chat und Social-Widgets gedacht. `afterInteractive` ist der Standard und lädt nach einem Teil der Hydration. `worker` ist experimentell und nutzt Partytown.
+sources:
+  - { title: 'web.dev: Third-party JavaScript performance', url: 'https://web.dev/articles/third-party-javascript' }
+  - { title: 'web.dev: Efficiently load third-party JavaScript', url: 'https://web.dev/articles/optimizing-content-efficiency-loading-third-party-javascript' }
+  - { title: 'web.dev: Best practices for using third-party embeds', url: 'https://web.dev/articles/embed-best-practices' }
+  - { title: 'web.dev: Best practices for tags and tag managers', url: 'https://web.dev/articles/tag-best-practices' }
+  - { title: 'Chrome for Developers: Lazy load third-party resources with facades', url: 'https://developer.chrome.com/docs/lighthouse/performance/third-party-facades' }
+  - { title: 'Chrome for Developers: Reduce the impact of third-party code', url: 'https://developer.chrome.com/docs/lighthouse/performance/third-party-summary' }
+  - { title: 'Chrome for Developers: Moving Lighthouse to insights', url: 'https://developer.chrome.com/blog/moving-lighthouse-to-insights' }
+  - { title: 'Chrome for Developers: Intervening against document.write()', url: 'https://developer.chrome.com/blog/removing-document-write' }
+  - { title: 'Chrome for Developers: Performance features reference', url: 'https://developer.chrome.com/docs/devtools/performance/reference' }
+  - { title: 'MDN: Subresource Integrity', url: 'https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity' }
+  - { title: 'MDN browser-compat-data: iframe', url: 'https://github.com/mdn/browser-compat-data/blob/main/html/elements/iframe.json' }
+  - { title: 'MDN browser-compat-data: Window.requestIdleCallback', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/Window.json' }
+  - { title: 'Partytown: Trade-Offs', url: 'https://partytown.qwik.dev/trade-offs/' }
+  - { title: 'Next.js: Script Component', url: 'https://nextjs.org/docs/app/api-reference/components/script' }
+  - { title: 'Next.js: Third Party Libraries', url: 'https://nextjs.org/docs/app/guides/third-party-libraries' }
+  - { title: 'Angular: Deferred loading with @defer', url: 'https://angular.dev/guide/templates/defer' }
+  - { title: 'Angular: Hydration', url: 'https://angular.dev/guide/hydration' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  FacadePlayground,
+  LoadTimingPlayground,
+  OriginGroupsPlayground,
+} from '@/components/react/demos/performance/ThirdPartySkriptePlaygrounds';
+
+## Kurz gesagt
+
+Fast jede echte Website lädt Code, den sie nicht selbst geschrieben hat: Analyse, Tag Manager, Chat, Video-Player, Werbung, A/B-Tests. web.dev nennt das **Third-Party JavaScript**: Code, der in deine Seite eingebettet ist und von fremden Servern kommt.
+
+```html
+<head>
+  <script src="https://tags.example/container.js"></script>   <!-- blockiert -->
+  <script async src="https://analytics.example/a.js"></script>
+</head>
+<body>
+  <iframe src="https://video.example/embed/123"></iframe>      <!-- ganzer Player -->
+</body>
+```
+
+Dieser Code läuft auf **deinem** Hauptthread, braucht eigene Verbindungen und ändert dein Layout. Du kontrollierst aber weder Größe noch Updates. Diese Lektion zeigt, wie du ihn misst und zähmst. Grundlagen zu `async` und `defer` stehen in [script, async, defer](/html/script-laden/), zu `preconnect` in [Resource Hints](/html/resource-hints/).
+
+## Warum fremder Code bremst
+
+### Neue Verbindungen
+
+Jede neue Herkunft braucht DNS, TCP und TLS, bevor die erste Anfrage losgeht. Wie viele Rundreisen das kostet, steht in [Vom Request zur Antwort](/performance/request-weg/). Viele Anbieter laden außerdem weitere Dateien von weiteren Hosts nach.
+
+```text
+tags.example        → lädt Container
+  analytics.example → lädt Messskript
+  pixel.example     → sendet Pixel
+  cdn.chat.example  → lädt Chat-Bundle
+Jeder neue Host: eigene Verbindung
+```
+
+### Arbeit auf deinem Hauptthread
+
+Ein fremdes Skript läuft mit denselben Rechten und auf demselben Thread wie dein Code. Rechnet es 200 ms, wartet jeder Klick 200 ms. web.dev nennt außerdem mehrfach geladene Bibliotheken: Zwei Embeds bringen oft je ihre eigene Kopie mit.
+
+```js
+// fremd, aber auf deinem Hauptthread:
+document.addEventListener('click', trackEverything, true); // läuft bei jedem Klick
+setInterval(scanWholePage, 1000);                         // läuft auch ohne Klick
+```
+
+Wie du solche Long Tasks erkennst, steht in [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+
+### Blockierende Skripte und document.write
+
+Ein klassisches `<script src>` ohne `async` oder `defer` hält den Parser an. Im `head` gibt es dann auch kein erstes Rendern. Fällt der fremde Server aus, blockiert das Rendern laut web.dev bis zum Timeout. So wird der Anbieter zum **Single Point of Failure**, zum Teil, dessen Ausfall die ganze Seite stoppt.
+
+```html
+<!-- Die ganze Seite wartet auf diesen Server -->
+<script src="https://ab-test.example/x.js"></script>
+<!-- Noch schlimmer: Ein Skript schreibt ein weiteres blockierendes Skript -->
+<script>document.write('<script src="https://ads.example/a.js"><\/script>');</script>
+```
+
+Gegen das zweite Muster greift Chrome ein. Laut Chrome-Blog lädt Chrome seit Version 55 ein per `document.write()` eingefügtes Skript **nicht**, wenn alles zutrifft:
+
+- Die Verbindung ist 2G.
+- Es geht um das Hauptdokument, nicht um ein iframe.
+- Das Skript ist parser-blockierend, also ohne `async` oder `defer`.
+- Es kommt von einer anderen Site (eTLD+1). js.example.org auf www.example.org gilt als gleiche Site.
+- Es liegt nicht im HTTP-Cache, und die Seite wird nicht neu geladen.
+
+Eine Warnung in der Konsole gibt es laut Blog schon ohne die 2G-Bedingung. Die Spezifikation rät generell von `document.write()` ab, siehe [script, async, defer](/html/script-laden/).
+
+### Layout Shifts durch eingefügte Inhalte
+
+Banner, Werbung und Embeds kommen oft spät und schieben deinen Inhalt nach unten. Das kostet CLS. web.dev rät, den Platz vorher zu reservieren: `width` und `height` am iframe oder eine feste Größe am Container. Manche Anbieter liefern keine Maße, dann setzt du sie selbst.
+
+<CodeCompare
+  badNote="Das Embed kommt spät und schiebt den Text nach unten."
+  goodNote="Der Platz ist reserviert, bevor etwas lädt."
+  bad={`<div id="ad-slot"></div>
+<p>Artikeltext …</p>`}
+  good={`<div id="ad-slot" style="min-height: 250px"></div>
+<p>Artikeltext …</p>`}
+/>
+
+Mehr zum Reservieren von Platz steht in [LCP-Bild und Layout Shifts](/performance/lcp-bild-layout-shifts/).
+
+### Kurz zur Sicherheit
+
+Ein Skript per `<script src>` hat alle Rechte deiner Seite: Es kann den DOM lesen, Eingaben mitlesen und Cookies ohne `HttpOnly`. Drei Werkzeuge begrenzen das:
+
+- **Subresource Integrity (SRI):** Laut MDN gibst du in `integrity` einen Hash (`sha256`, `sha384` oder `sha512`) an. Passt die Datei nicht, meldet der Browser einen Netzwerkfehler und führt sie nicht aus. Für fremde Herkünfte braucht es CORS und `crossorigin`. Das passt nur zu festen, versionierten Dateien.
+- **Content Security Policy (CSP):** erlaubt Skripte nur von Herkünften, die du ausdrücklich nennst.
+- **`sandbox`-iframe:** Fremde Inhalte, die nicht auf deine Seite zugreifen müssen, laufen in einem eigenen Dokument, siehe [iframes](/html/iframes/).
+
+```html
+<script
+  src="https://cdn.example/lib@4.2.1/lib.min.js"
+  integrity="sha384-…"
+  crossorigin="anonymous"></script>
+<!-- HTTP-Header: Content-Security-Policy: script-src 'self' https://cdn.example -->
+```
+
+## Messen
+
+### Lighthouse und DevTools
+
+Lighthouse hatte lange die Prüfung **„Reduce the impact of third-party code“** (`third-party-summary`). Sie schlägt laut Doku fehl, wenn fremder Code den Hauptthread insgesamt 250 ms oder länger blockiert. In Lighthouse 13 wurde sie laut Chrome-Blog zu **`third-parties-insight`**.
+
+```bash
+# nur die Drittanbieter-Auswertung, Ergebnis im Browser öffnen
+npx lighthouse https://www.shop.example --only-audits=third-parties-insight --view
+```
+
+Im **Performance-Panel** zeigt der Summary-Tab laut DevTools-Doku eine Tabelle mit Übertragungsgröße und Hauptthread-Zeit pro Anbieter. Die eigene Seite trägt dort das Badge „1st party“. Die Insights haben einen eigenen Eintrag für Drittanbieter, und **Dim 3rd parties** graut fremden Code aus, siehe [Das Performance-Panel lesen](/performance/devtools-performance/).
+
+Am direktesten ist der Gegentest: web.dev rät, im Network-Panel einzelne URLs zu blockieren (Request Blocking) und dann neu zu messen. Miss mehrmals: Manche Skripte laden bei jedem Aufruf andere Dateien.
+
+### Im Feld: nach Herkunft gruppieren
+
+Bei echten Besuchen helfen zwei APIs. **Resource Timing** zeigt, welche Herkünfte wie viele Requests machen. **Long Animation Frames** (LoAF) nennt pro langem Frame die Skripte mit `sourceURL`, siehe [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+
+```js
+const byOrigin = Object.groupBy(
+  performance.getEntriesByType('resource'),
+  (e) => new URL(e.name).origin,
+);
+for (const [origin, list] of Object.entries(byOrigin)) {
+  const own = origin === location.origin ? 'eigen' : 'fremd';
+  console.log(origin, own, list.length); // Größen ohne Timing-Allow-Origin: 0
+}
+```
+
+Fremde Server ohne `Timing-Allow-Origin` liefern laut Resource Timing keine Größen und Detailzeiten, nur die Anzahl ist sicher, siehe [PerformanceObserver und RUM](/performance/performance-apis/). „Fremd“ heißt hier: andere Herkunft. Lighthouse und DevTools ordnen Hosts zusätzlich bekannten Anbietern zu. Laut Lighthouse-Doku stammen diese Daten aus dem Projekt third-party-web.
+
+<div className="not-prose demo-island" data-pagefind-ignore><OriginGroupsPlayground /></div>
+
+## Strategien
+
+### Entfernen, was niemand braucht
+
+Die billigste Optimierung: das Skript löschen. Prüf für jeden Anbieter, wer ihn nutzt und ob es ihn noch gibt. web.dev rät, Skripte regelmäßig zu prüfen und doppelte Einbindungen zu suchen, z.B. dasselbe Skript im HTML und im Tag Manager.
+
+```js
+// Inventar: wer, wofür, wer ist verantwortlich, noch nötig?
+const thirdParties = [
+  { host: 'analytics.example', zweck: 'Reichweite', team: 'Marketing', noetig: true },
+  { host: 'heatmap.example',   zweck: 'Test 2024', team: '?',         noetig: false },
+];
+```
+
+### Später laden
+
+`async` und `defer` lösen das Blockieren beim Laden. Was nicht für den ersten Eindruck nötig ist, lädst du noch später: nach einer Interaktion oder im Leerlauf nach `load`.
+
+```js
+function loadScript(src) {
+  const s = document.createElement('script');
+  s.src = src; // per JS eingefügt: lädt automatisch async
+  document.head.append(s);
+}
+const idle = window.requestIdleCallback ?? ((cb) => setTimeout(cb, 1));
+addEventListener('load', () => idle(() => loadScript('https://social.example/w.js')));
+```
+
+`requestIdleCallback` gibt es laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) in Chrome ab 47 und Firefox ab 55, in Safari nur in der Vorschau hinter einer Einstellung. Darum der Rückfall auf `setTimeout`. Je später ein Skript lädt, desto weniger stört es, desto später ist es aber auch bereit. Probier im Modell aus, wann ein Klick mit dem fremden Skript zusammenstößt. Die Zeiten sind ausgedacht: HTML kommt nach 200 ms, Parsen dauert 400 ms, das LCP-Bild ist nach 1100 ms geladen, das Skript lädt 400 ms (langsam: 1600 ms) und rechnet 300 ms.
+
+<div className="not-prose demo-island" data-pagefind-ignore><LoadTimingPlayground /></div>
+
+Bei Analyse warnt web.dev: Lädst du sie zu spät, fehlen Daten vom frühen Seitenaufruf.
+
+### Fassaden für Embeds
+
+Ein Video-Player oder Chat lädt viel, obwohl ihn viele Besucher nie benutzen. Laut web.dev bringen viele beliebte Embeds über 100 KB JavaScript mit, manche bis zu 2 MB. Eine **Fassade** ersetzt das Embed durch einen statischen Platzhalter. Die Lighthouse-Doku beschreibt drei Schritte:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 400 190" role="img" aria-labelledby="tps-facade-title">
+    <title id="tps-facade-title">Ablauf einer Fassade in drei Schritten. Beim Laden: nur Vorschaubild und Button, kein Player-Code. Bei Hover oder Fokus: preconnect zum Anbieter. Beim Klick: Die Fassade ersetzt sich durch das echte Embed mit JavaScript, CSS und iframe.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="66" y="18" fontSize="13" fontWeight="700" textAnchor="middle">1. Laden</text>
+      <text x="200" y="18" fontSize="13" fontWeight="700" textAnchor="middle">2. Hover, Fokus</text>
+      <text x="334" y="18" fontSize="13" fontWeight="700" textAnchor="middle">3. Klick</text>
+    </g>
+    <rect x="10" y="30" width="112" height="66" rx="8" fill="#3b2650" />
+    <rect x="50" y="50" width="32" height="24" rx="6" fill="#ffffff" />
+    <path d="M62 56 L62 68 L72 62 Z" fill="#3b2650" />
+    <rect x="144" y="30" width="112" height="66" rx="8" fill="#3b2650" />
+    <rect x="184" y="50" width="32" height="24" rx="6" fill="#ffffff" />
+    <path d="M196 56 L196 68 L206 62 Z" fill="#3b2650" />
+    <path d="M222 74 L232 86 L226 86 L230 94 L227 95 L223 87 L218 91 Z" fill="#ffffff" stroke="#1e1226" strokeWidth="1" />
+    <rect x="278" y="30" width="112" height="66" rx="8" fill="#1e1226" />
+    <rect x="288" y="80" width="92" height="6" rx="3" fill="#8f7ab8" />
+    <rect x="288" y="80" width="34" height="6" rx="3" fill="#e8a33d" />
+    <path d="M326 48 L326 66 L342 57 Z" fill="#ffffff" />
+    <g stroke="#8f7ab8" strokeWidth="2" fill="none">
+      <path d="M124 63 L140 63" />
+      <path d="M258 63 L274 63" />
+    </g>
+    <g fill="#8f7ab8">
+      <path d="M140 58 L140 68 L144 63 Z" />
+      <path d="M274 58 L274 68 L278 63 Z" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#1e1226" textAnchor="middle">
+      <text x="66" y="116">Bild und Button</text>
+      <text x="66" y="132">kein Player-Code</text>
+      <text x="200" y="116">preconnect</text>
+      <text x="200" y="132">zum Anbieter</text>
+      <text x="334" y="116">echtes Embed:</text>
+      <text x="334" y="132">JS, CSS, iframe</text>
+    </g>
+    <rect x="10" y="150" width="380" height="30" rx="6" fill="#dff3e4" />
+    <text x="200" y="170" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">Gleiche Größe in allen Schritten: kein Layout Shift</text>
+  </svg>
+  <figcaption>Ablauf nach der Lighthouse-Doku zu Fassaden. Wer nie klickt, lädt den Player nie.</figcaption>
+</figure>
+
+```html
+<button class="video-facade" data-id="123" style="aspect-ratio: 16 / 9">
+  <img src="/poster-123.jpg" alt="" width="640" height="360">
+  <span class="visually-hidden">Video abspielen: Produkt-Tour</span>
+</button>
+<!-- Klick: Button durch <iframe src="https://video.example/embed/123"> ersetzen -->
+```
+
+Bekannte fertige Fassaden nennt die Lighthouse-Doku, z.B. `lite-youtube-embed` für YouTube und `react-live-chat-loader` für Chat-Widgets. Grenzen laut Doku: Fassaden haben nicht alle Funktionen des echten Embeds, ein Chat zeigt z.B. die Zahl ungelesener Nachrichten erst nach dem Laden. Und Autoplay funktioniert nach verzögertem Laden nicht immer zuverlässig.
+
+<div className="not-prose demo-island" data-pagefind-ignore><FacadePlayground /></div>
+
+Für ein Embed weiter unten auf der Seite reicht oft schon `loading="lazy"` am iframe: Der Browser lädt es erst, wenn es sich dem Viewport nähert. Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) gibt es das in Chrome ab 77, Firefox ab 121 und Safari ab 16.4. Mehr dazu in [iframes](/html/iframes/).
+
+```html
+<iframe src="https://maps.example/embed?q=Berlin" title="Karte: Anfahrt"
+        width="600" height="400" loading="lazy"></iframe>
+```
+
+<Callout type="info" title="Lighthouse prüft Fassaden nicht mehr">
+Das Audit „Lazy load third-party resources with facades“ (`third-party-facades`) wurde laut Chrome-Blog mit Lighthouse 13 entfernt. Begründung: Es deckte nur wenige Fassaden ab, und manche Entwickler hatten Bedenken bei Fassaden, die nicht vom Anbieter selbst stammen. Das Lighthouse-Team wünscht sich, dass die Anbieter ihre Embeds selbst verbessern. Die Technik bleibt nützlich.
+</Callout>
+
+### Selbst hosten und preconnect
+
+Liegt eine Bibliothek auf deinem eigenen Server, nutzt sie deine bestehende Verbindung, und du bestimmst Caching und Ladezeitpunkt. Der Preis laut web.dev: Selbst gehostete Skripte bekommen keine automatischen Updates, auch keine Sicherheitskorrekturen. Prüf außerdem die Lizenz und ob der Anbieter das erlaubt.
+
+```html
+<!-- Statt einer fremden Herkunft: Datei aus dem eigenen Build -->
+<script defer src="/vendor/lib-4.2.1.min.js"></script>
+<!-- Für eine fremde Herkunft, die du sicher früh brauchst -->
+<link rel="preconnect" href="https://api.payment.example">
+```
+
+`preconnect` lohnt sich nur für wenige fremde Herkünfte, die du sicher bald brauchst. Die Regeln dazu stehen in [Resource Hints](/html/resource-hints/).
+
+### Erst nach Einwilligung
+
+Viele Analyse- und Werbe-Skripte darfst du ohnehin erst nach einer Einwilligung laden. Lade sie dann wirklich erst danach, statt sie zu laden und nur stumm zu schalten. Das spart beim ersten Besuch alles, was ohne Einwilligung nicht nötig ist.
+
+```js
+consent.on('granted', (purposes) => {
+  if (purposes.includes('statistics')) loadScript('https://analytics.example/a.js');
+  if (purposes.includes('marketing')) loadScript('https://ads.example/tag.js');
+});
+// Ohne Einwilligung: keine Anfrage an analytics.example oder ads.example
+```
+
+`consent` steht hier für deinen Consent-Manager. Der Consent-Manager selbst muss früh laden. Next.js nennt ihn als Beispiel für `beforeInteractive`.
+
+### Tag Manager aufräumen
+
+Ein Tag Manager lädt weitere Skripte nach Regeln, die oft ohne Code-Review entstehen. web.dev empfiehlt:
+
+- **Tag-Typ:** Pixel sind am günstigsten, dann Custom Templates, zuletzt Custom HTML.
+- **Zeitpunkt:** Unwichtige Tags erst nach „Window Loaded“ feuern, Trigger so eng wie möglich fassen.
+- **Aufräumen:** Ungenutzte Tags pausieren oder entfernen. Nur Pausieren oder Entfernen nimmt den Code aus dem Container, Blockieren nicht.
+- **Trigger:** Viele Klick- oder Timer-Trigger erhöhen die Arbeit des Tag Managers deutlich.
+- **Nichts Kritisches:** Ressourcen, die das Nutzererlebnis braucht, nicht über den Tag Manager laden.
+
+```js
+// Statt Custom HTML mit DOM-Suche: Daten gezielt in den dataLayer
+window.dataLayer = window.dataLayer || [];
+dataLayer.push({ event: 'checkout_start', value: 49.9 });
+```
+
+### In einen Web Worker auslagern
+
+**Partytown** ist eine Bibliothek, die Drittanbieter-Skripte in einem Web Worker ausführt. Ihre DOM-Zugriffe leitet sie zum Hauptthread weiter. Die Doku nennt klare Abwägungen:
+
+- DOM-Zugriffe aus dem Worker sind absichtlich gedrosselt.
+- Skripte ohne passende CORS-Header brauchen einen Proxy.
+- `preventDefault()` im Worker wirkt nicht auf Events des Hauptthreads.
+- Exit-Events wie `pagehide` sind unzuverlässig. Wer darauf angewiesen ist, lässt das Skript auf dem Hauptthread.
+- Gut für Analyse und Tracking, schlecht für Skripte mit viel UI.
+
+```html
+<!-- nur dieses Skript läuft in Partytown -->
+<script type="text/partytown" src="https://analytics.example/a.js"></script>
+```
+
+Andere Wege, eigene Arbeit vom Hauptthread zu holen, stehen in [INP verbessern](/performance/inp-verbessern/).
+
+## In Next.js, React und Angular
+
+**Next.js:** Die vier Strategien von `next/script` (`beforeInteractive`, `afterInteractive`, `lazyOnload`, `worker`) erklärt [script, async, defer](/html/script-laden/). `worker` nutzt Partytown, ist laut Doku experimentell und funktioniert nicht im App Router. Dazu kommt das Paket **`@next/third-parties`**, laut Doku noch experimentell. Laut Doku lädt `GoogleTagManager` sein Skript erst nach der Hydration, `GoogleMapsEmbed` nutzt standardmäßig `loading="lazy"`, und `YouTubeEmbed` baut auf `lite-youtube-embed` auf.
+
+```tsx
+import Script from 'next/script';
+import { YouTubeEmbed } from '@next/third-parties/google';
+
+<Script src="https://chat.example/widget.js" strategy="lazyOnload" />
+<YouTubeEmbed videoid="abc123" height={400} />
+```
+
+**React:** Eine Fassade ist eine kleine Komponente mit Zustand. Wie React 19 `<script async>` behandelt, steht in [script, async, defer](/html/script-laden/).
+
+```tsx
+function VideoFacade({ id }: { id: string }) {
+  const [active, setActive] = useState(false);
+  return active
+    ? <iframe src={`https://video.example/embed/${id}`} title="Video" allow="autoplay" />
+    : <button onClick={() => setActive(true)}>Video laden</button>;
+}
+```
+
+**Angular:** Die Angular-Doku beschreibt keine eigene Komponente für Drittanbieter-Skripte wie `next/script` (geprüft Dezember 2026). Die Hydration-Doku warnt: Viele Skripte wie Werbe-Tracker und Analyse ändern den DOM vor der Hydration und lösen so Hydration-Fehler aus. Sie rät, solche Skripte nach der Hydration zu laden, z.B. mit `afterNextRender`. Für Embeds passt `@defer`: Laut Doku lädt `on interaction` den Block erst nach Klick oder Tastendruck auf den Platzhalter, `on idle` (Standard) im Leerlauf.
+
+```html
+@defer (on interaction; prefetch on idle) {
+  <app-chat-widget />
+} @placeholder {
+  <button type="button">Chat öffnen</button>
+}
+```
+
+`@defer` verschiebt nur den Code der Komponente. Lädt `app-chat-widget` selbst ein fremdes Skript, passiert das jetzt auch erst nach dem Klick.
+
+## Typische Fehler
+
+- **Ein fremdes Skript ohne `async` oder `defer` im `head`.** Ein langsamer fremder Server hält die ganze Seite auf.
+- **Alles „sofort“ laden, weil es ja async ist.** `async` blockiert das Parsen nicht, das Ausführen läuft trotzdem auf dem Hauptthread, oft genau während deines LCP oder ersten Klicks.
+- **Embeds ohne reservierten Platz.** Werbung und Player schieben den Inhalt und kosten CLS.
+- **Tags im Tag Manager nur blockieren.** Der Code bleibt im Container. Pausieren oder entfernen.
+- **Zu viele `preconnect`.** Jede Verbindung kostet. Nur für die wichtigsten fremden Herkünfte.
+- **SRI an Dateien, die sich ändern.** Der Hash passt nach dem nächsten Update nicht mehr, die Datei lädt nicht.
+- **Nur im Labor messen.** Viele Skripte laden erst nach Einwilligung oder je nach Besuch andere Dateien.
+- **Analyse zu spät laden, ohne es zu wissen.** Dann fehlen Daten vom Einstieg. Die Abwägung bewusst treffen.
+
+```html
+<!-- Vorher: blockiert, ohne Platz, sofort -->
+<script src="https://chat.example/widget.js"></script>
+<!-- Nachher: Fassade mit festem Platz, Skript erst beim Klick -->
+<button class="chat-facade" style="min-height: 48px">Chat öffnen</button>
+```

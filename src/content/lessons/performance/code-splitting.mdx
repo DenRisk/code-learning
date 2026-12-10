@@ -1,0 +1,872 @@
+---
+title: Code Splitting, dynamische Imports und Lazy Loading
+navTitle: Code Splitting
+topic: performance
+group: bundle
+summary: 'Wie du JavaScript in Chunks teilst, damit der Start klein bleibt: nach Route, nach Komponente, mit Vendor- und gemeinsamen Chunks. Dazu was import() genau tut, wann du Chunks lädst (Klick, Hover, Sichtbarkeit, Leerlauf), Prefetch und Preload für Chunks, React lazy, next/dynamic, Angular loadComponent und @defer und die typischen Fallen.'
+level: Fortgeschritten
+tags: [Code Splitting, import(), Lazy Loading, Chunks, React.lazy, next/dynamic, '@defer', Prefetch]
+cheatsheet:
+  - 'Code Splitting teilt dein JavaScript in **Chunks**. Ziel: ein kleines **Startpaket**. Der Rest lädt erst, wenn er gebraucht wird.'
+  - 'Jedes dynamische `import()` ist eine Schnittstelle. webpack, Rollup, Vite und Turbopack legen das Ziel in einen eigenen Chunk.'
+  - '`import()` gibt ein **Promise** auf das Modul zurück. Nach dem ersten Erfolg kommt das Modul aus dem Speicher: kein neuer Request, der Modulcode läuft nicht noch einmal.'
+  - 'Laut MDN entfernt der Browser einen fehlgeschlagenen Fetch aus der Module Map. Ein neuer Versuch lädt neu. Parse- und Auswertungsfehler bleiben dagegen gespeichert.'
+  - '**Nach Route** teilen ist der einfachste Schnitt. **Nach Komponente** teilst du, was beim Start nicht sichtbar ist: Dialoge, Editoren, Charts.'
+  - '**Vendor- und gemeinsame Chunks** verhindern doppelten Code und bleiben nach einem Deploy oft im Cache. Mehr Chunks heißt aber mehr Requests: HTTP/2 macht sie billiger, nicht kostenlos.'
+  - 'Auslöser: Route, Klick, Hover oder Fokus, Sichtbarkeit, Leerlauf. Je früher du lädst, desto kürzer das Warten, desto öfter lädst du aber umsonst.'
+  - 'Teil nie, was für LCP oder den ersten Blick nötig ist. Reservier Platz für lazy Bereiche. Vermeide Ketten wie Chunk → Chunk → Daten.'
+  - 'React: `lazy()` auf Modulebene plus `<Suspense>`. Next.js: Routen automatisch, innerhalb einer Route `next/dynamic`. Angular: `loadComponent`, `loadChildren` und `@defer`.'
+notes:
+  - point: 'Code Splitting ändert nicht die **Gesamtmenge**, sondern **wann** welcher Teil lädt.'
+    explain: 'Du teilst dein JavaScript in Chunks. Beim Start lädt nur das Startpaket, also alles, was die erste Seite braucht. Der Rest kommt erst, wenn du ihn brauchst. Weniger Code beim Start heißt weniger Download, Parsen und Ausführen. Die Zahlen im Bild sind ausgedacht.'
+    preview:
+      html: |
+        <div class="row"><b>Ohne Splitting</b>
+          <div class="bar a">app.js 600 kB: alles beim Start</div>
+        </div>
+        <div class="row"><b>Mit Splitting</b>
+          <div class="bar b">main.js 150 kB: beim Start</div>
+          <div class="bar c">editor.chunk.js 300 kB: beim Öffnen</div>
+          <div class="bar c">admin.chunk.js 150 kB: nur für Admins</div>
+        </div>
+      css: |
+        body { font: 14px system-ui, sans-serif; margin: 0; padding: 8px; color: #1e1226; }
+        .row { margin-bottom: 12px; }
+        .bar { margin-top: 4px; padding: 6px 8px; border-radius: 4px; box-sizing: border-box; }
+        .a { width: 100%; background: #e8a33d; }
+        .b { width: 25%; min-width: 130px; background: #1b7f3b; color: #fff; }
+        .c { width: 50%; min-width: 130px; background: #8f7ab8; }
+  - point: '`import()` gibt ein **Promise** auf das Modul-Namespace-Objekt zurück.'
+    explain: 'Der Bundler legt das Ziel eines dynamischen `import()` in einen eigenen Chunk. Das Promise wird mit einem Objekt erfüllt, das alle Exporte enthält. Den Default-Export findest du unter `default`. Anders als `import … from` geht es auch in klassischen Skripten.'
+    code:
+      lang: js
+      code: |
+        // statisch: landet im Startpaket
+        import { formatPrice } from './format.js';
+
+        // dynamisch: eigener Chunk, lädt erst beim Klick
+        button.addEventListener('click', async () => {
+          const mod = await import('./editor.js');
+          mod.openEditor();   // benannter Export
+          mod.default;        // Default-Export
+        });
+  - point: 'Nach dem ersten Erfolg kommt das Modul aus dem Speicher: **kein neuer Request**.'
+    explain: 'Laut MDN gehört zu jedem Specifier genau ein Modul. Spätere Imports brauchen keine HTTP-Anfrage mehr, und der Modulcode läuft nicht noch einmal. Du kannst `import()` also gefahrlos mehrfach aufrufen, zum Beispiel bei Hover und beim Klick.'
+    code:
+      lang: js
+      code: |
+        const a = await import('./chart.js'); // Request, Modulcode läuft
+        const b = await import('./chart.js'); // kein Request, läuft nicht noch einmal
+        a === b;                              // true
+  - point: 'Ein **fehlgeschlagener** Import lädt beim nächsten Versuch neu. Parse- und Auswertungsfehler nicht.'
+    explain: 'Offline, Netzwerkfehler oder 404 nach einem Deploy lehnen das Promise ab. Laut MDN entfernt der Browser einen fehlgeschlagenen Fetch aus der Module Map, ein neuer Versuch lädt also neu. Fehler beim Parsen oder Ausführen bleiben dagegen gespeichert. Bei Bundlern entscheidet deren Laufzeit, ob ein zweiter Versuch wirklich neu lädt.'
+    code:
+      lang: js
+      code: |
+        async function importWithRetry(load, retries = 2) {
+          try {
+            return await load();
+          } catch (err) {
+            if (retries === 0) throw err;   // aufgeben: Fehler anzeigen
+            await new Promise((r) => setTimeout(r, 1000));
+            return importWithRetry(load, retries - 1);
+          }
+        }
+        const { openEditor } = await importWithRetry(() => import('./editor.js'));
+  - point: '**Nach Route** teilen ist der einfachste Schnitt. **Nach Komponente** teilst du, was beim Start nicht sichtbar ist.'
+    explain: 'Jede Route bekommt ihren eigenen Chunk. Zusätzlich teilst du große Teile innerhalb einer Seite ab, zum Beispiel Dialoge, Editoren, Charts oder Chat. Die Angular-Doku rät, die Einstiegsseite eager zu laden und andere Seiten lazy. Teil nie, was für LCP oder den ersten Blick nötig ist.'
+    code:
+      lang: ts
+      code: |
+        export const routes = [
+          { path: '', component: HomePage },   // eager
+          { path: 'reports', loadComponent: () => import('./reports/reports-page') },
+          { path: 'admin', loadChildren: () => import('./admin/admin.routes') },
+        ];
+  - point: '**Vendor- und gemeinsame Chunks** verhindern doppelten Code. Mehr Chunks heißen aber mehr Requests.'
+    explain: 'Brauchen mehrere Routen dieselbe Bibliothek, landet sie in einem gemeinsamen Chunk statt in jedem Route-Chunk. Code aus `node_modules` kommt oft in einen Vendor-Chunk. Der ändert sich selten und bleibt nach einem Deploy im Cache. HTTP/2 macht Requests billiger, aber nicht kostenlos.'
+    code:
+      lang: js
+      code: |
+        // webpack: Standard in production (Auszug)
+        optimization: {
+          splitChunks: {
+            chunks: 'async',      // nur lazy Chunks, 'all' auch das Startpaket
+            minSize: 20000,       // erst ab 20 kB ein eigener Chunk
+            cacheGroups: { defaultVendors: { test: /[\\/]node_modules[\\/]/ } },
+          },
+        }
+  - point: 'Auslöser für lazy Chunks: **Route, Klick, Hover oder Fokus, Sichtbarkeit, Leerlauf**.'
+    explain: 'Je früher du lädst, desto kürzer wartet der Klick. Dafür lädst du öfter umsonst und der Chunk kann mit dem Startpaket konkurrieren. Ein Loader für alle Auslöser reicht, weil das Modul nach dem ersten Laden im Speicher liegt. Auf Touch-Geräten gibt es kein Hover.'
+    code:
+      lang: js
+      code: |
+        const loadEditor = () => import('./editor.js'); // ein Loader für alle Auslöser
+        button.addEventListener('pointerenter', loadEditor, { once: true });
+        button.addEventListener('focus', loadEditor, { once: true });
+        button.addEventListener('click', async () => {
+          const { openEditor } = await loadEditor();    // schon da oder gleich da
+          openEditor();
+        });
+  - point: '**Prefetch** lädt später Nötiges mit niedriger Priorität, **Preload** das, was die aktuelle Seite gleich braucht.'
+    explain: 'Laut webpack-Guide startet ein Prefetch-Chunk erst, wenn der Eltern-Chunk fertig ist, und lädt im Leerlauf. Ein Preload-Chunk lädt parallel zum Eltern-Chunk. Falsch eingesetzt kann Preload schaden. Für JavaScript-Module gibt es `modulepreload`, das laut MDN-Kompatibilitätsdaten in Chrome ab 66, Firefox ab 115 und Safari ab 17 läuft.'
+    code:
+      lang: js
+      code: |
+        // webpack: Hinweise per Kommentar im import()
+        import(/* webpackPrefetch: true */ './LoginModal.js'); // <link rel="prefetch"> nach dem Eltern-Chunk
+        import(/* webpackPreload: true */ 'charting-library'); // <link rel="preload"> parallel zum Eltern-Chunk
+  - point: 'React: `lazy()` gehört auf die **Modulebene**, dazu eine `<Suspense>`-Grenze mit `fallback`.'
+    explain: 'Laut react.dev ruft React die Funktion erst beim ersten Render auf und danach nie wieder. Steht `lazy()` in einer Komponente, entsteht bei jedem Render eine neue Komponente und der Zustand geht verloren. Das Modul braucht einen Default-Export. Schlägt das Laden fehl, landet der Fehler in der nächsten Error Boundary.'
+    code:
+      lang: jsx
+      code: |
+        import { lazy, Suspense } from 'react';
+
+        const MarkdownPreview = lazy(() => import('./MarkdownPreview.js')); // Modulebene!
+
+        function Editor() {
+          return (
+            <Suspense fallback={<p role="status">Vorschau lädt …</p>}>
+              <MarkdownPreview />
+            </Suspense>
+          );
+        }
+  - point: 'Next.js teilt **pro Route** schon selbst. Innerhalb einer Route nimmst du `next/dynamic`.'
+    explain: 'Laut Doku verbindet `next/dynamic` `React.lazy()` und `Suspense`. `ssr: false` geht nur in Client Components. `<Link>` prefetcht Routen, sobald der Link in den Viewport kommt, aber nur im Production-Build. Mit `prefetch={false}` schaltest du das ab.'
+    code:
+      lang: jsx
+      code: |
+        'use client';
+        import dynamic from 'next/dynamic';
+
+        const ChatBox = dynamic(() => import('../components/chat-box'));
+        const StoreMap = dynamic(() => import('../components/store-map'), { ssr: false }); // nur im Browser
+
+        <Link href="/checkout">Zur Kasse</Link>          // prefetcht im Viewport
+        <Link href="/agb" prefetch={false}>AGB</Link>    // selten besucht
+  - point: 'Angular: Ohne weitere Einstellung lädt der Router nichts vorab (`NoPreloading`). `@defer` teilt innerhalb einer Vorlage.'
+    explain: 'Laut Doku gibt es für `@defer` die Auslöser `idle` (Standard), `viewport`, `interaction`, `hover`, `immediate` und `timer`. Mit `prefetch` lädt der Code vorab, gezeigt wird erst beim Auslöser. Der Platzhalter sollte so hoch sein wie der fertige Inhalt, sonst entsteht CLS.'
+    code:
+      lang: html
+      code: |
+        @defer (on viewport; prefetch on idle) {
+          <app-comments [postId]="id" />
+        } @placeholder (minimum 300ms) {
+          <div class="comments-slot">Kommentare</div>
+        } @loading (after 100ms; minimum 500ms) {
+          <p>Lädt …</p>
+        }
+terms:
+  - { term: 'Chunk', definition: 'Eine JavaScript-Datei, die der Bundler erzeugt. Ein Bundle besteht aus einem oder mehreren Chunks.' }
+  - { term: 'Startpaket (initial bundle)', definition: 'Alle Chunks, die eine Seite beim ersten Laden braucht. Der Rest heißt asynchrone oder lazy Chunks.' }
+  - { term: 'Dynamischer Import', definition: '`import(specifier)`: lädt ein Modul zur Laufzeit und gibt ein Promise auf sein Namespace-Objekt zurück.' }
+  - { term: 'Module Map', definition: 'Speicher des Browsers für geladene Module pro URL. Ein zweiter Import derselben URL nutzt den Eintrag, ohne neu zu laden.' }
+  - { term: 'Vendor-Chunk', definition: 'Chunk mit Code aus `node_modules`, z.B. Framework oder Bibliotheken. Ändert sich selten und bleibt deshalb lange im Cache.' }
+  - { term: 'Gemeinsamer Chunk', definition: 'Chunk mit Modulen, die mehrere andere Chunks brauchen. So landet derselbe Code nicht mehrfach im Build.' }
+  - { term: 'Lazy Loading', definition: 'Code oder Inhalte erst laden, wenn sie gebraucht werden, statt beim Start.' }
+  - { term: 'Prefetch', definition: 'Etwas mit niedriger Priorität vorab laden, weil es wahrscheinlich später gebraucht wird.' }
+  - { term: 'Suspense-Grenze', definition: 'In React ein `<Suspense>` mit `fallback`. Es zeigt den Fallback, solange eine Komponente darin noch lädt.' }
+related:
+  - performance/bundle-groesse
+  - performance/cache-busting
+  - performance/waterfalls-prioritaeten
+  - html/resource-hints
+  - performance/lcp-bild-layout-shifts
+  - performance/third-party-skripte
+  - performance/inp-verbessern
+  - performance/hydration-streaming
+interview:
+  - question: Was ist Code Splitting, und was bringt es?
+    level: leicht
+    kind: Definition
+    short: |
+      Der Bundler teilt das JavaScript in mehrere Chunks. Beim Start lädt nur das, was die erste Seite braucht. Der Rest kommt bei Bedarf, z.B. beim Wechsel der Route oder beim Öffnen eines Dialogs. Weniger Code beim Start heißt weniger Download, Parsen und Ausführen auf dem Hauptthread.
+    detail: |
+      web.dev nennt als Ziel eine kürzere Startzeit. Weniger JavaScript beim Start entlastet den Hauptthread, das hilft INP und bei clientseitig gerenderten Seiten auch LCP.
+
+      Der Schnitt entsteht an dynamischen `import()`-Aufrufen. webpack, Rollup und Vite machen daraus eigene Chunks, Frameworks bauen ihr Lazy Loading darauf auf (`React.lazy`, `next/dynamic`, Angular `loadComponent`).
+    pitfalls:
+      - 'Code Splitting verringert nicht die Gesamtmenge. Unnötigen Code entfernst du mit Tree Shaking und Analyse, siehe [Bundle-Größe](/performance/bundle-groesse/).'
+  - question: Route-basiertes oder komponentenbasiertes Splitting, was nimmst du wann?
+    level: mittel
+    kind: Vergleich
+    short: |
+      Nach Route zuerst: Jede Seite bekommt ihren Chunk, das ist einfach und bringt meist am meisten. Nach Komponente teile ich zusätzlich große Teile, die beim Start nicht sichtbar sind oder die wenige nutzen, z.B. Editor, Chart oder Chat. Kleine Komponenten importiere ich normal.
+    detail: |
+      Next.js teilt laut Doku Client-Code schon pro Route. Lazy Loading teilt dann innerhalb einer Route. Die Doku warnt: Jede lazy Komponente bringt einen Request mit, und Requests kosten auch bei kleinen Dateien. Lazy laden lohnt sich also für große oder selten genutzte Teile.
+
+      In Angular sind es `loadComponent`/`loadChildren` für Routen und `@defer` für Bereiche einer Vorlage. Die Angular-Doku rät, die Einstiegsseite eager zu laden und andere Seiten lazy.
+    pitfalls:
+      - 'Alles lazy machen. Viele winzige Chunks bringen viele Requests und viele Ladezustände, aber kaum weniger Bytes.'
+  - question: Was passiert beim zweiten Aufruf?
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        const a = await import('./chart.js');
+        const b = await import('./chart.js');
+        console.log(a === b);
+    short: |
+      `true`. Laut MDN gehört zu jedem Modul-Specifier genau ein Namespace-Objekt. Der zweite Import macht keinen Request und führt den Modulcode nicht noch einmal aus. Er liefert ein neues Promise, das ohne Netzwerk mit demselben Modul erfüllt wird.
+    detail: |
+      Der Browser merkt sich Module pro URL in der Module Map. MDN schreibt, dass spätere Imports nach einem Erfolg nicht einmal mehr eine HTTP-Anfrage brauchen. Bundler bauen das in ihrer Laufzeit nach: Ein geladener Chunk bleibt registriert.
+
+      Anders ist es bei Fehlern: Ein fehlgeschlagener Fetch fliegt laut MDN aus der Module Map, ein neuer Versuch lädt neu. Fehler beim Parsen oder Ausführen bleiben gespeichert.
+    pitfalls:
+      - 'Annehmen, man könne ein Modul „neu laden“. Ein Query-String wie `?t=…` erzeugt laut MDN ein neues Modul und kann in langen Sitzungen Speicher kosten.'
+  - question: 'Nach dem Einführen von Code Splitting ist LCP schlechter geworden. Woran liegt es?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Vermutlich ist etwas lazy geworden, das für den ersten Blick nötig ist, z.B. die Hero-Komponente oder das Layout. Dann lädt erst das Startpaket, dann der Chunk, dann eventuell das Bild: eine Kette. Ich schaue im Network-Panel nach der Startreihenfolge und mache die LCP-Komponente wieder zum normalen Import.
+    detail: |
+      Typische Ursachen:
+
+      - Die LCP-Komponente steckt hinter `lazy()` oder `@defer`. Der Browser sieht das Bild erst, wenn der Chunk da ist.
+      - Ketten: Route-Chunk lädt Komponenten-Chunk, der lädt Daten. Jede Stufe kostet mindestens eine Rundreise, siehe [Request-Waterfalls](/performance/waterfalls-prioritaeten/).
+      - Der lazy Bereich hat keinen reservierten Platz und schiebt beim Erscheinen den Inhalt: CLS statt LCP, aber genauso ein Rückschritt.
+
+      Die Angular-Doku warnt ausdrücklich davor, Komponenten zu verzögern, die beim ersten Laden im Viewport sind.
+    pitfalls:
+      - 'Nur auf die Bundle-Größe schauen. Ein kleineres Startpaket kann trotzdem eine langsamere Seite ergeben.'
+  - question: Viele kleine Chunks oder wenige große?
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Beides hat Kosten. Viele kleine Chunks cachen gezielter und laden nur, was nötig ist, brauchen aber mehr Requests. Mit HTTP/2 laufen viele Requests parallel über eine Verbindung, kostenlos sind sie trotzdem nicht. Wenige große Chunks laden oft Code mit, den die Seite nicht braucht.
+    detail: |
+      Die SplitChunksPlugin-Doku von webpack sagt es deutlich: Browser und HTTP/2 schaffen viele parallele Requests, aber jeder Chunk bringt Kosten für Planung, Header, Cache-Abfrage, Parsen und Ausführen. Deshalb begrenzt webpack in production die parallelen Requests standardmäßig auf 30 und teilt erst ab 20 kB.
+
+      Für Caching helfen getrennte Vendor-Chunks: Framework-Code ändert sich selten und behält seinen Hash, siehe [Cache Busting](/performance/cache-busting/). Wie HTTP/2 Requests bündelt, steht in [Vom Request zur Antwort](/performance/request-weg/).
+    pitfalls:
+      - 'Mit HTTP/2 seien beliebig viele Dateien egal. Messen, nicht raten.'
+  - question: Wie teilst du ein großes Admin-Dashboard auf?
+    level: schwer
+    kind: Architektur
+    short: |
+      Erst nach Route, die Einstiegsseite eager. Framework und große Bibliotheken in eigene Vendor-Chunks, gemeinsam genutzten Code in gemeinsame Chunks. Große, selten genutzte Teile wie Charts, Editor oder Export lazy innerhalb der Route. Wahrscheinliche nächste Schritte lade ich vorab: bei Hover, Sichtbarkeit oder im Leerlauf.
+    detail: |
+      - **Routen:** `loadComponent`/`loadChildren` oder Ordner-Routen in Next.js.
+      - **Gemeinsamer Code:** webpack `splitChunks`, Rolldown/Vite `codeSplitting.groups`, Rollup `manualChunks`.
+      - **Innerhalb der Route:** `lazy()`/`next/dynamic` oder `@defer (on viewport)` für Charts unter dem Falz.
+      - **Vorab laden:** Angular `withPreloading(...)`, Next.js `<Link>` (prefetcht im Production-Build im Viewport), eigener Loader bei Hover.
+      - **Ketten vermeiden:** Daten und Chunk parallel starten.
+      - **Fehler:** Error Boundary oder `catch` um `import()`, nach Deploys alte Chunks behalten.
+      - **Messen:** Startpaket in KB und Requests, LCP und INP vorher und nachher.
+    pitfalls:
+      - 'Alles mit `PreloadAllModules` vorab laden. Das konkurriert laut Angular-Doku mit wichtigen Ressourcen und kostet Bandbreite und Speicher.'
+exercises:
+  - title: Dialog lazy laden
+    task: |
+      Der Export-Dialog nutzt eine große Bibliothek und wird selten geöffnet. Lade ihn erst, wenn er gebraucht wird. Starte das Laden schon bei Hover oder Fokus auf dem Button.
+    start:
+      lang: js
+      code: |
+        import { useState } from 'react';
+        import ExportDialog from './ExportDialog';
+
+        export function Toolbar() {
+          const [open, setOpen] = useState(false);
+          return (
+            <>
+              <button onClick={() => setOpen(true)}>Exportieren</button>
+              {open && <ExportDialog onClose={() => setOpen(false)} />}
+            </>
+          );
+        }
+    goal: |
+      `ExportDialog` steckt in einem eigenen Chunk. Er lädt bei Hover, Fokus oder spätestens beim Klick. Während er lädt, steht eine kleine Rückmeldung da.
+    hint: |
+      Ein Loader für alles: `const loadDialog = () => import('./ExportDialog');`. Weil das Modul nach dem ersten Laden im Speicher liegt, kannst du ihn mehrfach aufrufen.
+    solution:
+      lang: js
+      code: |
+        import { lazy, Suspense, useState } from 'react';
+
+        const loadDialog = () => import('./ExportDialog');
+        const ExportDialog = lazy(loadDialog); // auf Modulebene
+
+        export function Toolbar() {
+          const [open, setOpen] = useState(false);
+          return (
+            <>
+              <button onPointerEnter={loadDialog} onFocus={loadDialog} onClick={() => setOpen(true)}>
+                Exportieren
+              </button>
+              {open && (
+                <Suspense fallback={<p role="status">Lädt …</p>}>
+                  <ExportDialog onClose={() => setOpen(false)} />
+                </Suspense>
+              )}
+            </>
+          );
+        }
+    explanation: |
+      `lazy()` steht auf Modulebene, sonst setzt React bei jedem Render den Zustand zurück. Hover und Fokus starten den Download früh. Der Klick bekommt das schon geladene Modul oder wartet kürzer. Auf Touch-Geräten gibt es kein Hover, dort startet der Klick das Laden. Ohne Error Boundary kann ein Netzwerkfehler die ganze Oberfläche abstürzen lassen: Leg eine um den Dialog.
+  - title: Kette auflösen
+    task: |
+      Das Chart lädt langsam. Im Network-Panel siehst du drei Stufen nacheinander. Starte Chunk und Daten gleichzeitig.
+    start:
+      lang: js
+      code: |
+        async function showSales(el) {
+          const { renderChart } = await import('./chart.js');
+          const res = await fetch('/api/sales');
+          renderChart(el, await res.json());
+        }
+    goal: |
+      `chart.js` und `/api/sales` laden parallel. Die Funktion wartet nur so lange wie die langsamere Anfrage.
+    hint: |
+      `Promise.all` startet beide Promises sofort und wartet auf beide.
+    solution:
+      lang: js
+      code: |
+        async function showSales(el) {
+          const [{ renderChart }, data] = await Promise.all([
+            import('./chart.js'),
+            fetch('/api/sales').then((res) => res.json()),
+          ]);
+          renderChart(el, data);
+        }
+    explanation: |
+      Vorher startete der Fetch erst, als der Chunk fertig war. Jetzt laufen beide gleichzeitig. Das spart eine ganze Stufe. Mehr zu solchen Ketten steht in [Request-Waterfalls](/performance/waterfalls-prioritaeten/).
+  - title: Chart unter dem Falz mit @defer
+    task: |
+      Eine Angular-Seite zeigt weit unten ein großes Chart. Lade seinen Code erst, wenn der Bereich in den Viewport kommt. Hol den Code schon im Leerlauf vorab. Der Platzhalter soll so hoch sein wie das Chart.
+    start:
+      lang: html
+      code: |
+        <app-sales-chart [data]="sales" />
+    goal: |
+      Der Code von `SalesChart` steckt in einem eigenen Chunk, wird im Leerlauf vorab geladen und erst beim Sichtbarwerden gerendert. Kein Layout Shift.
+    hint: |
+      `@defer (on viewport; prefetch on idle)`. `on viewport` braucht einen Platzhalter, den Angular beobachten kann.
+    solution:
+      lang: html
+      code: |
+        @defer (on viewport; prefetch on idle) {
+          <app-sales-chart [data]="sales" />
+        } @placeholder {
+          <div class="chart-slot" style="height: 320px">Umsatz-Chart</div>
+        }
+    explanation: |
+      `SalesChart` muss standalone sein und darf laut Doku in derselben Datei nicht außerhalb von `@defer` vorkommen, sonst lädt Angular ihn eager. Der Platzhalter reserviert die Höhe. Die Doku rät, nichts zu verzögern, was beim ersten Laden im Viewport ist.
+quiz:
+  - question: 'Wie viele Netzwerk-Requests macht dieser Code für `./chart.js`, wenn der erste Import klappt?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        await import('./chart.js');
+        await import('./chart.js');
+        await import('./chart.js');
+    options:
+      - 'Einen'
+      - 'Drei'
+      - 'Keinen, `import()` nutzt immer den HTTP-Cache'
+      - 'Zwei, weil der erste Request vorab geladen wurde'
+    answer: 0
+    explanation: |
+      Nach dem ersten Erfolg liegt das Modul in der Module Map. Laut MDN brauchen spätere Imports nicht einmal mehr eine HTTP-Anfrage. Im ersten Playground siehst du das: erster Klick ein Request, zweiter Klick keiner.
+  - question: 'Was gibt `import(''./editor.js'')` zurück?'
+    options:
+      - 'Das Modul-Namespace-Objekt, synchron'
+      - 'Ein Promise, das mit dem Modul-Namespace-Objekt erfüllt wird'
+      - 'Den Default-Export, synchron'
+      - 'Einen `<script>`-Knoten'
+    answer: 1
+    explanation: |
+      `import()` liefert immer ein Promise und wirft laut MDN nie synchron. Das Namespace-Objekt enthält alle Exporte, der Default-Export liegt unter `default`.
+  - question: 'Richtig oder falsch: Mit HTTP/2 kostet ein zusätzlicher Chunk nichts mehr.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. HTTP/2 macht viele parallele Requests billiger. Laut webpack-Doku bringt jeder Chunk aber weiter Kosten für Planung, Header, Cache-Abfrage, Parsen und Ausführen. Die Next.js-Doku rät deshalb, kleine Komponenten normal zu importieren.
+  - question: 'Was solltest du **nicht** lazy laden? (Mehrfachauswahl)'
+    options:
+      - 'Die Hero-Komponente mit dem LCP-Bild'
+      - 'Einen Export-Dialog, den wenige öffnen'
+      - 'Die Navigation oben auf jeder Seite'
+      - 'Ein Chart weit unten auf der Seite'
+    answer: [0, 2]
+    explanation: |
+      Was beim ersten Blick sichtbar ist, gehört ins Startpaket. Sonst wartet LCP auf einen weiteren Chunk, und der Inhalt springt beim Erscheinen. Dialog und Chart unter dem Falz sind gute Kandidaten.
+  - question: Was ist hier falsch?
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        function Editor() {
+          const Preview = lazy(() => import('./Preview.js'));
+          return (
+            <Suspense fallback={<Spinner />}>
+              <Preview />
+            </Suspense>
+          );
+        }
+    options:
+      - '`lazy()` steht in der Komponente. Bei jedem Render entsteht eine neue Komponente, ihr Zustand geht verloren.'
+      - '`Suspense` braucht `ssr: false`.'
+      - '`import()` darf nicht in einer Pfeilfunktion stehen.'
+      - 'Nichts, das ist der empfohlene Weg.'
+    answer: 0
+    explanation: |
+      react.dev zeigt genau dieses Beispiel als Fehler: Der ganze Zustand wird bei jedem Render zurückgesetzt. `lazy()` gehört auf die oberste Ebene des Moduls.
+  - question: 'webpack: Was unterscheidet `webpackPrefetch` von `webpackPreload`?'
+    options:
+      - 'Prefetch lädt sofort parallel zum Eltern-Chunk, Preload im Leerlauf.'
+      - 'Prefetch startet nach dem Eltern-Chunk und lädt im Leerlauf. Preload lädt parallel zum Eltern-Chunk für die aktuelle Navigation.'
+      - 'Beide sind gleich, nur die Schreibweise unterscheidet sich.'
+      - 'Prefetch gilt nur für CSS.'
+    answer: 1
+    explanation: |
+      Laut webpack-Guide hängt webpack den Prefetch-Hinweis an, sobald der Eltern-Chunk geladen ist. Preload ist für Code, den die aktuelle Seite sicher gleich braucht. Falsch eingesetzt kann Preload laut Guide schaden.
+  - question: 'Welchen Auslöser nutzt Angular, wenn du nur `@defer { … }` ohne Klammern schreibst?'
+    options:
+      - '`on immediate`'
+      - '`on viewport`'
+      - '`on idle`'
+      - '`on interaction`'
+    answer: 2
+    explanation: |
+      Laut angular.dev wird ein `@defer`-Block standardmäßig ausgelöst, wenn der Browser im Leerlauf ist.
+sources:
+  - { title: 'MDN: import()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/import' }
+  - { title: 'MDN browser-compat-data: import()', url: 'https://github.com/mdn/browser-compat-data/blob/main/javascript/operators/import.json' }
+  - { title: 'MDN browser-compat-data: link (rel=modulepreload)', url: 'https://github.com/mdn/browser-compat-data/blob/main/html/elements/link.json' }
+  - { title: 'web.dev: Reduce JavaScript payloads with code splitting', url: 'https://web.dev/articles/reduce-javascript-payloads-with-code-splitting' }
+  - { title: 'webpack: Code Splitting', url: 'https://webpack.js.org/guides/code-splitting/' }
+  - { title: 'webpack: SplitChunksPlugin', url: 'https://webpack.js.org/plugins/split-chunks-plugin/' }
+  - { title: 'Rollup: output.manualChunks', url: 'https://rollupjs.org/configuration-options/#output-manualchunks' }
+  - { title: 'Rolldown: output.codeSplitting', url: 'https://rolldown.rs/reference/OutputOptions.codeSplitting' }
+  - { title: 'Vite: Features (Async Chunk Loading Optimization)', url: 'https://vite.dev/guide/features' }
+  - { title: 'Vite: Building for Production', url: 'https://vite.dev/guide/build' }
+  - { title: 'react.dev: lazy', url: 'https://react.dev/reference/react/lazy' }
+  - { title: 'Next.js: Lazy Loading', url: 'https://nextjs.org/docs/app/guides/lazy-loading' }
+  - { title: 'Next.js: Prefetching', url: 'https://nextjs.org/docs/app/guides/prefetching' }
+  - { title: 'Next.js: Link Component', url: 'https://nextjs.org/docs/app/api-reference/components/link' }
+  - { title: 'Next.js: Static Exports', url: 'https://nextjs.org/docs/app/guides/static-exports' }
+  - { title: 'Angular: Route loading strategies', url: 'https://angular.dev/guide/routing/loading-strategies' }
+  - { title: 'Angular: Customizing route behavior (Preloading)', url: 'https://angular.dev/guide/routing/customizing-route-behavior' }
+  - { title: 'Angular: Deferred loading with @defer', url: 'https://angular.dev/guide/templates/defer' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  DynamicImportPlayground,
+  SplitModelPlayground,
+  WhenToLoadPlayground,
+} from '@/components/react/demos/performance/CodeSplittingPlaygrounds';
+
+## Kurz gesagt
+
+Ohne Code Splitting lädt deine App beim Start ihr ganzes JavaScript, auch für Seiten und Dialoge, die der Besucher nie öffnet. **Code Splitting** teilt den Code in mehrere Dateien, sogenannte **Chunks**. Beim Start lädt nur das **Startpaket**, der Rest kommt, wenn er gebraucht wird.
+
+```js
+// statisch: landet im Startpaket
+import { formatPrice } from './format.js';
+
+// dynamisch: eigener Chunk, lädt erst beim Klick
+button.addEventListener('click', async () => {
+  const { openEditor } = await import('./editor.js');
+  openEditor();
+});
+```
+
+Weniger Code beim Start heißt weniger Download, Parsen und Ausführen. Laut web.dev entlastet das den Hauptthread und hilft so INP, bei clientseitig gerenderten Seiten auch LCP. Diese Lektion zeigt, wo du schneidest, was `import()` genau tut und wann du Chunks lädst. Wie du unnötigen Code ganz loswirst (Tree Shaking, `sideEffects`, Barrel Files, Analyse-Tools), steht in [Bundle-Größe](/performance/bundle-groesse/).
+
+## Warum aufteilen?
+
+### Startpaket gegen Gesamtmenge
+
+Code Splitting ändert nicht, wie viel JavaScript deine App insgesamt hat. Es ändert, **wann** welcher Teil lädt. Entscheidend für den Start ist das Startpaket: alle Chunks, die die erste Seite braucht.
+
+```text
+Ohne Splitting:  app.js            600 kB  → alles beim Start
+Mit Splitting:   main.js           150 kB  → beim Start
+                 editor.chunk.js   300 kB  → beim Öffnen des Editors
+                 admin.chunk.js    150 kB  → nur für Admins
+```
+
+Die Zahlen sind ausgedacht. Wie viel JavaScript deine Seite beim Start wirklich lädt und ausführt, misst du im Network- und Performance-Panel, siehe [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+
+### Nach Route oder nach Komponente
+
+Der einfachste Schnitt ist **pro Route**: Jede Seite bekommt ihren Chunk. web.dev nennt das Teilen nach Route oder Komponente den einfacheren Weg in Frameworks. **Pro Komponente** teilst du zusätzlich große Teile innerhalb einer Seite, die beim Start nicht sichtbar sind: Dialoge, Editoren, Charts, Chat.
+
+```js
+// pro Route: Angular lädt den Code erst beim Besuch der Route
+export const routes = [
+  { path: '', component: HomePage },                         // eager
+  { path: 'reports', loadComponent: () => import('./reports/reports-page') },
+  { path: 'admin', loadChildren: () => import('./admin/admin.routes') },
+];
+```
+
+Die Angular-Doku rät, die Einstiegsseite eager zu laden und andere Seiten lazy. Lazy Routen machen das Startpaket kleiner, kosten aber später zusätzliche Requests.
+
+### Vendor- und gemeinsame Chunks
+
+Brauchen mehrere Routen dieselbe Bibliothek, darf sie nicht in jedem Route-Chunk stecken. Die webpack-Doku nennt genau das als Nachteil getrennter Einstiegspunkte: Doppelte Module landen in beiden Bundles. Bundler legen gemeinsamen Code deshalb in **gemeinsame Chunks**. Code aus `node_modules` kommt oft in einen **Vendor-Chunk**. Der ändert sich selten und bleibt nach einem Deploy im Cache, siehe [Cache Busting](/performance/cache-busting/).
+
+```js
+// webpack: Standard in production (Auszug)
+optimization: {
+  splitChunks: {
+    chunks: 'async',      // nur lazy Chunks, 'all' auch das Startpaket
+    minSize: 20000,       // erst ab 20 kB ein eigener Chunk
+    cacheGroups: { defaultVendors: { test: /[\\/]node_modules[\\/]/ } },
+  },
+}
+```
+
+webpack teilt laut Doku automatisch, wenn der neue Chunk geteilt wird oder aus `node_modules` kommt und größer als 20 kB wäre (außerhalb von production 10 kB). In Rollup legst du eigene Chunks mit `output.manualChunks` fest. Die Rollup-Doku warnt: Das kann die Reihenfolge von Seiteneffekten ändern. Vite konfiguriert das Aufteilen laut Doku (Version 8, geprüft Dezember 2026) über `build.rolldownOptions.output.codeSplitting`.
+
+```js
+// Rolldown, z.B. in Vite unter build.rolldownOptions.output
+codeSplitting: {
+  minSize: 20000,
+  groups: [{ name: 'vendor', test: /node_modules/ }],
+},
+```
+
+Probier es am Modell aus: eine App mit vier Seiten, Framework, UI-Bibliothek und einer großen Chart-Bibliothek, die nur die Seite Konto braucht.
+
+<div className="not-prose demo-island" data-pagefind-ignore><SplitModelPlayground /></div>
+
+### Viele kleine oder wenige große Chunks
+
+Mehr Chunks heißt: genauer laden, genauer cachen, aber mehr Requests. HTTP/2 schickt viele Requests über eine Verbindung, siehe [Vom Request zur Antwort](/performance/request-weg/). Kostenlos sind sie trotzdem nicht. Die webpack-Doku nennt Planung, Header, Cache-Abfrage, Parsen und Ausführen pro Chunk. Deshalb begrenzt webpack in production die parallelen Requests standardmäßig auf 30.
+
+```js
+splitChunks: {
+  maxInitialRequests: 30, // Standard in production, sonst unbegrenzt
+  maxAsyncRequests: 30,
+  // maxSize: 200000,     // große Chunks weiter teilen: besseres Caching, mehr Requests
+}
+```
+
+Die Next.js-Doku sagt es für Komponenten: Jede lazy Komponente bringt einen Request, auch kleine Dateien haben Overhead. Lazy laden lohnt sich für Code, der groß ist oder den wenige brauchen.
+
+## import() genau
+
+### Ein Promise auf das Modul
+
+`import(specifier)` lädt ein Modul zur Laufzeit. Laut MDN gibt es ein **Promise** zurück, das mit dem **Namespace-Objekt** erfüllt wird: einem Objekt mit allen Exporten. Synchron wirft es nie. Anders als `import … from` funktioniert es auch in klassischen Skripten.
+
+```js
+const mod = await import('./chart.js');
+mod.renderChart(el, data);     // benannter Export
+mod.default;                   // Default-Export
+
+// Pfad mit Variable: webpack packt alle .js aus ./locales/ in Chunks
+const messages = await import(`./locales/${lang}.js`);
+```
+
+Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) gibt es `import()` in Chrome ab 63, Firefox ab 67 und Safari ab 11.1. Bundler erkennen `import()` beim Bauen und legen das Ziel in einen eigenen Chunk. Ein ganz freies `import(foo)` kann webpack laut Doku nicht auflösen: Es warnt beim Build, und das Promise wird abgelehnt. Mit festem Anfang wie oben packt es alle passenden Dateien aus dem Ordner. Im Browser laden sie den Chunk dann mit ihrer eigenen Laufzeit nach.
+
+### Einmal laden, dann aus dem Speicher
+
+Laut MDN gehört zu jedem Specifier genau ein Modul. Spätere Imports nach einem Erfolg brauchen keine HTTP-Anfrage mehr, und der Modulcode läuft kein zweites Mal. Du kannst `import()` also gefahrlos mehrfach aufrufen, z.B. bei Hover und beim Klick.
+
+```js
+const a = await import('./chart.js'); // Request, Modulcode läuft
+const b = await import('./chart.js'); // kein Request, läuft nicht noch einmal
+a === b;                              // true
+```
+
+Hier ein echter dynamischer Import. Der Button ruft `import('./codeSplittingKleinesModul')` auf, eine kleine Datei neben diesem Playground. Next.js mit Turbopack macht daraus einen eigenen Chunk. Das Playground liest die neuen Skript-Requests aus Resource Timing, siehe [PerformanceObserver und RUM](/performance/performance-apis/).
+
+<div className="not-prose demo-island" data-pagefind-ignore><DynamicImportPlayground /></div>
+
+Die dritte Zahl zeigt, wie diese Website selbst lädt. Im Test (Dev-Server, Dezember 2026) kamen alle Skripte der Seite vor dem load-Event und keines danach. Das kleine Modul kam erst mit dem Klick als eigene Datei dazu, 0,7 kB groß. Beim zweiten Klick gab es keinen Request. Die Suche oben macht es genauso: Sie lädt den Suchindex (Pagefind) erst, wenn du tippst.
+
+```js
+// aus SearchDialog.tsx dieser Website (gekürzt)
+const loadPagefind = async () => {
+  try {
+    const mod = await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ url);
+    setMode('full');      // Volltextsuche
+  } catch {
+    setMode('titles');    // Rückfall: nur Titel durchsuchen
+  }
+};
+```
+
+Die Kommentare sagen dem Bundler, dass er diesen Import nicht anfassen soll: Pagefind entsteht erst nach dem Build. Im Dev-Server fehlt die Datei, das Promise wird abgelehnt, und die Suche fällt auf Titel zurück.
+
+### Fehler abfangen
+
+Ein Chunk kann fehlen: offline, Netzwerkfehler, 404 nach einem Deploy. Dann wird das Promise abgelehnt. Laut MDN entfernt der Browser einen fehlgeschlagenen Fetch aus der Module Map, ein neuer Versuch lädt also neu. Fehler beim Parsen oder Ausführen bleiben dagegen gespeichert.
+
+```js
+async function importWithRetry(load, retries = 2) {
+  try {
+    return await load();
+  } catch (err) {
+    if (retries === 0) throw err;                // aufgeben: Fehler anzeigen
+    await new Promise((r) => setTimeout(r, 1000));
+    return importWithRetry(load, retries - 1);
+  }
+}
+const { openEditor } = await importWithRetry(() => import('./editor.js'));
+```
+
+Bei Bundlern entscheidet deren Laufzeit, ob ein zweiter Versuch wirklich neu lädt. Prüf es selbst: Network-Panel auf Offline, klicken, wieder online, noch einmal klicken. Fehlende Chunks nach einem Deploy (`ChunkLoadError`, `vite:preloadError`) und wie du sie vermeidest, stehen in [Cache Busting](/performance/cache-busting/).
+
+## Wann laden?
+
+### Auslöser
+
+Ein lazy Chunk braucht einen Zeitpunkt. Die üblichen Auslöser:
+
+- **Route:** beim Wechsel auf die Seite.
+- **Interaktion:** beim Klick. Spart am meisten, aber der Klick wartet auf den Download.
+- **Absicht:** bei Hover oder Fokus. Gibt etwas Vorsprung vor dem Klick. Auf Touch-Geräten gibt es kein Hover.
+- **Sichtbarkeit:** wenn der Bereich in den Viewport kommt.
+- **Leerlauf:** nach dem Laden der Seite, wenn der Browser Zeit hat.
+
+```js
+const loadEditor = () => import('./editor.js'); // ein Loader für alle Auslöser
+button.addEventListener('pointerenter', loadEditor, { once: true });
+button.addEventListener('focus', loadEditor, { once: true });
+button.addEventListener('click', async () => {
+  const { openEditor } = await loadEditor();    // schon da oder gleich da
+  openEditor();
+});
+```
+
+Sichtbarkeit prüfst du mit `IntersectionObserver`, Leerlauf mit `requestIdleCallback` (fehlt laut MDN noch in Safari, siehe [Skripte von Drittanbietern](/performance/third-party-skripte/)):
+
+```js
+new IntersectionObserver(([entry], observer) => {
+  if (!entry.isIntersecting) return;
+  observer.disconnect();
+  import('./comments.js').then((m) => m.mount(entry.target));
+}, { rootMargin: '200px' }).observe(document.querySelector('#comments'));
+```
+
+Probier im Modell aus, wie lange ein Klick je nach Auslöser wartet. Die Zeiten sind ausgedacht: Das Startpaket ist nach 1000 ms fertig, der Leerlauf beginnt 100 ms danach, der Bereich wird nach 2000 ms sichtbar, und die Maus liegt 300 ms vor dem Klick auf dem Button.
+
+<div className="not-prose demo-island" data-pagefind-ignore><WhenToLoadPlayground /></div>
+
+Je früher du lädst, desto kürzer das Warten. Desto öfter lädst du aber auch für Besucher, die nie klicken, und desto eher konkurriert der Chunk mit dem Startpaket. Laut Next.js-Doku entscheidet die Nutzung: Was wahrscheinlich geöffnet wird, lädst du vorab, was wenige öffnen, beim Klick.
+
+### Prefetch und Preload für Chunks
+
+Statt eigenem Code kannst du dem Browser Hinweise geben. **Prefetch** heißt: wahrscheinlich später gebraucht, mit niedriger Priorität laden. **Preload** heißt: für die aktuelle Seite gleich nötig. Für JavaScript-Module gibt es `modulepreload`. Es lädt, parst und legt das Modul bereit, Details in [Resource Hints](/html/resource-hints/).
+
+```js
+// webpack: Hinweise per Kommentar im import()
+import(/* webpackPrefetch: true */ './LoginModal.js'); // <link rel="prefetch"> nach dem Eltern-Chunk
+import(/* webpackPreload: true */ 'charting-library'); // <link rel="preload"> parallel zum Eltern-Chunk
+```
+
+Laut webpack-Guide startet ein Prefetch-Chunk erst, wenn der Eltern-Chunk fertig ist, und lädt im Leerlauf. Ein Preload-Chunk lädt parallel zum Eltern-Chunk. Falsch eingesetzt kann Preload laut Guide schaden. Vite erzeugt laut Doku selbst `<link rel="modulepreload">` für Einstiegs-Chunks und ihre direkten Imports. Bei lazy Chunks lädt Vite gemeinsame Abhängigkeiten parallel mit, statt sie erst nach dem Chunk zu entdecken.
+
+```html
+<!-- was Vite ins HTML schreibt (vereinfacht) -->
+<script type="module" src="/assets/index-a1b2.js"></script>
+<link rel="modulepreload" href="/assets/vendor-c3d4.js">
+```
+
+`modulepreload` gibt es laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) in Chrome ab 66, Firefox ab 115 und Safari ab 17.
+
+## In React, Next.js und Angular
+
+### React: lazy und Suspense
+
+`lazy()` nimmt eine Funktion, die ein Promise liefert. Laut react.dev ruft React sie erst beim ersten Render auf und danach nie wieder: Promise und Ergebnis bleiben gespeichert. Das Modul braucht einen Default-Export. Während der Chunk lädt, zeigt die nächste `<Suspense>`-Grenze ihren `fallback`. Schlägt das Laden fehl, landet der Fehler in der nächsten Error Boundary.
+
+```jsx
+import { lazy, Suspense } from 'react';
+
+const MarkdownPreview = lazy(() => import('./MarkdownPreview.js')); // Modulebene!
+
+function Editor() {
+  return (
+    <Suspense fallback={<p role="status">Vorschau lädt …</p>}>
+      <MarkdownPreview />
+    </Suspense>
+  );
+}
+```
+
+Weil React `load` nur einmal aufruft, muss ein Wiederholungsversuch in `load` selbst stecken, z.B. `lazy(() => importWithRetry(() => import('./MarkdownPreview.js')))`.
+
+### Next.js: Routen, next/dynamic und Link
+
+Laut Next.js-Doku teilt Next.js den Client-Code schon **pro Route**. Lazy Loading teilt innerhalb einer Route. `next/dynamic` verbindet `React.lazy()` und `Suspense`. Die Doku empfiehlt, beim Öffnen einen State-Wechsel in einer Transition zu machen: Dann bleibt die alte Oberfläche stehen, bis der Code da ist, statt dass ein Fallback sie ersetzt.
+
+```jsx
+'use client';
+import dynamic from 'next/dynamic';
+import { useState, useTransition } from 'react';
+
+const ChatBox = dynamic(() => import('../components/chat-box'));
+const StoreMap = dynamic(() => import('../components/store-map'), { ssr: false }); // nur im Browser
+
+export function Page() {
+  const [open, setOpen] = useState(false);
+  const [isPending, startTransition] = useTransition();
+  return (
+    <>
+      <button disabled={isPending} onClick={() => startTransition(() => setOpen(true))}>Chat</button>
+      {open && <ChatBox />}
+      <StoreMap />
+    </>
+  );
+}
+```
+
+Laut Doku zu beachten:
+
+- `ssr: false` geht nur in Client Components. In Server Components gibt es einen Fehler.
+- Importiert eine Server Component eine Client Component dynamisch, teilt Next.js den Code derzeit **nicht** automatisch.
+- `<Link>` prefetcht Routen, sobald der Link in den Viewport kommt, aber **nur im Production-Build**. Statische Routen lädt es komplett vorab. `prefetch={false}` schaltet das ab.
+- Diese Website ist ein Static Export (`output: 'export'`). Die Doku zum Static Export im App Router nennt eine statische Payload für Navigationen zwischen Routen. Prefetching beschreibt sie dort nicht eigens (geprüft Dezember 2026).
+
+Mehr zu `next/script` und Drittanbietern steht in [Skripte von Drittanbietern](/performance/third-party-skripte/).
+
+### Angular: loadComponent, Preloading und @defer
+
+Lazy Routen kennst du schon aus dem Abschnitt oben. Ohne weitere Einstellung lädt der Router laut Doku nichts vorab (`NoPreloading`). `PreloadAllModules` lädt alle lazy Routen direkt nach der ersten Navigation. Die Doku warnt: Das kostet Bandbreite und Speicher und kann mit wichtigen Ressourcen konkurrieren. Eine eigene Strategie lädt nur markierte Routen.
+
+```ts
+provideRouter(routes, withPreloading(PreloadAllModules));
+
+// eigene Strategie: nur Routen mit data: { preload: true }
+export class FlaggedPreload implements PreloadingStrategy {
+  preload(route: Route, load: () => Observable<unknown>) {
+    return route.data?.['preload'] ? load() : of(null);
+  }
+}
+```
+
+`@defer` teilt innerhalb einer Vorlage. Laut Doku gibt es die Auslöser `idle` (Standard), `viewport`, `interaction`, `hover`, `immediate` und `timer`. Mit `prefetch` lädt der Code vorab, gezeigt wird erst beim Auslöser.
+
+```html
+@defer (on viewport; prefetch on idle) {
+  <app-comments [postId]="id" />
+} @placeholder (minimum 300ms) {
+  <div class="comments-slot">Kommentare</div>
+} @loading (after 100ms; minimum 500ms) {
+  <p>Lädt …</p>
+}
+```
+
+Die Abhängigkeiten im Block müssen standalone sein und dürfen in derselben Datei nicht außerhalb von `@defer` vorkommen, sonst lädt Angular sie eager. Beim Server-Rendering zeigt `@defer` laut Doku den Platzhalter. Verschachtelte `@defer`-Blöcke sollen verschiedene Auslöser haben, sonst laden sie als Kette.
+
+## Typische Fehler
+
+### Das LCP-Element lazy laden
+
+Was beim ersten Blick sichtbar ist, gehört ins Startpaket. Sonst entdeckt der Browser das LCP-Bild erst, wenn der Chunk geladen und ausgeführt ist. Wie du LCP-Bilder früh lädst, steht in [LCP-Bild und Layout Shifts](/performance/lcp-bild-layout-shifts/).
+
+<CodeCompare
+  badNote="Das Hero-Bild wartet auf einen weiteren Chunk."
+  goodNote="Hero normal importieren, Lazy Loading erst unter dem Falz."
+  bad={`const Hero = lazy(() => import('./Hero'));
+const Reviews = lazy(() => import('./Reviews'));`}
+  good={`import Hero from './Hero';
+const Reviews = lazy(() => import('./Reviews'));`}
+/>
+
+### Ketten von Chunks
+
+Ein lazy Route-Chunk lädt eine lazy Komponente, die erst dann ihre Daten holt. Jede Stufe wartet auf die vorige.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 400 176" role="img" aria-labelledby="csp-chain-title">
+    <title id="csp-chain-title">Vergleich zweier Ladeabläufe. Oben eine Kette: route.js, danach chart.js, danach die Daten, drei Stufen nacheinander. Unten parallel: route.js startet chart.js und die Daten gleichzeitig, zwei Stufen.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="10" y="18" fontSize="13" fontWeight="700">Kette: 3 Stufen</text>
+      <text x="10" y="104" fontSize="13" fontWeight="700">Parallel: 2 Stufen</text>
+    </g>
+    <rect x="10" y="28" width="110" height="20" rx="4" fill="#8f7ab8" />
+    <rect x="124" y="50" width="110" height="20" rx="4" fill="#e8a33d" />
+    <rect x="238" y="72" width="110" height="20" rx="4" fill="#1b7f3b" />
+    <rect x="10" y="114" width="110" height="20" rx="4" fill="#8f7ab8" />
+    <rect x="124" y="136" width="110" height="20" rx="4" fill="#e8a33d" />
+    <rect x="124" y="158" width="110" height="16" rx="4" fill="#1b7f3b" />
+    <g fontFamily="system-ui, sans-serif" fontSize="12" textAnchor="middle">
+      <text x="65" y="42" fill="#1e1226">route.js</text>
+      <text x="179" y="64" fill="#1e1226">chart.js</text>
+      <text x="293" y="86" fill="#ffffff">Daten</text>
+      <text x="65" y="128" fill="#1e1226">route.js</text>
+      <text x="179" y="150" fill="#1e1226">chart.js</text>
+      <text x="179" y="170" fill="#ffffff" fontSize="11">Daten</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#1e1226">
+      <text x="246" y="150">gleichzeitig</text>
+      <text x="246" y="166">gestartet</text>
+    </g>
+  </svg>
+  <figcaption>Vereinfachtes Schema: Jede Stufe kostet mindestens eine Rundreise.</figcaption>
+</figure>
+
+```js
+// Route-Loader startet Chunk und Daten gemeinsam
+const [{ SalesChart }, sales] = await Promise.all([
+  import('./sales-chart.js'),
+  fetch('/api/sales').then((res) => res.json()),
+]);
+```
+
+Mehr zu Ketten steht in [Request-Waterfalls](/performance/waterfalls-prioritaeten/).
+
+### Kein Platz für lazy Bereiche
+
+Erscheint ein lazy Bereich ohne reservierten Platz, schiebt er den Inhalt darunter weg: CLS. Gib Platzhalter und Fallback die Höhe des fertigen Inhalts. Die Angular-Doku warnt, dass verzögerte Bereiche im ersten Viewport CLS erhöhen können.
+
+```jsx
+<Suspense fallback={<div style={{ minHeight: 320 }} aria-busy="true" />}>
+  <SalesChart />
+</Suspense>
+```
+
+### Spinner für winzige Chunks
+
+Ein Spinner, der 50 ms aufblitzt, wirkt unruhiger als kurzes Warten. Kleine Komponenten importierst du normal. Für den Rest helfen Transitions in React (alte Ansicht bleibt stehen) oder `@loading (after 100ms; minimum 500ms)` in Angular.
+
+```jsx
+// kein Fallback-Blitzen: alte Ansicht bleibt, Button zeigt den Zustand
+<button disabled={isPending} onClick={() => startTransition(() => setTab('stats'))}>
+  {isPending ? 'Lädt …' : 'Statistik'}
+</button>
+```
+
+### Lazy und Server-Rendering
+
+Mit SSR muss das Server-HTML zum ersten Render im Browser passen. Prüft eine Komponente selbst `typeof window`, um Browser-Code zu laden, rendert sie im Browser anders als auf dem Server: Die Next.js-Doku nennt genau das als Ursache für Hydration-Fehler. Nimm dafür `next/dynamic` mit `ssr: false` (Next.js) oder `@defer`, das auf dem Server den Platzhalter rendert (Angular). Mehr in [Hydration und Streaming](/performance/hydration-streaming/).
+
+<CodeCompare
+  badNote="Server und Browser rendern verschieden: Hydration-Fehler."
+  goodNote="Der Server rendert nichts davon, der Browser lädt den Chunk."
+  bad={`function StoreMap() {
+  if (typeof window === 'undefined') return null;
+  return <BrowserOnlyMap />;
+}`}
+  good={`const StoreMap = dynamic(() => import('./BrowserOnlyMap'), {
+  ssr: false,
+});`}
+/>
+
+### Weitere Fehler
+
+- **`lazy()` in einer Komponente.** Bei jedem Render entsteht eine neue Komponente, der Zustand geht verloren.
+- **Keine Error Boundary.** Fällt ein Chunk aus, stürzt mehr ab als nötig.
+- **Alles vorab laden.** `PreloadAllModules` oder Prefetch für jeden Link heben das Splitting teilweise wieder auf.
+- **Nur die Bundle-Größe messen.** Prüf LCP, INP und die Zahl der Requests vorher und nachher.
+
+```jsx
+// nur das prefetchen, was wahrscheinlich als Nächstes kommt
+<Link href="/checkout">Zur Kasse</Link>          // prefetcht im Viewport
+<Link href="/agb" prefetch={false}>AGB</Link>    // selten besucht
+```

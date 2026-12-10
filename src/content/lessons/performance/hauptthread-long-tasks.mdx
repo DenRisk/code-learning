@@ -1,0 +1,691 @@
+---
+title: Hauptthread, Long Tasks und die Kosten von JavaScript
+navTitle: Hauptthread und Long Tasks
+topic: performance
+group: javascript
+summary: 'Warum JavaScript teuer ist und was den Hauptthread blockiert: was auf dem Hauptthread läuft und was nicht, die Kosten von Laden, Parsen, Kompilieren und Ausführen, Long Tasks gegen Long Animation Frames (LoAF) mit scripts, invoker, blockingDuration und erzwungenem Layout und woher lange Aufgaben in echten Apps kommen.'
+level: Fortgeschritten
+tags: [Hauptthread, Long Tasks, Long Animation Frames, Kosten von JavaScript, Compositor]
+cheatsheet:
+  - 'Auf dem **Hauptthread** laufen JavaScript, HTML-Parsen, Style, Layout, Paint und Teile der Garbage Collection. Er macht immer nur eine Aufgabe, und jede läuft bis zum Ende.'
+  - 'Ohne Hauptthread laufen der **Compositor** (Ebenen zusammensetzen, Scrollen, `transform`- und `opacity`-Animationen), die **Raster**-Threads, **Worker** und das Netzwerk im Browser-Prozess.'
+  - 'JavaScript kostet nicht nur Download: Der Browser muss es **parsen, kompilieren und ausführen**. Ein gleich großes Bild wird dagegen meist ohne Blockade des Hauptthreads dekodiert.'
+  - 'Laut V8 (2019) sind heute **Download und Ausführung** die größten Kosten. Parsen und Kompilieren laufen großteils per Streaming neben dem Hauptthread.'
+  - 'Ein **Long Task** ist eine Aufgabe über 50 ms. Die Long Tasks API nennt nur Dauer und Container (Dokument oder iframe), nicht das Skript.'
+  - 'Ein **Long Animation Frame** (LoAF) ist ein Frame, dessen Darstellung mehr als 50 ms verzögert war. Er umfasst alle Tasks und das Rendern dieses Frames.'
+  - 'LoAF nennt in `scripts` jedes Skript ab 5 ms mit `invoker`, `invokerType`, `sourceURL`, `sourceFunctionName` und `forcedStyleAndLayoutDuration`.'
+  - '`blockingDuration` = Summe der Anteile über 50 ms je Task. Die Renderzeit zählt zum längsten Task. Beispiel: 55 ms und 65 ms + 20 ms Rendern ergeben 5 + 35 = **40 ms**.'
+  - 'Typische Quellen in Apps: große Renders und Hydration, `JSON.parse` großer Antworten, synchrone Schleifen über große Listen, erzwungenes Layout und Drittanbieter-Skripte.'
+  - '`long-animation-frame` gibt es laut MDN (geprüft Dezember 2026) nur in Chromium ab 123, experimentell. Immer `supportedEntryTypes` prüfen.'
+notes:
+  - point: 'Der **Hauptthread** macht immer nur **eine** Aufgabe, und jede läuft bis zum Ende.'
+    explain: 'Auf ihm laufen JavaScript, HTML-Parsen, Style, Layout, Paint und Teile der Garbage Collection. Rechnet dein Code 200 ms, wartet jeder Klick 200 ms.'
+    code:
+      lang: js
+      code: |
+        button.addEventListener('click', () => {
+          const rows = JSON.parse(hugeText);          // blockiert
+          rows.sort(byPrice);                         // blockiert weiter
+          list.innerHTML = rows.map(toHtml).join(''); // Style und Layout folgen
+        });
+        // Erst danach kann der Browser den nächsten Klick verarbeiten
+  - point: 'Ohne den Hauptthread laufen **Compositor**, **Raster**-Threads, **Worker** und das Netzwerk.'
+    explain: 'Der Compositor setzt bereits gerasterte Ebenen zu einem Bild zusammen. Beim Scrollen oder bei einer verschobenen Ebene muss er nicht auf Style oder JavaScript warten. Darum läuft eine `transform`-Animation während eines Long Tasks weiter.'
+    code:
+      lang: css
+      code: |
+        /* Kann auf dem Compositor weiterlaufen: transform */
+        .spinner { animation: spin 1s linear infinite; }
+        @keyframes spin { to { transform: rotate(1turn); } }
+    preview:
+      html: '<div class="r"><b>Hauptthread</b><i class="blk" style="width:72%">JavaScript, 200 ms</i></div><div class="r"><b>Compositor</b><i class="ok" style="width:100%">läuft weiter</i></div>'
+      css: |
+        .r { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: #1e1226; }
+        .r b { flex: 0 0 82px; font-weight: 600; }
+        .r i { box-sizing: border-box; padding: 6px; font-style: normal; border-radius: 4px; }
+        .blk { background: #b3261e; color: #ffffff; }
+        .ok { background: #1b7f3b; color: #ffffff; }
+  - point: 'Eine Animation per **`requestAnimationFrame`** braucht für jedes Bild den Hauptthread und friert im Long Task ein.'
+    explain: 'Ob eine Animation wirklich auf dem Compositor läuft, entscheidet der Browser. Typisch geht das bei `transform` und `opacity`. Ladeanzeigen per JavaScript frieren darum genau dann ein, wenn die Seite arbeitet.'
+    code:
+      lang: js
+      code: |
+        // Braucht für jedes Bild den Hauptthread
+        function tick() {
+          dot.style.transform = `translateX(${x++}px)`;
+          requestAnimationFrame(tick); // kommt erst nach dem Long Task wieder
+        }
+  - point: 'JavaScript kostet in vier Schritten: **laden, parsen, kompilieren, ausführen**.'
+    explain: 'Ein Skript ist nach dem Download noch nicht fertig. Erst die Ausführung baut Komponenten, registriert Listener und rendert, und sie läuft auf dem Hauptthread.'
+    code:
+      lang: js
+      code: |
+        download();  // Netz: Größe und Rundreisen
+        parse();     // Text → Syntaxbaum (V8: großteils per Streaming)
+        compile();   // Syntaxbaum → Bytecode (V8: großteils per Streaming)
+        execute();   // Hauptthread: dein Code, Framework-Start, Rendern
+  - point: 'Laut V8 (2019) sind **Download und Ausführung** die größten Kosten, nicht Parsen und Kompilieren.'
+    explain: 'V8 parst und kompiliert großteils per Streaming neben dem Hauptthread, sobald der HTML-Parser auf ein `<script>` trifft. Byte für Byte ist JavaScript trotzdem teurer als ein gleich großes Bild: Ein Bild wird meist dekodiert, ohne den Hauptthread zu blockieren.'
+  - point: 'Verarbeitet wird der **entpackte** Code, nicht die gzip-Größe.'
+    explain: 'Der Artikel rechnet mit rund 1 MB entpacktem JavaScript für etwa 250 kB gzip. Die kB-Zahl im Netzwerk-Panel zeigt also nur den Download.'
+    code:
+      lang: js
+      code: |
+        const [entry] = performance.getEntriesByName(scriptUrl);
+        entry.encodedBodySize; // übertragener Body, z.B. gzip oder Brotli
+        entry.decodedBodySize; // so viel Code muss die Engine verarbeiten
+  - point: 'Ein **Long Task** ist ein Task über **50 ms**. Der Eintrag nennt nur Dauer und Container, nicht das Skript.'
+    explain: 'Die Zuordnung nennt Dokument, iframe, embed oder object, und `TaskAttributionTiming.name` ist immer `unknown`. Mehrere Tasks von je 40 ms blockieren zusammen einen Frame, aber keiner ist ein Long Task.'
+    code:
+      lang: js
+      code: |
+        new PerformanceObserver((list) => {
+          for (const task of list.getEntries()) {
+            // welches Skript, sagt der Eintrag nicht
+            console.log(task.name, Math.round(task.duration), task.attribution[0].containerType);
+          }
+        }).observe({ type: 'longtask', buffered: true });
+  - point: 'Ein **Long Animation Frame** (LoAF) zeigt in `scripts` jedes Skript ab 5 ms mit Auslöser und Quelle.'
+    explain: 'Ein LoAF ist ein Frame, dessen Darstellung mehr als 50 ms verzögert war, über alle Tasks und das Rendern hinweg. Mit `invoker`, `sourceURL` und `forcedStyleAndLayoutDuration` findest du Datei, Listener und erzwungenes Layout, auch bei Drittanbietern.'
+    code:
+      lang: js
+      code: |
+        new PerformanceObserver((list) => {
+          for (const frame of list.getEntries()) {
+            const s = frame.scripts[0]; // nur Skripte ab 5 ms
+            console.log(Math.round(frame.blockingDuration), s?.invokerType, s?.invoker, s?.sourceURL);
+          }
+        }).observe({ type: 'long-animation-frame', buffered: true });
+  - point: '`blockingDuration` zählt pro Task nur den Teil **über 50 ms**. Die Renderzeit kommt zum längsten Task.'
+    explain: 'Beispiel aus der Chrome-Doku: Tasks mit 55 ms und 65 ms, danach 20 ms Rendern. Der Frame dauert 140 ms, blockiert aber nur 40 ms. Dieselbe Idee steckt in TBT.'
+    code:
+      lang: js
+      code: |
+        // Tasks 55 ms und 65 ms, danach 20 ms Rendern
+        const durations = [65 + 20, 55];   // Rendern zum längsten Task
+        durations
+          .map((d) => Math.max(0, d - 50)) // nur der Teil über 50 ms
+          .reduce((a, b) => a + b, 0);     // 35 + 5 = 40 ms
+    preview:
+      html: '<div class="t"><i class="a">50</i><i class="b">5</i></div><div class="t"><i class="a">50</i><i class="b" style="flex-basis:35%">35 (65 + 20 Rendern)</i></div><p>Nur der rote Teil über 50 ms zählt: 40 ms</p>'
+      css: |
+        .t { display: flex; margin-bottom: 4px; font-size: 11px; color: #1e1226; }
+        .t i { box-sizing: border-box; padding: 6px; font-style: normal; white-space: nowrap; overflow: hidden; }
+        .a { flex: 0 0 50%; background: #e3f4ee; }
+        .t .b { flex: 0 0 10%; background: #b3261e; color: #ffffff; }
+        p { margin: 6px 0 0; font-size: 12px; color: #4a3a55; }
+  - point: 'Typische Quellen: große **Renders**, **JSON.parse** großer Antworten, **erzwungenes Layout** und **Drittanbieter-Skripte**.'
+    explain: '`await` gibt den Hauptthread nur frei, solange etwas aussteht. Die synchronen Zeilen dazwischen laufen am Stück. Liest ein Skript nach einer Style-Änderung eine Größe, muss der Browser Layout sofort berechnen, in einer Schleife bei jedem Durchlauf.'
+    code:
+      lang: js
+      code: |
+        for (const card of cards) {
+          card.style.width = '50%';        // schreiben
+          heights.push(card.offsetHeight); // lesen: erzwingt Layout, jedes Mal
+        }
+  - point: '`long-animation-frame` gibt es laut MDN (geprüft Dezember 2026) nur in **Chromium ab 123**, experimentell.'
+    explain: 'Prüf deshalb vorher `PerformanceObserver.supportedEntryTypes`. In Browsern ohne LoAF passiert dann einfach nichts, und es gibt keinen Fehler.'
+    code:
+      lang: js
+      code: |
+        if (PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')) {
+          // Observer wie oben
+        }
+terms:
+  - { term: 'Hauptthread', definition: 'Der Thread, auf dem fast dein ganzes JavaScript und Parsen, Style, Layout und Paint laufen. Er bearbeitet immer nur eine Aufgabe.' }
+  - { term: 'Task', definition: 'Eine abgeschlossene Arbeit des Browsers, z.B. ein Skript ausführen, HTML parsen oder rendern. Ein Task läuft bis zum Ende.' }
+  - { term: 'Compositor-Thread', definition: 'Setzt die gerasterten Ebenen zu einem Bild zusammen. Scrollen und transform-Animationen kann er ohne den Hauptthread weiterführen.' }
+  - { term: 'Long Task', definition: 'Ein Task auf dem Hauptthread, der länger als 50 ms dauert.' }
+  - { term: 'Long Animation Frame (LoAF)', definition: 'Ein Frame, dessen Darstellung mehr als 50 ms verzögert war. Der Eintrag zeigt die beteiligten Skripte und Zeiten.' }
+  - { term: 'blockingDuration', definition: 'Wie lange ein Frame Eingaben blockiert hätte: Summe aller Anteile über 50 ms pro Task, inklusive Renderzeit im längsten Task.' }
+  - { term: 'Erzwungenes Layout', definition: 'Ein Skript liest eine Layout-Größe (z.B. offsetWidth), nachdem es Styles geändert hat. Der Browser muss Style und Layout sofort berechnen.' }
+  - { term: 'Streaming-Kompilierung', definition: 'V8 parst und kompiliert ein Skript schon während des Downloads auf einem anderen Thread.' }
+related:
+  - performance/performance-arten
+  - performance/metriken-lab-feld
+  - performance/core-web-vitals
+  - performance/devtools-performance
+  - performance/performance-apis
+  - performance/inp-verbessern
+  - performance/third-party-skripte
+  - performance/hydration-streaming
+  - css/rendering-pipeline
+  - css/layout-thrashing
+  - css/performante-animationen
+interview:
+  - question: Was läuft auf dem Hauptthread, und was läuft daneben?
+    level: leicht
+    kind: Definition
+    short: |
+      Auf dem Hauptthread laufen JavaScript, HTML-Parsen, Style, Layout, Paint und Teile der Garbage Collection. Daneben arbeiten der Compositor-Thread (Ebenen zusammensetzen, Scrollen, `transform`-Animationen), Raster-Threads, Worker und das Netzwerk im Browser-Prozess.
+    detail: |
+      Laut der Chrome-Serie „Inside look at modern web browser“ erzeugt der Hauptthread DOM, berechnete Styles, den Layout-Baum und die Paint-Records. Raster-Threads rastern Kacheln, der Compositor-Thread baut daraus Bilder. Weil die Ebenen schon gerastert sind, kann er beim Scrollen oder bei einer verschobenen Ebene ein neues Bild bauen, ohne auf Style oder JavaScript zu warten.
+
+      Die Garbage Collection von V8 arbeitet großteils parallel und nebenläufig auf Hilfsthreads. Eine kurze Pause auf dem Hauptthread bleibt aber.
+    pitfalls:
+      - '„Animationen laufen immer auf der GPU.“ Nur wenn der Browser sie auf dem Compositor führen kann. Animierst du `width` oder `top`, braucht jedes Bild den Hauptthread.'
+  - question: Warum kostet JavaScript mehr als ein gleich großes Bild?
+    level: mittel
+    kind: Vergleich
+    short: |
+      Ein Bild wird dekodiert und gerastert, meist ohne den Hauptthread zu blockieren. JavaScript muss geladen, geparst, kompiliert und ausgeführt werden, und die Ausführung läuft auf dem Hauptthread. Laut V8 (2019) sind Download und Ausführung heute die größten Kosten.
+    detail: |
+      web.dev zitiert Tom Dale: Byte für Byte sei JavaScript für den Browser teurer als ein gleich großes Bild oder eine Webfont. Die Messungen in diesem Artikel nutzen ältere Geräte (iPhone 8, Moto G4).
+
+      Der Artikel „The cost of JavaScript in 2019“ ergänzt: V8 parst und kompiliert inzwischen großteils neben dem Hauptthread (Streaming ab dem ersten `<script>`), das Parsen ist seit Chrome 60 doppelt so schnell. Die Ausführung bleibt auf dem Hauptthread. Und laut web.dev braucht ein durchschnittliches Handy schon für das Parsen zwei- bis fünfmal so lange wie die schnellsten.
+    pitfalls:
+      - 'Nur die gzip-Größe ansehen. Geparst und ausgeführt wird der entpackte Code.'
+  - question: Was ist der Unterschied zwischen einem Long Task und einem Long Animation Frame?
+    level: mittel
+    kind: Vergleich
+    short: |
+      Ein Long Task ist ein einzelner Task über 50 ms. Ein Long Animation Frame ist ein Frame, dessen Darstellung mehr als 50 ms verzögert war, über alle Tasks und das Rendern hinweg. LoAF nennt zusätzlich die Skripte mit Quelle und Auslöser, die Long Tasks API nur den Container.
+    detail: |
+      Laut Chrome-Doku hat die Long Tasks API drei Schwächen: Die Zuordnung nennt nur das Dokument oder iframe, manche Arbeit wie Rendering-Tasks fehlt, und mehrere kurze Tasks, die zusammen einen Frame blockieren, fallen nicht auf.
+
+      LoAF zeigt pro Frame `duration`, `blockingDuration`, `renderStart`, `styleAndLayoutStart` und in `scripts` jedes Skript ab 5 ms mit `invoker`, `sourceURL`, `sourceFunctionName` und `forcedStyleAndLayoutDuration`.
+    pitfalls:
+      - 'LoAF ist kein Standard in allen Browsern. Laut MDN (geprüft Dezember 2026) nur Chromium ab 123.'
+  - question: 'Ein Frame enthält Tasks von 55 ms und 65 ms, das Rendern dauert 20 ms. Wie groß ist `blockingDuration`?'
+    level: schwer
+    kind: Codeanalyse
+    short: |
+      40 ms. Die Renderzeit kommt zum längsten Task: 65 + 20 = 85 ms. Dann zählt jeder Task nur mit dem Anteil über 50 ms: (55 − 50) + (85 − 50) = 5 + 35 = 40 ms.
+    detail: |
+      Das Beispiel steht so in der Chrome-Doku. Der Entwurf der Spezifikation beschreibt den Algorithmus: Tasks absteigend sortieren, Renderdauer zum längsten addieren, dann für jede Dauer über 50 ms den Überschuss aufsummieren.
+
+      Die ersten 50 ms jedes Tasks gelten also nicht als blockierend. Dieselbe Logik nutzt TBT, siehe [FCP, TTFB, TBT](/performance/metriken-lab-feld/).
+    example:
+      lang: js
+      code: |
+        const tasks = [55, 65 + 20]; // Rendern zählt zum längsten Task
+        const blocking = tasks
+          .map((d) => Math.max(0, d - 50))
+          .reduce((a, b) => a + b, 0); // 5 + 35 = 40
+    pitfalls:
+      - 'Die ganze Frame-Dauer (140 ms) nehmen. `duration` und `blockingDuration` sind verschiedene Werte.'
+  - question: 'INP ist im Feld schlecht, im Labor findest du nichts. Wie suchst du die Ursache?'
+    level: schwer
+    kind: Debugging
+    short: |
+      Ich sammle im Feld `long-animation-frame`-Einträge und sende pro langsamer Interaktion die Skripte mit `sourceURL`, `invoker` und `forcedStyleAndLayoutDuration`. Damit sehe ich, welche Datei und welcher Listener blockiert, auch bei Drittanbietern.
+    detail: |
+      Im Labor fehlen oft die echten Geräte, Daten und Klickwege. LoAF liefert die Zuordnung im Feld. Die `web-vitals`-Bibliothek hängt im Attribution-Build LoAF-Einträge an INP an, siehe [PerformanceObserver und RUM](/performance/performance-apis/).
+
+      Steht bei einem Skript eine hohe `forcedStyleAndLayoutDuration`, ist es erzwungenes Layout. Steht eine fremde `sourceURL` dort, ist es ein Drittanbieter-Skript.
+    pitfalls:
+      - 'Die Long Tasks API dafür nehmen. Sie sagt nur „dieses Dokument“, nicht welches Skript.'
+      - '`sourceURL` ungeprüft speichern. URLs können Parameter mit Nutzerdaten enthalten.'
+  - question: 'Während ein Skript 300 ms rechnet, läuft ein CSS-Spinner weiter, ein JS-Zähler aber nicht. Warum?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Der Spinner animiert `transform`. Diese Animation kann der Compositor-Thread ohne den Hauptthread weiterführen. Der Zähler braucht für jedes Bild einen `requestAnimationFrame`-Callback auf dem Hauptthread, und der ist 300 ms belegt.
+    detail: |
+      Laut Chrome muss der Compositor bei solchen Animationen nicht auf Style-Berechnung oder JavaScript warten. Das gilt nur, solange der Browser die Animation auf dem Compositor führen kann, typischerweise bei `transform` und `opacity`. Mehr in [Performante Animationen](/css/performante-animationen/).
+exercises:
+  - title: Lange Frames einer Seite auswerten
+    task: |
+      Schreib einen Observer, der für jeden Long Animation Frame `blockingDuration` und für jedes Skript `invoker`, Dateiname und erzwungenes Layout ausgibt. Er soll in Browsern ohne LoAF nichts tun.
+    start:
+      lang: js
+      code: |
+        // Ziel: pro Frame eine Zeile, pro Skript eine eingerückte Zeile
+    goal: |
+      In Chrome erscheinen nach einem langsamen Klick Zeilen mit `blockingDuration` und dem Listener. In Firefox passiert nichts und es gibt keinen Fehler.
+    hint: |
+      `PerformanceObserver.supportedEntryTypes` prüfen. `buffered: true` liefert auch Frames vor dem Start des Observers.
+    solution:
+      lang: js
+      code: |
+        if (PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')) {
+          new PerformanceObserver((list) => {
+            for (const frame of list.getEntries()) {
+              console.log('Frame', Math.round(frame.blockingDuration), 'ms blockiert');
+              for (const s of frame.scripts) {
+                const file = s.sourceURL.split('/').pop();
+                console.log('  ', s.invoker, file, Math.round(s.forcedStyleAndLayoutDuration));
+              }
+            }
+          }).observe({ type: 'long-animation-frame', buffered: true });
+        }
+    explanation: |
+      `scripts` enthält nur Skripte ab 5 ms. Die Prüfung über `supportedEntryTypes` verhindert Fehler in Browsern ohne LoAF. Für echtes Monitoring sendest du die Werte gesammelt beim Verstecken der Seite, siehe [PerformanceObserver und RUM](/performance/performance-apis/).
+  - title: blockingDuration von Hand
+    task: |
+      Ein Frame hat drei Tasks: 30 ms, 70 ms und 45 ms. Danach rendert der Browser 25 ms. Berechne `blockingDuration`. Würde die Long Tasks API hier Einträge liefern, und wie viele?
+    goal: |
+      Du hast eine Zahl für `blockingDuration` und weißt, wie viele Long Tasks es gibt.
+    hint: |
+      Die Renderzeit zählt zum längsten Task. Long Tasks sind einzelne Tasks über 50 ms.
+    solution:
+      lang: js
+      code: |
+        const tasks = [70 + 25, 45, 30]; // absteigend, Rendern beim längsten
+        tasks.map((d) => Math.max(0, d - 50)).reduce((a, b) => a + b, 0);
+        // 45 + 0 + 0 = 45 ms blockingDuration
+        // Long Tasks: nur der Task mit 70 ms, also 1 Eintrag
+    explanation: |
+      Nur der längste Task liegt über 50 ms. Mit Rendern sind es 95 ms, davon blockieren 45 ms. Die beiden anderen bleiben unter 50 ms und zählen nicht. Die Long Tasks API meldet nur den 70-ms-Task, ohne zu sagen, welches Skript ihn verursacht hat.
+  - title: Wie viel JavaScript entpackt?
+    task: |
+      Lies mit Resource Timing alle `.js`-Dateien der aktuellen Seite und gib die Summe von `encodedBodySize` und `decodedBodySize` in kB aus.
+    goal: |
+      Zwei Zahlen in der Konsole: komprimiert und entpackt.
+    solution:
+      lang: js
+      code: |
+        const js = performance.getEntriesByType('resource')
+          .filter((r) => new URL(r.name).pathname.endsWith('.js'));
+        const sum = (key) => js.reduce((a, r) => a + r[key], 0) / 1024;
+        console.log(Math.round(sum('encodedBodySize')), 'kB komprimiert');
+        console.log(Math.round(sum('decodedBodySize')), 'kB entpackt');
+    explanation: |
+      `encodedBodySize` ist der Body vor dem Entpacken, `decodedBodySize` danach. Bei fremden Dateien ohne `Timing-Allow-Origin` sind beide 0. Parsen und Ausführen arbeiten mit dem entpackten Code.
+quiz:
+  - question: Welche Arbeit braucht den Hauptthread nicht?
+    options:
+      - Style-Berechnung nach einer Klassenänderung
+      - Layout nach einer Breitenänderung
+      - 'Eine laufende `transform`-Animation, die der Browser auf dem Compositor führt'
+      - '`JSON.parse` einer großen Antwort'
+    answer: 2
+    explanation: |
+      Der Compositor-Thread kann eine bereits gerasterte Ebene verschieben, ohne auf Style oder JavaScript zu warten. Style, Layout und `JSON.parse` laufen auf dem Hauptthread.
+  - question: 'Eine Schleife blockiert den Hauptthread 300 ms. Gleichzeitig laufen eine CSS-Animation mit `transform` und eine Animation per `requestAnimationFrame`. Was siehst du?'
+    kind: Vorhersage
+    options:
+      - Beide bleiben 300 ms stehen.
+      - 'Die CSS-Animation läuft weiter, die rAF-Animation bleibt stehen.'
+      - 'Die rAF-Animation läuft weiter, die CSS-Animation bleibt stehen.'
+      - Beide laufen weiter.
+    answer: 1
+    explanation: |
+      rAF-Callbacks laufen auf dem Hauptthread und kommen erst nach der Schleife wieder. Die `transform`-Animation führt der Compositor weiter. Probier es im ersten Playground aus.
+  - question: 'Ein Frame dauert 80 ms. Er hat zwei Tasks mit 30 ms und 40 ms, das Rendern kostet 10 ms. Wie groß ist `blockingDuration`?'
+    kind: Vorhersage
+    options:
+      - '0 ms'
+      - '30 ms'
+      - '50 ms'
+      - '80 ms'
+    answer: 0
+    explanation: |
+      Das Rendern zählt zum längsten Task: 40 + 10 = 50 ms. Gezählt wird nur, was **über** 50 ms liegt, also nichts. Der Frame ist trotzdem ein Long Animation Frame, weil er länger als 50 ms dauert. Die Long Tasks API sähe hier gar nichts.
+  - question: 'Richtig oder falsch: Ein `longtask`-Eintrag nennt die Skriptdatei, die den Task verursacht hat.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Laut Spezifikation nennt die Zuordnung nur den Container (Dokument, iframe, embed oder object). `TaskAttributionTiming.name` ist immer `unknown`. Skripte mit Quelle nennt erst LoAF.
+  - question: Welches LoAF-Feld zeigt, wie viel Zeit ein Skript mit erzwungenem Style und Layout verbracht hat?
+    options:
+      - '`blockingDuration`'
+      - '`styleAndLayoutStart`'
+      - '`forcedStyleAndLayoutDuration`'
+      - '`pauseDuration`'
+    answer: 2
+    explanation: |
+      `forcedStyleAndLayoutDuration` steht an jedem Eintrag in `scripts`. `styleAndLayoutStart` ist der Beginn der normalen Style- und Layout-Phase des Frames, `pauseDuration` die Zeit in synchronen Pausen wie `alert`.
+  - question: Was gehört zu den Kosten von JavaScript, die ein gleich großes Bild nicht auf dem Hauptthread verursacht? (Mehrfachauswahl)
+    options:
+      - Kompilieren
+      - Ausführen
+      - Übertragen über das Netz
+      - Parsen
+    answer: [0, 1, 3]
+    explanation: |
+      Übertragen müssen beide. Parsen, Kompilieren und Ausführen gibt es nur bei JavaScript. V8 parst und kompiliert zwar großteils per Streaming neben dem Hauptthread, ausgeführt wird aber auf ihm.
+  - question: 'Ab welcher Größe rät der V8-Artikel von 2019, große Konfigurationsobjekte als `JSON.parse(''…'')` statt als Objekt-Literal zu schreiben?'
+    options:
+      - 'ab 1 kB'
+      - 'ab 10 kB'
+      - 'ab 1 MB'
+      - Nie, Objekt-Literale sind immer schneller.
+    answer: 1
+    explanation: |
+      Als Faustregel nennt der Artikel 10 kB. `JSON.parse` war in V8 etwa 1,7-mal so schnell wie das gleiche Objekt-Literal, weil JSON einfacher zu parsen ist. Das lohnt sich nur bei großen Objekten.
+sources:
+  - { title: 'Chrome for Developers: Inside look at modern web browser (part 3)', url: 'https://developer.chrome.com/blog/inside-browser-part3' }
+  - { title: 'Chrome for Developers: Inside look at modern web browser (part 2)', url: 'https://developer.chrome.com/blog/inside-browser-part2' }
+  - { title: 'web.dev: Optimize long tasks', url: 'https://web.dev/articles/optimize-long-tasks' }
+  - { title: 'V8: The cost of JavaScript in 2019', url: 'https://v8.dev/blog/cost-of-javascript-2019' }
+  - { title: 'web.dev: JavaScript Start-up Optimization', url: 'https://web.dev/articles/optimizing-content-efficiency-javascript-startup-optimization' }
+  - { title: 'V8: Trash talk, the Orinoco garbage collector', url: 'https://v8.dev/blog/trash-talk' }
+  - { title: 'Chrome for Developers: Long Animation Frames API', url: 'https://developer.chrome.com/docs/web-platform/long-animation-frames' }
+  - { title: 'W3C Editor''s Draft: Long Animation Frames', url: 'https://w3c.github.io/long-animation-frames/' }
+  - { title: 'WICG: Long Tasks API', url: 'https://wicg.github.io/longtasks/' }
+  - { title: 'MDN browser-compat-data: PerformanceLongAnimationFrameTiming', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/PerformanceLongAnimationFrameTiming.json' }
+  - { title: 'MDN browser-compat-data: PerformanceScriptTiming', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/PerformanceScriptTiming.json' }
+  - { title: 'Angular: Profiling with the Chrome DevTools', url: 'https://angular.dev/best-practices/profiling-with-chrome-devtools' }
+  - { title: 'React: React Performance tracks', url: 'https://react.dev/reference/dev-tools/react-performance-tracks' }
+  - { title: 'Next.js: next CLI (next build --profile)', url: 'https://nextjs.org/docs/app/api-reference/cli/next' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  JsBytesPlayground,
+  LoafInspectorPlayground,
+  MainVsCompositorPlayground,
+} from '@/components/react/demos/performance/HauptthreadLongTasksPlaygrounds';
+
+## Kurz gesagt
+
+Fast alles, was eine Seite tut, läuft auf **einem** Thread: dem Hauptthread. Er führt dein JavaScript aus, parst HTML und berechnet Style, Layout und Paint. Er macht immer nur eine Aufgabe, und jede läuft bis zum Ende. Rechnet dein Code 200 ms, wartet jeder Klick 200 ms.
+
+```js
+button.addEventListener('click', () => {
+  const rows = JSON.parse(hugeText);        // blockiert
+  rows.sort(byPrice);                       // blockiert weiter
+  list.innerHTML = rows.map(toHtml).join(''); // Style und Layout folgen
+});
+// Erst danach kann der Browser den nächsten Klick verarbeiten
+```
+
+Diese Lektion erklärt, **warum** JavaScript so teuer ist und **was** den Hauptthread blockiert. Das Frame-Budget von 16,7 ms und die 50-ms-Grenze stehen in [Arten von Performance](/performance/performance-arten/), Long Tasks im Performance-Panel finden zeigt [Das Performance-Panel lesen](/performance/devtools-performance/). Wie du lange Aufgaben aufteilst, steht in [INP verbessern](/performance/inp-verbessern/).
+
+## Was auf dem Hauptthread läuft
+
+web.dev definiert einen **Task** als jede abgeschlossene Arbeit des Browsers: rendern, HTML und CSS parsen, JavaScript ausführen. Fast alle laufen auf dem Hauptthread, und er kann laut web.dev immer nur einen gleichzeitig bearbeiten.
+
+```js
+// Alles auf dem Hauptthread, eins nach dem anderen:
+parseHTML();      // HTML → DOM
+runScripts();     // dein JavaScript, auch Microtasks (Promises)
+recalcStyle();    // CSS → berechnete Styles
+layout();         // Positionen und Größen
+paint();          // Paint-Records, Ebenenbaum
+// Dazu Teile der Garbage Collection
+```
+
+Die Chrome-Serie „Inside look at modern web browser“ beschreibt genau diese Schritte im Renderer-Prozess: Der Hauptthread baut DOM, Styles, Layout-Baum, Paint-Records und den Ebenenbaum. Darum blockiert laufendes JavaScript auch das Rendern. Die Garbage Collection von V8 arbeitet laut V8-Team großteils auf Hilfsthreads, eine kurze Pause auf dem Hauptthread bleibt aber.
+
+Wie die Event Loop Tasks und Microtasks genau abarbeitet, kommt im Thema JavaScript. Hier reicht: Promise-Callbacks laufen direkt nach dem aktuellen Task, noch vor dem nächsten Rendern. Eine lange Kette davon blockiert genauso.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 400 268" role="img" aria-labelledby="hlt-threads-title">
+    <title id="hlt-threads-title">Threads in Chrome. Im Renderer-Prozess: der Hauptthread mit JavaScript, Style, Layout und Paint, hier mit einem langen Task, der 200 ms blockiert. Daneben der Compositor-Thread, der weiter Bilder zusammensetzt, Raster-Threads, die Kacheln rastern, und Worker-Threads. Im Browser-Prozess lädt der Netzwerk-Thread Dateien.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">
+      <text x="10" y="18" fontWeight="700">Renderer-Prozess</text>
+      <text x="10" y="44">Hauptthread</text>
+      <text x="10" y="88">Compositor</text>
+      <text x="10" y="128">Raster</text>
+      <text x="10" y="168">Worker</text>
+      <text x="10" y="214" fontWeight="700">Browser-Prozess</text>
+      <text x="10" y="240">Netzwerk</text>
+    </g>
+    <g stroke="#8f7ab8" strokeWidth="1" fill="none">
+      <line x1="90" y1="40" x2="392" y2="40" />
+      <line x1="90" y1="84" x2="392" y2="84" />
+      <line x1="90" y1="124" x2="392" y2="124" />
+      <line x1="90" y1="164" x2="392" y2="164" />
+      <line x1="90" y1="236" x2="392" y2="236" />
+    </g>
+    <g>
+      <rect x="92" y="30" width="22" height="20" rx="3" fill="#e8a33d" />
+      <rect x="118" y="30" width="180" height="20" rx="3" fill="#b3261e" />
+      <rect x="302" y="30" width="16" height="20" rx="3" fill="#8f7ab8" />
+      <rect x="322" y="30" width="14" height="20" rx="3" fill="#1b7f3b" />
+    </g>
+    <text x="208" y="44" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="12" fontWeight="700" fill="#ffffff">JavaScript, 200 ms</text>
+    <text x="92" y="66" fontFamily="system-ui, sans-serif" fontSize="11" fill="#5b4a63">Style · Layout · Paint warten</text>
+    <g fill="#1b7f3b">
+      <rect x="92" y="76" width="8" height="16" rx="2" />
+      <rect x="130" y="76" width="8" height="16" rx="2" />
+      <rect x="168" y="76" width="8" height="16" rx="2" />
+      <rect x="206" y="76" width="8" height="16" rx="2" />
+      <rect x="244" y="76" width="8" height="16" rx="2" />
+      <rect x="282" y="76" width="8" height="16" rx="2" />
+      <rect x="320" y="76" width="8" height="16" rx="2" />
+      <rect x="358" y="76" width="8" height="16" rx="2" />
+    </g>
+    <text x="92" y="108" fontFamily="system-ui, sans-serif" fontSize="11" fill="#5b4a63">Scrollen, transform-Animation laufen weiter</text>
+    <g fill="#8f7ab8">
+      <rect x="320" y="116" width="40" height="16" rx="2" />
+      <rect x="140" y="156" width="120" height="16" rx="2" />
+      <rect x="100" y="228" width="150" height="16" rx="2" />
+    </g>
+    <text x="92" y="148" fontFamily="system-ui, sans-serif" fontSize="11" fill="#5b4a63">Kacheln rastern</text>
+    <text x="92" y="188" fontFamily="system-ui, sans-serif" fontSize="11" fill="#5b4a63">Web Worker, Service Worker</text>
+    <text x="92" y="260" fontFamily="system-ui, sans-serif" fontSize="11" fill="#5b4a63">Dateien laden, auch während JS rechnet</text>
+  </svg>
+  <figcaption>Vereinfachtes Modell nach der Chrome-Serie „Inside look at modern web browser“, ohne echte Zeiten. Der rote Block blockiert nur den Hauptthread.</figcaption>
+</figure>
+
+### Was ohne den Hauptthread weiterläuft
+
+Laut Chrome gibt es im Renderer-Prozess neben dem Hauptthread auch **Compositor-** und **Raster-Threads** und für Web Worker und Service Worker eigene **Worker-Threads**. Netzwerkanfragen erledigt ein Netzwerk-Thread im Browser-Prozess.
+
+Der Compositor setzt bereits gerasterte Ebenen zu einem Bild zusammen. Beim Scrollen oder wenn sich eine Ebene verschiebt, muss er laut Chrome nicht auf Style-Berechnung oder JavaScript warten.
+
+```css
+/* Kann auf dem Compositor weiterlaufen: transform */
+.spinner { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+```
+
+```js
+// Braucht für jedes Bild den Hauptthread
+function tick() {
+  dot.style.transform = `translateX(${x++}px)`;
+  requestAnimationFrame(tick); // kommt erst nach dem Long Task wieder
+}
+```
+
+Ob eine Animation wirklich auf dem Compositor läuft, entscheidet der Browser. Welche Eigenschaften sich dafür eignen, steht in [Performante Animationen](/css/performante-animationen/).
+
+<div className="not-prose demo-island" data-pagefind-ignore><MainVsCompositorPlayground /></div>
+
+## Was JavaScript kostet
+
+### Laden, Parsen, Kompilieren, Ausführen
+
+Ein Skript ist nach dem Download noch nicht fertig. Die JS-Engine muss es **parsen** (Text in eine Struktur übersetzen), **kompilieren** (in ausführbaren Code) und **ausführen**. Erst die Ausführung baut Komponenten, registriert Listener und rendert.
+
+```js
+// Ein Skript kostet in vier Schritten:
+download();  // Netz: Größe und Rundreisen
+parse();     // Text → Syntaxbaum (V8: großteils per Streaming)
+compile();   // Syntaxbaum → Bytecode (V8: großteils per Streaming)
+execute();   // Hauptthread: dein Code, Framework-Start, Rendern
+```
+
+Laut dem V8-Artikel „The cost of JavaScript in 2019“ (Osmani und Bynens, Juni 2019) sind heute **Download und Ausführung** die größten Kosten. V8 kann parsen und kompilieren, ohne den Hauptthread zu blockieren: Das Streaming beginnt, sobald der HTML-Parser auf ein `<script>` trifft. Die Arbeit für Parsen und Kompilieren auf dem Hauptthread sank laut Artikel im Schnitt um 40 %. Das reine Parsen wurde seit Chrome 60 doppelt so schnell.
+
+### Byte für Byte teurer als ein Bild
+
+Der web.dev-Artikel „JavaScript Start-up Optimization“ von Addy Osmani zitiert Tom Dale: Byte für Byte sei JavaScript für den Browser teurer als ein gleich großes Bild oder eine Webfont. Der Grund: Ein Bild wird dekodiert und gerastert, blockiert dabei aber meist nicht den Hauptthread. JavaScript dagegen kann die Interaktivität verzögern.
+
+```js
+// gleiche Größe, andere Arbeit
+await loadImage('/hero.avif');   // dekodieren, rastern: meist neben dem Hauptthread
+await import('./widget.js');     // parsen, kompilieren, dann ausführen auf dem Hauptthread
+```
+
+Die Zahlen in dem Artikel stammen von älteren Geräten (iPhone 8 gegen Moto G4). Die Aussage dahinter gilt weiter: Ein durchschnittliches Handy braucht laut Artikel für das Parsen desselben JavaScripts zwei- bis fünfmal so lange wie die schnellsten. Und es zählt der **entpackte** Code. Der Artikel rechnet mit rund 1 MB entpacktem JavaScript für etwa 250 kB gzip.
+
+```js
+// komprimiert übertragen, entpackt verarbeitet
+const [entry] = performance.getEntriesByName(scriptUrl);
+entry.encodedBodySize; // übertragener Body, z.B. gzip oder Brotli
+entry.decodedBodySize; // so viel Code muss die Engine verarbeiten
+```
+
+<div className="not-prose demo-island" data-pagefind-ignore><JsBytesPlayground /></div>
+
+Wie du weniger JavaScript auslieferst, zeigen [Bundle-Größe](/performance/bundle-groesse/) und [Code Splitting](/performance/code-splitting/).
+
+### JSON.parse statt großer Objekt-Literale
+
+Ein Spezialfall aus demselben V8-Artikel: Große Datenobjekte im Code lassen sich schneller als JSON-String laden. JSON ist einfacher zu parsen als JavaScript. Laut Artikel war `JSON.parse` in V8 etwa **1,7-mal** so schnell wie das gleiche Objekt-Literal. Als Faustregel nennt er Objekte ab **10 kB**.
+
+<CodeCompare
+  lang="js"
+  badNote="Großes Objekt-Literal: JavaScript-Parser"
+  goodNote="Ab etwa 10 kB: JSON-Parser ist schneller"
+  bad={`const config = { products: [{ id: 1, name: 'Tasse' }, /* … */] };`}
+  good={`const config = JSON.parse('{"products":[{"id":1,"name":"Tasse"}]}');`}
+/>
+
+Das hilft beim **Laden** eines großen eingebetteten Objekts. `JSON.parse` einer riesigen API-Antwort bleibt trotzdem ein langer Task auf dem Hauptthread, siehe unten.
+
+## Long Tasks und Long Animation Frames
+
+### Long Tasks: nur Dauer und Container
+
+Ein **Long Task** dauert laut Spezifikation mehr als 50 ms. Den `PerformanceObserver` dafür kennst du aus [FCP, TTFB, TBT](/performance/metriken-lab-feld/). Für die Diagnose ist er dünn: Die Zuordnung nennt nur den **Container**, also Dokument, iframe, embed oder object. `TaskAttributionTiming.name` ist laut Spezifikation immer `unknown`.
+
+```js
+new PerformanceObserver((list) => {
+  for (const task of list.getEntries()) {
+    // z.B. 'self' 182 'window': welches Skript, sagt der Eintrag nicht
+    console.log(task.name, Math.round(task.duration), task.attribution[0].containerType);
+  }
+}).observe({ type: 'longtask', buffered: true });
+```
+
+Die Chrome-Doku nennt drei Schwächen: die grobe Zuordnung, fehlende Arbeit wie Rendering-Tasks und die feste Grenze pro Task. Mehrere Tasks von je 40 ms blockieren zusammen einen Frame, aber keiner ist ein Long Task.
+
+### Long Animation Frames: der ganze Frame
+
+Ein **Long Animation Frame** (LoAF) ist laut Chrome-Doku ein Frame, dessen Darstellung mehr als 50 ms verzögert war. Gemessen wird vom Start der Tasks, die ein Rendern brauchen, bis das Rendern fertig ist. Ein Task über 50 ms ohne Rendern zählt auch, dann mit `renderStart` 0.
+
+```js
+new PerformanceObserver((list) => {
+  for (const frame of list.getEntries()) {
+    const s = frame.scripts[0]; // nur Skripte ab 5 ms
+    console.log(Math.round(frame.blockingDuration), s?.invokerType, s?.invoker, s?.sourceURL);
+  }
+}).observe({ type: 'long-animation-frame', buffered: true });
+```
+
+| Feld | Was es sagt |
+|---|---|
+| `duration` | Dauer des Frames ohne die Zeit bis zur Anzeige |
+| `blockingDuration` | Wie lange Eingaben warten mussten |
+| `renderStart`, `styleAndLayoutStart` | Beginn von Rendern und von Style und Layout |
+| `scripts[].invokerType` | `event-listener`, `user-callback`, `resolve-promise`, `reject-promise`, `classic-script`, `module-script` |
+| `scripts[].invoker` | Wer aufgerufen hat, z.B. ein Listener am Button |
+| `scripts[].sourceURL`, `sourceFunctionName` | Datei und Funktion, falls bekannt |
+| `scripts[].forcedStyleAndLayoutDuration` | Zeit für erzwungenes Style und Layout in diesem Skript |
+
+Der aktuelle Entwurf der Spezifikation (W3C Editor's Draft, Dezember 2026) teilt das erzwungene Layout zusätzlich in `forcedStyleDuration` und `forcedLayoutDuration`. Laut MDN-Kompatibilitätsdaten gibt es diese beiden erst ab Chrome 158.
+
+<Callout type="achtung" title="Long Animation Frames nur in Chromium">
+Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) gibt es `long-animation-frame` ab Chrome 123, nicht in Firefox und Safari. MDN markiert die API als experimentell, die Spezifikation ist ein Entwurf. Prüf vorher `PerformanceObserver.supportedEntryTypes`.
+</Callout>
+
+### blockingDuration verstehen
+
+`blockingDuration` zählt nur, was pro Task **über** 50 ms liegt. Die Renderzeit kommt zum längsten Task dazu. Das Beispiel aus der Chrome-Doku:
+
+```js
+// Tasks 55 ms und 65 ms, danach 20 ms Rendern
+const durations = [65 + 20, 55];   // Rendern zum längsten Task
+durations
+  .map((d) => Math.max(0, d - 50)) // nur der Teil über 50 ms
+  .reduce((a, b) => a + b, 0);     // 35 + 5 = 40 ms
+```
+
+Der Frame dauert hier 140 ms, blockiert aber nur 40 ms: Die ersten 50 ms jedes Tasks gelten nicht als blockierend. Dieselbe Idee steckt in TBT.
+
+Probier aus, welche Felder sich bei welcher Arbeit ändern. Der Button hat einen eigenen Klick-Listener. In Chrome lautet `invoker` dann `BUTTON#hlt-loaf-run.onclick`. Im Produktions-Build sind Datei- und Funktionsnamen oft verkürzt, Source Maps helfen beim Zurückübersetzen.
+
+<div className="not-prose demo-island" data-pagefind-ignore><LoafInspectorPlayground /></div>
+
+## Woher Long Tasks in Apps kommen
+
+Die Lösungen (Aufteilen, `scheduler.yield()`, Web Worker) stehen in [INP verbessern](/performance/inp-verbessern/). Hier geht es darum, die Ursache zu erkennen.
+
+### Große Renders und Hydration
+
+Ein Framework rendert eine große Komponente oder hydratisiert beim Start die ganze Seite. Das ist **eine** lange Ausführung auf dem Hauptthread. Im LoAF nennt `sourceURL` dann eine Datei deines Bundles.
+
+```js
+// Ein Zustandswechsel rendert 5000 Zeilen auf einmal
+setRows(allRows);          // React rendert, vergleicht, schreibt ins DOM
+// Beim Start: hydrateRoot(document, <App />) für die ganze Seite
+```
+
+Wie Server-Rendering und Hydration zusammenhängen, kommt in [Hydration und Streaming](/performance/hydration-streaming/).
+
+### Große Daten synchron verarbeiten
+
+Große API-Antworten parsen, filtern, sortieren und umbauen: alles in einem Handler, alles auf dem Hauptthread.
+
+```js
+const res = await fetch('/api/orders');      // wartet, blockiert nicht
+const text = await res.text();               // wartet, blockiert nicht
+const orders = JSON.parse(text);             // blockiert: einige MB
+const rows = orders.filter(isOpen).map(toRow); // blockiert weiter
+```
+
+`await` gibt den Hauptthread nur frei, solange etwas aussteht. Die synchronen Zeilen dazwischen laufen am Stück.
+
+### Erzwungenes Layout
+
+Liest ein Skript eine Layout-Größe, nachdem es Styles geändert hat, muss der Browser Style und Layout **sofort** berechnen. In einer Schleife passiert das bei jedem Durchlauf. LoAF zeigt diese Zeit in `forcedStyleAndLayoutDuration`.
+
+```js
+for (const card of cards) {
+  card.style.width = '50%';             // schreiben
+  heights.push(card.offsetHeight);      // lesen: erzwingt Layout, jedes Mal
+}
+```
+
+Wie du Lesen und Schreiben trennst, steht in [Layout Thrashing](/css/layout-thrashing/).
+
+### Skripte von Drittanbietern
+
+Analyse, Werbung, Chat-Widgets: Sie laufen auf demselben Hauptthread wie deine App. Mit LoAF erkennst du sie an der `sourceURL`.
+
+```js
+const fremd = frame.scripts.filter(
+  (s) => s.sourceURL && new URL(s.sourceURL).origin !== location.origin,
+);
+```
+
+Wie du sie später oder ganz ohne Hauptthread lädst, kommt in [Skripte von Drittanbietern](/performance/third-party-skripte/).
+
+## In Angular, React und Next.js
+
+Die Frameworks zeigen ihre eigene Arbeit als Spur im Performance-Panel. So siehst du, welche Komponente im langen Task steckt.
+
+```ts
+// Angular: eigene Spur im Performance-Panel, nur im Entwicklungsmodus
+import { enableProfiling } from '@angular/core';
+enableProfiling();             // vor dem Bootstrap aufrufen
+bootstrapApplication(App);     // oder in der Konsole: ng.enableProfiling()
+```
+
+- **Angular:** Laut angular.dev zeigt die Spur Change Detection, Komponenten und Lifecycle-Hooks und welche Komponenten übersprungen wurden (oft `OnPush`). Mehr als ein Durchlauf pro Zyklus deutet auf Zustandsänderungen während der Change Detection hin.
+- **React:** Die **Performance Tracks** zeigen im Scheduler-Track die Prioritäten (Blocking, Transition, Suspense, Idle) mit Render und Commit, im Components-Track die Renderdauer jeder Komponente. Laut react.dev sind sie im Entwicklungs-Build an, im Produktions-Build aus. Für Messungen nahe an der Produktion nimmst du `react-dom/profiling`.
+- **Next.js:** `next build --profile` aktiviert laut Next.js-Doku das Profiling von React im Produktions-Build.
+
+```bash
+next build --profile   # React-Profiling im Produktions-Build
+```
+
+Die Spuren kosten selbst Zeit. Laut react.dev sind sie deshalb im normalen Produktions-Build aus.
+
+## Typische Fehler
+
+- **Nur die Bundle-Größe in kB ansehen.** Laut V8 sind Download **und** Ausführung die größten Kosten. Die kB-Zahl zeigt nur den Download.
+- **gzip-Größe für die Arbeit halten.** Geparst und ausgeführt wird der entpackte Code.
+- **Long Tasks zur Diagnose nehmen.** Sie sagen nicht, welches Skript blockiert. Nimm LoAF mit `scripts`.
+- **`duration` und `blockingDuration` verwechseln.** Ein Frame mit 80 ms kann 0 ms blockieren.
+- **„async heißt nicht blockierend“.** `await` gibt nur frei, solange etwas aussteht. `JSON.parse` und Schleifen danach laufen am Stück.
+- **JS-Animationen für Ladeanzeigen.** Eine per `requestAnimationFrame` bewegte Anzeige friert genau dann ein, wenn die Seite arbeitet.
+
+<CodeCompare
+  lang="css"
+  badNote="Animiert per JavaScript: friert im Long Task ein"
+  goodNote="transform per CSS: kann auf dem Compositor weiterlaufen"
+  bad={`/* JS setzt in jedem Frame style.left */
+.loader { position: relative; }`}
+  good={`.loader { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }`}
+/>

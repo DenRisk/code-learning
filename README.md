@@ -35,7 +35,9 @@ Dann <http://localhost:3000> öffnen.
 - **Tailwind CSS 4**: Tokens aus dem Creative Portfolio Design System
 - **Pagefind**: Volltextsuche ohne Server
 
-Beim Wechsel zwischen Lektionen lädt die Seite nicht neu. Das gemeinsame Layout `src/app/[topic]/(lesson)/layout.tsx` hält die Seitennavigation fest, nur der Inhalt wird ausgetauscht.
+Beim Wechsel zwischen Lektionen lädt die Seite nicht neu. Das gemeinsame Layout `src/app/(lessons)/layout.tsx` hält die Seitennavigation fest, nur der Inhalt wird ausgetauscht.
+
+Jede Lektion hat eine eigene Route `src/app/(lessons)/<thema>/<slug>/page.tsx`. Diese Dateien erzeugt `scripts/gen-lesson-routes.mjs` vor `npm run dev`, `npm run build` und `npm run check` (nicht eingecheckt). So lädt jede Lektionsseite nur das JavaScript ihrer eigenen Demos. Den Seitenaufbau enthält `src/components/lesson/LessonPage.tsx`.
 
 ## Aufbau
 

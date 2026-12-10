@@ -1,0 +1,854 @@
+---
+title: Debounce, Throttle, passive Listener und requestAnimationFrame
+navTitle: Events effizient behandeln
+topic: performance
+group: javascript
+summary: 'Wie du häufige Events zähmst, ohne die Seite zu bremsen: Debounce und Throttle mit Leading und Trailing Edge, requestAnimationFrame zum Bündeln, Coalesced Events, passive Listener und touch-action, Event Delegation mit closest(), once und AbortSignal sowie Observer statt Scroll-Handler. Dazu React, Angular und RxJS.'
+level: Fortgeschritten
+tags: [Debounce, Throttle, requestAnimationFrame, passive Listener, Event Delegation, AbortController]
+cheatsheet:
+  - '**Debounce** ruft die Funktion erst auf, wenn eine Zeit lang Ruhe war. Gut für Suchfelder und „fertig mit Tippen“.'
+  - '**Throttle** ruft höchstens einmal pro Zeitspanne auf, auch während Events weiter kommen. Gut für laufende Positionen beim Scrollen oder Ziehen.'
+  - '**Leading Edge** heißt: sofort beim ersten Event. **Trailing Edge**: am Ende der Wartezeit. lodash `debounce` ist standardmäßig nur trailing.'
+  - 'Für sichtbare Änderungen ist **`requestAnimationFrame`** der richtige Takt: Werte im Event merken, einmal pro Frame schreiben.'
+  - 'Chrome liefert `pointermove`, `mousemove`, `touchmove` und `wheel` seit Chrome 60 gebündelt direkt vor rAF. `scroll` feuert laut CSSOM View höchstens einmal pro Rendering-Update.'
+  - '`getCoalescedEvents()` liefert die Zwischenpunkte, die der Browser zu einem `pointermove` zusammengefasst hat.'
+  - 'rAF läuft laut HTML-Standard nicht in Dokumenten mit `visibilityState` „hidden“. Hintergrund-Tabs pausieren also deine rAF-Schleife.'
+  - 'Ein **nicht passiver** `touchstart`-, `touchmove`- oder `wheel`-Listener lässt den Browser vor dem Scrollen warten, denn er könnte `preventDefault()` aufrufen.'
+  - '`{ passive: true }` verspricht: kein `preventDefault()`. Ruft der Listener es trotzdem auf, passiert nichts, `defaultPrevented` bleibt `false`.'
+  - 'Laut DOM-Standard sind `touchstart`, `touchmove`, `wheel` und `mousewheel` auf `window`, `document`, `<html>` und `<body>` von selbst passiv. Auf anderen Elementen nicht.'
+  - 'Gesten sperren geht ohne JavaScript: `touch-action: none` oder `pan-y` sagt dem Browser vorher, was er übernehmen darf.'
+  - '**Event Delegation**: ein Listener am Container, `event.target.closest(...)` findet das Element. Funktioniert auch für später hinzugefügte Elemente.'
+  - '`{ once: true }` entfernt den Listener nach dem ersten Aufruf, `{ signal }` mit `AbortController` entfernt viele Listener mit einem `abort()`.'
+  - 'Statt Scroll-Handlern, die messen: `IntersectionObserver` für Sichtbarkeit, `ResizeObserver` für Größen.'
+notes:
+  - point: '**Debounce** wartet, bis eine Zeit lang Ruhe war, und ruft dann einmal auf.'
+    explain: 'Jedes neue Event verschiebt den Aufruf nach hinten. Die Funktion läuft erst, wenn `wait` ms lang nichts mehr kam. Das passt zur Suche beim Tippen, denn dort zählt nur der Endwert. Solange Events dauernd kommen, läuft sie nie.'
+    code:
+      lang: js
+      code: |
+        function debounce(fn, wait) {
+          let timer;
+          return (...args) => {
+            clearTimeout(timer);                          // alten Aufruf verwerfen
+            timer = setTimeout(() => fn(...args), wait);  // neu planen
+          };
+        }
+  - point: '**Throttle** ruft höchstens einmal pro Zeitspanne auf, auch wenn weiter Events kommen.'
+    explain: 'Der erste Aufruf läuft sofort, danach höchstens einer pro `wait`. Diese Version holt den letzten Aufruf am Ende nach, damit der Endzustand stimmt. Das passt zu regelmäßigen Zwischenständen wie der Scrollposition.'
+    code:
+      lang: js
+      code: |
+        function throttle(fn, wait) {
+          let last = 0, timer;
+          return (...args) => {
+            const rest = wait - (performance.now() - last);
+            clearTimeout(timer);
+            if (rest <= 0) { last = performance.now(); fn(...args); }
+            else timer = setTimeout(() => { last = performance.now(); fn(...args); }, rest);
+          };
+        }
+  - point: 'Rohe Events, Debounce, Throttle und rAF im Vergleich.'
+    explain: 'Die Grafik zeigt ein vereinfachtes Modell mit 31 Events. Debounce ruft einmal auf, Throttle fünfmal, rAF elfmal. Du siehst: Debounce kommt erst nach der Ruhe, Throttle liefert Zwischenstände mit einem Aufruf am Ende.'
+    preview:
+      html: |
+        <div class="row"><b>Events</b><div class="lane">
+          <i class="e" style="left:4%"></i><i class="e" style="left:8%"></i><i class="e" style="left:12%"></i><i class="e" style="left:16%"></i><i class="e" style="left:20%"></i><i class="e" style="left:24%"></i><i class="e" style="left:28%"></i><i class="e" style="left:32%"></i><i class="e" style="left:36%"></i><i class="e" style="left:40%"></i><i class="e" style="left:44%"></i><i class="e" style="left:48%"></i><i class="e" style="left:52%"></i><i class="e" style="left:56%"></i><i class="e" style="left:60%"></i>
+        </div></div>
+        <div class="row"><b>Debounce</b><div class="lane"><i class="d" style="left:80%"></i></div></div>
+        <div class="row"><b>Throttle</b><div class="lane">
+          <i class="t" style="left:4%"></i><i class="t" style="left:20%"></i><i class="t" style="left:36%"></i><i class="t" style="left:52%"></i><i class="t" style="left:80%"></i>
+        </div></div>
+        <div class="row"><b>rAF</b><div class="lane">
+          <i class="r" style="left:4%"></i><i class="r" style="left:10%"></i><i class="r" style="left:16%"></i><i class="r" style="left:22%"></i><i class="r" style="left:28%"></i><i class="r" style="left:34%"></i><i class="r" style="left:40%"></i><i class="r" style="left:46%"></i><i class="r" style="left:52%"></i><i class="r" style="left:58%"></i><i class="r" style="left:64%"></i>
+        </div></div>
+        <p>Zeit →</p>
+      css: |
+        body { font: 14px system-ui, sans-serif; margin: 0; padding: 12px; color: #1e1226; }
+        .row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+        b { width: 72px; font-weight: 600; font-size: 13px; }
+        .lane { position: relative; flex: 1; height: 28px; background: #efe7f2; border-radius: 4px; }
+        i { position: absolute; top: 4px; width: 4px; height: 20px; border-radius: 2px; }
+        .e { background: #6b5878; }
+        .d { background: #a8380b; width: 6px; }
+        .t { background: #c21366; width: 6px; }
+        .r { background: #0e5c4b; }
+        p { margin: 4px 0 0 80px; font-size: 12px; }
+  - point: '**Leading Edge** ruft sofort beim ersten Event auf, **Trailing Edge** am Ende der Wartezeit.'
+    explain: 'Ein Button gegen Doppelklicks braucht leading, eine Suche trailing. Bei Bibliotheken lohnt ein Blick auf die Standardwerte. lodash `debounce` ist laut Doku standardmäßig nur trailing, RxJS `throttleTime` nur leading, dort kann der letzte Wert verloren gehen.'
+    code:
+      lang: js
+      code: |
+        // lodash laut Doku: debounce ist standardmäßig { leading: false, trailing: true }
+        const save = _.debounce(saveDraft, 1000);
+        const submit = _.debounce(send, 500, { leading: true, trailing: false });
+        save.cancel(); // geplanten Aufruf verwerfen
+        save.flush();  // geplanten Aufruf sofort ausführen
+  - point: 'Sichtbare Änderungen gehören in **`requestAnimationFrame`**: Wert im Event merken, einmal pro Frame schreiben.'
+    explain: 'Laut HTML-Standard laufen die rAF-Callbacks im Schritt „update the rendering“, nach den `scroll`-Events und vor Style und Layout. Was du dort schreibst, landet im selben Bild. Im Event merkst du dir nur den neuesten Wert, ein Flag verhindert mehrere Anfragen.'
+    code:
+      lang: js
+      code: |
+        function rafThrottle(fn) {
+          let id = 0, lastArgs;
+          return (...args) => {
+            lastArgs = args;                 // immer den neuesten Wert merken
+            if (id) return;                  // schon ein Frame geplant
+            id = requestAnimationFrame(() => { id = 0; fn(...lastArgs); });
+          };
+        }
+  - point: 'Rechne Animationen aus dem **Zeitstempel**, denn Hintergrund-Tabs pausieren rAF.'
+    explain: 'Laut HTML-Standard überspringt „update the rendering“ Dokumente mit `visibilityState` „hidden“. Ihre rAF-Callbacks laufen dort nicht. Rechne den Fortschritt deshalb aus dem Zeitstempel und nicht pro Aufruf. Für Arbeit, die auch im Hintergrund laufen muss, verlass dich nicht auf rAF.'
+    code:
+      lang: js
+      code: |
+        let start;
+        function step(ts) {                   // ts: Zeitstempel des Frames
+          start ??= ts;
+          const p = Math.min((ts - start) / 1000, 1);
+          box.style.transform = `translateX(${p * 200}px)`;
+          if (p < 1) requestAnimationFrame(step); // einmalig, also neu anfordern
+        }
+        requestAnimationFrame(step);
+  - point: '`{ passive: true }` verspricht: kein `preventDefault()`. Dann scrollt der Browser sofort.'
+    explain: 'Ein nicht passiver `touchstart`-, `touchmove`- oder `wheel`-Listener lässt den Browser vor dem Scrollen warten, denn er könnte `preventDefault()` aufrufen. Mit `passive: true` entfällt das Warten. Rufst du es trotzdem auf, passiert laut DOM-Standard nichts, `defaultPrevented` bleibt `false`.'
+    code:
+      lang: js
+      code: |
+        box.addEventListener('wheel', (e) => {
+          e.preventDefault();
+          console.log(e.defaultPrevented); // false: wird ignoriert
+        }, { passive: true });
+
+        box.addEventListener('wheel', onWheel, { passive: false }); // ausdrücklich nicht passiv
+  - point: 'Von selbst passiv sind `touchstart`, `touchmove`, `wheel` und `mousewheel` nur auf `window`, `document`, `<html>` und `<body>`.'
+    explain: 'Das sagt der DOM-Standard. Chrome hat es zuerst als „Intervention“ eingeführt: Chrome 56 für Touch-Events, Chrome 73 für `wheel`. Für eigene Slider oder Karten auf einem `div` ist der Standardwert `false`. Brauchst du dort `preventDefault()`, schreib `passive: false` ausdrücklich hin, sonst `passive: true`.'
+  - point: 'Gesten sperrst du per CSS mit **`touch-action`**, nicht mit `preventDefault()`.'
+    explain: 'Laut MDN weiß der Browser dann schon vor jedem Listener, was er selbst übernehmen darf. Der Listener kann passiv bleiben. `touch-action: none` kann aber auch das Zoomen der Seite verhindern, setz es nur auf die Fläche, die die Geste wirklich braucht.'
+    code:
+      lang: css
+      code: |
+        .map    { touch-action: none; }         /* App macht Ziehen und Zoomen selbst */
+        .slider { touch-action: pan-y; }        /* senkrecht scrollt der Browser, waagerecht du */
+        .app    { touch-action: manipulation; } /* kein Doppeltipp-Zoom, Klicks ohne Verzögerung */
+        .panel  { overscroll-behavior: contain; } /* Scrollen nicht an die Seite weitergeben */
+  - point: '**Event Delegation**: ein Listener am Container, `event.target.closest(...)` findet das Element.'
+    explain: 'Die meisten Events blubbern vom Ziel nach oben, ein Listener am Container sieht also alle Klicks seiner Kinder. Elemente, die später dazukommen, funktionieren ohne weiteren Code. Nimm `closest()` statt `event.target`, denn ein Klick auf das Icon im Button liefert das Icon.'
+    code:
+      lang: js
+      code: |
+        list.addEventListener('click', (e) => {
+          const btn = e.target.closest('button[data-id]');
+          if (!btn || !list.contains(btn)) return; // Klick daneben oder außerhalb
+          select(btn.dataset.id);
+        });
+  - point: '`{ signal }` mit `AbortController` entfernt viele Listener mit einem `abort()`, `{ once: true }` nach dem ersten Aufruf.'
+    explain: 'Laut DOM-Standard entfernt `once` den Listener nach dem ersten Aufruf, `signal` beim `abort()`. Vergessene Listener auf `window` oder `document` sind eine häufige Ursache für Speicherlecks. Statt Scroll-Handlern, die messen, nimmst du `IntersectionObserver` für Sichtbarkeit und `ResizeObserver` für Größen.'
+    code:
+      lang: js
+      code: |
+        dialog.addEventListener('close', onClose, { once: true });
+
+        const ctrl = new AbortController();
+        window.addEventListener('resize', onResize, { signal: ctrl.signal });
+        document.addEventListener('keydown', onKey, { signal: ctrl.signal });
+        ctrl.abort(); // entfernt beide auf einmal
+terms:
+  - { term: 'Debounce', definition: 'Die Funktion läuft erst, wenn seit dem letzten Event eine feste Zeit vergangen ist. Jedes neue Event startet die Wartezeit neu.' }
+  - { term: 'Throttle', definition: 'Die Funktion läuft höchstens einmal pro Zeitspanne, egal wie viele Events kommen.' }
+  - { term: 'Leading Edge / Trailing Edge', definition: 'Aufruf am Anfang (leading) oder am Ende (trailing) einer Wartezeit.' }
+  - { term: 'requestAnimationFrame (rAF)', definition: 'Ruft eine Funktion einmal vor dem nächsten Neuzeichnen auf. Muss für jeden Frame neu angefordert werden.' }
+  - { term: 'Coalesced Events', definition: 'Mehrere Zeigerbewegungen, die der Browser zu einem pointermove-Event zusammenfasst. getCoalescedEvents() liefert die Einzelpunkte.' }
+  - { term: 'Passiver Listener', definition: 'Listener mit { passive: true }. Er kann preventDefault() nicht wirksam aufrufen, deshalb muss der Browser vor dem Scrollen nicht auf ihn warten.' }
+  - { term: 'touch-action', definition: 'CSS-Eigenschaft, die festlegt, welche Gesten (Scrollen, Zoomen) der Browser auf einem Element selbst übernimmt.' }
+  - { term: 'Event Delegation', definition: 'Ein Listener an einem gemeinsamen Vorfahren behandelt die Events vieler Kinder. Möglich, weil die meisten Events nach oben blubbern.' }
+  - { term: 'AbortSignal', definition: 'Signal eines AbortControllers. Als Option signal an addEventListener übergeben, entfernt abort() den Listener.' }
+related:
+  - performance/inp-verbessern
+  - performance/hauptthread-long-tasks
+  - css/layout-thrashing
+  - css/rendering-pipeline
+  - performance/lcp-bild-layout-shifts
+  - performance/speicher-memory-leaks
+interview:
+  - question: Was ist der Unterschied zwischen Debounce und Throttle?
+    level: leicht
+    kind: Vergleich
+    short: |
+      Debounce wartet, bis eine Zeit lang Ruhe ist, und ruft dann einmal auf. Throttle ruft während der Events regelmäßig auf, höchstens einmal pro Zeitspanne. Debounce passt zur Suche beim Tippen, Throttle zu laufenden Werten wie der Scrollposition.
+    detail: |
+      Bei einem Dauerfeuer von Events ruft Debounce **nie** auf, solange das Feuer anhält. Throttle liefert dagegen Zwischenstände.
+
+      Beide gibt es mit Leading Edge (sofort beim ersten Event) und Trailing Edge (am Ende). lodash `debounce` hat laut Doku `leading: false` und `trailing: true` als Standard. RxJS `throttleTime` hat `{ leading: true, trailing: false }`.
+
+      Für sichtbare Änderungen ist oft keins von beiden richtig, sondern `requestAnimationFrame`: Es passt den Takt an die Bildwiederholrate an.
+    pitfalls:
+      - 'Throttle für die Suche nehmen. Dann gehen mitten im Tippen Anfragen mit halben Wörtern raus.'
+      - 'Debounce für eine Fortschrittsanzeige beim Scrollen nehmen. Die Anzeige springt erst, wenn du aufhörst.'
+  - question: 'Warum kann ein `touchstart`-Listener das Scrollen bremsen, obwohl er gar nicht scrollt?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Der Listener könnte `preventDefault()` aufrufen und das Scrollen verbieten. Deshalb muss der Browser warten, bis er fertig ist, bevor er scrollt. Ist der Hauptthread gerade belegt, wartet der Finger mit. Mit `{ passive: true }` versprichst du, nichts zu verhindern, und der Browser scrollt sofort.
+    detail: |
+      Der DOM-Standard sagt es direkt: Nicht passive Touch-Listener müssen das Scrollen blockieren. Laut web.dev muss der Compositor-Thread auf den Handler warten, auch wenn der am Ende gar nicht `preventDefault()` aufruft.
+
+      Weil die meisten Seiten das nie brauchten, hat Chrome 56 `touchstart` und `touchmove` auf `window`, `document` und `body` standardmäßig passiv gemacht, Chrome 73 dasselbe für `wheel` und `mousewheel`. Heute steht diese Regel im DOM-Standard.
+    pitfalls:
+      - 'Glauben, `scroll`-Listener seien das Problem. `scroll` ist nicht abbrechbar und kann das Scrollen nicht aufhalten.'
+      - 'Glauben, alle Touch-Listener seien jetzt passiv. Das gilt nur für `window`, `document`, `<html>` und `<body>`.'
+  - question: 'Was passiert hier, wenn du in der Liste scrollst?'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        list.addEventListener('wheel', (e) => {
+          if (atEnd(list)) e.preventDefault();
+          heavyAnalytics(e); // 40 ms
+        }, { passive: true });
+    short: |
+      Das Scrollen läuft flüssig, aber `preventDefault()` wirkt nie: Der Listener ist passiv. `defaultPrevented` bleibt `false`, Chrome meldet in der Konsole „Unable to preventDefault inside passive event listener invocation.“ Die 40 ms Analytics blockieren trotzdem den Hauptthread und verzögern andere Eingaben.
+    detail: |
+      Laut DOM-Standard setzt `preventDefault()` im passiven Listener das Abbruch-Flag nicht. Wer das Scrollen am Rand stoppen will, braucht `passive: false` oder besser CSS: `overscroll-behavior: contain` verhindert, dass das Scrollen an die Seite weitergeht.
+
+      Die Analytics gehören nicht in jedes `wheel`-Event. Sammeln und gebündelt senden, z.B. mit Throttle oder beim Verstecken der Seite.
+  - question: Was ist Event Delegation, und wann lohnt sie sich?
+    level: leicht
+    kind: Definition
+    short: |
+      Ein Listener an einem gemeinsamen Vorfahren statt einer an jedem Kind. Im Handler findet `event.target.closest('button')` das eigentliche Element. Das spart Funktionen und Setup-Zeit bei großen Listen und funktioniert automatisch für Elemente, die später dazukommen.
+    detail: |
+      Es klappt, weil die meisten Events vom Ziel nach oben blubbern. Ausnahmen sind z.B. `focus` und `blur` (dafür gibt es `focusin` und `focusout`), `mouseenter`, `mouseleave` und `scroll` auf Elementen.
+
+      React macht das selbst: Seit React 17 hängt es seine Listener an den Root-Container statt an `document`.
+    pitfalls:
+      - '`event.target` direkt prüfen. Bei `<button><svg>…</svg></button>` ist das Ziel das SVG, deshalb `closest()`.'
+  - question: 'Ein Scroll-Handler in einer Angular-App macht die ganze Seite träge, obwohl er nur eine Zahl speichert. Woran kann es liegen?'
+    level: schwer
+    kind: Debugging
+    short: |
+      Mit ZoneJS löst jedes Event, auch ein selbst angehängtes, Change Detection für die App aus. Bei `scroll` oder `pointermove` passiert das sehr oft. Lösung: den Listener mit `NgZone.runOutsideAngular()` anhängen und nur bei echten Änderungen mit `run()` zurück. In Zoneless-Apps lösen gebundene Template- und Host-Listener Change Detection aus, deshalb häufige Events dort nicht per `(scroll)` binden.
+    detail: |
+      Laut angular.dev behandelt ZoneJS DOM-Events und asynchrone Tasks als Hinweis, dass sich Zustand geändert haben *könnte*, und prüft deshalb öfter als nötig. `runOutsideAngular` führt eine Funktion außerhalb der Angular-Zone aus, dort angemeldete Listener lösen keine Change Detection aus.
+
+      Seit Angular 21 ist Zoneless Standard. Change Detection melden dann nur bestimmte Dinge an: Signals, `markForCheck`, `setInput` und gebundene Listener im Template oder Host. Ein selbst mit `addEventListener` angehängter Listener steht nicht in der Liste.
+    pitfalls:
+      - 'Mit Throttle nur die eigene Funktion begrenzen. Die Change Detection läuft unter ZoneJS trotzdem bei jedem Event.'
+  - question: 'Wie baust du eine Suche, die beim Tippen Vorschläge lädt, ohne Server und Hauptthread zu überlasten?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Eingabe debouncen (z.B. 300 ms), dann laden. Läuft noch eine ältere Anfrage, breche ich sie mit `AbortController` ab, damit keine veraltete Antwort die neue überschreibt. Das Eingabefeld selbst zeigt jeden Buchstaben sofort, nur die teure Arbeit wartet.
+    detail: |
+      Debounce senkt die Zahl der Anfragen, schützt aber nicht vor der Reihenfolge: Eine langsame alte Antwort kann nach einer schnellen neuen ankommen. Abbrechen löst das.
+
+      Das Filtern großer Listen im Browser ist Hauptthread-Arbeit. Dafür helfen Yielding oder `useDeferredValue`, siehe [INP verbessern](/performance/inp-verbessern/).
+    example:
+      lang: js
+      code: |
+        let ctrl;
+        const search = debounce(async (q) => {
+          ctrl?.abort();
+          ctrl = new AbortController();
+          const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: ctrl.signal });
+          render(await res.json());
+        }, 300);
+        input.addEventListener('input', () => search(input.value));
+exercises:
+  - title: Throttle mit Trailing Edge
+    task: |
+      Schreib `throttle(fn, wait)`. Der erste Aufruf läuft sofort. Danach läuft `fn` höchstens alle `wait` ms. Der letzte Aufruf darf nicht verloren gehen: Kommt in der Wartezeit noch ein Event, läuft `fn` am Ende der Wartezeit mit den neuesten Argumenten.
+    start:
+      lang: js
+      code: |
+        function throttle(fn, wait) {
+          // dein Code
+        }
+    goal: |
+      Bei Events im Abstand von 10 ms und `wait = 100` läuft `fn` bei 0, 100, 200 … ms und einmal nach dem letzten Event.
+    hint: |
+      Merk dir die Zeit des letzten Aufrufs. Ist die Restzeit größer 0, plane einen Timer für die Restzeit und lösche den alten.
+    solution:
+      lang: js
+      code: |
+        function throttle(fn, wait) {
+          let last = 0, timer;
+          return (...args) => {
+            const rest = wait - (performance.now() - last);
+            clearTimeout(timer);
+            if (rest <= 0) {
+              last = performance.now();
+              fn(...args);
+            } else {
+              timer = setTimeout(() => {
+                last = performance.now();
+                fn(...args);
+              }, rest);
+            }
+          };
+        }
+    explanation: |
+      Jedes Event löscht den geplanten Trailing-Aufruf und plant ihn mit den neuesten Argumenten neu. Ist die Wartezeit vorbei, läuft `fn` sofort. Diese Version steckt auch im ersten Playground.
+  - title: Scroll-Fortschritt pro Frame
+    task: |
+      Ein Fortschrittsbalken oben soll zeigen, wie weit die Seite gescrollt ist. Der aktuelle Code liest und schreibt in jedem `scroll`-Event. Bau ihn so um, dass höchstens einmal pro Frame geschrieben wird und der Listener das Scrollen nie aufhalten kann.
+    start:
+      lang: js
+      code: |
+        window.addEventListener('scroll', () => {
+          const max = document.documentElement.scrollHeight - innerHeight;
+          bar.style.width = (scrollY / max) * 100 + '%';
+        });
+    goal: |
+      Der Balken folgt flüssig. Pro Frame gibt es höchstens einen Schreibzugriff, und `scrollHeight` wird nicht bei jedem Event gelesen.
+    hint: |
+      Merk dir `scrollY` im Listener, schreib im rAF-Callback. Mit einem Flag verhinderst du mehrere rAF-Anfragen. Statt `width` geht `transform: scaleX()`.
+    solution:
+      lang: js
+      code: |
+        let y = 0, queued = false;
+        let max = document.documentElement.scrollHeight - innerHeight;
+        new ResizeObserver(() => {
+          max = document.documentElement.scrollHeight - innerHeight;
+        }).observe(document.documentElement);
+        window.addEventListener('scroll', () => {
+          y = scrollY;
+          if (queued) return;
+          queued = true;
+          requestAnimationFrame(() => {
+            queued = false;
+            bar.style.transform = `scaleX(${max > 0 ? y / max : 0})`;
+          });
+        }, { passive: true });
+    explanation: |
+      `scroll` ist laut CSSOM View ohnehin auf ein Event pro Rendering-Update begrenzt. Der Gewinn liegt woanders: Die Höhe wird nur bei Größenänderungen gelesen, geschrieben wird einmal im Frame, und `transform` braucht kein Layout. `passive: true` schadet bei `scroll` nicht, ist dort aber wirkungslos, weil `scroll` nicht abbrechbar ist. Ohne JavaScript geht das mit [Scroll-Driven Animations](/css/scroll-driven-animations/).
+  - title: Delegation und Aufräumen
+    task: |
+      Eine Tabelle hat 1000 Zeilen mit je einem Löschen-Button. Jeder Button bekommt beim Rendern einen eigenen Listener. Wenn die Komponente verschwindet, bleiben die Listener am `document` für die Tastenkürzel hängen. Bau beides um: ein Listener für alle Buttons, und alle Listener lassen sich mit einem Aufruf entfernen.
+    start:
+      lang: js
+      code: |
+        rows.forEach((row) => {
+          row.querySelector('.delete').addEventListener('click', () => remove(row.dataset.id));
+        });
+        document.addEventListener('keydown', onShortcut);
+    goal: |
+      Zwei Listener statt 1001, und `destroy()` entfernt beide.
+    solution:
+      lang: js
+      code: |
+        const ctrl = new AbortController();
+        table.addEventListener('click', (e) => {
+          const btn = e.target.closest('.delete');
+          if (!btn || !table.contains(btn)) return;
+          remove(btn.closest('tr').dataset.id);
+        }, { signal: ctrl.signal });
+        document.addEventListener('keydown', onShortcut, { signal: ctrl.signal });
+        function destroy() { ctrl.abort(); }
+    explanation: |
+      `closest()` findet den Button auch, wenn ein Icon darin geklickt wurde. `table.contains()` schützt vor Treffern außerhalb, etwa bei verschachtelten Tabellen. Neue Zeilen brauchen keinen eigenen Listener. Laut DOM-Standard entfernt `abort()` jeden Listener, der mit diesem Signal angemeldet wurde. Vergessene Listener sind eine typische Ursache für [Memory Leaks](/performance/speicher-memory-leaks/).
+quiz:
+  - question: 'Ein Suchfeld soll erst laden, wenn der Nutzer kurz aufhört zu tippen. Was nimmst du?'
+    options:
+      - 'Throttle mit 300 ms'
+      - 'Debounce mit 300 ms'
+      - '`requestAnimationFrame`'
+      - '`{ passive: true }`'
+    answer: 1
+    explanation: |
+      Debounce wartet, bis 300 ms lang kein Event mehr kam. Throttle würde mitten im Tippen laden, rAF würde in jedem Frame laden. `passive` hat mit der Häufigkeit nichts zu tun.
+  - question: 'Du bewegst die Maus 2 Sekunden lang ohne Pause über ein Element. Wie oft läuft `debounce(fn, 300)` währenddessen?'
+    kind: Vorhersage
+    options:
+      - 'Nie, erst 300 ms nach dem Ende'
+      - 'Etwa alle 300 ms'
+      - 'Bei jedem Event'
+      - 'Einmal sofort, dann nie wieder'
+    answer: 0
+    explanation: |
+      Jedes neue Event startet die Wartezeit neu. Solange Events kommen, läuft `fn` nie. Erst 300 ms nach dem letzten Event läuft es einmal. Probier es im ersten Playground aus.
+  - question: 'Was passiert, wenn ein Listener mit `{ passive: true }` `preventDefault()` aufruft?'
+    options:
+      - 'Es wirft einen Fehler.'
+      - 'Der Aufruf wird ignoriert, `defaultPrevented` bleibt `false`.'
+      - 'Das Scrollen wird trotzdem verhindert, nur später.'
+      - 'Der Listener wird entfernt.'
+    answer: 1
+    explanation: |
+      Laut DOM-Standard setzt `preventDefault()` im passiven Listener das Abbruch-Flag nicht. MDN: Es passiert nichts, eventuell gibt es eine Warnung in der Konsole.
+  - question: 'Auf welchen Zielen ist ein `touchmove`-Listener laut DOM-Standard ohne Angabe passiv?'
+    options:
+      - '`window`'
+      - '`document`'
+      - '`document.body`'
+      - 'Ein `<div class="slider">`'
+    answer: [0, 1, 2]
+    explanation: |
+      Der Standardwert `true` gilt für `touchstart`, `touchmove`, `wheel` und `mousewheel` auf `window`, `document`, dem Wurzelelement und `body`. Auf allen anderen Elementen ist `passive` standardmäßig `false`.
+  - question: 'Richtig oder falsch: Ein `scroll`-Listener mit `preventDefault()` kann das Scrollen verhindern.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      `scroll` feuert, nachdem gescrollt wurde, und ist nicht abbrechbar. Verhindern kannst du nur bei `wheel`, `touchstart` und `touchmove` (nicht passiv) oder mit CSS wie `touch-action` und `overflow: hidden`.
+  - question: 'Was gibt dieser Code aus, wenn du auf das Icon im Button klickst?'
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        // <ul id="list"><li><button data-id="7"><svg>…</svg></button></li></ul>
+        list.addEventListener('click', (e) => {
+          console.log(e.target.dataset.id);
+        });
+    options:
+      - '7'
+      - 'undefined'
+      - 'Nichts, der Listener läuft nicht.'
+      - 'Einen Fehler, weil `list` kein Button ist.'
+    answer: 1
+    explanation: |
+      `e.target` ist das innerste Element, hier das SVG (oder ein Pfad darin). Es hat kein `data-id`. Richtig ist `e.target.closest('button')?.dataset.id`.
+  - question: 'Ein Tab mit einer rAF-Animation liegt im Hintergrund. Was passiert laut HTML-Standard?'
+    kind: Vorhersage
+    options:
+      - 'rAF läuft normal weiter.'
+      - 'rAF läuft mit 1 Hz weiter.'
+      - 'Das Dokument wird beim Rendering-Update übersprungen, rAF-Callbacks laufen nicht.'
+      - 'Die Callbacks werden verworfen.'
+    answer: 2
+    explanation: |
+      Im Schritt „update the rendering“ entfernt der Browser Dokumente mit `visibilityState` „hidden“. Ihre rAF-Callbacks warten, bis der Tab wieder sichtbar ist. Rechne Fortschritt deshalb aus dem Zeitstempel, nicht pro Aufruf.
+sources:
+  - { title: 'MDN: EventTarget.addEventListener() (passive, once, signal)', url: 'https://developer.mozilla.org/en-US/docs/Web/API/EventTarget/addEventListener' }
+  - { title: 'WHATWG DOM: Observing event listeners, default passive value', url: 'https://dom.spec.whatwg.org/#default-passive-value' }
+  - { title: 'Chrome for Developers: Making touch scrolling fast by default (Chrome 56)', url: 'https://developer.chrome.com/blog/scrolling-intervention' }
+  - { title: 'Chrome for Developers: Making wheel scrolling fast by default (Chrome 73)', url: 'https://developer.chrome.com/blog/scrolling-intervention-2' }
+  - { title: 'Chrome for Developers: Aligned input events (Chrome 60)', url: 'https://developer.chrome.com/blog/aligning-input-events' }
+  - { title: 'web.dev: Debounce your input handlers', url: 'https://web.dev/articles/debounce-your-input-handlers' }
+  - { title: 'WHATWG HTML: Update the rendering', url: 'https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering' }
+  - { title: 'CSSOM View: Run the scroll steps', url: 'https://drafts.csswg.org/cssom-view/#run-the-scroll-steps' }
+  - { title: 'MDN: Window.requestAnimationFrame()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame' }
+  - { title: 'MDN: PointerEvent.getCoalescedEvents()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/PointerEvent/getCoalescedEvents' }
+  - { title: 'MDN browser-compat-data: PointerEvent', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/PointerEvent.json' }
+  - { title: 'MDN: touch-action', url: 'https://developer.mozilla.org/en-US/docs/Web/CSS/touch-action' }
+  - { title: 'MDN: Event bubbling und Event Delegation', url: 'https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/Scripting/Event_bubbling' }
+  - { title: 'lodash: _.debounce', url: 'https://lodash.com/docs/4.17.15#debounce' }
+  - { title: 'RxJS: throttleTime (Quellcode mit Doku)', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/operators/throttleTime.ts' }
+  - { title: 'RxJS: debounceTime (Quellcode mit Doku)', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/operators/debounceTime.ts' }
+  - { title: 'React Blog: React v17.0 Release Candidate (Event Delegation)', url: 'https://legacy.reactjs.org/blog/2020/08/10/react-v17-rc.html' }
+  - { title: 'Angular: Zoneless', url: 'https://angular.dev/guide/zoneless' }
+  - { title: 'Angular: NgZone', url: 'https://angular.dev/api/core/NgZone' }
+  - { title: 'W3C Event Timing: considered for Event Timing', url: 'https://w3c.github.io/event-timing/#considered-for-event-timing' }
+---
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  DelegationPlayground,
+  EventRatesPlayground,
+  PassiveListenerPlayground,
+} from '@/components/react/demos/performance/EventsEffizientPlaygrounds';
+
+## Kurz gesagt
+
+Manche Events kommen in Massen: `pointermove`, `scroll`, `wheel`, `input`, `resize`. Läuft bei jedem davon teure Arbeit, ist der Hauptthread dauernd belegt. Klicks warten, Bilder fallen aus. Diese Lektion zeigt vier Werkzeuge dagegen.
+
+```js
+input.addEventListener('input', debounce(search, 300));        // erst nach Ruhe
+window.addEventListener('scroll', throttle(save, 200));         // höchstens alle 200 ms
+el.addEventListener('pointermove', rafThrottle(draw));          // einmal pro Frame
+el.addEventListener('touchstart', onTouch, { passive: true });  // Scrollen nie aufhalten
+list.addEventListener('click', onItemClick);                    // ein Listener für alle
+```
+
+Warum lange Aufgaben die Seite blockieren, steht in [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/). Wie du einzelne Interaktionen schneller machst, in [INP verbessern](/performance/inp-verbessern/). Hier geht es darum, wie **oft** dein Code läuft und ob er den Browser beim Scrollen aufhält.
+
+## Wie oft feuern Events?
+
+Bei kontinuierlichen Eingaben entscheidet der Browser, wie viele Events er schickt. Dabei gibt es zwei verlässliche Grenzen:
+
+- **`scroll`** feuert laut CSSOM View höchstens einmal pro Ziel und Rendering-Update. Der Browser merkt sich gescrollte Elemente und schickt die Events gesammelt im Frame. Auf Elementen blubbert `scroll` nicht.
+- **Chrome bündelt** seit Chrome 60 `wheel`, `mousewheel`, `touchmove`, `pointermove` und `mousemove` und schickt sie direkt vor den rAF-Callbacks. Diskrete Events wie `keydown`, `mousedown` oder `touchstart` kommen sofort.
+
+```js
+let count = 0;
+el.addEventListener('pointermove', () => count++);
+setInterval(() => {
+  console.log(count, 'pointermove pro Sekunde'); // grob die Bildrate
+  count = 0;
+}, 1000);
+```
+
+Weniger Events heißt nicht weniger Arbeit pro Event. Bei 120 Hz bleiben pro Frame etwa 8 ms, und davon braucht der Browser selbst einen Teil.
+
+## Debounce und Throttle
+
+Beide sind Hüllen um eine Funktion: Sie entscheiden, welche Aufrufe wirklich durchgehen. Die Hülle entsteht einmal, der Listener ruft nur noch sie auf.
+
+```js
+const onInput = debounce(search, 300); // Hülle einmal erzeugen
+input.addEventListener('input', onInput);
+```
+
+Die Grafik zeigt dieselbe Bewegung mit drei Hüllen.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 400 230" role="img" aria-labelledby="evf-fig-title">
+    <title id="evf-fig-title">Zeitachse mit vier Bahnen. Oben dichte Striche: rohe Events von links bis zur Mitte, dann Ruhe. Debounce: ein einziger Aufruf eine Wartezeit nach dem letzten Event. Throttle: ein Aufruf beim ersten Event, dann im festen Abstand und einer nach dem Ende. rAF: ein Aufruf pro Frame, solange Events kommen.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="8" y="44">Events</text>
+      <text x="8" y="92">Debounce</text>
+      <text x="8" y="140">Throttle</text>
+      <text x="8" y="188">rAF</text>
+    </g>
+    <g fill="#efe7f2">
+      <rect x="90" y="28" width="300" height="24" rx="4" />
+      <rect x="90" y="76" width="300" height="24" rx="4" />
+      <rect x="90" y="124" width="300" height="24" rx="4" />
+      <rect x="90" y="172" width="300" height="24" rx="4" />
+    </g>
+    <g stroke="#6b5878" strokeWidth="1.5">
+      <path d="M110 30v20M116 30v20M121 30v20M129 30v20M134 30v20M140 30v20M147 30v20M151 30v20M158 30v20M163 30v20M170 30v20M176 30v20M181 30v20M188 30v20M195 30v20M199 30v20M206 30v20M212 30v20M219 30v20M224 30v20M231 30v20M236 30v20M243 30v20M249 30v20M254 30v20M261 30v20M266 30v20M272 30v20M279 30v20M284 30v20M290 30v20" />
+    </g>
+    <g stroke="#a8380b" strokeWidth="4">
+      <path d="M340 78v20" />
+    </g>
+    <g stroke="#a8380b" strokeWidth="1.2" fill="none" strokeDasharray="3 3">
+      <path d="M290 64h50" />
+    </g>
+    <text x="315" y="70" fontFamily="system-ui, sans-serif" fontSize="11" fill="#1e1226" textAnchor="middle">Wartezeit</text>
+    <g stroke="#c21366" strokeWidth="3">
+      <path d="M110 126v20M160 126v20M210 126v20M260 126v20M310 126v20" />
+    </g>
+    <g stroke="#0e5c4b" strokeWidth="2">
+      <path d="M110 174v20M128 174v20M146 174v20M164 174v20M182 174v20M200 174v20M218 174v20M236 174v20M254 174v20M272 174v20M290 174v20" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11" fill="#1e1226">
+      <text x="300" y="44">Ruhe</text>
+      <text x="90" y="218">Zeit →</text>
+      <text x="318" y="140">trailing</text>
+      <text x="118" y="140">leading</text>
+    </g>
+  </svg>
+  <figcaption>Vereinfachtes Modell: 31 Events, Debounce ruft einmal auf, Throttle fünfmal, rAF elfmal.</figcaption>
+</figure>
+
+### Debounce: erst wenn Ruhe ist
+
+Debounce verschiebt den Aufruf bei jedem Event nach hinten. Die Funktion läuft erst, wenn `wait` ms lang nichts mehr kam.
+
+```js
+function debounce(fn, wait) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);                          // alten Aufruf verwerfen
+    timer = setTimeout(() => fn(...args), wait);  // neu planen
+  };
+}
+```
+
+Typisch ist die Suche beim Tippen. Kommt die Antwort zu spät, kann eine alte Anfrage eine neuere überholen. Dann brichst du die alte mit `AbortController` ab. Mehr dazu in [Requests planen](/performance/requests-planen/).
+
+### Throttle: höchstens alle x ms
+
+Throttle lässt den ersten Aufruf sofort durch und danach höchstens einen pro `wait`. Diese Version holt den letzten Aufruf am Ende nach, damit der Endzustand stimmt.
+
+```js
+function throttle(fn, wait) {
+  let last = 0, timer;
+  return (...args) => {
+    const rest = wait - (performance.now() - last);
+    clearTimeout(timer);
+    if (rest <= 0) { last = performance.now(); fn(...args); }
+    else timer = setTimeout(() => { last = performance.now(); fn(...args); }, rest);
+  };
+}
+```
+
+### Leading und Trailing Edge
+
+**Leading** heißt: Aufruf sofort beim ersten Event. **Trailing** heißt: Aufruf am Ende der Wartezeit, mit den neuesten Argumenten. Ein Button gegen Doppelklicks braucht leading, eine Suche trailing.
+
+```js
+// lodash laut Doku: debounce ist standardmäßig { leading: false, trailing: true }
+const save = _.debounce(saveDraft, 1000);
+const submit = _.debounce(send, 500, { leading: true, trailing: false });
+save.cancel(); // geplanten Aufruf verwerfen
+save.flush();  // geplanten Aufruf sofort ausführen
+```
+
+Bei Bibliotheken lohnt ein Blick auf die Standardwerte. RxJS `throttleTime` ist zum Beispiel nur leading (`{ leading: true, trailing: false }`). Der letzte Wert einer Bewegung kann dort verloren gehen.
+
+### Welche Technik wofür?
+
+| Situation | Technik | Warum |
+|---|---|---|
+| Suche, Validierung beim Tippen | Debounce (trailing) | Nur der Endwert zählt |
+| Autosave | Debounce, dazu `flush()` beim Verlassen | Nicht bei jedem Zeichen speichern |
+| Scrollposition speichern, Analytics | Throttle | Regelmäßige Zwischenstände |
+| Element folgt Zeiger oder Scrollen | `requestAnimationFrame` | Takt der Bildschirm-Updates |
+| Doppelklick auf „Senden“ | Debounce leading oder Button deaktivieren | Nur der erste zählt |
+
+```js
+input.addEventListener('input', debounce(() => validate(input.value), 400));
+window.addEventListener('scroll', throttle(() => store(scrollY), 500), { passive: true });
+```
+
+## requestAnimationFrame: einmal pro Frame
+
+`requestAnimationFrame(cb)` ruft `cb` vor dem nächsten Neuzeichnen auf. Laut HTML-Standard laufen die Callbacks im Schritt „update the rendering“, nach den `scroll`-Events und vor Style und Layout. Was du dort schreibst, landet im selben Bild. Den Ablauf eines Frames erklärt [Die Rendering-Pipeline](/css/rendering-pipeline/).
+
+```js
+const id = requestAnimationFrame((ts) => {
+  // ts: Zeitstempel des Frames; hier sichtbare Änderungen schreiben
+});
+cancelAnimationFrame(id); // geplanten Aufruf verwerfen
+```
+
+### Werte merken, im Frame schreiben
+
+web.dev rät, sichtbare Änderungen aus Input-Handlern immer in den nächsten rAF-Callback zu verschieben. Das Muster: im Event nur den neuesten Wert merken, in rAF einmal schreiben.
+
+```js
+function rafThrottle(fn) {
+  let id = 0, lastArgs;
+  return (...args) => {
+    lastArgs = args;                 // immer den neuesten Wert merken
+    if (id) return;                  // schon ein Frame geplant
+    id = requestAnimationFrame(() => { id = 0; fn(...lastArgs); });
+  };
+}
+el.addEventListener('pointermove', rafThrottle((e) => {
+  dot.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`;
+}));
+```
+
+rAF allein verhindert kein Layout Thrashing. Wer im Callback abwechselnd liest und schreibt, erzwingt weiter Layout. Erst alle Werte lesen, dann schreiben: siehe [Layout Thrashing](/css/layout-thrashing/).
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <EventRatesPlayground />
+</div>
+
+In Chrome liegt die rAF-Bahn mit Maus oder Finger meist nah an den rohen Events: Der Browser bündelt `pointermove` dort schon auf einen pro Frame. rAF spart trotzdem, wenn mehrere Quellen dasselbe Element ändern, und es legt das Schreiben an die richtige Stelle im Frame.
+
+### Coalesced Events: die verlorenen Zwischenpunkte
+
+Wenn der Browser mehrere Bewegungen zu einem `pointermove` zusammenfasst, gehen Zwischenpunkte nicht verloren. `getCoalescedEvents()` liefert sie. Wichtig für Zeichen-Apps, damit Linien glatt werden.
+
+```js
+canvas.addEventListener('pointermove', (e) => {
+  const points = e.getCoalescedEvents?.() ?? [e]; // Fallback ohne Unterstützung
+  for (const p of points) path.lineTo(p.offsetX, p.offsetY);
+  requestDraw(); // gezeichnet wird einmal pro Frame
+});
+```
+
+Laut MDN browser-compat-data (geprüft Dezember 2026): Chrome 58, Firefox 59, Safari 18.2. Firefox für Android liefert immer ein leeres Array, MDN führt die Methode deshalb nicht als Baseline. Sie ist nur in sicheren Kontexten (HTTPS) verfügbar.
+
+### Hintergrund-Tabs
+
+Laut HTML-Standard überspringt „update the rendering“ Dokumente, deren `visibilityState` „hidden“ ist. rAF-Callbacks laufen dort also nicht. MDN bestätigt: In Hintergrund-Tabs und versteckten iframes pausieren die meisten Browser rAF.
+
+```js
+let start;
+function step(ts) {                   // ts: Zeitstempel des Frames
+  start ??= ts;
+  const p = Math.min((ts - start) / 1000, 1);
+  box.style.transform = `translateX(${p * 200}px)`;
+  if (p < 1) requestAnimationFrame(step); // einmalig, also neu anfordern
+}
+requestAnimationFrame(step);
+```
+
+Rechne Fortschritt deshalb aus dem Zeitstempel, nicht pro Aufruf. Und verlass dich für Arbeit, die auch im Hintergrund laufen muss, nicht auf rAF. Mehr zu JavaScript-Animationen in [Performante Animationen](/css/performante-animationen/).
+
+## Passive Listener
+
+### Warum ein Listener das Scrollen bremsen kann
+
+Bei `touchstart`, `touchmove` und `wheel` kann dein Listener `preventDefault()` aufrufen und das Scrollen verbieten. Der Browser weiß vorher nicht, ob er das tut. Also wartet er, bis der Listener fertig ist. Der DOM-Standard sagt es so: Nicht passive Touch-Listener müssen das Scrollen blockieren.
+
+```js
+// Der Browser muss vor jedem Scrollschritt warten,
+// auch wenn preventDefault() hier nie aufgerufen wird
+slider.addEventListener('touchmove', (e) => {
+  if (dragging) e.preventDefault();
+  trackAnalytics(e);
+});
+```
+
+Laut web.dev wartet der Compositor-Thread auf solche Handler. Ist der Hauptthread gerade mit etwas anderem beschäftigt, ruckelt das Scrollen, obwohl der Compositor es sonst allein könnte.
+
+`scroll` gehört nicht dazu: Es feuert nach dem Scrollen und ist nicht abbrechbar. Ein langsamer `scroll`-Handler kostet Zeit auf dem Hauptthread, hält aber das Scrollen selbst nicht auf.
+
+### passive: true und die Standardwerte
+
+Mit `{ passive: true }` versprichst du, nie `preventDefault()` aufzurufen. Rufst du es trotzdem auf, setzt der Browser laut DOM-Standard kein Abbruch-Flag. `defaultPrevented` bleibt `false`, laut MDN gibt es eventuell eine Warnung. Chrome meldet in der Konsole „Unable to preventDefault inside passive event listener invocation.“
+
+```js
+box.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  console.log(e.defaultPrevented); // false: wird ignoriert
+}, { passive: true });
+
+box.addEventListener('wheel', onWheel, { passive: false }); // ausdrücklich nicht passiv
+```
+
+Ohne Angabe ist `passive` meist `false`. Laut DOM-Standard gibt es eine Ausnahme:
+
+| Event | Ziel | `passive` ohne Angabe |
+|---|---|---|
+| `touchstart`, `touchmove`, `wheel`, `mousewheel` | `window`, `document`, `<html>`, `<body>` | `true` |
+| dieselben | jedes andere Element | `false` |
+| alle anderen Events | alle Ziele | `false` |
+
+Chrome hat das zuerst als „Intervention“ eingeführt: Chrome 56 für Touch-Events, Chrome 73 für `wheel`. Für eigene Slider, Karten oder Karussells auf einem `div` gilt der Standardwert `false`. Brauchst du dort `preventDefault()`, schreib `passive: false` ausdrücklich hin, sonst `passive: true`.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <PassiveListenerPlayground />
+</div>
+
+Mit 30 ms Arbeit und `passive: false` spürst du am Mausrad, wie das Scrollen hinterherhängt. Mit `passive: true` scrollt die Box flüssig, obwohl dieselbe Arbeit läuft. Messen lässt sich dieser Unterschied von der Seite aus nicht sauber: Die Event Timing API erfasst `wheel` und `touchmove` nicht. Deshalb zählt der Playground nur, ob `preventDefault()` gewirkt hat.
+
+### touch-action statt preventDefault
+
+Willst du Gesten auf einem Element sperren, sag es dem Browser per CSS. Laut MDN weiß er dann schon vor jedem Listener, was er selbst übernehmen darf. Der Listener kann passiv bleiben.
+
+```css
+.map    { touch-action: none; }         /* App macht Ziehen und Zoomen selbst */
+.slider { touch-action: pan-y; }        /* senkrecht scrollt der Browser, waagerecht du */
+.app    { touch-action: manipulation; } /* kein Doppeltipp-Zoom, Klicks ohne Verzögerung */
+.panel  { overscroll-behavior: contain; } /* Scrollen nicht an die Seite weitergeben */
+```
+
+Die Bewegungsfläche im ersten Playground nutzt `touch-action: none`, damit dein Finger dort den Punkt bewegt statt die Seite. MDN warnt: `none` kann auch das Zoomen der Seite verhindern, was Menschen mit Sehschwäche schadet. Setz es nur auf die Fläche, die die Geste wirklich braucht.
+
+## Event Delegation
+
+### Ein Listener für viele Elemente
+
+Die meisten Events blubbern vom Ziel nach oben. Ein Listener am Container sieht also alle Klicks seiner Kinder. `closest()` findet vom tatsächlichen Ziel aus das Element, das dich interessiert.
+
+```js
+list.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-id]');
+  if (!btn || !list.contains(btn)) return; // Klick daneben oder außerhalb
+  select(btn.dataset.id);
+});
+```
+
+Das spart eine Funktion pro Element und die Zeit, sie anzuhängen. Der größere Vorteil im Alltag: Elemente, die später dazukommen, funktionieren ohne weiteren Code. Nicht jedes Event blubbert, etwa `focus`, `blur`, `mouseenter` und `scroll` auf Elementen. Für Fokus gibt es `focusin` und `focusout`.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <DelegationPlayground />
+</div>
+
+Das Anhängen selbst ist billig: Auf einem Desktop-Rechner in Chrome haben wir für 2000 Listener rund 1 ms gemessen. `performance.now()` ist gerundet, so kleine Werte sind ungenau. Schwerer wiegen vergessene neue Elemente und Listener, die nie entfernt werden. Bei Listen mit Tausenden Zeilen hilft zusätzlich, nur sichtbare Zeilen zu rendern: siehe [Pagination, Infinite Scrolling und Virtualisierung](/performance/grosse-datenmengen/).
+
+### once und signal: Listener aufräumen
+
+Listener halten ihre Funktion und alles, was die Funktion verwendet, im Speicher fest. Zwei Optionen helfen beim Aufräumen. Laut DOM-Standard entfernt `once` den Listener nach dem ersten Aufruf, `signal` beim `abort()`.
+
+```js
+dialog.addEventListener('close', onClose, { once: true });
+
+const ctrl = new AbortController();
+window.addEventListener('resize', onResize, { signal: ctrl.signal });
+document.addEventListener('keydown', onKey, { signal: ctrl.signal });
+ctrl.abort(); // entfernt beide auf einmal
+```
+
+Vergessene Listener auf `window` oder `document` sind eine häufige Ursache für Speicherlecks, siehe [Speicher und Memory Leaks](/performance/speicher-memory-leaks/).
+
+## Observer statt Scroll-Handler
+
+Viele Scroll- und Resize-Handler fragen nur: „Ist das Element sichtbar?“ oder „Wie groß ist es jetzt?“. Dafür gibt es Observer. Der Browser meldet die Antwort im Rendering-Update, ohne dass du bei jedem Event messen musst.
+
+```js
+const io = new IntersectionObserver((entries) => {
+  for (const e of entries) if (e.isIntersecting) loadMore();
+}, { rootMargin: '200px' });
+io.observe(sentinel);
+
+const ro = new ResizeObserver(([entry]) => layoutChart(entry.contentRect.width));
+ro.observe(chart);
+```
+
+Warum Messen im Scroll-Handler teuer ist, erklärt [Layout Thrashing](/css/layout-thrashing/). Lazy Loading von Bildern mit `loading="lazy"` und `IntersectionObserver` steht in [Das LCP-Bild, Lazy Loading und Layout Shifts](/performance/lcp-bild-layout-shifts/).
+
+## In Frameworks
+
+### React
+
+Seit React 17 hängt React seine Listener an den Root-Container, in den die App gerendert wird, nicht mehr an `document`. Laut dem Release-Blog bleiben `onTouchStart`, `onTouchMove` und `onWheel` passiv. Ein `preventDefault()` in `onWheel` wirkt deshalb nicht. Dafür brauchst du einen eigenen Listener:
+
+```jsx
+function Zoom() {
+  const ref = useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    const onWheel = (e) => { e.preventDefault(); zoomBy(e.deltaY); };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+  return <div ref={ref} className="zoom-area" />;
+}
+```
+
+Eine debouncte Funktion muss über Renders hinweg dieselbe bleiben, sonst startet jeder Render einen neuen Timer. Erzeuge sie in `useMemo` oder `useRef` und brich sie beim Unmount ab. Für teure Darstellung beim Tippen gibt es `useDeferredValue`, siehe [INP verbessern](/performance/inp-verbessern/).
+
+```jsx
+const debouncedSearch = useMemo(() => _.debounce(search, 300), []);
+useEffect(() => () => debouncedSearch.cancel(), [debouncedSearch]);
+```
+
+### Angular
+
+Mit ZoneJS behandelt Angular laut angular.dev jedes DOM-Event als möglichen Grund für Change Detection. Häufige Events hängst du deshalb außerhalb der Zone an und gehst nur bei echten Änderungen mit `run()` zurück. Seit Angular 21 ist Zoneless Standard. Dann melden gebundene Template- und Host-Listener wie `(scroll)` Change Detection an, ein selbst angehängter Listener nicht.
+
+```ts
+private zone = inject(NgZone);
+constructor() {
+  afterNextRender(() => this.zone.runOutsideAngular(() => {
+    window.addEventListener('scroll', () => {
+      if (scrollY > 400 !== this.showTop()) this.zone.run(() => this.showTop.set(scrollY > 400));
+    }, { passive: true });
+  }));
+}
+```
+
+`runOutsideAngular` musst du in Zoneless-Apps laut angular.dev nicht entfernen. Mit RxJS gibt es Debounce und Throttle als Operatoren. `debounceTime` sendet den neuesten Wert, sobald `dueTime` lang nichts kam:
+
+```ts
+fromEvent(input, 'input').pipe(
+  map(() => input.value),
+  debounceTime(300),
+  distinctUntilChanged(),
+  switchMap((q) => this.api.search(q)), // bricht die vorige Anfrage ab
+).subscribe(render);
+```
+
+## Typische Fehler
+
+- **Debounce im Handler erzeugen.** Jedes Event bekommt eine neue Hülle mit eigenem Timer, nichts wird zusammengefasst.
+- **Throttle ohne Trailing Edge.** Der letzte Wert einer Bewegung geht verloren, die Anzeige bleibt kurz vor dem Ende stehen.
+- **`preventDefault()` in einem passiven Listener.** Wird ignoriert. Brauchst du es, schreib `passive: false`, oder nimm `touch-action`.
+- **Nicht passive `wheel`- oder `touchmove`-Listener auf Elementen** ohne Grund. Dort ist der Standard `false`, der Browser wartet auf dich.
+- **rAF-Schleifen, die nie aufhören.** Ohne `cancelAnimationFrame` laufen sie weiter, auch wenn sich nichts bewegt.
+- **Tausende einzelne Listener** in Listen, die sich ändern. Neue Elemente vergisst man leicht, alte Listener halten Speicher.
+- **`event.target` statt `closest()`.** Ein Klick auf das Icon im Button liefert das Icon.
+
+<CodeCompare
+  lang="js"
+  badNote="Jedes Event erzeugt einen neuen Debounce mit eigenem Timer. Die Suche läuft trotzdem für jeden Buchstaben."
+  goodNote="Die Hülle entsteht einmal. Alle Events teilen sich ihren Timer."
+  bad={`input.addEventListener('input', () => {
+  debounce(search, 300)(input.value);
+});`}
+  good={`const debouncedSearch = debounce(search, 300);
+input.addEventListener('input', () => {
+  debouncedSearch(input.value);
+});`}
+/>

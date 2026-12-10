@@ -1,4 +1,6 @@
+/// <reference types="mdx" />
 import type { Metadata } from 'next';
+import type { ComponentType } from 'react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Icon } from '@/components/react/Icon';
@@ -13,21 +15,14 @@ import { Toc } from '@/components/site/Toc';
 import { getTopic } from '@/data/topics';
 import { getLesson, getLessons, lessonHref, lessonPriority } from '@/lib/content';
 
-interface Params {
-  topic: string;
-  lesson: string;
-}
+/*
+ * Seite einer Lektion. Jede Lektion hat eine eigene, erzeugte Route unter src/app/(lessons)/
+ * (siehe scripts/gen-lesson-routes.mjs), die ihre MDX statisch importiert und hier übergibt.
+ * Dadurch lädt jede Lektionsseite nur das JavaScript ihrer eigenen Demos.
+ */
 
-// Nur die Lektionen, die es gibt. Alles andere ist 404.
-export const dynamicParams = false;
-
-export function generateStaticParams(): Params[] {
-  return getLessons().map((l) => ({ topic: l.data.topic, lesson: l.slug }));
-}
-
-export async function generateMetadata({ params }: { params: Promise<Params> }): Promise<Metadata> {
-  const { topic, lesson } = await params;
-  const l = getLesson(topic, lesson);
+export function lessonMetadata(topicId: string, slug: string): Metadata {
+  const l = getLesson(topicId, slug);
   return l ? { title: l.data.title, description: l.data.summary } : {};
 }
 
@@ -45,13 +40,11 @@ function SectionHead({ id, title, intro }: { id: string; title: string; intro?: 
   );
 }
 
-export default async function LessonPage({ params }: { params: Promise<Params> }) {
-  const { topic: topicId, lesson: slug } = await params;
+export function LessonPage({ topicId, slug, Content }: { topicId: string; slug: string; Content: ComponentType }) {
   const lesson = getLesson(topicId, slug);
   const topic = getTopic(topicId);
   if (!lesson || !topic) notFound();
 
-  const { default: Content } = await import(`@/content/lessons/${topicId}/${slug}.mdx`);
   const { data } = lesson;
   const siblings = getLessons(topicId);
   const index = siblings.findIndex((l) => l.id === lesson.id);

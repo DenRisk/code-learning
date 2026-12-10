@@ -1,0 +1,768 @@
+---
+title: Cache Busting, Content Hashing und CDN-Caching
+navTitle: Cache Busting und CDN
+topic: performance
+group: netzwerk
+summary: 'Wie Dateien ein Jahr im Cache bleiben und Updates trotzdem sofort ankommen: Hash im Dateinamen, immutable für Assets, kurzes HTML. Wie Vite, webpack, Angular und Next.js das machen, warum sich manchmal zu viele Hashes ändern, was nach einem Deploy mit alten Seiten passiert, und wie CDNs mit s-maxage, CDN-Cache-Control, Purge und Cache-Key arbeiten.'
+level: Fortgeschritten
+tags: [Cache Busting, Content Hashing, immutable, CDN-Cache-Control, s-maxage, Version Skew]
+cheatsheet:
+  - '**Cache Busting**: Statt eine gecachte Datei zu ändern, bekommt die neue Version eine **neue URL**. Der Cache muss nichts vergessen, er kennt die neue URL einfach noch nicht.'
+  - '**Content Hashing** (Fingerprinting): Der Build schreibt einen Hash des Inhalts in den Dateinamen, z.B. `app.3f2a9c1d.js`. Gleicher Inhalt, gleicher Name. Ein Zeichen anders, neuer Name.'
+  - 'Zwei Regeln: Assets mit Hash `Cache-Control: max-age=31536000, immutable`. HTML ohne Hash `Cache-Control: no-cache`, damit es immer auf die aktuellen Hashes zeigt.'
+  - '`immutable` (RFC 8246): Während die Antwort frisch ist, fragt der Browser auch beim Neuladen nicht nach. Laut MDN-Daten in Firefox und Safari, nicht in Chrome (geprüft Dezember 2026).'
+  - '`?v=3` statt Hash im Namen ist schwächer: Laut Next.js-Doku entfernen manche CDNs Query-Parameter standardmäßig aus dem Cache-Key. Außerdem liegt unter derselben URL immer nur eine Version.'
+  - 'Bundler: Vite `assets/[name]-[hash].js` (Standard), webpack `[contenthash]`, Angular CLI `outputHashing` (neue Projekte: `all` in production), Next.js `/_next/static/` mit `public, max-age=31536000, immutable`.'
+  - 'Zu viele neue Hashes nach kleiner Änderung: webpack-Runtime in eigenen Chunk (`runtimeChunk: ''single''`), stabile Modul-IDs (`moduleIds: ''deterministic''`, in production Standard).'
+  - 'Nach einem Deploy: **alte Assets eine Weile behalten**. Sonst bekommen offene Tabs beim Nachladen eines Chunks einen 404 (webpack: `ChunkLoadError`, Vite: `vite:preloadError`).'
+  - '**CDN**: `s-maxage` gilt für alle geteilten Caches, `CDN-Cache-Control` (RFC 9213) nur für CDNs und hat dort Vorrang vor `Cache-Control`.'
+  - '**Purge** löscht Einträge im CDN vorzeitig, **Surrogate Keys** (Tags) löschen ganze Gruppen. Beides ist Anbieter-API, kein HTTP-Standard. Gehashte Assets brauchen keinen Purge.'
+notes:
+  - point: '**Cache Busting**: Eine gecachte URL ändert nie ihren Inhalt. Eine neue Version bekommt eine **neue URL**.'
+    explain: 'Ohne Hash hast du nur schlechte Wahl: Eine lange `max-age` macht Updates unsichtbar, eine kurze oder `no-cache` kostet pro Datei und Besuch eine Rundreise. Der Cache muss nichts vergessen, er kennt die neue URL einfach noch nicht.'
+    code:
+      lang: text
+      code: |
+        # lange max-age: Update bleibt bis zu einem Jahr unsichtbar
+        /app.js   Cache-Control: max-age=31536000
+
+        # no-cache: aktuell, aber eine Rundreise pro Datei und Besuch
+        /app.js   Cache-Control: no-cache
+    preview:
+      html: '<div class="c"><b>vorher</b><code>app.3f2a9c1d.js</code></div><div class="c n"><b>nachher</b><code>app.7be41f02.js</code></div>'
+      css: |
+        .c { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 8px; background: #f3e8f7; border: 1px solid #8f7ab8; border-radius: 5px; font-size: 12px; color: #1e1226; }
+        .c b { width: 56px; }
+        .n code { color: #c21366; font-weight: 700; }
+  - point: '**Content Hashing** (Fingerprinting): Der Build schreibt einen Hash des Inhalts in den Dateinamen. Gleicher Inhalt, gleicher Name. Ein Byte anders, neuer Name.'
+    explain: 'Ein Hash ist ein kurzer Prüfwert, den eine Funktion aus beliebig vielen Bytes berechnet. Der Bundler hasht die fertige Ausgabe, nicht deinen Quelltext. Bundler nutzen eigene Hash-Funktionen und Längen, das Prinzip ist dasselbe.'
+    code:
+      lang: js
+      code: |
+        // Im Browser: SHA-256 eines Textes, die ersten 8 Hex-Zeichen als Name
+        const bytes = new TextEncoder().encode(source);
+        const buf = await crypto.subtle.digest('SHA-256', bytes);
+        const hex = [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+        const fileName = `app.${hex.slice(0, 8)}.js`;
+  - point: 'Zwei Regeln: Assets mit Hash `max-age=31536000, immutable`. HTML ohne Hash `no-cache` plus `ETag`.'
+    explain: 'Das HTML nennt die aktuellen Hashes und muss deshalb frisch geprüft werden. Dank `ETag` kostet das bei unverändertem HTML nur eine kleine 304-Antwort. Die Assets bleiben ein Jahr im Cache. web.dev empfiehlt genau diese Aufteilung.'
+    code:
+      lang: text
+      code: |
+        Cache-Control: max-age=31536000, immutable   # app.3f2a9c1d.js
+        Cache-Control: no-cache                      # index.html
+        ETag: "a1b2"                                 # index.html, für 304
+  - point: '`immutable` (RFC 8246): Solange die Antwort frisch ist, fragt der Browser auch beim **Neuladen** nicht nach.'
+    explain: 'Laut MDN-Daten unterstützen das Firefox ab 49 und Safari ab 11, Chrome nicht (geprüft Dezember 2026). Ohne Neuladen spielt es keine Rolle: Eine frische Antwort kommt in jedem Browser ohne Request aus dem Cache.'
+  - point: '`app.js?v=3` ist schwächer als ein Hash im Namen: Die Version pflegst du von Hand, und unter `/app.js` liegt immer nur eine Datei.'
+    explain: 'Dazu entfernen laut Next.js-Doku manche CDNs Query-Parameter standardmäßig aus dem Cache-Key. Dann liegen `?v=2` und `?v=3` dort unter demselben Eintrag. Ein Name aus dem Inhalt lässt alte und neue Version als eigene Dateien nebeneinander liegen.'
+    code:
+      lang: html
+      code: |
+        <script src="/app.js?v=3" defer></script>
+        <script src="/assets/app-3f2a9c1d.js" defer></script>
+  - point: 'Die Bundler hashen von allein: Vite `assets/[name]-[hash].js`, webpack `[contenthash]`, Angular CLI `outputHashing`, Next.js unter `/_next/static/`.'
+    explain: 'Next.js gibt diesen Dateien laut Doku `public, max-age=31536000, immutable`. Bei Angular ist `outputHashing` standardmäßig `none`, neue Projekte setzen in der `production`-Konfiguration `all`. Mit `build.manifest` erzeugt Vite eine Datei, die Namen ohne Hash den gehashten zuordnet.'
+    code:
+      lang: json
+      code: |
+        "configurations": {
+          "production": {
+            "outputHashing": "all"
+          }
+        }
+  - point: 'Ändern sich zu viele Hashes: Runtime in einen eigenen Chunk (`runtimeChunk: ''single''`) und stabile Modul-IDs (`moduleIds: ''deterministic''`).'
+    explain: 'Die Runtime kennt die Namen aller Chunks. Steckt sie im Haupt-Chunk, ändert sich dessen Hash bei jeder Änderung irgendwo. Mit `moduleIds: ''natural''` verschiebt ein neuer Import die IDs, auch im Vendor-Chunk. Laut Guide ist `deterministic` in `mode: ''production''` schon Standard.'
+    code:
+      lang: js
+      code: |
+        optimization: {
+          runtimeChunk: 'single',       // Runtime in eigenen kleinen Chunk
+          moduleIds: 'deterministic',   // IDs hängen nicht von der Reihenfolge ab
+          splitChunks: {
+            cacheGroups: { vendor: { test: /[\\/]node_modules[\\/]/, name: 'vendors', chunks: 'all' } },
+          },
+        },
+  - point: 'Nach einem Deploy **alte Assets eine Weile behalten**. Sonst bekommen offene Tabs beim Nachladen eines Chunks einen 404 (**Version Skew**).'
+    explain: 'Ein Tab vor dem Deploy kennt nur die alten Chunk-Namen. Weil jede Version einen eigenen Namen hat, stören sich alte und neue Dateien nicht. Lade neue Assets dazu, statt den Ordner zu ersetzen, und tausche das HTML zuletzt.'
+    code:
+      lang: bash
+      code: |
+        # schlecht: --delete entfernt auch die alten Chunks
+        rsync -a --delete dist/ server:/var/www/app/
+
+        # besser: Assets dazulegen, dann das HTML tauschen
+        rsync -a dist/assets/ server:/var/www/app/assets/
+        rsync -a dist/index.html server:/var/www/app/
+  - point: 'Fehlt trotzdem ein Chunk, fängst du den Fehler ab: webpack `ChunkLoadError`, Vite `vite:preloadError`. Lade **höchstens einmal** neu.'
+    explain: 'Laut Vite-Doku hilft das Neuladen nur, wenn das HTML `no-cache` hat, sonst kommt wieder das alte. Ohne Merkhilfe würde ein dauerhaft fehlender Chunk die Seite endlos neu laden.'
+    code:
+      lang: js
+      code: |
+        window.addEventListener('vite:preloadError', (event) => {
+          if (sessionStorage.getItem('reloaded')) return; // keine Endlosschleife
+          sessionStorage.setItem('reloaded', '1');
+          event.preventDefault();
+          window.location.reload();
+        });
+  - point: '**CDN**: `s-maxage` gilt für alle geteilten Caches. `CDN-Cache-Control` (RFC 9213) gilt nur für CDNs und hat dort Vorrang vor `Cache-Control`.'
+    explain: 'Ein CDN nimmt dann diesen Header und ignoriert `Cache-Control` und `Expires`. Andere Caches ignorieren ihn. So kann das CDN HTML länger halten als der Browser.'
+    code:
+      lang: text
+      code: |
+        Cache-Control: max-age=60, s-maxage=120
+        CDN-Cache-Control: max-age=600
+        # CDN: 600 s, andere geteilte Caches: 120 s, Browser: 60 s
+  - point: '**Purge** löscht Einträge im CDN vorzeitig, **Surrogate Keys** (Tags) löschen ganze Gruppen. Gehashte Assets brauchen nie einen Purge.'
+    explain: 'Der Ursprung hängt Tags an jede Antwort, und ein Purge trifft alle Einträge mit diesem Tag. Header-Name und API hängen vom Anbieter ab, ein HTTP-Standard ist das nicht.'
+    code:
+      lang: text
+      code: |
+        # Konzept, Header-Name und API hängen vom Anbieter ab
+        HTTP/1.1 200 OK
+        CDN-Cache-Control: max-age=86400
+        Surrogate-Key: product-42 category-shoes
+
+        # Produkt 42 geändert → ein Purge für den Tag "product-42"
+terms:
+  - { term: 'Cache Busting', definition: 'Eine neue Version einer Datei unter einer neuen URL ausliefern, damit kein Cache die alte Version weiter benutzt.' }
+  - { term: 'Content Hash', definition: 'Kurzer Prüfwert, berechnet aus dem Inhalt einer Datei. Steht im Dateinamen und ändert sich, sobald sich ein Byte ändert.' }
+  - { term: 'Fingerprinting', definition: 'Anderes Wort für Content Hashing: Der Dateiname trägt einen Fingerabdruck des Inhalts.' }
+  - { term: 'immutable', definition: 'Cache-Control-Erweiterung aus RFC 8246. Verspricht, dass sich die Antwort nicht ändert, solange sie frisch ist. Der Browser revalidiert dann auch beim Neuladen nicht.' }
+  - { term: 'Version Skew', definition: 'Client und Server sind auf verschiedenen Ständen: Eine offene Seite vom alten Deploy fordert Dateien an, die der neue Deploy nicht mehr hat.' }
+  - { term: 'CDN-Cache-Control', definition: 'Header aus RFC 9213. Gleiche Direktiven wie Cache-Control, gilt aber nur für CDN-Caches und hat dort Vorrang.' }
+  - { term: 'Purge', definition: 'Einen Eintrag im CDN-Cache vorzeitig löschen, meist per API oder Konsole des Anbieters.' }
+  - { term: 'Surrogate Key', definition: 'Tag, den der Ursprungsserver an eine Antwort hängt. Damit kann ein CDN alle Einträge mit diesem Tag auf einmal löschen. Name und Header hängen vom Anbieter ab.' }
+  - { term: 'Cache-Key', definition: 'Die Angaben, mit denen ein Cache eine gespeicherte Antwort findet. Laut RFC 9111 mindestens Methode und URL, dazu die Header aus Vary.' }
+related:
+  - performance/http-caching
+  - performance/request-weg
+  - performance/service-worker-cache
+  - performance/code-splitting
+  - performance/bundle-groesse
+  - performance/csr-ssr-ssg
+interview:
+  - question: Was ist Cache Busting mit Content Hashing, und welche Cache-Header gehören dazu?
+    level: leicht
+    kind: Definition
+    short: |
+      Der Build schreibt einen Hash des Inhalts in den Dateinamen. Ändert sich die Datei, ändert sich ihre URL. Gehashte Assets bekommen `max-age=31536000, immutable`, das HTML `no-cache`. So bleiben Assets ein Jahr im Cache, und das immer frisch geprüfte HTML zeigt nach einem Deploy auf die neuen Namen.
+    detail: |
+      Das Problem ohne Hash: Eine lange `max-age` macht Updates unsichtbar, eine kurze kostet bei jedem Besuch Rundreisen. Mit Hash muss nie eine gecachte URL ihren Inhalt ändern. web.dev empfiehlt genau diese Aufteilung: versionierte URLs mit `max-age=31536000`, unversionierte wie HTML mit `no-cache` und `ETag`.
+    example:
+      lang: text
+      code: |
+        /index.html           Cache-Control: no-cache
+        /assets/app-3f2a9c1d.js  Cache-Control: max-age=31536000, immutable
+  - question: 'Warum ist `app.js?v=3` schlechter als `app.3f2a9c1d.js`?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Drei Gründe. Die Version ist oft von Hand gepflegt und wird vergessen. Unter `/app.js` liegt auf dem Server immer nur eine Datei, alte und neue Version können nicht nebeneinander liegen. Und laut Next.js-Doku entfernen manche CDNs Query-Parameter standardmäßig aus dem Cache-Key, dann hilft `?v=3` dort gar nicht.
+    detail: |
+      Ein Hash im Dateinamen kommt automatisch aus dem Inhalt und ändert sich nur, wenn sich der Inhalt ändert. Weil jede Version eine eigene Datei ist, kann der neue Deploy die alten Dateien liegen lassen. Offene Tabs mit altem HTML funktionieren weiter.
+    pitfalls:
+      - 'Eine Build-Nummer oder ein Datum als Version nehmen. Dann bekommt jede Datei bei jedem Deploy eine neue URL, auch wenn sie sich nicht geändert hat.'
+  - question: Warum darf das HTML nicht lange gecacht werden, wenn alle Assets einen Hash haben?
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Das HTML ist der Einstieg, der die aktuellen Hashes nennt. Ist das HTML ein Jahr im Cache, zeigt es ein Jahr lang auf die alten Dateien. Deshalb `no-cache` (oder eine kurze Lebensdauer) für HTML, damit der Browser es bei jedem Besuch prüft. Dank `ETag` kostet das bei unverändertem HTML nur eine 304-Antwort.
+    detail: |
+      Die Vite-Doku nennt das ausdrücklich: Ohne `Cache-Control: no-cache` auf der HTML-Datei werden die alten Assets weiter referenziert. Dasselbe gilt für andere Einstiegsdateien ohne Hash, z.B. ein Service-Worker-Skript oder ein Manifest, das Hashes auflistet.
+  - question: 'Nach einem Deploy melden Nutzer „Loading chunk 42 failed“. Was ist passiert, und was tust du?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Das ist Version Skew. Der Tab hat noch das alte HTML und das alte JavaScript. Beim Wechsel auf eine Route lädt er einen Chunk mit altem Hash nach, den der Deploy gelöscht hat: 404. Abhilfe: alte Assets eine Weile auf dem Server lassen und den Fehler abfangen, z.B. mit einem einmaligen Neuladen.
+    detail: |
+      webpack wirft dann einen Fehler mit dem Namen `ChunkLoadError`. Vite sendet das Event `vite:preloadError`, die Doku zeigt als Beispiel `window.location.reload()`. Bei `React.lazy` landet der Fehler in der nächsten Error Boundary. Next.js erkennt Version Skew mit `deploymentId` und lädt die Seite dann komplett neu.
+    pitfalls:
+      - 'Bei jedem Fehler sofort neu laden. Fehlt der Chunk auch nach dem Neuladen, entsteht eine Endlosschleife. Einmal neu laden und das z.B. in sessionStorage merken.'
+  - question: 'Du änderst eine Zeile in deinem eigenen Code, und trotzdem bekommt auch `vendors.js` einen neuen Hash. Warum?'
+    level: schwer
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        module.exports = {
+          mode: 'none',
+          output: { filename: '[name].[contenthash].js' },
+          optimization: {
+            splitChunks: { cacheGroups: { vendor: { test: /node_modules/, name: 'vendors', chunks: 'all' } } },
+          },
+        };
+    short: |
+      Mit `mode: 'none'` vergibt webpack Modul-IDs nach der Reihenfolge, in der es die Module findet (`moduleIds: 'natural'`). Kommt ein Import dazu oder fällt einer weg, verschieben sich die IDs, und die IDs stehen auch im Vendor-Chunk. Abhilfe laut webpack-Guide: `moduleIds: 'deterministic'` und die Runtime in einen eigenen Chunk (`runtimeChunk: 'single'`).
+    detail: |
+      In `mode: 'production'` ist `deterministic` laut webpack-Guide schon Standard. Die Runtime enthält die Zuordnung von Chunks zu Dateinamen. Steckt sie im Haupt-Chunk, ändert sich dessen Hash, sobald sich irgendein anderer Chunk ändert. In einem eigenen kleinen Chunk trifft das nur noch diese Datei.
+    example:
+      lang: js
+      code: |
+        optimization: {
+          moduleIds: 'deterministic',
+          runtimeChunk: 'single',
+          splitChunks: { /* wie oben */ },
+        },
+  - question: Wie verteilst du Cache-Regeln zwischen Browser und CDN, wenn das CDN HTML länger halten soll als der Browser?
+    level: schwer
+    kind: Architektur
+    short: |
+      Der Browser bekommt per `Cache-Control` eine kurze oder keine Lebensdauer. Das CDN bekommt eine längere, entweder mit `s-maxage` (gilt für alle geteilten Caches) oder mit `CDN-Cache-Control` aus RFC 9213 (nur für CDNs). Bei einem Deploy oder einer Inhaltsänderung löschst du die betroffenen Einträge per Purge, am besten gezielt über Tags (Surrogate Keys).
+    detail: |
+      Laut RFC 9213 nimmt ein CDN-Cache das erste gültige Feld seiner Zielliste und ignoriert dann `Cache-Control` und `Expires`. Andere Caches ignorieren `CDN-Cache-Control`. `stale-while-revalidate` lässt das CDN kurz eine abgelaufene Antwort ausliefern, während es im Hintergrund eine neue holt. Gehashte Assets brauchen keinen Purge: Sie ändern sich nie.
+    example:
+      lang: text
+      code: |
+        Cache-Control: no-cache
+        CDN-Cache-Control: max-age=600, stale-while-revalidate=60
+exercises:
+  - title: Header für einen Vite-Build
+    task: |
+      Ein Vite-Build liegt in `dist/`. Ordne jeder Datei einen `Cache-Control`-Header zu. Die Assets haben Vites Standardnamen.
+    start:
+      lang: text
+      code: |
+        dist/index.html
+        dist/favicon.ico
+        dist/assets/index-BmT4c1xq.js
+        dist/assets/index-C9wP2e0n.css
+        dist/assets/logo-DkX4z0aa.svg
+    goal: |
+      Gehashte Dateien bleiben ein Jahr im Cache, alles ohne Hash wird bei jedem Besuch geprüft.
+    hint: |
+      Hat der Name einen Hash? Dann ändert sich die Datei unter dieser URL nie.
+    solution:
+      lang: text
+      code: |
+        dist/index.html                  Cache-Control: no-cache
+        dist/favicon.ico                 Cache-Control: no-cache
+        dist/assets/index-BmT4c1xq.js    Cache-Control: max-age=31536000, immutable
+        dist/assets/index-C9wP2e0n.css   Cache-Control: max-age=31536000, immutable
+        dist/assets/logo-DkX4z0aa.svg    Cache-Control: max-age=31536000, immutable
+    explanation: |
+      Alles unter `assets/` trägt einen Hash, also darf es „für immer“ gecacht werden. `index.html` nennt die aktuellen Namen und muss deshalb frisch geprüft werden. Dateien aus `public/` wie das Favicon kopiert Vite ohne Hash. Für sie passt `no-cache` oder eine kurze `max-age`. Die Hashes im Beispiel sind ausgedacht.
+  - title: Chunk-Fehler nach dem Deploy abfangen
+    task: |
+      In einer Vite-App führen gelöschte Chunks nach einem Deploy zu einem Fehler beim Wechsel der Route. Schreib einen Handler, der die Seite neu lädt, aber höchstens einmal pro Sitzung, damit keine Schleife entsteht.
+    start:
+      lang: js
+      code: |
+        window.addEventListener('vite:preloadError', (event) => {
+          // TODO
+        });
+    goal: |
+      Beim ersten Fehler lädt die Seite neu und holt das neue HTML. Kommt der Fehler danach wieder, bleibt die Seite stehen und der Fehler wird normal geworfen.
+    hint: |
+      Merk dir in `sessionStorage`, dass du schon neu geladen hast. `event.preventDefault()` verhindert laut Vite-Doku, dass der Fehler geworfen wird.
+    solution:
+      lang: js
+      code: |
+        window.addEventListener('vite:preloadError', (event) => {
+          if (sessionStorage.getItem('reloaded-after-deploy')) return; // Fehler normal werfen
+          sessionStorage.setItem('reloaded-after-deploy', '1');
+          event.preventDefault();
+          window.location.reload(); // holt das neue HTML mit den neuen Hashes
+        });
+    explanation: |
+      Das Neuladen lädt das HTML neu. Weil es `no-cache` hat, kommt die neue Version mit den neuen Chunk-Namen. Ohne die Merkhilfe würde ein dauerhaft fehlender Chunk die Seite endlos neu laden. Besser ist es trotzdem, alte Chunks eine Weile auf dem Server zu lassen: Dann tritt der Fehler gar nicht erst auf.
+  - title: Stabile Hashes mit webpack
+    task: |
+      Bei jedem Build ändern sich die Hashes aller Bundles, auch wenn du nur eine Zeile in `src/index.js` änderst. Ergänze die Konfiguration so, wie es der Caching-Guide von webpack zeigt.
+    start:
+      lang: js
+      code: |
+        module.exports = {
+          mode: 'none',
+          entry: './src/index.js',
+          output: { filename: 'bundle.js' },
+        };
+    goal: |
+      Dateinamen mit Inhalts-Hash, Runtime und Bibliotheken in eigenen Chunks, stabile Modul-IDs.
+    solution:
+      lang: js
+      code: |
+        module.exports = {
+          mode: 'none',
+          entry: './src/index.js',
+          output: { filename: '[name].[contenthash].js' },
+          optimization: {
+            moduleIds: 'deterministic',
+            runtimeChunk: 'single',
+            splitChunks: {
+              cacheGroups: {
+                vendor: { test: /[\\/]node_modules[\\/]/, name: 'vendors', chunks: 'all' },
+              },
+            },
+          },
+        };
+    explanation: |
+      `[contenthash]` macht aus dem Inhalt den Namen. Die Runtime im eigenen Chunk fängt die Änderungen an der Chunk-Zuordnung ab. Bibliotheken ändern sich selten und bekommen einen eigenen Chunk. `moduleIds: 'deterministic'` hält die IDs stabil, wenn Module dazukommen oder wegfallen. In `mode: 'production'` ist das laut Guide schon Standard.
+quiz:
+  - question: '`/app.js` (ohne Hash) wird mit `Cache-Control: max-age=31536000` ausgeliefert. Heute Mittag kommt ein Deploy mit neuem app.js. Eine Nutzerin war gestern auf der Seite und kommt heute Abend wieder. Was läuft bei ihr?'
+    kind: Vorhersage
+    options:
+      - 'Das neue app.js, weil der Server es geändert hat'
+      - 'Das alte app.js aus ihrem Cache, ohne Request'
+      - 'Erst das alte, nach einer 304-Antwort das neue'
+    answer: 1
+    explanation: |
+      Die Antwort ist noch frisch (ein Jahr), also nimmt der Browser sie ohne Nachfrage aus dem Cache. Er weiß nicht, dass sich die Datei auf dem Server geändert hat. Genau dieses Problem löst ein Hash im Dateinamen.
+  - question: Welche Header-Kombination ist für ein Vite-Build üblich?
+    options:
+      - 'HTML und Assets beide `max-age=31536000`'
+      - 'HTML `no-cache`, gehashte Assets `max-age=31536000, immutable`'
+      - 'HTML `max-age=31536000, immutable`, Assets `no-cache`'
+      - 'Alles `no-store`'
+    answer: 1
+    explanation: |
+      Das HTML nennt die aktuellen Hashes und muss deshalb frisch geprüft werden. Die gehashten Assets ändern sich unter ihrer URL nie. `no-store` würde gar nichts cachen.
+  - question: 'Richtig oder falsch: Laut MDN-Daten beachtet Chrome die Direktive `immutable`.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Laut MDN browser-compat-data unterstützen Firefox (ab 49) und Safari (ab 11) `immutable`, Chrome nicht (geprüft Dezember 2026). Schaden tut die Direktive dort nicht. Eine frische Antwort kommt in jedem Browser ohne Request aus dem Cache, `immutable` betrifft nur das Neuladen.
+  - question: 'Die Antwort hat diese Header. Wie lange hält ein CDN-Cache sie für frisch?'
+    code:
+      lang: text
+      code: |
+        Cache-Control: max-age=60, s-maxage=120
+        CDN-Cache-Control: max-age=600
+    options:
+      - '60 Sekunden'
+      - '120 Sekunden'
+      - '600 Sekunden'
+    answer: 2
+    explanation: |
+      Genau dieses Beispiel steht in RFC 9213. Das CDN nimmt `CDN-Cache-Control` und ignoriert dann `Cache-Control`: 600 Sekunden. Andere geteilte Caches nehmen `s-maxage` (120), der Browser `max-age` (60).
+  - question: Was ist an diesem Deploy-Skript gefährlich?
+    kind: Fehlersuche
+    code:
+      lang: bash
+      code: |
+        npm run build
+        # Server-Ordner leeren, dann neuen Build hochladen
+        rsync -a --delete dist/ server:/var/www/app/
+    options:
+      - 'rsync ist für Webserver ungeeignet'
+      - '`--delete` löscht die alten gehashten Chunks. Offene Tabs mit altem HTML bekommen beim Nachladen 404.'
+      - 'Der Build ändert die Hashes nicht'
+    answer: 1
+    explanation: |
+      Tabs, die vor dem Deploy geöffnet wurden, kennen nur die alten Chunk-Namen. Lädt so ein Tab beim Routenwechsel einen Chunk nach, ist die Datei weg. Lass alte Assets eine Weile liegen und räum sie später auf.
+  - question: Was hält die Hashes unveränderter Dateien stabil? (mehrere richtig)
+    options:
+      - 'webpack-Runtime in einen eigenen Chunk legen (`runtimeChunk: ''single''`)'
+      - '`moduleIds: ''deterministic''` statt IDs nach Reihenfolge'
+      - 'Bibliotheken aus `node_modules` in einen eigenen Vendor-Chunk'
+      - 'Die Build-Nummer in jeden Dateinamen schreiben'
+    answer: [0, 1, 2]
+    explanation: |
+      Die ersten drei stammen aus dem Caching-Guide von webpack. Eine Build-Nummer ändert jeden Namen bei jedem Build, dann lädt der Browser nach jedem Deploy alles neu.
+  - question: 'Wozu dient ein Surrogate Key (Tag) beim CDN?'
+    options:
+      - 'Er verschlüsselt die Antwort zwischen CDN und Browser'
+      - 'Er gruppiert Einträge, damit du sie mit einem Purge gemeinsam löschen kannst'
+      - 'Er ersetzt den Hash im Dateinamen'
+    answer: 1
+    explanation: |
+      Der Ursprungsserver hängt Tags an Antworten, z.B. `product-42`. Ändert sich das Produkt, löschst du alle Seiten mit diesem Tag auf einmal. Header-Name und API hängen vom Anbieter ab, ein HTTP-Standard ist das nicht.
+sources:
+  - { title: 'web.dev: Prevent unnecessary network requests with the HTTP Cache', url: 'https://web.dev/articles/http-cache' }
+  - { title: 'RFC 9111: HTTP Caching', url: 'https://www.rfc-editor.org/rfc/rfc9111.html' }
+  - { title: 'RFC 8246: HTTP Immutable Responses', url: 'https://www.rfc-editor.org/rfc/rfc8246.html' }
+  - { title: 'RFC 9213: Targeted HTTP Cache Control (CDN-Cache-Control)', url: 'https://www.rfc-editor.org/rfc/rfc9213.html' }
+  - { title: 'RFC 5861: stale-while-revalidate und stale-if-error', url: 'https://www.rfc-editor.org/rfc/rfc5861.html' }
+  - { title: 'MDN browser-compat-data: Cache-Control', url: 'https://github.com/mdn/browser-compat-data/blob/main/http/headers/Cache-Control.json' }
+  - { title: 'MDN: SubtleCrypto.digest()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/digest' }
+  - { title: 'Vite: Building for Production (Load Error Handling)', url: 'https://vite.dev/guide/build' }
+  - { title: 'Vite: Build Options (build.manifest)', url: 'https://vite.dev/config/build-options' }
+  - { title: 'Vite-Quellcode: Standard-Dateinamen in build.ts', url: 'https://github.com/vitejs/vite/blob/main/packages/vite/src/node/build.ts' }
+  - { title: 'webpack: Caching', url: 'https://webpack.js.org/guides/caching/' }
+  - { title: 'Angular CLI: ng build (outputHashing)', url: 'https://angular.dev/cli/build' }
+  - { title: 'Angular CLI: Schematic für neue Anwendungen', url: 'https://github.com/angular/angular-cli/blob/main/packages/schematics/angular/application/index.ts' }
+  - { title: 'Next.js: Self-Hosting (Caching, Version Skew)', url: 'https://nextjs.org/docs/app/guides/self-hosting' }
+  - { title: 'Next.js: CDN Caching', url: 'https://nextjs.org/docs/app/guides/cdn-caching' }
+  - { title: 'Next.js: deploymentId', url: 'https://nextjs.org/docs/app/api-reference/config/next-config-js/deploymentId' }
+  - { title: 'react.dev: lazy', url: 'https://react.dev/reference/react/lazy' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  DeployModelPlayground,
+  HashNamePlayground,
+  ThisPageAssetsPlayground,
+} from '@/components/react/demos/performance/CacheBustingPlaygrounds';
+
+## Kurz gesagt
+
+Der schnellste Request ist der, der gar nicht stattfindet. Dafür soll der Browser Dateien lange cachen. Aber dann sieht niemand ein Update. **Cache Busting** löst den Widerspruch: Eine gecachte URL ändert nie ihren Inhalt. Eine neue Version bekommt eine **neue URL**.
+
+```text
+/index.html               Cache-Control: no-cache
+/assets/app-3f2a9c1d.js   Cache-Control: max-age=31536000, immutable
+```
+
+Der Build schreibt dazu einen **Hash** des Inhalts in jeden Dateinamen. Das HTML wird bei jedem Besuch geprüft und nennt die aktuellen Namen. Die Dateien selbst bleiben ein Jahr im Cache. Wie `max-age`, `no-cache`, `ETag` und 304 im Detail funktionieren, steht in [HTTP-Caching](/performance/http-caching/). Hier geht es um die Namen, die Bundler, den Deploy und das CDN.
+
+## Das Dilemma: lange oder kurze max-age?
+
+Ohne Hash hast du nur schlechte Wahl. Eine **lange** `max-age` heißt: Der Browser nimmt die Datei ohne Nachfrage aus dem Cache, auch wenn auf dem Server längst eine neue liegt. Eine **kurze** oder `no-cache` heißt: Jeder Besuch fragt jede Datei nach. Meist kommt nur „unverändert“ (304) zurück, aber jede Frage kostet eine Rundreise.
+
+```text
+# lange max-age: Update bleibt bis zu einem Jahr unsichtbar
+/app.js   Cache-Control: max-age=31536000
+
+# no-cache: aktuell, aber eine Rundreise pro Datei und Besuch
+/app.js   Cache-Control: no-cache
+```
+
+Der Ausweg: Die URL selbst muss sich ändern, wenn sich der Inhalt ändert.
+
+## Content Hashing: neuer Inhalt, neuer Name
+
+### Der Hash kommt aus dem Inhalt
+
+Ein **Hash** ist ein kurzer Prüfwert, den eine Funktion aus beliebig vielen Bytes berechnet. Gleiche Bytes ergeben immer denselben Wert. Ein anderes Byte ergibt einen völlig anderen. Der Build hängt einen Teil davon an den Dateinamen. Das heißt auch **Fingerprinting**.
+
+```js
+// Im Browser: SHA-256 eines Textes, die ersten 8 Hex-Zeichen als Name
+const bytes = new TextEncoder().encode(source);
+const buf = await crypto.subtle.digest('SHA-256', bytes);
+const hex = [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const fileName = `app.${hex.slice(0, 8)}.js`;
+```
+
+Probier es aus. Auch ein angehängtes Leerzeichen ergibt einen neuen Namen. Der Bundler hasht deshalb die fertige Ausgabe, nicht deinen Quelltext.
+
+<div className="not-prose demo-island" data-pagefind-ignore><HashNamePlayground /></div>
+
+Bundler nutzen eigene Hash-Funktionen und Längen. Das Prinzip ist dasselbe: Der Name hängt nur vom Inhalt ab.
+
+### Zwei Regeln: Assets für immer, HTML immer prüfen
+
+Aus dem Hash folgen zwei Regeln. web.dev empfiehlt genau diese Aufteilung:
+
+- **Gehashte Assets** (JS, CSS, Bilder, Fonts): `max-age=31536000`, also ein Jahr. `immutable` ist laut web.dev eine zusätzliche Optimierung, die manche Browser ignorieren.
+- **HTML** ohne Hash: `no-cache` plus `ETag`. Der Browser fragt jedes Mal nach, bekommt aber meist nur eine kleine 304-Antwort.
+
+```text
+Cache-Control: max-age=31536000, immutable   # app.3f2a9c1d.js
+Cache-Control: no-cache                      # index.html
+ETag: "a1b2"                                 # index.html, für 304
+```
+
+`immutable` stammt aus RFC 8246: Solange die Antwort frisch ist, soll der Browser auch beim **Neuladen** keine bedingte Anfrage schicken. Laut MDN-Daten unterstützen das Firefox ab 49 und Safari ab 11, Chrome nicht (geprüft Dezember 2026). Ohne Neuladen spielt es keine Rolle: Eine frische Antwort kommt in jedem Browser ohne Request aus dem Cache.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 400 250" role="img" aria-labelledby="cbu-fig-title">
+    <title id="cbu-fig-title">Vor dem Deploy zeigt index.html auf app.3f2a9c1d.js. Nach dem Deploy zeigt das neue index.html auf app.7be41f02.js. Die alte Datei bleibt unverändert auf dem Server liegen. index.html wird bei jedem Besuch geprüft, die gehashten Dateien bleiben ein Jahr im Cache.</title>
+    <defs>
+      <marker id="cbu-ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="10" y="20">vor dem Deploy</text>
+      <text x="210" y="20">nach dem Deploy</text>
+    </g>
+    <g fill="#f3e8f7" stroke="#8f7ab8" strokeWidth="1.5">
+      <rect x="10" y="34" width="170" height="44" rx="5" />
+      <rect x="210" y="34" width="180" height="44" rx="5" />
+      <rect x="10" y="130" width="170" height="44" rx="5" />
+      <rect x="210" y="130" width="180" height="44" rx="5" />
+    </g>
+    <rect x="210" y="190" width="180" height="40" rx="5" fill="#ffffff" stroke="#8f7ab8" strokeWidth="1.5" strokeDasharray="5 4" />
+    <g fontFamily="ui-monospace, monospace" fontSize="12.5" fill="#1e1226">
+      <text x="20" y="54">index.html</text>
+      <text x="220" y="54">index.html (neu)</text>
+      <text x="20" y="150">app.3f2a9c1d.js</text>
+      <text x="220" y="150" fontWeight="700" fill="#c21366">app.7be41f02.js</text>
+      <text x="220" y="208">app.3f2a9c1d.js</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#5b4a63">
+      <text x="20" y="70">no-cache: immer prüfen</text>
+      <text x="220" y="70">no-cache: immer prüfen</text>
+      <text x="20" y="166">1 Jahr, immutable</text>
+      <text x="220" y="166">1 Jahr, immutable</text>
+      <text x="220" y="223">bleibt liegen, unverändert</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" fill="none" markerEnd="url(#cbu-ah)">
+      <path d="M60 78 V126" />
+      <path d="M260 78 V126" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#5b4a63">
+      <text x="68" y="106">nennt</text>
+      <text x="268" y="106">nennt</text>
+    </g>
+  </svg>
+  <figcaption>Schema mit ausgedachten Hashes. Keine URL ändert je ihren Inhalt. Neu ist nur, worauf das HTML zeigt.</figcaption>
+</figure>
+
+Im Modell siehst du, was der Browser bei drei Besuchen lädt. Stell „lange max-age“ und „nach Deploy“ ein: Neues HTML trifft alten Code.
+
+<div className="not-prose demo-island" data-pagefind-ignore><DeployModelPlayground /></div>
+
+### Query-String statt Dateiname?
+
+Früher war `app.js?v=3` verbreitet. Es funktioniert im Browser-Cache, weil die URL eine andere ist. Es hat aber Schwächen:
+
+<CodeCompare
+  lang="html"
+  badNote="Die Version pflegt jemand von Hand. Auf dem Server liegt unter /app.js nur eine Datei, egal welches v."
+  goodNote="Der Name kommt aus dem Inhalt. Alte und neue Version liegen als eigene Dateien nebeneinander."
+  bad={`<script src="/app.js?v=3" defer></script>`}
+  good={`<script src="/assets/app-3f2a9c1d.js" defer></script>`}
+/>
+
+Dazu kommt das CDN: Laut Next.js-Doku entfernen manche CDNs Query-Parameter standardmäßig aus dem **Cache-Key**. Dann liegen `?v=2` und `?v=3` dort unter demselben Eintrag. Next.js selbst nutzt für den Schutz vor Version Skew einen Query-Parameter (`?dpl=`, siehe unten) und warnt deshalb vor genau dieser CDN-Einstellung.
+
+## So machen es die Bundler
+
+### Vite und webpack
+
+**Vite** schreibt laut Quellcode standardmäßig nach `assets/[name]-[hash].js`, CSS und andere Dateien entsprechend. Mit `build.manifest` erzeugt Vite zusätzlich eine Datei, die laut Doku Namen ohne Hash den gehashten zuordnet. Die brauchst du, wenn ein Backend das HTML selbst schreibt.
+
+```js
+// vite.config.js: Standard ausdrücklich hingeschrieben
+export default {
+  build: {
+    manifest: true, // .vite/manifest.json: src/main.js → assets/main-<hash>.js
+    rolldownOptions: { output: { entryFileNames: 'assets/[name]-[hash].js' } }, // früher rollupOptions
+  },
+};
+```
+
+**webpack** kennt laut Caching-Guide den Platzhalter `[contenthash]`: Er ändert sich, wenn sich der Inhalt der Datei ändert.
+
+```js
+// webpack.config.js
+module.exports = {
+  output: { filename: '[name].[contenthash].js' },
+};
+```
+
+### Angular CLI
+
+Im Angular CLI heißt die Option `outputHashing`. Laut angular.dev gibt es `none` (Standard), `all`, `media` (Bilder und Fonts aus CSS) und `bundles` (Haupt- und Lazy-Bundles). Neue Projekte setzen in der `production`-Konfiguration `all`, so steht es im Schematic des Angular CLI.
+
+```json
+"configurations": {
+  "production": {
+    "outputHashing": "all"
+  }
+}
+```
+
+### Next.js
+
+Next.js legt JS, CSS, Bilder und Fonts unter `/_next/static/` ab. Laut Doku tragen diese Dateien einen Hash im Namen und bekommen `public, max-age=31536000, immutable`. Beim Self-Hosting kannst du diesen Header laut Doku nicht überschreiben. Das HTML einer Lektion dieser Website (aus dem letzten Build) nennt z.B.:
+
+```html
+<link rel="stylesheet" href="/code-learning/_next/static/chunks/0ctf3mvp7m-db.css">
+<script src="/code-learning/_next/static/chunks/2mq-pu4_mzyzw.js" async=""></script>
+```
+
+Hier liest die Seite ihre eigenen Dateien aus dem DOM. Im Dev-Server sehen die Namen anders aus (Pfad plus Hash), im Build sind es reine Hashes.
+
+<div className="not-prose demo-island" data-pagefind-ignore><ThisPageAssetsPlayground /></div>
+
+## Wenn sich zu viele Hashes ändern
+
+Ideal: Du änderst eine Datei, und nur ihr Chunk bekommt einen neuen Namen. In der Praxis ändern sich oft mehr. Zwei Ursachen nennt der Caching-Guide von webpack.
+
+```text
+# Beispiel: nur settings.js geändert (Hashes ausgedacht)
+settings.7a1c09e2.js → settings.1b2e4d93.js   erwartet
+main.4f1a2b3c.js     → main.9e8d7c6b.js       Runtime steckt drin
+vendors.55e79e59.js  → vendors.0a1b2c3d.js    Modul-IDs verschoben
+```
+
+### Runtime und Modul-IDs
+
+Die **Runtime** ist der kleine Code, der Chunks lädt. Sie kennt die Namen aller anderen Chunks. Steckt sie im Haupt-Chunk, ändert sich dessen Hash bei jeder Änderung irgendwo. Und mit `moduleIds: 'natural'` nummeriert webpack Module in der Reihenfolge, in der es sie findet. Ein neuer Import verschiebt dann die IDs, auch im Vendor-Chunk.
+
+```js
+optimization: {
+  runtimeChunk: 'single',       // Runtime in eigenen kleinen Chunk
+  moduleIds: 'deterministic',   // IDs hängen nicht von der Reihenfolge ab
+  splitChunks: {
+    cacheGroups: { vendor: { test: /[\\/]node_modules[\\/]/, name: 'vendors', chunks: 'all' } },
+  },
+},
+```
+
+Laut Guide ist `deterministic` in `mode: 'production'` schon Standard, `natural` gilt nur für `mode: 'none'`. Prüfen kannst du es selbst: zweimal bauen, eine Zeile ändern, Dateinamen vergleichen. Wie Chunks überhaupt entstehen, erklärt [Code Splitting](/performance/code-splitting/).
+
+## Nach dem Deploy: alte Seiten, fehlende Chunks
+
+Ein Tab, der vor dem Deploy geöffnet wurde, hat das alte HTML und das alte JavaScript. Wechselt die Nutzerin die Route, lädt die App einen Lazy-Chunk mit **altem** Hash nach. Hat der Deploy die alten Dateien gelöscht, kommt ein 404. Next.js nennt das **Version Skew**: Client und Server sind auf verschiedenen Ständen.
+
+```text
+Tab von 10:00:  lädt /assets/settings-1a2b3c4d.js  → 404 (gelöscht um 12:00)
+Deploy 12:00:   /assets/settings-9f8e7d6c.js       → neu
+```
+
+### Alte Dateien eine Weile behalten
+
+Weil jede Version einen eigenen Namen hat, stören sich alte und neue Dateien nicht. Lade neue Assets also **dazu**, statt den Ordner zu ersetzen, und räum alte später auf. Die Next.js-Doku sagt dasselbe für unveränderliche Assets: Wenn du sie einfach zum bestehenden Ordner hinzufügst, entsteht kein Version Skew.
+
+<CodeCompare
+  lang="bash"
+  badNote="--delete entfernt alle Dateien, die im neuen Build fehlen, also auch die alten Chunks."
+  goodNote="Zuerst die Assets dazulegen, dann das HTML tauschen. Alte Chunks bleiben erreichbar."
+  bad={`rsync -a --delete dist/ server:/var/www/app/`}
+  good={`rsync -a dist/assets/ server:/var/www/app/assets/
+rsync -a dist/index.html server:/var/www/app/`}
+/>
+
+Die Reihenfolge zählt: Kommt das neue HTML vor den neuen Assets an, zeigt es kurz auf Dateien, die es noch nicht gibt.
+
+### Chunk-Ladefehler abfangen
+
+Trotzdem kann ein Chunk fehlen. Dann wirft der dynamische Import einen Fehler. webpack nennt ihn `ChunkLoadError`. Vite sendet laut Doku das Event `vite:preloadError` und schlägt vor, die Seite neu zu laden. Die Doku betont: Das hilft nur, wenn das HTML `no-cache` hat, sonst kommt wieder das alte.
+
+```js
+window.addEventListener('vite:preloadError', (event) => {
+  if (sessionStorage.getItem('reloaded')) return; // keine Endlosschleife
+  sessionStorage.setItem('reloaded', '1');
+  event.preventDefault();
+  window.location.reload();
+});
+```
+
+Bei `React.lazy` landet ein abgelehnter Import laut react.dev in der nächsten **Error Boundary**. Dort kannst du einen Knopf „Neu laden“ zeigen. **Next.js** erkennt Version Skew mit `deploymentId`: Laut Doku hängt es dann `?dpl=<id>` an Asset-URLs, schickt die ID bei Navigationen mit und lädt die Seite komplett neu, wenn Client und Server nicht zusammenpassen.
+
+```js
+// next.config.js
+module.exports = {
+  deploymentId: process.env.DEPLOYMENT_VERSION,
+};
+```
+
+Auch ein **Service Worker** kann alte Dateien festhalten: Er beantwortet Requests aus seinem eigenen Cache, unabhängig von `Cache-Control`. Wie du ihn sauber aktualisierst, zeigt [Service Worker und Cache API](/performance/service-worker-cache/).
+
+## CDN-Caching
+
+Ein **CDN** cacht Antworten auf Servern nah an den Nutzern (Grundlagen in [Vom Request zur Antwort](/performance/request-weg/)). Es ist ein **geteilter Cache**: Eine Antwort dient vielen Nutzern. Gehashte Assets sind dafür ideal. Spannend wird es beim HTML und bei Daten, die sich ändern.
+
+```text
+Browser → CDN-Edge (Cache) → Ursprung
+# Treffer am Edge: Der Ursprung sieht den Request gar nicht
+```
+
+### s-maxage und CDN-Cache-Control
+
+`s-maxage` gilt laut RFC 9111 nur für geteilte Caches und hat dort Vorrang vor `max-age`. **CDN-Cache-Control** aus RFC 9213 (Juni 2022) ist noch gezielter: gleiche Direktiven, aber nur für CDN-Caches. Ein CDN nimmt dann diesen Header und ignoriert `Cache-Control` und `Expires`. Andere Caches ignorieren ihn.
+
+```text
+Cache-Control: max-age=60, s-maxage=120
+CDN-Cache-Control: max-age=600
+# CDN: 600 s, andere geteilte Caches: 120 s, Browser: 60 s
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 320 180" role="img" aria-labelledby="cbu-cdn-title">
+    <title id="cbu-cdn-title">Der Ursprungsserver schickt Cache-Control max-age 60 und CDN-Cache-Control max-age 600. Das CDN hält die Antwort 600 Sekunden. Der Browser bekommt die Antwort weiter und hält sie 60 Sekunden.</title>
+    <defs>
+      <marker id="cbu-ah2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g fill="#f3e8f7" stroke="#8f7ab8" strokeWidth="1.5">
+      <rect x="226" y="10" width="88" height="56" rx="6" />
+      <rect x="116" y="10" width="88" height="56" rx="6" />
+      <rect x="6" y="10" width="88" height="56" rx="6" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226" textAnchor="middle">
+      <text x="270" y="34">Ursprung</text>
+      <text x="160" y="34">CDN-Edge</text>
+      <text x="50" y="34">Browser</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12.5" fill="#c21366" fontWeight="700" textAnchor="middle">
+      <text x="160" y="54">hält 600 s</text>
+      <text x="50" y="54">hält 60 s</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" fill="none" markerEnd="url(#cbu-ah2)">
+      <path d="M224 38 H208" />
+      <path d="M114 38 H98" />
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="12.5" fill="#1e1226">
+      <text x="6" y="98">Cache-Control: max-age=60</text>
+      <text x="6" y="118">CDN-Cache-Control: max-age=600</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12.5" fill="#5b4a63">
+      <text x="6" y="148">Beide Header kommen vom Ursprung.</text>
+      <text x="6" y="168">Jeder Cache liest seinen.</text>
+    </g>
+  </svg>
+  <figcaption>Laut RFC 9213 reichen CDNs den Header meist weiter, damit weitere CDN-Caches dahinter ihn nutzen können. Der Browser beachtet nur Cache-Control.</figcaption>
+</figure>
+
+### Purge und Surrogate Keys
+
+Hält das CDN eine Seite 10 Minuten, siehst du eine Änderung bis zu 10 Minuten zu spät. Deshalb bieten CDNs einen **Purge**: Einträge vorzeitig löschen. Gezielter geht es mit **Surrogate Keys** (je nach Anbieter auch Cache-Tags): Der Ursprung hängt Tags an jede Antwort, und ein Purge trifft alle Einträge mit diesem Tag.
+
+```text
+# Konzept, Header-Name und API hängen vom Anbieter ab
+HTTP/1.1 200 OK
+CDN-Cache-Control: max-age=86400
+Surrogate-Key: product-42 category-shoes
+
+# Produkt 42 geändert → ein Purge für den Tag "product-42"
+```
+
+RFC 9111 kennt das nicht. Es sagt nur, dass ein Cache eine URL ungültig macht, wenn eine unsichere Methode (z.B. POST) an sie erfolgreich war. Purge-APIs sind Sache der Anbieter. Gehashte Assets brauchen nie einen Purge, sie ändern sich unter ihrer URL ja nicht.
+
+### Cache-Key und Vary
+
+Der **Cache-Key** ist laut RFC 9111 die Information, mit der ein Cache eine gespeicherte Antwort findet: mindestens Methode und URL. Mit `Vary` nennt der Server Request-Header, die auch passen müssen. Jeder neue Wert ist ein eigener Eintrag.
+
+<CodeCompare
+  lang="text"
+  badNote="Hunderte verschiedene User-Agents: Das CDN speichert fast jede Antwort einzeln und trifft kaum noch."
+  goodNote="Nur die Kodierung unterscheidet die Varianten, z.B. br und gzip."
+  bad={`Vary: User-Agent`}
+  good={`Vary: Accept-Encoding`}
+/>
+
+Laut Next.js-Doku beachten viele CDNs `Vary` nicht ohne zusätzliche Einstellung. Next.js packt deshalb einen Hash der relevanten Header in den Query-Parameter `_rsc` und verlangt, dass das CDN Query-Parameter im Cache-Key behält.
+
+### stale-while-revalidate am Edge
+
+`stale-while-revalidate` (RFC 5861) erlaubt einem Cache, eine gerade abgelaufene Antwort noch eine Weile auszuliefern, während er im Hintergrund eine neue holt. Am CDN heißt das: Kein Nutzer wartet auf den Ursprung, nur der Inhalt ist kurz etwas älter.
+
+```text
+CDN-Cache-Control: max-age=60, stale-while-revalidate=300
+# 0–60 s: frisch aus dem CDN
+# 60–360 s: alte Antwort sofort, neue im Hintergrund
+```
+
+Next.js setzt laut Self-Hosting-Doku für ISR-Seiten (Incremental Static Regeneration) `s-maxage` zusammen mit `stale-while-revalidate`. Mehr zu ISR in [CSR, SSR, SSG und ISR](/performance/csr-ssr-ssg/).
+
+<Callout type="merke" title="Drei Ebenen, drei Werkzeuge">
+**Gehashte Assets:** ein Jahr, `immutable`, nie purgen. **HTML:** im Browser `no-cache`, im CDN kurz oder per `s-maxage` bzw. `CDN-Cache-Control` länger, bei Änderung purgen. **Private Daten:** `private` oder `no-store`, damit kein geteilter Cache sie speichert. Details in [HTTP-Caching](/performance/http-caching/).
+</Callout>
+
+## Typische Fehler
+
+- **HTML lange cachen.** Dann zeigt es lange auf alte Hashes. HTML bekommt `no-cache` im Browser.
+- **Assets ohne Hash mit langer `max-age`.** Updates bleiben unsichtbar, bis der Cache abläuft.
+- **Build-Nummer oder Datum statt Inhalts-Hash.** Jede Datei bekommt bei jedem Deploy eine neue URL, auch unveränderte.
+- **Alte Chunks beim Deploy löschen.** Offene Tabs bekommen 404 beim Nachladen.
+- **Bei Chunk-Fehlern endlos neu laden.** Einmal neu laden, dann den Fehler zeigen.
+- **Query-Parameter als Version hinter einem CDN, das sie aus dem Cache-Key entfernt.** Das CDN liefert dann weiter die alte Datei.
+- **`Vary: User-Agent` oder `Vary: Cookie` am CDN.** Fast jeder Request wird ein eigener Eintrag.
+- **Private Antworten mit `s-maxage`.** Ein geteilter Cache gibt sie anderen Nutzern.
+
+```text
+# Fehler: HTML ein Jahr im Cache, zeigt auf alte Hashes
+/index.html   Cache-Control: max-age=31536000
+
+# Richtig
+/index.html   Cache-Control: no-cache
+```

@@ -15,7 +15,7 @@ Letzte Aktualisierung: 10. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 76 CSS-, 27 HTML- und 6 Performance-Lektionen in voller Struktur. Komplett: **alle CSS-Kategorien (76/76)**; HTML Grundlagen, Formulare, HTML und der Browser |
+| 7. Inhalte nach Kategorien | laufend: 76 CSS-, 27 HTML- und 21 Performance-Lektionen in voller Struktur. Komplett: **alle CSS-Kategorien (76/76)**; HTML Grundlagen, Formulare, HTML und der Browser |
 | 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
@@ -164,7 +164,7 @@ Mehrere Lektionen parallel schreiben lassen funktioniert gut, wenn jeder Agent n
 
 ## Thema Performance
 
-Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 33 Lektionen). Fertig: 6 von 33, die Gruppe „Grundlagen und Messen“ ist komplett. Brief für Agents: Scratchpad `brief-performance.md`.
+Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 33 Lektionen). Fertig: 21 von 33, die Gruppen „Grundlagen und Messen“, „Netzwerk und Caching“, „Bilder und Schriften“, „JavaScript zur Laufzeit“ und „Bundle und Build“ sind komplett. Brief für Agents: Scratchpad `brief-performance.md`.
 
 **Neues Lektionsformat (Wunsch des Nutzers vom 10. Dezember 2026):** In jedem `##`/`###`-Abschnitt ein kurzes Codebeispiel; statt eines großen Playgrounds 2–4 kleine direkt im passenden Abschnitt, je eine Kernaussage, 1–3 Regler, 1–3 Messwerte, bei 375×667 etwa eine Bildschirmhöhe. Vorlage: `css/flexbox-grundlagen` (Pilot, umgebaut). Bestehende Lektionen werden vorerst nicht umgebaut (Entscheidung des Nutzers).
 
@@ -176,8 +176,25 @@ Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 33 Lektionen). Fertig
 | `performance/devtools-performance` | Flame Chart aus festen Beispieldaten (Modell), Call Tree/Bottom-Up/Event Log, „Wer blockiert?“ mit User Timing; UI laut developer.chrome.com |
 | `performance/lighthouse-crux` | Score-Rechner mit der Lighthouse-Formel (Quellcode), Median aus Läufen (erfundene Beispielwerte, gekennzeichnet), Labor oder Feld? |
 | `performance/performance-apis` | Puffer pro Entry-Typ, ein echter Resource-Eintrag, RUM-Paket (wird nicht gesendet), p75 gegen Mittelwert; Chrome ignoriert `buffered` mit `entryTypes` still (Spezifikation: TypeError); ca. 60 Prüfungen |
+| `performance/request-weg` | Rundreisen bis zum ersten Byte (Modell), verlorenes Paket HTTP/2 gegen HTTP/3 (Modell), echte Verbindungsdaten dieser Seite; TLS 1.3 nach RFC 9846 (Juli 2026, ersetzt RFC 8446) |
+| `performance/waterfalls-prioritaeten` | Waterfall-Modell (Kette, `Promise.all`, preload), drei echte JSON-Requests nacheinander/parallel, Chromium-Prioritäten laut web.dev |
+| `performance/http-caching` | „Ist es frisch?“ nach RFC 9111, 304-Ablauf, echte Einträge nach transferSize; GitHub Pages sendet `max-age=600` mit ETag für alle Dateien |
+| `performance/cache-busting` | echter SHA-256-Dateiname, Deploy-Modell, gehashte Dateinamen dieser Seite |
+| `performance/service-worker-cache` | Strategie-Simulator, Lebenszyklus (Modelle), echte Cache API im eigenen Cache `cl-demo-swc`; auf der Website wird **kein** Service Worker registriert |
+| `performance/bildformate` | echter Canvas-Encoder (JPEG/WebP/AVIF per `toBlob`, Bytes auf diesem Gerät), dekodierter Speicher, Format-Wegweiser; JPEG XL laut BCD 8.1.12: Chrome 155, Firefox 158, Safari 17 |
+| `performance/lcp-bild-layout-shifts` | LCP-Teilzeiten (Modell), IntersectionObserver im Scroll-Kasten, Bild ohne/mit Maßen mit echtem `layout-shift`-Eintrag |
+| `performance/schrift-performance` | Schriftdateien dieser Seite, unicode-range-Prüfer (Fontsource-Bereiche), size-adjust-Rechner mit `local("Arial")`; Rechnung stimmt mit next/font-Fallback überein |
+| `performance/hauptthread-long-tasks` | JS-Block gegen CSS-Animation (rAF-Lücke gemessen), JS-Menge dieser Seite, echter LoAF-Eintrag mit Auslöser und erzwungenem Layout |
+| `performance/inp-verbessern` | Job am Stück gegen setTimeout/scheduler.yield, Feedback zuerst (Event-Eintrag gemessen), Worker aus fester Blob-URL, Kopieren gegen Übertragen |
+| `performance/events-effizient` | Rohe Events gegen debounce/throttle/rAF, passive Listener, Delegation mit bis zu 2000 Buttons |
+| `performance/speicher-memory-leaks` | Leck-Modell mit echter Buchführung, abgelöste DOM-Knoten, Map gegen WeakMap; keine Heap-Zahlen (Seite nicht cross-origin isolated) |
+| `performance/third-party-skripte` | Fassade mit eigenen Stellvertreter-Dateien, Lade-Zeitpunkt (Modell), Ressourcen nach Herkunft; keine echten Fremdskripte |
+| `performance/bundle-groesse` | sideEffects-Simulator (48 echte webpack-Builds ausgewertet), Import-Stil, Kompression mit `CompressionStream`, JS dieser Seite |
+| `performance/code-splitting` | echter `import()` eines eigenen kleinen Moduls (eigener Chunk, Modul-Cache), Splitting-Modell, Lade-Auslöser |
 
-Hinweise: Der Browser-Pane läuft oft versteckt (Timer und rAF gedrosselt); Zeitmessungen headless in Chromium. `Playground` beschriftet Werte immer mit „Vom Browser berechnet“ und hebt im `code`-Prop nur CSS/HTML hervor; JS-Beispiele gehören in die MDX. Erlaubte Code-Sprachen stehen im Schema (`bash`, nicht `shell`).
+Hinweise: Der Browser-Pane läuft oft versteckt
+
+**Behobenes Problem der Seite (10. Dezember 2026):** Jede Lektionsseite lud 53 JS-Dateien (3,3 MB roh, 1,06 MB gzip), also die Demos aller Lektionen. Ursache: eine gemeinsame Route mit Template-Literal-`import()` der MDX (Next.js teilt Client-Code nicht, wenn eine Server Component dynamisch importiert; statische Imports in derselben Route halfen auch nicht). Lösung: eine erzeugte Route pro Lektion (`scripts/gen-lesson-routes.mjs`, Seitenaufbau in `src/components/lesson/LessonPage.tsx`). Jetzt 9 Dateien, rund 196 kB gzip pro Lektionsseite. `performance/bundle-groesse` zeigt vorher und nachher.
 
 ## Veröffentlichung
 

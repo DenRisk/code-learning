@@ -1,0 +1,680 @@
+---
+title: 'Schriften schnell laden: WOFF2, Subsetting und size-adjust'
+navTitle: Schrift-Performance
+topic: performance
+group: medien
+summary: 'Die Schriftdateien selbst: warum WOFF2 reicht und wie viel Brotli spart, Subsetting mit unicode-range und fonttools, wie viele Dateien und Gewichte sinnvoll sind, wie du size-adjust und die Overrides aus den Metriken berechnest und wie du misst, was eine Seite wirklich an Schriften lädt.'
+level: Fortgeschritten
+tags: [WOFF2, Subsetting, unicode-range, size-adjust, Variable Fonts, Resource Timing]
+cheatsheet:
+  - 'Nur **WOFF2** ausliefern. Laut MDN-Daten (geprüft Dezember 2026) ab Chrome 36, Firefox 39, Safari 10. WOFF, TTF und EOT brauchst du nicht mehr.'
+  - 'WOFF2 komprimiert alle Tabellen in **einem Brotli-Strom** und formt `glyf`, `loca` und `hmtx` vorher um (W3C-Empfehlung). Gemessen: Montserrat latin 37.956 Bytes statt 97.924 Bytes als SFNT.'
+  - '**Subsetting** entfernt Zeichen aus der Datei. **`unicode-range`** sagt dem Browser, welche Teildatei welche Zeichen hat: Er lädt nur die Teile, deren Zeichen auf der Seite vorkommen.'
+  - 'Deutsch braucht nur **latin**: ä, ö, ü, ß liegen in Latin-1 (`U+0080-00FF`). Das große **ẞ** (`U+1E9E`) liegt in **latin-ext**.'
+  - 'Zu kleines Subset: fehlende Zeichen erscheinen in der Ersatzschrift. Für Nutzereingaben (Namen) weitere Teildateien per `unicode-range` anbieten statt hart abschneiden.'
+  - 'Jede Datei ist ein Request. Ein **Variable Font** ersetzt mehrere Gewichte, ist aber größer als ein einzelner statischer Schnitt.'
+  - '`size-adjust` = mittlere Zeichenbreite der Webfont ÷ die der Ersatzschrift (je in em). Die Overrides = Metrik ÷ (unitsPerEm × size-adjust).'
+  - 'Automatisch: `next/font` (`adjustFontFallback`), Capsize (`createFontStack`), Fontaine (Vite, webpack, PostCSS).'
+  - 'Messen: Resource Timing nach Dateiendung filtern, nicht nach `initiatorType`. Vorgeladene Schriften haben `link`, nicht `css`.'
+notes:
+  - point: 'Liefere nur **WOFF2** aus. WOFF, TTF, EOT und SVG machen das CSS nur länger.'
+    explain: 'Laut MDN-Daten (geprüft Dezember 2026) kann Chrome WOFF2 ab 36, Firefox ab 39 und Safari ab 10. Aktuelle Browser nehmen ohnehin den ersten Eintrag, den sie kennen. Die alten Formate brauchst du also nicht mehr.'
+    code:
+      lang: css
+      code: |
+        /* statt fünf Formaten: */
+        src: url("brand.woff2") format("woff2");
+  - point: 'WOFF2 packt **alle Tabellen in einem Brotli-Strom** und formt `glyf`, `loca` und `hmtx` vorher um.'
+    explain: 'So entfernt es laut W3C-Empfehlung Redundanz des SFNT-Formats. Gemessen an Montserrat (latin): 37.956 Bytes WOFF2 gegen 97.924 Bytes entpackt, also etwa 39 %. Die Daten sind schon gepackt: Gzip oder Brotli auf dem Server bringen nichts mehr.'
+    code:
+      lang: js
+      code: |
+        // Node: Header einer WOFF2-Datei lesen
+        const buf = fs.readFileSync('montserrat-latin-wght-normal.woff2');
+        buf.readUInt32BE(8);   // 37956  Länge der WOFF2-Datei
+        buf.readUInt32BE(16);  // 97924  totalSfntSize: entpackt als SFNT
+    preview:
+      html: '<div class="r"><b style="width:100%">SFNT 97.924</b></div><div class="r"><b class="w" style="width:39%">WOFF2 37.956</b></div>'
+      css: |
+        .r { margin-bottom: 6px; }
+        .r b { display: block; box-sizing: border-box; padding: 6px 8px; font: 700 12px system-ui, sans-serif; background: #d9d0de; color: #1e1226; border-radius: 3px; white-space: nowrap; }
+        .r b.w { background: #c21366; color: #fff; }
+  - point: '**Subsetting** wirft Zeichen aus der Datei. Das Werkzeug dafür ist `fonttools subset`.'
+    explain: 'Aus einer Schrift mit vielen Sprachen wird eine kleine Teildatei. `--layout-features="*"` behält alle OpenType-Features, sonst bleibt nur eine Standardliste (darunter `kern`, `liga`, `calt`). `--flavor=woff2` braucht das Python-Modul für Brotli.'
+    code:
+      lang: bash
+      code: |
+        fonttools subset Brand.ttf \
+          --unicodes="U+0000-00FF,U+20AC,U+2013-2014,U+2018-201E" \
+          --layout-features="*" \
+          --flavor=woff2 \
+          --output-file=brand-latin.woff2
+  - point: '**`unicode-range`** sagt dem Browser, welche Teildatei für welche Zeichen gilt. Er lädt nur Teile, deren Zeichen auf der Seite vorkommen.'
+    explain: 'Laut CSS Fonts 4 darf der Browser eine Datei für Code Points außerhalb ihres Bereichs weder laden noch benutzen. Bei Überlappung prüft er die zuletzt definierte Regel zuerst. Kleiner wird die Datei aber erst durch das Subsetting: `unicode-range` beschreibt sie nur.'
+    code:
+      lang: css
+      code: |
+        @font-face {
+          font-family: "Montserrat";
+          src: url(montserrat-latin-ext-wght-normal.woff2) format("woff2");
+          unicode-range: U+0100-02BA, U+1E00-1E9F, U+A720-A7FF; /* gekürzt */
+        }
+        @font-face {
+          font-family: "Montserrat";
+          src: url(montserrat-latin-wght-normal.woff2) format("woff2");
+          unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2000-206F, U+20AC; /* gekürzt */
+        }
+  - point: 'Für Deutsch reicht **latin**. Nur das große **ẞ** (`U+1E9E`) liegt in **latin-ext**.'
+    explain: 'ä, ö, ü, ß und die Großbuchstaben Ä, Ö, Ü liegen im Block Latin-1 Supplement (`U+0080-00FF`). Gedankenstrich und „ “ liegen in General Punctuation (`U+2000-206F`), € ist `U+20AC`. Eine Seite mit „Straße“ lädt deshalb nur die Datei latin (bei Montserrat 37.956 Bytes).'
+    code:
+      lang: text
+      code: |
+        ä  U+00E4     ö  U+00F6     ü  U+00FC
+        ß  U+00DF     € U+20AC
+        ẞ  U+1E9E  →  latin-ext
+  - point: 'Fehlt ein Zeichen in **allen** Dateien der Familie, wechselt dort die Schrift: Der Browser nimmt für dieses Zeichen die nächste im Stack.'
+    explain: 'In der Montserrat-Datei dieser Website fehlen das große ẞ, ł und ő. Für feste Texte wie ein Logo ist ein hartes Subset in Ordnung. Bei Nutzernamen, Übersetzungen oder CMS-Inhalten bietest du weitere Teildateien mit eigener `unicode-range` an: Sie kosten nichts, solange niemand ihre Zeichen nutzt.'
+    code:
+      lang: js
+      code: |
+        // Welche Zeichen eines Textes liegen außerhalb der Bereiche?
+        const ranges = [[0x0000, 0x00ff], [0x2000, 0x206f], [0x20ac, 0x20ac]];
+        const outside = [...'Łukasz Größe'].filter((ch) => {
+          const cp = ch.codePointAt(0);
+          return !ranges.some(([a, b]) => cp >= a && cp <= b);
+        });
+        console.log(outside); // ['Ł']
+  - point: 'Jede Datei ist ein Request. Ein **Variable Font** deckt alle Gewichte mit einer Datei ab, kann aber größer sein als ein einzelner Schnitt.'
+    explain: 'web.dev zeigt ein Beispiel von Monotype: 48 statische Schnitte gegen einen Variable Font mit 88 % weniger Dateigröße. Für eine einzelne Schrift wie Roboto Regular muss sich aber kein Gewinn ergeben. Vergleich deshalb die echten Dateigrößen deiner Subsets.'
+    code:
+      lang: css
+      code: |
+        /* statisch: eine Datei je Gewicht */
+        @font-face { font-family: Brand; src: url(brand-400.woff2) format("woff2"); font-weight: 400; }
+        @font-face { font-family: Brand; src: url(brand-700.woff2) format("woff2"); font-weight: 700; }
+
+        /* variabel: eine Datei, ein Bereich */
+        @font-face { font-family: Brand; src: url(brand-var.woff2) format("woff2"); font-weight: 100 900; }
+  - point: '`size-adjust` = mittlere Breite der Webfont ÷ die der Ersatzschrift (je in em). Die Overrides = Metrik ÷ (`unitsPerEm` × `size-adjust`).'
+    explain: 'Du teilst durch `unitsPerEm` (meist 1000 oder 2048) und erhältst em. Die Division durch size-adjust ist nötig, weil `size-adjust` laut CSS Fonts 5 auch die Overrides skaliert. Ohne sie würden Ober- und Unterlänge doppelt skaliert und die Zeile zu hoch.'
+    code:
+      lang: js
+      code: |
+        const sizeAdjust = (font.avgWidth / font.unitsPerEm) / (ARIAL.avgWidth / ARIAL.unitsPerEm);
+        const ascentOverride = font.ascent / (font.unitsPerEm * sizeAdjust);
+        const descentOverride = font.descent / (font.unitsPerEm * sizeAdjust);
+        const lineGapOverride = font.lineGap / (font.unitsPerEm * sizeAdjust);
+  - point: 'Montserrat gegen Arial ergibt `size-adjust: 110.19%`, `ascent-override: 87.85%`, `descent-override: 22.78%` und `line-gap-override: 0.00%`.'
+    explain: 'Die Werte stammen aus der Montserrat-Datei dieser Website (1000 Einheiten, Ober 968, Unter −251, mittlere Breite 502,81). Arial hat 934,51 bei 2048. Nur size-adjust zu setzen reicht nicht: Dann passt die Breite, die Zeilenhöhe aber nicht.'
+    code:
+      lang: css
+      code: |
+        @font-face {
+          font-family: "Montserrat Fallback";
+          src: local("Arial");
+          size-adjust: 110.19%;
+          ascent-override: 87.85%;   /* 968 / (1000 * 1.1019) */
+          descent-override: 22.78%;  /* 251 / (1000 * 1.1019) */
+          line-gap-override: 0.00%;
+        }
+  - point: 'Automatisch geht es mit **`next/font`** (`adjustFontFallback`), **Capsize** (`createFontStack`) und **Fontaine**.'
+    explain: 'Capsize zeigt in seiner README `size-adjust`, `ascent-override` und `descent-override`. Fontaine ergänzt Ersatzschriften mit allen vier Werten, als Plugin für Vite, webpack oder PostCSS. Laut MDN kennt Safari `size-adjust` ab 17, die Overrides nur in einer Vorschau-Version.'
+    code:
+      lang: js
+      code: |
+        import { createFontStack } from '@capsizecss/core';
+        import montserrat from '@capsizecss/metrics/montserrat';
+        import arial from '@capsizecss/metrics/arial';
+
+        const { fontFamily, fontFaces } = createFontStack([montserrat, arial]);
+  - point: 'Messen: Resource Timing **nach Dateiendung** filtern, nicht nach `initiatorType`. Vorgeladene Schriften haben `link`, nicht `css`.'
+    explain: 'Der `initiatorType` nennt den Auslöser: `css` für eine `url()` im CSS, `link` für ein `<link>`-Element. Diese Website lädt ihre Schriften per Preload vor, deshalb steht dort `link`. Im Network-Panel hilft der Filter „Font“ mit den Spalten Size und Initiator.'
+    code:
+      lang: js
+      code: |
+        const fonts = performance.getEntriesByType('resource')
+          .filter((e) => /\.(woff2?|ttf|otf)$/.test(new URL(e.name).pathname));
+        for (const e of fonts) {
+          console.log(e.name, e.initiatorType, e.encodedBodySize, e.transferSize);
+        }
+terms:
+  - { term: 'WOFF2', definition: 'Web Open Font Format 2.0. Container für TrueType/OpenType-Schriften mit Brotli-Kompression und vorgeschalteten Umformungen einzelner Tabellen. W3C-Empfehlung.' }
+  - { term: 'SFNT', definition: 'Das Tabellenformat von TrueType- und OpenType-Dateien (.ttf, .otf). WOFF und WOFF2 verpacken es.' }
+  - { term: 'Subsetting', definition: 'Aus einer Schriftdatei alle Glyphen entfernen, die nicht gebraucht werden. Ergebnis ist eine kleinere Teildatei.' }
+  - { term: 'unicode-range', definition: 'Deskriptor in `@font-face`: Liste der Code Points, für die eine Datei gilt. Der Browser lädt und nutzt die Datei nur für Zeichen aus dieser Liste.' }
+  - { term: 'Code Point', definition: 'Die Nummer eines Zeichens in Unicode, geschrieben als `U+00E4` (ä).' }
+  - { term: 'unitsPerEm', definition: 'Wie viele Einheiten eine Schrift für 1 em nutzt, oft 1000 oder 2048. Alle Metriken der Datei sind in diesen Einheiten angegeben.' }
+  - { term: 'Ascent, Descent, Line Gap', definition: 'Ober- und Unterlänge über und unter der Grundlinie und zusätzlicher Zeilenabstand. Mit `line-height: normal` ergeben sie die Zeilenhöhe.' }
+  - { term: 'Ersatzschrift (Fallback)', definition: 'Die lokale Schrift, die erscheint, solange die Webfont fehlt. Angepasst mit `size-adjust` und den Overrides springt der Text beim Tausch weniger.' }
+related:
+  - css/webfonts
+  - css/schrift
+  - performance/performance-apis
+  - performance/lcp-bild-layout-shifts
+  - performance/core-web-vitals
+  - performance/bildformate
+  - performance/http-caching
+  - html/resource-hints
+interview:
+  - question: 'Welche Schriftformate lieferst du heute aus und warum?'
+    level: leicht
+    kind: Definition
+    short: 'Nur WOFF2. Alle aktuellen Browser können es, und es komprimiert am besten: Brotli über alle Tabellen in einem Strom, dazu Umformungen von glyf, loca und hmtx. WOFF, TTF und EOT sind Ballast in der src-Liste.'
+    detail: |
+      Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) können Chrome ab 36, Firefox ab 39 und Safari ab 10 WOFF2. web.dev nennt WOFF2 oft das einzige nötige Format und spricht von bis zu 30 % besserer Kompression als WOFF.
+
+      Die W3C-Empfehlung WOFF 2.0 beschreibt, warum: Alle Tabellen stecken in einem gemeinsamen Brotli-Strom. Vorher werden `glyf`, `loca` und `hmtx` umgeformt, um Redundanz des SFNT-Formats zu entfernen. Gemessen an Montserrat (latin, variabel): 37.956 Bytes WOFF2 gegen 97.924 Bytes SFNT laut Header der Datei.
+    pitfalls:
+      - 'Alte „bulletproof“-Syntax mit EOT, SVG und TTF weiter kopieren.'
+      - 'Glauben, WOFF2 mache den Server-Kompressor überflüssig für CSS und JS. Es gilt nur für die Schriftdatei.'
+  - question: 'Eine Seite nutzt Fontsource-Montserrat mit fünf Teildateien. Der Text ist nur Deutsch. Welche Dateien lädt der Browser?'
+    level: mittel
+    kind: Zusammenhang
+    short: 'Nur latin. Alle deutschen Zeichen inklusive ä, ö, ü, ß, „ “ und € liegen in der unicode-range von latin. Laut CSS Fonts 4 darf der Browser eine Datei für Zeichen außerhalb ihres Bereichs weder laden noch nutzen. Erst ein großes ẞ (U+1E9E) holt latin-ext.'
+    detail: |
+      Mehrere `@font-face`-Regeln mit gleicher Familie und verschiedener `unicode-range` bilden eine zusammengesetzte Schrift. Für jedes Zeichen prüft der Browser die passenden Regeln, bei Überlappung die zuletzt definierte zuerst (§4.5.1).
+
+      ä ist `U+00E4`, ß ist `U+00DF`. Beide liegen in Latin-1 Supplement (`U+0080-00FF`) und damit in `U+0000-00FF`, dem Kern der latin-Datei. Das große ẞ steht in Latin Extended Additional und damit in latin-ext.
+    pitfalls:
+      - 'Alle Teildateien vorladen. Preload ignoriert `unicode-range`.'
+      - 'Glauben, `unicode-range` schneide Zeichen aus der Datei. Es beschreibt nur, die Datei selbst bleibt gleich.'
+  - question: 'Ein Designer will fünf Gewichte von einer Schrift. Variable Font oder fünf statische Dateien?'
+    level: mittel
+    kind: Architektur
+    short: 'Bei mehreren Gewichten meist der Variable Font: eine Datei, ein Request, alle Gewichte dazwischen. Bei nur einem oder zwei Gewichten kann ein statischer Schnitt kleiner sein. Entscheiden nach gemessenen Dateigrößen der benutzten Subsets.'
+    detail: |
+      Jede `@font-face`-Datei ist ein eigener Request, geladen nur, wenn Text sie braucht. web.dev zeigt ein Beispiel von Monotype: 48 statische Schnitte gegen einen Variable Font, 88 % weniger Dateigröße. web.dev warnt aber auch, dass sich für eine einzelne Schrift wie Roboto Regular kein Gewinn ergeben muss.
+
+      Diese Website nutzt Montserrat als eine variable Datei (latin, 100 bis 900): 37.956 Bytes. Kursiv ist eine eigene Datei (39.632 Bytes) und wird nur geladen, wenn kursiver Text in Montserrat vorkommt.
+    pitfalls:
+      - 'Fünf Gewichte mit einem Variable Font, aber im `@font-face` `font-weight: 400` statt `100 900`: Die Achse wird begrenzt.'
+      - 'Kursiv und Achsen mitladen, die niemand nutzt.'
+  - question: 'Wie berechnet next/font die Werte der Ersatzschrift?'
+    level: schwer
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        const sizeAdjust = (avgWidth / unitsPerEm) / (934.51 / 2048);
+        const ascentOverride = ascent / (unitsPerEm * sizeAdjust);
+        const descentOverride = descent / (unitsPerEm * sizeAdjust);
+        const lineGapOverride = lineGap / (unitsPerEm * sizeAdjust);
+    short: 'size-adjust ist das Verhältnis der mittleren Zeichenbreiten von Webfont und Arial, je in em. Die Overrides sind Ober-, Unterlänge und Zeilenabstand der Webfont in em, geteilt durch size-adjust, weil size-adjust auch die Overrides skaliert.'
+    detail: |
+      Die mittlere Breite misst next/font an der festen Zeichenfolge `aaabcdeeeefghiijklmnnoopqrrssttuvwxyz` plus sechs Leerzeichen. Für Arial steht der Wert fest im Quellcode (934,51 bei 2048 Einheiten).
+
+      Für Montserrat (1000 Einheiten, Ober 968, Unter −251, mittlere Breite 502,81) ergibt das `size-adjust: 110.19%`, `ascent-override: 87.85%`, `descent-override: 22.78%`, `line-gap-override: 0.00%`. Genau diese Werte stehen im Build dieser Website.
+
+      Die Breiten liest next/font aus der Standardinstanz der Datei. Bei Montserrat ist das laut `fvar`-Tabelle das Gewicht 100.
+    pitfalls:
+      - 'Nur size-adjust setzen: Die Breite passt, die Zeilenhöhe nicht.'
+      - 'Die Overrides ohne Division durch size-adjust berechnen: Sie werden doppelt skaliert.'
+  - question: 'Nach einem Subsetting erscheinen manche Nutzernamen in einer anderen Schrift. Was ist passiert, und wie behebst du es?'
+    level: mittel
+    kind: Debugging
+    short: 'Das Subset enthält Zeichen wie ł oder ő nicht. Für diese Zeichen nimmt der Browser die nächste Schrift im Stack. Lösung: weitere Teildateien (z.B. latin-ext) mit eigener unicode-range anbieten. Sie laden nur, wenn solche Zeichen vorkommen.'
+    detail: |
+      Laut CSS Fonts 4 wählt der Browser die Schrift pro Zeichen. Fehlt die Glyphe in allen Dateien der Familie, greift die nächste Familie in `font-family`. Mitten im Wort wechselt dann die Schrift.
+
+      Bei festem Text (Logo, Überschrift) ist ein hartes Subset in Ordnung. Bei Nutzereingaben, Namen, Übersetzungen oder einem CMS ist die Zeichenmenge nicht bekannt. Dann ist eine zusammengesetzte Schrift aus mehreren Teildateien die sichere Wahl.
+    pitfalls:
+      - 'Mit `--text` nur die Zeichen der Startseite behalten.'
+      - 'Glauben, `document.fonts.check()` melde fehlende Glyphen. Es liefert auch dann `true`.'
+  - question: 'Wie findest du heraus, welche Schriftdateien eine Seite lädt und wie groß sie sind?'
+    level: leicht
+    kind: Debugging
+    short: 'DevTools: Network-Panel, Filter „Font“, Spalte Size. Im Code: Resource-Timing-Einträge nach Dateiendung filtern und `encodedBodySize` und `transferSize` lesen. `document.fonts` zeigt, welche FontFace-Objekte geladen sind.'
+    detail: |
+      Der Filter `initiatorType === 'css'` reicht nicht. Eine Schrift, die per `<link rel="preload">` geladen wird, hat den initiatorType `link`. Auf dieser Website ist das so, weil next/font die Schriften vorlädt.
+
+      `transferSize` 0 bedeutet: aus dem Cache. Für Dateien anderer Origins sind die Größen ohne `Timing-Allow-Origin` 0. Details in [PerformanceObserver und Timing-APIs](/performance/performance-apis/).
+    example:
+      lang: js
+      code: |
+        performance.getEntriesByType('resource')
+          .filter((e) => /\.woff2$/.test(new URL(e.name).pathname))
+          .forEach((e) => console.log(e.name, e.initiatorType, e.encodedBodySize));
+exercises:
+  - title: Die src-Liste aufräumen
+    task: 'Diese `@font-face`-Regel stammt aus einem alten Projekt. Räum sie für aktuelle Browser auf und begrenze sie auf deutsche Texte.'
+    start:
+      lang: css
+      code: |
+        @font-face {
+          font-family: "Brand";
+          src: url("brand.eot");
+          src: url("brand.eot?#iefix") format("embedded-opentype"),
+               url("brand.woff2") format("woff2"),
+               url("brand.woff") format("woff"),
+               url("brand.ttf") format("truetype"),
+               url("brand.svg#brand") format("svg");
+          font-weight: 400;
+        }
+    goal: 'Eine Quelle in WOFF2, eine `unicode-range` für Latin-1 plus die typografischen Zeichen, die im Deutschen vorkommen.'
+    hint: 'Gedankenstrich und Anführungszeichen „ “ liegen in General Punctuation (`U+2000-206F`), das Euro-Zeichen ist `U+20AC`.'
+    solution:
+      lang: css
+      code: |
+        @font-face {
+          font-family: "Brand";
+          src: url("brand-latin.woff2") format("woff2");
+          font-weight: 400;
+          font-display: swap;
+          unicode-range: U+0000-00FF, U+2013-2014, U+2018-201E, U+2026, U+20AC;
+        }
+    explanation: 'WOFF2 können alle aktuellen Browser, die anderen Quellen werden nie benutzt. Die `unicode-range` muss zu den Zeichen passen, die wirklich in der Datei sind: Erstell die Datei deshalb mit denselben Bereichen (siehe Übung 2). Ob `swap` passt, hängt vom Text ab, siehe [Webfonts](/css/webfonts/).'
+  - title: Ein Subset mit fonttools bauen
+    task: 'Erzeuge aus `Brand.ttf` eine WOFF2-Datei nur mit Latin-1, Gedankenstrichen, deutschen Anführungszeichen, Auslassungspunkten und Euro. Die OpenType-Features (Ligaturen, Kerning und alle anderen) sollen erhalten bleiben.'
+    goal: 'Ein Befehl mit `fonttools subset`, der eine `.woff2` erzeugt.'
+    hint: 'Optionen: `--unicodes`, `--layout-features`, `--flavor`, `--output-file`. WOFF2 braucht das Python-Modul für Brotli.'
+    solution:
+      lang: bash
+      code: |
+        pip install fonttools brotli
+        fonttools subset Brand.ttf \
+          --unicodes="U+0000-00FF,U+2013-2014,U+2018-201E,U+2026,U+20AC" \
+          --layout-features="*" \
+          --flavor=woff2 \
+          --output-file=brand-latin.woff2
+    explanation: 'Ohne `--layout-features="*"` behält fonttools nur eine Standardliste von Features (darunter `kern`, `liga`, `calt`). `--flavor=woff2` schreibt WOFF2, dafür braucht fonttools das Brotli-Modul. Prüf die Lizenz der Schrift, bevor du sie veränderst.'
+  - title: Ersatzschrift für Schibsted Grotesk berechnen
+    task: 'Schibsted Grotesk hat 2048 Einheiten pro em, Oberlänge 2000, Unterlänge −528, Zeilenabstand 0 und eine mittlere Breite von 986,19 (Zeichenfolge von next/font). Arial: 934,51 bei 2048. Berechne die vier Werte für eine Ersatzschrift aus Arial.'
+    goal: 'Eine `@font-face`-Regel mit `size-adjust` und drei Overrides, auf zwei Nachkommastellen.'
+    hint: 'Erst size-adjust = (986,19 / 2048) / (934,51 / 2048). Dann jede Metrik durch 2048 × size-adjust teilen.'
+    solution:
+      lang: css
+      code: |
+        @font-face {
+          font-family: "Schibsted Fallback";
+          src: local("Arial");
+          size-adjust: 105.53%;      /* 986.19 / 934.51 */
+          ascent-override: 92.54%;   /* 2000 / (2048 * 1.0553) */
+          descent-override: 24.43%;  /* 528 / (2048 * 1.0553) */
+          line-gap-override: 0%;
+        }
+    explanation: 'Weil beide Schriften 2048 Einheiten haben, kürzt sich unitsPerEm bei size-adjust heraus. Die Overrides werden durch size-adjust geteilt, weil size-adjust laut CSS Fonts 5 auch sie skaliert. next/font erzeugt für diese Website genau diese Werte.'
+quiz:
+  - question: 'Was macht WOFF2 anders als WOFF 1.0?'
+    options:
+      - 'Es komprimiert alle Tabellen gemeinsam mit Brotli und formt glyf, loca und hmtx vorher um'
+      - 'Es entfernt automatisch alle Zeichen, die die Seite nicht braucht'
+      - 'Es speichert die Schrift als SVG'
+      - 'Es ist unkomprimiert, damit der Browser schneller entpackt'
+    answer: 0
+    explanation: 'Laut W3C-Empfehlung nutzt WOFF2 einen gemeinsamen Brotli-Strom für alle Tabellen und Umformungen für glyf, loca und hmtx. Subsetting ist ein eigener Schritt, den WOFF2 nicht macht.'
+  - question: 'Eine Seite enthält nur den Text „Straße“. Die Schrift ist in latin und latin-ext aufgeteilt (Fontsource-Bereiche). Welche Dateien lädt der Browser?'
+    kind: Vorhersage
+    options:
+      - 'Nur latin'
+      - 'Nur latin-ext'
+      - 'Beide'
+      - 'Keine, ß wird immer synthetisiert'
+    answer: 0
+    explanation: 'ß ist `U+00DF` und liegt in Latin-1 Supplement, also im Bereich `U+0000-00FF` der latin-Datei. latin-ext beginnt bei `U+0100`. Erst das große ẞ (`U+1E9E`) bräuchte latin-ext.'
+  - question: '`unicode-range` macht die Schriftdatei kleiner.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: '`unicode-range` beschreibt nur, für welche Zeichen eine Datei gilt. Kleiner wird die Datei durch Subsetting mit einem Werkzeug wie fonttools. Beides gehört zusammen: Die Bereiche müssen zu den Zeichen in der Datei passen.'
+  - question: 'Welche Aussagen über Variable Fonts stimmen?'
+    options:
+      - 'Eine variable Datei kann mehrere statische Gewichte ersetzen und damit Requests sparen'
+      - 'Ein Variable Font ist immer kleiner als ein einzelner statischer Schnitt'
+      - 'Im `@font-face` gibst du für die Datei einen Bereich wie `font-weight: 100 900` an'
+      - 'Kursiv ist bei Fontsource oft eine eigene Datei und lädt nur bei kursivem Text'
+    answer: [0, 2, 3]
+    explanation: 'Ein Variable Font enthält Daten für alle Achsen und ist deshalb größer als ein einzelner Schnitt. web.dev schreibt, dass sich für eine einzelne Schrift wie Roboto Regular kein Gewinn ergeben muss. Montserrat bei Fontsource hat für kursiv eine eigene Datei.'
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: css
+      code: |
+        @font-face {
+          font-family: "Brand Fallback";
+          src: local("Arial");
+          size-adjust: 110%;
+          ascent-override: 96.8%;   /* = 968 / 1000 */
+          descent-override: 25.1%;  /* = 251 / 1000 */
+        }
+    options:
+      - 'Nichts, die Overrides sind die Metriken in Prozent'
+      - 'Die Overrides müssten noch durch size-adjust geteilt werden, sonst wird die Zeile zu hoch'
+      - '`local()` ist in `@font-face` nicht erlaubt'
+    answer: 1
+    explanation: '`size-adjust` skaliert laut CSS Fonts 5 auch die Overrides. 96,8 % × 1,1 ergibt 106,5 % statt 96,8 %. Richtig: 968 / (1000 × 1,1) = 88 %.'
+  - question: 'Du filterst Resource Timing mit `initiatorType === ''css''`, um alle Schriften zu finden. Auf einer Next.js-Seite mit next/font fehlen sie. Warum?'
+    options:
+      - 'Schriften erscheinen nie in Resource Timing'
+      - 'next/font lädt die Schriften per `<link rel="preload">` vor, ihr initiatorType ist dann `link`'
+      - 'Schriften haben den initiatorType `font`'
+    answer: 1
+    explanation: 'Der initiatorType sagt, wer den Request ausgelöst hat. Ein Preload-Link ist ein `link`-Element. Sicherer ist der Filter nach Dateiendung, wie im ersten Playground.'
+  - question: 'Welche Werkzeuge erzeugen angepasste Ersatzschriften automatisch?'
+    options:
+      - '`next/font` mit `adjustFontFallback`'
+      - 'Capsize mit `createFontStack`'
+      - 'Fontaine als Plugin für Vite, webpack oder PostCSS'
+      - '`font-display: optional`'
+    answer: [0, 1, 2]
+    explanation: '`font-display` steuert nur, wann getauscht wird, nicht die Maße. Capsize erzeugt laut README `size-adjust`, `ascent-override` und `descent-override`, Fontaine alle vier Werte.'
+sources:
+  - { title: 'W3C: WOFF File Format 2.0', url: 'https://www.w3.org/TR/WOFF2/' }
+  - { title: 'W3C: CSS Fonts Module Level 4 (unicode-range, Overrides)', url: 'https://www.w3.org/TR/css-fonts-4/' }
+  - { title: 'W3C: CSS Fonts Module Level 5 (size-adjust)', url: 'https://www.w3.org/TR/css-fonts-5/' }
+  - { title: 'MDN browser-compat-data: @font-face (WOFF_2, size-adjust, Overrides)', url: 'https://github.com/mdn/browser-compat-data/blob/main/css/at-rules/font-face.json' }
+  - { title: 'web.dev: Optimize web fonts', url: 'https://web.dev/learn/performance/optimize-web-fonts' }
+  - { title: 'web.dev: Introduction to variable fonts on the web', url: 'https://web.dev/articles/variable-fonts' }
+  - { title: 'fontTools: subset', url: 'https://fonttools.readthedocs.io/en/latest/subset/index.html' }
+  - { title: 'Next.js: Font Module (API Reference)', url: 'https://nextjs.org/docs/app/api-reference/components/font' }
+  - { title: 'Capsize (createFontStack)', url: 'https://github.com/seek-oss/capsize' }
+  - { title: 'Fontaine', url: 'https://github.com/unjs/fontaine' }
+  - { title: 'W3C: Resource Timing', url: 'https://www.w3.org/TR/resource-timing/' }
+  - { title: 'Chrome DevTools: Network features reference', url: 'https://developer.chrome.com/docs/devtools/network/reference' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  FallbackMetricsPlayground,
+  FontFilesPlayground,
+  UnicodeRangePlayground,
+} from '@/components/react/demos/performance/SchriftPerformancePlaygrounds';
+
+## Kurz gesagt
+
+Schriften sind nach Bildern oft die größten Dateien einer Seite. Drei Hebel machen sie klein und ruhig: das richtige **Format** (WOFF2), nur die nötigen **Zeichen** (Subsetting mit `unicode-range`) und eine **Ersatzschrift**, deren Maße zur Webfont passen.
+
+```css
+@font-face {
+  font-family: "Brand";
+  src: url("/fonts/brand-latin.woff2") format("woff2"); /* nur WOFF2 */
+  font-weight: 100 900;                                 /* eine variable Datei */
+  unicode-range: U+0000-00FF, U+20AC;                   /* nur diese Zeichen */
+}
+```
+
+Wie `@font-face`, `font-display`, Preload und die Font Loading API funktionieren, steht in [Webfonts](/css/webfonts/). Diese Lektion geht tiefer in die Dateien selbst: Was steckt drin, wie viel lässt sich sparen, und welche Zahlen gehören in die Ersatzschrift?
+
+## WOFF2: das einzige Format, das du brauchst
+
+Eine Schriftdatei (.ttf, .otf) besteht aus **Tabellen**: `glyf` für die Umrisse, `cmap` für die Zuordnung von Zeichen zu Glyphen, `hmtx` für Breiten, `hhea` für Ober- und Unterlänge. Dieses Format heißt **SFNT**. WOFF und WOFF2 verpacken es für das Web.
+
+Laut der W3C-Empfehlung WOFF 2.0 (Stand 2024) macht WOFF2 zwei Dinge anders als WOFF 1.0:
+
+- **Ein Brotli-Strom** für alle Tabellen zusammen.
+- **Umformungen** vor dem Komprimieren: `glyf`, `loca` und `hmtx` werden so umgebaut, dass sich ähnliche Daten wiederholen. Das entfernt laut Spezifikation Redundanz des SFNT-Formats.
+
+Die Spezifikation selbst nennt keinen Prozentwert. web.dev spricht von bis zu 30 % besserer Kompression als WOFF. Wir haben eine Datei dieser Website nachgemessen. Im Header jeder WOFF2-Datei steht `totalSfntSize`, die Größe der entpackten Schrift (laut Spezifikation nur ein Richtwert):
+
+```js
+// Node: Header einer WOFF2-Datei lesen (Felder laut W3C WOFF2, Abschnitt 3)
+const buf = fs.readFileSync('montserrat-latin-wght-normal.woff2');
+buf.toString('latin1', 0, 4);  // 'wOF2' (Signatur)
+buf.readUInt32BE(8);           // 37956  Länge der WOFF2-Datei
+buf.readUInt32BE(16);          // 97924  totalSfntSize: entpackt als SFNT
+buf.readUInt32BE(20);          // 37828  Länge des Brotli-Stroms
+```
+
+Die WOFF2-Datei ist also etwa 39 % so groß wie die entpackte Schrift. Die Daten sind schon gepackt: Mit Node nochmals komprimiert, wurde dieselbe Datei mit gzip (Stufe 9) 37.989 Bytes groß und mit Brotli 37.960 Bytes, also eher größer. Für WOFF2 brauchst du keine Kompression auf dem Server.
+
+<CodeCompare
+  lang="css"
+  badNote="Fünf Formate für Browser, die es nicht mehr gibt. Aktuelle Browser nehmen ohnehin den ersten Eintrag, den sie kennen."
+  goodNote="Laut MDN-Daten (geprüft Dezember 2026): WOFF2 ab Chrome 36, Firefox 39 und Safari 10."
+  bad={`src: url("brand.eot?#iefix") format("embedded-opentype"),
+     url("brand.woff2") format("woff2"),
+     url("brand.woff") format("woff"),
+     url("brand.ttf") format("truetype"),
+     url("brand.svg#brand") format("svg");`}
+  good={`src: url("brand.woff2") format("woff2");`}
+/>
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 420 330" role="img" aria-labelledby="schp-fig1-title">
+    <title id="schp-fig1-title">Balkendiagramm, Dateigrößen von Montserrat (variabel) aus Fontsource 5.3.0 in Kilobyte. Entpackt als SFNT, Teil latin: 97,9. WOFF2 latin: 38,0. WOFF2 latin kursiv: 39,6. WOFF2 latin-ext: 70,7. WOFF2 cyrillic-ext: 26,4. WOFF2 cyrillic: 23,8. WOFF2 vietnamese: 12,9. Eine deutsche Seite braucht nur die WOFF2-Datei latin.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="10" y="22" fontWeight="700">Montserrat, variabel (Fontsource 5.3.0)</text>
+      <text x="10" y="52">latin, entpackt als SFNT (totalSfntSize)</text>
+      <text x="10" y="94" fontWeight="700">latin als WOFF2: das braucht Deutsch</text>
+      <text x="10" y="136">latin kursiv (WOFF2)</text>
+      <text x="10" y="178">latin-ext (WOFF2)</text>
+      <text x="10" y="220">cyrillic-ext (WOFF2)</text>
+      <text x="10" y="262">cyrillic (WOFF2)</text>
+      <text x="10" y="304">vietnamese (WOFF2)</text>
+    </g>
+    <g>
+      <rect x="10" y="58" width="330" height="16" rx="3" fill="#d9d0de" stroke="#8a7894" strokeDasharray="4 3" />
+      <rect x="10" y="100" width="128" height="16" rx="3" fill="#c21366" />
+      <rect x="10" y="142" width="134" height="16" rx="3" fill="#8a7894" />
+      <rect x="10" y="184" width="238" height="16" rx="3" fill="#8a7894" />
+      <rect x="10" y="226" width="89" height="16" rx="3" fill="#8a7894" />
+      <rect x="10" y="268" width="80" height="16" rx="3" fill="#8a7894" />
+      <rect x="10" y="310" width="44" height="16" rx="3" fill="#8a7894" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="346" y="71">97,9 kB</text>
+      <text x="144" y="113" fontWeight="700">38,0 kB</text>
+      <text x="150" y="155">39,6 kB</text>
+      <text x="254" y="197">70,7 kB</text>
+      <text x="105" y="239">26,4 kB</text>
+      <text x="96" y="281">23,8 kB</text>
+      <text x="60" y="323">12,9 kB</text>
+    </g>
+  </svg>
+  <figcaption>Aus den Dateien im Projekt gemessen (Dezember 2026), 1 kB = 1000 Bytes. Die oberste Zahl stammt aus dem Header der WOFF2-Datei.</figcaption>
+</figure>
+
+## Subsetting: nur die Zeichen, die du brauchst
+
+Eine vollständige Schrift enthält oft Glyphen für viele Sprachen. **Subsetting** wirft alle Glyphen heraus, die du nicht brauchst. Das Werkzeug dafür ist `fonttools subset` aus der Python-Bibliothek fontTools:
+
+```bash
+# Latin-1 plus Euro, Gedankenstriche und deutsche Anführungszeichen, als WOFF2
+fonttools subset Brand.ttf \
+  --unicodes="U+0000-00FF,U+20AC,U+2013-2014,U+2018-201E" \
+  --layout-features="*" \
+  --flavor=woff2 \
+  --output-file=brand-latin.woff2
+```
+
+- `--unicodes` nimmt Code Points oder Bereiche, `--text` und `--text-file` nehmen Zeichen direkt.
+- `--layout-features="*"` behält alle OpenType-Features. Ohne die Option behält fonttools nur eine Standardliste (darunter `kern`, `liga`, `calt`).
+- `--flavor=woff2` braucht laut Doku das Python-Modul für Brotli.
+
+Fertige Teildateien bekommst du auch aus Paketen wie Fontsource oder von Google Fonts. web.dev nennt zusätzlich die Werkzeuge glyphhanger und subfont. Prüf vorher die Lizenz der Schrift.
+
+### unicode-range: der Browser wählt die Teildatei
+
+Mehrere `@font-face`-Regeln mit gleicher Familie und verschiedenen Bereichen bilden eine zusammengesetzte Schrift. Laut CSS Fonts 4 (§4.5) darf der Browser eine Datei für Code Points außerhalb ihres Bereichs **weder laden noch benutzen**. Bei Überlappung prüft er die zuletzt definierte Regel zuerst (§4.5.1).
+
+```css
+/* Fontsource schreibt latin-ext vor latin: latin wird zuerst geprüft */
+@font-face {
+  font-family: "Montserrat";
+  src: url(montserrat-latin-ext-wght-normal.woff2) format("woff2");
+  unicode-range: U+0100-02BA, U+1E00-1E9F, U+A720-A7FF; /* gekürzt */
+}
+@font-face {
+  font-family: "Montserrat";
+  src: url(montserrat-latin-wght-normal.woff2) format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2000-206F, U+20AC; /* gekürzt */
+}
+```
+
+Für Deutsch reicht **latin**. ä (`U+00E4`), ö (`U+00F6`), ü (`U+00FC`), ß (`U+00DF`) und die Großbuchstaben Ä, Ö, Ü liegen im Block Latin-1 Supplement (`U+0080-00FF`). Gedankenstrich und „ “ liegen in General Punctuation (`U+2000-206F`), € ist `U+20AC`. Die Ausnahme: das große **ẞ** (`U+1E9E`) gehört zu latin-ext.
+
+<div className="not-prose demo-island" data-pagefind-ignore><UnicodeRangePlayground /></div>
+
+### Das Risiko: fehlende Glyphen
+
+Fehlt ein Zeichen in allen Dateien der Familie, nimmt der Browser für dieses eine Zeichen die nächste Schrift im Stack. Mitten im Wort wechselt dann die Schrift. Wir haben die `cmap` der Montserrat-Datei dieser Website ausgelesen: ä, ö, ü, ß, „ “ und € sind drin, das große ẞ, ł und ő nicht.
+
+```js
+// Welche Zeichen eines Textes liegen außerhalb der Bereiche?
+const ranges = [[0x0000, 0x00ff], [0x2000, 0x206f], [0x20ac, 0x20ac]];
+const outside = [...'Łukasz Größe'].filter((ch) => {
+  const cp = ch.codePointAt(0);
+  return !ranges.some(([a, b]) => cp >= a && cp <= b);
+});
+console.log(outside); // ['Ł']
+```
+
+Für festen Text wie ein Logo ist ein hartes Subset in Ordnung. Bei Nutzernamen, Übersetzungen oder CMS-Inhalten kennst du die Zeichen nicht. Dann bietest du weitere Teildateien mit eigener `unicode-range` an: Sie kosten nichts, solange niemand ihre Zeichen nutzt. Und `document.fonts.check()` hilft hier nicht, es meldet auch für fehlende Glyphen `true` (siehe [Webfonts](/css/webfonts/)).
+
+## Wie viele Dateien und Gewichte?
+
+Jede `@font-face`-Datei ist ein eigener Request, geladen erst, wenn Text sie braucht. Regular, Bold, Kursiv und Bold-Kursiv als statische Schnitte sind schnell vier Dateien. Ein **Variable Font** deckt alle Gewichte mit einer Datei ab:
+
+```css
+/* statisch: eine Datei je Gewicht */
+@font-face { font-family: Brand; src: url(brand-400.woff2) format("woff2"); font-weight: 400; }
+@font-face { font-family: Brand; src: url(brand-600.woff2) format("woff2"); font-weight: 600; }
+@font-face { font-family: Brand; src: url(brand-700.woff2) format("woff2"); font-weight: 700; }
+
+/* variabel: eine Datei, ein Bereich */
+@font-face { font-family: Brand; src: url(brand-var.woff2) format("woff2"); font-weight: 100 900; }
+```
+
+Was es kostet, hängt von der Schrift ab:
+
+- web.dev zeigt ein Beispiel von Monotype: 48 statische Schnitte gegen einen Variable Font mit 88 % weniger Dateigröße.
+- web.dev warnt aber auch: Für eine einzelne Schrift wie Roboto Regular muss sich kein Gewinn ergeben. Ein Variable Font trägt die Daten für alle Achsen mit.
+- Diese Website lädt Montserrat und Schibsted Grotesk als je eine variable Datei (latin): 37.956 und 46.752 Bytes. Kursiv ist bei Fontsource eine eigene Datei und lädt nur, wenn kursiver Text vorkommt.
+
+Vergleich deshalb die echten Dateigrößen der Subsets, die du brauchst. Und frag dich, ob du jede Schrift, jedes Gewicht und jede Achse wirklich brauchst. Wie Achsen und Bereiche im `@font-face` funktionieren, steht in [Webfonts](/css/webfonts/).
+
+## Ersatzschrift berechnen: die Zahlen hinter size-adjust
+
+Wie du eine Ersatzschrift mit `size-adjust` und den Overrides schreibst, zeigt [Webfonts](/css/webfonts/). Hier geht es um die Zahlen. Alle Metriken einer Schrift stehen in **Einheiten pro em** (`unitsPerEm`), meist 1000 oder 2048. Teilst du durch unitsPerEm, erhältst du em.
+
+`next/font` rechnet so (Quellcode `get-fallback-metrics-from-font-file.js`, gekürzt):
+
+```js
+// Mittlere Breite: über diese feste Zeichenfolge gemittelt (inkl. 6 Leerzeichen)
+const AVG_CHARS = 'aaabcdeeeefghiijklmnnoopqrrssttuvwxyz      ';
+const ARIAL = { avgWidth: 934.51, unitsPerEm: 2048 };
+
+function fallbackFor(font) {
+  const sizeAdjust = (font.avgWidth / font.unitsPerEm) / (ARIAL.avgWidth / ARIAL.unitsPerEm);
+  const pct = (v) => Math.abs(v * 100).toFixed(2) + '%';
+  return {
+    sizeAdjust: pct(sizeAdjust),
+    ascentOverride: pct(font.ascent / (font.unitsPerEm * sizeAdjust)),
+    descentOverride: pct(font.descent / (font.unitsPerEm * sizeAdjust)),
+    lineGapOverride: pct(font.lineGap / (font.unitsPerEm * sizeAdjust)),
+  };
+}
+```
+
+Mit den Werten aus der Montserrat-Datei dieser Website:
+
+| Schritt | Rechnung | Ergebnis |
+|---|---|---|
+| mittlere Breite Montserrat | 502,81 / 1000 | 0,5028 em |
+| mittlere Breite Arial | 934,51 / 2048 | 0,4563 em |
+| `size-adjust` | 0,5028 / 0,4563 | 110,19 % |
+| `ascent-override` | 968 / (1000 × 1,1019) | 87,85 % |
+| `descent-override` | 251 / (1000 × 1,1019) | 22,78 % |
+| `line-gap-override` | 0 / (1000 × 1,1019) | 0,00 % |
+
+Genau diese vier Werte stehen im Build dieser Website. Warum die Division durch size-adjust? Laut CSS Fonts 5 skaliert `size-adjust` auch die Overrides. Ohne Division würden Ober- und Unterlänge doppelt skaliert.
+
+<div className="not-prose demo-island" data-pagefind-ignore><FallbackMetricsPlayground /></div>
+
+Was wir gemessen haben (Chrome auf Windows, Dezember 2026, 18 px): Ohne Anpassung war die Arial-Zeile 10,1 % schmaler als Montserrat und 1 px niedriger. Mit `size-adjust` passte die Breite bis auf 0,9 %, die Zeile wurde aber 1 px höher als die der Webfont. Erst mit allen vier Werten stimmten beide. Bei Schibsted Grotesk blieb auch mit Anpassung +2,5 % Abweichung: Die Zeichenfolge von next/font ist ein Mittelwert, dein Text ist es nicht.
+
+Eine Feinheit: next/font liest die Breiten aus der Standardinstanz der Datei. Bei Montserrat ist das laut `fvar`-Tabelle das Gewicht 100. Mit Canvas `measureText` über dieselbe Zeichenfolge gemessen, ist Montserrat bei Gewicht 400 etwa 3 % breiter als bei 100 und bei 700 etwa 9 %. Für fette Überschriften passt die Ersatzschrift also schlechter als für Fließtext.
+
+```js
+// Mittlere Breite je Gewicht messen (Schrift muss geladen sein)
+const ctx = document.createElement('canvas').getContext('2d');
+for (const weight of [100, 400, 700]) {
+  ctx.font = `${weight} 1000px Montserrat`;
+  console.log(weight, ctx.measureText(AVG_CHARS).width / AVG_CHARS.length);
+}
+// gemessen: 100 → 500,5   400 → 517,4   700 → 545,8 (Einheiten pro 1000)
+```
+
+### Werkzeuge, die das für dich tun
+
+Von Hand rechnest du das selten. Drei Werkzeuge erzeugen die Regel aus den Metriken:
+
+```js
+// Capsize: Metriken aus @capsizecss/metrics, Ergebnis mit size-adjust, ascent- und descent-override
+import { createFontStack } from '@capsizecss/core';
+import montserrat from '@capsizecss/metrics/montserrat';
+import arial from '@capsizecss/metrics/arial';
+
+const { fontFamily, fontFaces } = createFontStack([montserrat, arial]);
+```
+
+- **next/font**: `adjustFontFallback`, bei `next/font/google` standardmäßig `true`, bei `next/font/local` standardmäßig `'Arial'` (oder `'Times New Roman'` oder `false`).
+- **Capsize** (`createFontStack`): Die README zeigt `size-adjust`, `ascent-override` und `descent-override` in der Ausgabe.
+- **Fontaine**: liest deine `@font-face`-Regeln und ergänzt Ersatzschriften mit allen vier Werten. Es gibt Plugins für Vite und webpack und eine PostCSS-Variante.
+
+<Callout type="achtung" title="Safari und fehlendes Arial">
+Laut MDN-Daten (geprüft Dezember 2026) kennt Safari `size-adjust` ab 17, die drei Overrides nur in einer Vorschau-Version. Dort passt die Breite, die Zeilenhöhe nicht. Und `local("Arial")` greift nur, wo Arial installiert ist. Fehlt sie, gilt die Regel nicht, und der Browser nimmt die nächste Schrift im Stack. Der Rechner oben zeigt dir, was auf deinem Gerät passiert.
+</Callout>
+
+## Messen: Was lädt die Seite wirklich?
+
+Drei Wege, von schnell bis genau:
+
+- **DevTools, Network-Panel**: Filter „Font“, Spalte **Size** für die übertragene Größe, Spalte **Initiator** für den Auslöser.
+- **Resource Timing**: `encodedBodySize`, `transferSize` und `initiatorType` jeder Datei, auch im Feld bei echten Nutzern.
+- **`document.fonts`**: welche `FontFace`-Objekte es gibt und welchen Status sie haben.
+
+```js
+// Alle Schriftdateien dieser Seite mit Größe
+const fonts = performance.getEntriesByType('resource')
+  .filter((e) => /\.(woff2?|ttf|otf)$/.test(new URL(e.name).pathname));
+for (const e of fonts) {
+  console.log(e.name, e.initiatorType, e.encodedBodySize, e.transferSize);
+}
+console.log(document.fonts.status); // 'loading' oder 'loaded'
+```
+
+Filtere nach der Dateiendung, nicht nach `initiatorType`. Laut Resource Timing nennt `initiatorType` den Auslöser: `css` für eine `url()` im CSS, `link` für ein `<link>`-Element. Diese Website lädt ihre Schriften per Preload vor, deshalb steht dort `link`.
+
+<div className="not-prose demo-island" data-pagefind-ignore><FontFilesPlayground /></div>
+
+Im Dev-Server haben wir im Dezember 2026 drei Dateien gesehen: Montserrat und Schibsted Grotesk mit `link` und `geist-latin.woff2` mit `css`. Die dritte gehört zum Entwicklungs-Overlay von Next.js, nicht zur Website. Mit dem Filter `initiatorType 'css'` fand sich also nur die fremde Schrift.
+
+Was `transferSize` 0 bedeutet und warum Dateien anderer Origins ohne `Timing-Allow-Origin` die Größe 0 haben, steht in [PerformanceObserver und Timing-APIs](/performance/performance-apis/). Wie lange Schriften im Cache bleiben, regelt [HTTP-Caching](/performance/http-caching/).
+
+## In Next.js, React und Angular
+
+**Next.js:** `next/font` hostet die Dateien selbst, lädt sie vor und erzeugt die Ersatzschrift. `subsets` (nur `next/font/google`) bestimmt, welche Teildateien vorgeladen werden. Bei `next/font/local` wählst du die Datei selbst, also auch das Subset.
+
+```ts
+import { Inter } from 'next/font/google';
+
+// Nur latin wird vorgeladen. Die Ersatzschrift erzeugt adjustFontFallback (Standard true).
+export const inter = Inter({ subsets: ['latin'], display: 'swap' });
+```
+
+**React ohne Next.js und Angular:** Kein eingebautes Modul erzeugt die Ersatzschrift. Fontsource-Pakete liefern WOFF2-Teildateien mit fertigen `unicode-range`-Regeln. Die Ersatzschrift rechnest du wie oben oder nimmst Capsize oder Fontaine. Was Angular mit `optimization.fonts` macht (CSS von Google und Adobe Fonts inline), steht in [Webfonts](/css/webfonts/).
+
+## Typische Fehler
+
+```css
+@font-face {
+  font-family: "Montserrat Fallback";
+  src: local("Arial");
+  size-adjust: 110.19%;
+  ascent-override: 96.8%;   /* Fehler: 968 / 1000, wird nochmals × 1,1019 skaliert */
+  ascent-override: 87.85%;  /* richtig: 968 / (1000 × 1,1019) */
+}
+```
+
+- **WOFF, TTF, EOT und SVG mit ausliefern.** WOFF2 reicht. Die anderen Einträge machen nur das CSS länger.
+- **Ganze Schrift statt Subset.** Kyrillisch, Griechisch und Vietnamesisch für eine deutsche Seite kosten Bytes, wenn sie in derselben Datei stecken.
+- **Hartes Subset für Nutzerinhalte.** Namen wie Łukasz erscheinen dann in der Ersatzschrift. Besser: weitere Teildateien per `unicode-range`.
+- **`unicode-range` passt nicht zur Datei.** Steht ein Zeichen im Bereich, fehlt aber in der Datei, lädt der Browser die Datei umsonst und nimmt trotzdem die Ersatzschrift.
+- **Features beim Subsetting verlieren.** Ohne `--layout-features="*"` bleiben nur die Standard-Features von fonttools.
+- **Variable Font für ein einziges Gewicht.** Kann größer sein als der statische Schnitt. Messen statt raten.
+- **Overrides ohne Division durch size-adjust.** Die Zeile wird zu hoch, weil size-adjust auch die Overrides skaliert.
+- **Ersatzschrift nur am Desktop prüfen.** Ohne Arial auf dem Gerät greift `local("Arial")` nicht.
+- **Schriften per `initiatorType === 'css'` zählen.** Vorgeladene Schriften haben `link`.

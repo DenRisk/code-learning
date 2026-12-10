@@ -1,0 +1,897 @@
+---
+title: Speicher, Garbage Collection und Memory Leaks
+navTitle: Speicher und Memory Leaks
+topic: performance
+group: javascript
+summary: 'Wie JavaScript Speicher wieder freigibt und warum Single-Page-Apps trotzdem Speicher verlieren: Erreichbarkeit von den Wurzeln, Mark-and-Sweep, die Generationen in V8 und GC-Pausen, typische Lecks durch Listener, Abos, Timer, abgehängte DOM-Knoten, Caches und Closures, Aufräumen in React und Angular, der Ablauf mit Heap Snapshots in DevTools und wann WeakMap und WeakRef helfen.'
+level: Fortgeschritten
+tags: [Garbage Collection, Memory Leaks, Heap Snapshot, Detached DOM, WeakMap]
+cheatsheet:
+  - 'Der Garbage Collector gibt frei, was von den **Wurzeln** (z.B. dem globalen Objekt) aus **nicht mehr erreichbar** ist. „Nicht mehr gebraucht“ zählt nicht, nur „nicht mehr erreichbar“.'
+  - 'Alle modernen Engines nutzen **Mark-and-Sweep**. Zyklen wie `a.b = b; b.a = a` sind deshalb kein Problem, wenn nichts mehr von außen auf sie zeigt.'
+  - 'V8 teilt den Heap in eine **junge** und eine **alte Generation**. Der **Scavenger** räumt die junge Generation oft und schnell auf, der **Mark-Compact** den ganzen Heap.'
+  - 'Vieles läuft in V8 parallel oder nebenläufig, aber es bleiben **Pausen auf dem Hauptthread**. Viel Allokation in heißen Schleifen heißt mehr Garbage Collection.'
+  - 'Ein **Memory Leak** ist ein Fehler, durch den eine Seite mit der Zeit immer mehr Speicher braucht. In SPAs meist: Etwas Langlebiges hält Daten einer Komponente fest, die schon weg ist.'
+  - 'Typische Verdächtige: Listener an `window` oder `document`, Abos auf Stores, `setInterval`, Observer, abgehängte DOM-Knoten in Arrays oder Maps, Caches ohne Grenze.'
+  - 'Alles, was beim Einhängen registriert wird, braucht beim Aushängen ein Gegenstück: React-Effekt mit Cleanup, Angular mit `takeUntilDestroyed` oder `DestroyRef.onDestroy`.'
+  - 'DevTools: Heap Snapshot, Aktion mehrmals wiederholen, zweiter Snapshot, **Comparison** ansehen, im Class filter `Detached` suchen und den **Retainers**-Pfad lesen.'
+  - '`performance.memory` ist laut MDN veraltet, nicht standardisiert und nur in Chromium. `measureUserAgentSpecificMemory()` braucht `crossOriginIsolated`.'
+  - '`WeakMap`, `WeakSet` und `WeakRef` halten ihr Ziel nicht fest. Wann der GC aufräumt, ist **nicht garantiert**. Kein Programmverhalten darauf bauen.'
+notes:
+  - point: 'Der Garbage Collector gibt frei, was von den **Wurzeln** aus **nicht mehr erreichbar** ist. „Nicht mehr gebraucht“ zählt nicht.'
+    explain: 'Wurzeln (Roots) sind laut MDN in JavaScript das globale Objekt und die Variablen der gerade laufenden Funktionen. Der GC folgt allen Verweisen von dort aus. Ob du ein Objekt noch brauchst, weiß er nicht, er sieht nur Verweise.'
+    code:
+      lang: js
+      code: |
+        window.app = { user: { name: 'Ada' } }; // erreichbar über die Wurzel window
+        let temp = { big: new Array(1e6) };
+        temp = null;                            // nichts zeigt mehr darauf: Müll
+    preview:
+      html: '<div class="r"><b class="root">window</b><span>&darr;</span><b class="ok">app (erreichbar)</b></div><div class="r"><b class="gone">a &harr; b (Zyklus, von keiner Wurzel erreichbar: darf weg)</b></div>'
+      css: |
+        .r { display: flex; flex-direction: column; align-items: center; gap: 4px; margin-bottom: 10px; font-size: 13px; color: #1e1226; }
+        .r b { box-sizing: border-box; max-width: 100%; padding: 6px 10px; border-radius: 6px; font-weight: 400; text-align: center; }
+        .root { background: #1e1226; color: #ffffff; font-weight: 700; }
+        .ok { background: #d9efe8; border: 1px solid #0e5c4b; }
+        .gone { background: #ffffff; border: 1px dashed #8f7ab8; color: #4a3a55; }
+  - point: 'Alle modernen Engines nutzen **Mark-and-Sweep**, keine Referenzzählung. Darum sind Zyklen wie `a.partner = b; b.partner = a` kein Problem.'
+    explain: 'Bei Referenzzählung hätte im Zyklus jedes Objekt noch einen Verweis und bliebe ewig. Mark-and-Sweep markiert von den Wurzeln aus alles Erreichbare und gibt den Rest frei. Wann das passiert, entscheidet die Engine. Laut MDN lässt sich die GC aus JavaScript nicht auslösen.'
+    code:
+      lang: js
+      code: |
+        function link() {
+          const a = {};
+          const b = {};
+          a.partner = b;
+          b.partner = a; // Zyklus
+        }
+        link(); // Referenzzählung: beide hätten 1 Verweis. Mark-and-Sweep: beide unerreichbar
+  - point: 'V8 teilt den Heap in **junge** und **alte Generation**. Der **Scavenger** räumt die junge oft und kurz auf, der **Mark-Compact** den ganzen Heap.'
+    explain: 'Grundlage ist die Generationen-Hypothese: Die meisten Objekte sterben jung. Neue Objekte landen in der Nursery, wer eine GC überlebt, kommt in die Intermediate-Generation, wer noch eine überlebt, in die alte. Das steht im V8-Blogartikel „Trash talk“ (2019).'
+    preview:
+      html: '<div class="g"><div class="y"><small>Junge Generation</small><span>Nursery</span><i>&rarr;</i><span>Intermediate</span></div><i class="a">&rarr;</i><div class="o"><small>Alte Generation</small><span>langlebig</span></div></div><p>Scavenger: oft, kurze Pause<br>Mark-Compact: ganzer Heap</p>'
+      css: |
+        .g { display: flex; align-items: center; gap: 4px; font-size: 12px; color: #1e1226; }
+        .g > div { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; border-radius: 8px; }
+        .y { background: #f3eefa; border: 1px solid #8f7ab8; flex: 2; }
+        .o { background: #e8e2d8; border: 1px solid #5b4a63; flex: 1; }
+        .g small { width: 100%; font-weight: 700; }
+        .g span { padding: 6px 4px; background: #ffffff; border: 1px solid #8f7ab8; border-radius: 6px; }
+        .g i { font-style: normal; }
+        p { margin: 8px 0 0; font-size: 12px; color: #4a3a55; }
+  - point: 'GC-Pausen gibt es trotz Parallelität weiter: Viel Allokation in heißen Pfaden heißt mehr Garbage Collection auf dem **Hauptthread**.'
+    explain: 'Laut „Trash talk“ scavengt V8 parallel, bleibt aber „stop-the-world“, JavaScript wartet. Beim Mark-Compact pausiert die Abschlussphase des Markierens den Hauptthread. In Animationen fällt so eine Pause als Ruckler auf. Erst im Performance-Panel prüfen, ob GC-Einträge in den langsamen Frames stecken.'
+    code:
+      lang: js
+      code: |
+        // pro pointermove: neues Objekt, neues Array
+        el.addEventListener('pointermove', (e) => {
+          const pos = { x: e.clientX, y: e.clientY }; // stirbt jung
+          trail.push(pos);
+          if (trail.length > 50) trail = trail.slice(-50); // neues Array, jedes Mal
+        });
+  - point: 'Ein **Memory Leak** wächst mit der Zeit. In SPAs hält meist etwas Langlebiges Daten einer Komponente fest, die schon weg ist.'
+    explain: 'Die Chrome-Doku unterscheidet das von Memory Bloat: Die Seite braucht mehr als nötig, wächst aber nicht weiter. Gegen Bloat helfen weniger Daten und weniger DOM. Gegen Lecks hilft nur Aufräumen. Ein Leck merkst du an der Wiederholung: Der Speicher liegt nach jedem Durchlauf ein Stück höher.'
+    code:
+      lang: js
+      code: |
+        // Bloat: viel, aber konstant
+        renderAll(rows);              // 50.000 Zeilen im DOM
+        // Leak: wächst mit jeder Wiederholung
+        router.on('enter', () => openDialog()); // jeder Dialog hinterlässt Reste
+  - point: 'Alles, was beim Einhängen registriert wird, braucht beim Aushängen ein **Gegenstück**: Listener, Abo, Timer, Observer.'
+    explain: 'Der Callback ist eine Closure und zeigt auf Daten und DOM der Komponente. Lebt das, wobei du dich angemeldet hast (`window`, Store), länger als die Komponente, bleibt alles erreichbar. Ein Listener am eigenen Element ist dagegen harmlos.'
+    code:
+      lang: js
+      code: |
+        function mount(el, store) {
+          const onResize = () => layout(el);
+          window.addEventListener('resize', onResize);    // window lebt ewig
+          const off = store.subscribe(() => render(el));  // Store auch
+          return () => {
+            window.removeEventListener('resize', onResize);
+            off();
+            el.remove();
+          };
+        }
+  - point: '`el.remove()` hängt einen Knoten nur ab. Hält noch ein Array, eine Map oder eine Closure einen Verweis, bleibt er als **Detached**-Knoten im Speicher.'
+    explain: 'Laut Chrome-Doku ist ein Knoten detached, wenn er aus dem DOM entfernt ist, JavaScript aber noch auf ihn verweist. Ein Verweis auf einen Knoten in einem abgehängten Teilbaum hält den ganzen Teilbaum, denn über `parentNode` und `children` ist alles darin erreichbar.'
+    code:
+      lang: js
+      code: |
+        const rows = [];
+        function addRow(text) {
+          const tr = table.insertRow();
+          tr.textContent = text;
+          rows.push(tr); // Verweis für später
+        }
+        table.replaceChildren(); // Tabelle geleert, aber rows hält jede Zeile
+  - point: 'In React braucht ein Effekt ein **Cleanup**, in Angular `takeUntilDestroyed` oder `DestroyRef.onDestroy`.'
+    explain: 'Laut react.dev ruft React die zurückgegebene Cleanup-Funktion vor jedem neuen Durchlauf mit geänderten Abhängigkeiten und nach dem Aushängen auf. `takeUntilDestroyed()` beendet laut angular.dev ein Observable, wenn der Kontext zerstört wird, und ist seit Version 19 stabil. Ohne Argument braucht es einen Injection Context.'
+    code:
+      lang: jsx
+      code: |
+        useEffect(() => {
+          const ctrl = new AbortController();
+          window.addEventListener('resize', onResize, { signal: ctrl.signal });
+          const id = setInterval(poll, 5000);
+          return () => {
+            ctrl.abort();
+            clearInterval(id);
+          };
+        }, []);
+  - point: 'Mehrere Listener entfernst du am bequemsten mit einem **`AbortController`** und der Option `signal`.'
+    explain: 'Ein `ctrl.abort()` im Cleanup meldet alle Listener ab, die mit diesem `signal` registriert wurden. Dazu kommen weiterhin `clearInterval` für Timer und die Abmelde-Funktion des Abos. Mehr dazu steht in der Lektion „Events effizient“.'
+    code:
+      lang: js
+      code: |
+        function mount(el) {
+          const ctrl = new AbortController();
+          window.addEventListener('scroll', () => sync(el), { signal: ctrl.signal });
+          const id = setInterval(() => refresh(el), 10_000);
+          return () => { ctrl.abort(); clearInterval(id); el.remove(); };
+        }
+  - point: 'Im DevTools Memory-Panel: Snapshot, Aktion mehrmals wiederholen, zweiter Snapshot, **Comparison**, Class filter `Detached`, **Retainers** lesen.'
+    explain: 'Laut Chrome-Doku beginnt jede Snapshot-Aufnahme mit einer Garbage Collection. Was im Snapshot steht, ist also noch erreichbar. Der Retainers-Pfad endet bei einer Wurzel, oft `Window`, und zeigt, wer das Objekt festhält.'
+    code:
+      lang: text
+      code: |
+        1. Memory > Heap snapshot > Take snapshot
+        2. Verdächtige Aktion mehrmals: Dialog öffnen und schließen, 5×
+        3. Take snapshot
+        4. Ansicht Comparison: Welche Konstruktoren wachsen mit?
+        5. Class filter: Detached  → abgehängte Knoten
+        6. Objekt wählen, unten Retainers lesen: Wer hält es fest?
+  - point: '**`WeakMap`** hält ihre Schlüssel nicht fest, hat aber weder `size` noch Iteration. Wann der GC aufräumt, ist **nicht garantiert**.'
+    explain: 'Schlüssel müssen laut MDN Objekte oder nicht registrierte Symbole sein. Das passt für Zusatzdaten zu DOM-Knoten, nicht für einen Cache mit Strings als Schlüssel. `WeakRef` und `FinalizationRegistry` sind laut MDN am besten zu vermeiden, baue kein Verhalten auf GC-Timing.'
+    code:
+      lang: js
+      code: |
+        const meta = new WeakMap();
+        function track(el) {
+          meta.set(el, { openedAt: Date.now() }); // hält el nicht fest
+        }
+        // el verschwindet aus dem DOM und aus deinem Code: Eintrag darf mit weg
+terms:
+  - { term: 'Garbage Collection (GC)', definition: 'Automatisches Freigeben von Speicher, den das Programm nicht mehr erreichen kann.' }
+  - { term: 'Wurzeln (Roots)', definition: 'Startpunkte für die Erreichbarkeit, z.B. das globale Objekt und die gerade laufenden Funktionen. Was von dort aus erreichbar ist, bleibt.' }
+  - { term: 'Mark-and-Sweep', definition: 'GC-Verfahren: von den Wurzeln aus alles Erreichbare markieren, den Rest freigeben.' }
+  - { term: 'Junge und alte Generation', definition: 'V8 legt neue Objekte in der jungen Generation an. Was zwei Aufräumrunden überlebt, kommt in die alte Generation.' }
+  - { term: 'Scavenger', definition: 'Der kleine GC von V8 für die junge Generation. Kopiert die Überlebenden in einen freien Bereich.' }
+  - { term: 'Memory Leak', definition: 'Fehler, durch den eine Seite mit der Zeit immer mehr Speicher braucht, weil nicht mehr benötigte Objekte erreichbar bleiben.' }
+  - { term: 'Abgehängter DOM-Knoten (detached)', definition: 'Ein Knoten, der nicht mehr im Dokument hängt, auf den JavaScript aber noch verweist. Er bleibt im Speicher.' }
+  - { term: 'Retainer', definition: 'Ein Objekt, das auf ein anderes verweist und es damit am Leben hält. DevTools zeigt den Pfad bis zur Wurzel.' }
+  - { term: 'Shallow und Retained Size', definition: 'Shallow: Speicher des Objekts selbst. Retained: was frei würde, wenn das Objekt verschwindet, inklusive allem, was nur durch es erreichbar ist.' }
+  - { term: 'Schwache Referenz', definition: 'Ein Verweis, der ein Objekt nicht am Leben hält (WeakMap-Schlüssel, WeakSet, WeakRef).' }
+related:
+  - performance/hauptthread-long-tasks
+  - performance/inp-verbessern
+  - performance/events-effizient
+  - performance/devtools-performance
+  - performance/performance-apis
+  - performance/grosse-datenmengen
+  - performance/performance-antipatterns
+interview:
+  - question: Wann gibt der Garbage Collector ein Objekt frei?
+    level: leicht
+    kind: Definition
+    short: |
+      Wenn es von keiner Wurzel aus mehr erreichbar ist. Wurzeln sind z.B. das globale Objekt und die Variablen der gerade laufenden Funktionen. Ob mein Code das Objekt noch braucht, weiß der GC nicht, er sieht nur Verweise.
+    detail: |
+      MDN beschreibt Mark-and-Sweep so: „nicht mehr gebraucht“ wird ersetzt durch „nicht mehr erreichbar“. Der GC startet bei den Wurzeln, folgt allen Verweisen, markiert, was er findet, und gibt den Rest frei. Ob ein Objekt wirklich nicht mehr gebraucht wird, ist laut MDN allgemein nicht entscheidbar, darum ist jede GC eine Näherung.
+
+      Daraus folgt die Definition eines Lecks in JavaScript: ein Objekt, das du nicht mehr brauchst, das aber noch erreichbar ist.
+    pitfalls:
+      - '„`delete obj` oder `obj = null` gibt Speicher frei.“ Es entfernt nur einen Verweis. Frei wird erst, wenn **kein** Verweis mehr bleibt, und dann, wann die Engine will.'
+  - question: Warum leckt ein Zyklus wie `a.ref = b; b.ref = a` heute nicht mehr?
+    level: mittel
+    kind: Vergleich
+    short: |
+      Weil keine moderne Engine mehr Referenzzählung nutzt. Bei Referenzzählung hätte jedes Objekt im Zyklus noch einen Verweis und bliebe ewig. Mark-and-Sweep fragt nur, ob der Zyklus von einer Wurzel aus erreichbar ist. Ist er es nicht, wird er komplett freigegeben.
+    detail: |
+      MDN nennt Zyklen den klassischen Fall, an dem Referenzzählung scheitert, und schreibt: Alle modernen Engines liefern einen Mark-and-Sweep-Collector aus. Generationen, inkrementelles, nebenläufiges und paralleles Arbeiten sind Verbesserungen der Implementierung, nicht des Prinzips.
+    example:
+      lang: js
+      code: |
+        function f() {
+          const x = {};
+          const y = {};
+          x.a = y; // x zeigt auf y
+          y.a = x; // y zeigt auf x
+        }
+        f(); // danach erreicht keine Wurzel x oder y: beide dürfen weg
+  - question: Warum kann Code, der in einer Schleife viele kurzlebige Objekte anlegt, ruckeln?
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Jede Allokation füllt die junge Generation. Ist sie voll, räumt V8 sie mit dem Scavenger auf, und dieser Schritt pausiert den Hauptthread kurz. Viele Allokationen heißen viele solche Pausen, dazu kommen größere GC-Läufe, wenn Objekte in die alte Generation wandern.
+    detail: |
+      Laut V8-Blog („Trash talk“, 2019) arbeitet der Scavenger parallel auf Hilfsthreads und dem Hauptthread, bleibt aber „stop-the-world“. Der große Mark-Compact markiert und fegt großteils nebenläufig, die Abschlussphase des Markierens pausiert aber den Hauptthread. Eine Pause fällt mitten in deine Animation oder Interaktion, wenn der Heap gerade voll wird.
+
+      Abhilfe: In heißen Pfaden (Animation, `pointermove`) Objekte wiederverwenden statt pro Frame neue Arrays und Objekte zu bauen. Erst messen, dann optimieren.
+    pitfalls:
+      - '„Garbage Collection läuft komplett im Hintergrund.“ V8 hat einen großen Teil verlagert, aber nicht alles.'
+  - question: 'Nach jedem Wechsel zwischen zwei Routen wächst der Speicher. Wie findest du die Ursache?'
+    level: schwer
+    kind: Debugging
+    short: |
+      Heap Snapshot im Memory-Panel, dann die Route mehrmals hin und zurück wechseln, zweiter Snapshot. In der Comparison-Ansicht suche ich Konstruktoren, deren Anzahl mit jeder Wiederholung wächst, im Class filter auch `Detached`. Beim verdächtigen Objekt lese ich den Retainers-Pfad bis zur Wurzel. Dort steht, wer es festhält.
+    detail: |
+      Laut Chrome-Doku beginnt jede Snapshot-Aufnahme mit einer Garbage Collection. Was danach noch da ist, ist also erreichbar. Mehrmals wiederholen hilft: Ein einmaliger Cache wächst einmal, ein Leck wächst mit jeder Wiederholung.
+
+      Typische Retainer-Pfade: ein Listener-Array in `Window`, ein Store mit einem Set von Callbacks, eine Closure in einem Timer. Mit „Allocations on timeline“ siehst du zusätzlich, wann Objekte entstehen, die nicht wieder verschwinden.
+    pitfalls:
+      - 'Nur auf die Gesamtgröße im Task-Manager schauen. Die zeigt, **dass** etwas wächst, nicht **was**.'
+      - 'Einen einzigen Durchlauf vergleichen. Caches und Lazy Loading wachsen beim ersten Mal auch.'
+  - question: Was hält hier was am Leben?
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        function mountChart(el, data) {
+          const points = data.map(toPoint); // groß
+          window.addEventListener('resize', () => draw(el, points));
+          return () => el.remove();
+        }
+    short: |
+      Der Resize-Listener hängt an `window`, einer Wurzel. Seine Closure hält `el` und `points` fest. Nach dem Aufräumen ist `el` aus dem Dokument entfernt, bleibt aber als abgehängter Knoten im Speicher, samt `points`. Jedes weitere Einhängen fügt einen Listener dazu.
+    detail: |
+      Die Lösung ist ein Gegenstück zum Registrieren: den Listener im Cleanup entfernen, am einfachsten mit `AbortController` und der Option `signal`, siehe [Events effizient](/performance/events-effizient/).
+    example:
+      lang: js
+      code: |
+        function mountChart(el, data) {
+          const points = data.map(toPoint);
+          const ctrl = new AbortController();
+          window.addEventListener('resize', () => draw(el, points), { signal: ctrl.signal });
+          return () => {
+            ctrl.abort(); // Listener weg, Closure unerreichbar
+            el.remove();
+          };
+        }
+  - question: Du willst zu DOM-Knoten Zusatzdaten speichern, ohne dass diese Daten die Knoten festhalten. Welche Struktur nimmst du?
+    level: schwer
+    kind: Architektur
+    short: |
+      Eine `WeakMap` mit dem Knoten als Schlüssel. Sie hält die Schlüssel nicht fest. Verschwindet der Knoten sonst überall, darf der Eintrag mit ihm verschwinden. Eine normale `Map` würde jeden Knoten für immer festhalten.
+    detail: |
+      Laut MDN sind die Einträge einer WeakMap Ephemerons: Der Wert lebt nur so lange wie der Schlüssel, und ein Wert, der auf seinen eigenen Schlüssel zeigt, hält ihn nicht fest. Der Preis: keine `size`, keine Iteration. Für einen Cache mit Zeichenketten als Schlüssel (z.B. URLs) hilft WeakMap nicht, dort brauchst du eine Grenze wie LRU.
+
+      `WeakRef` und `FinalizationRegistry` gibt es auch. MDN rät, sie möglichst zu vermeiden: Wann und ob die Engine aufräumt, ist fast nicht garantiert.
+    pitfalls:
+      - 'WeakMap für einen Cache mit String-Schlüsseln nehmen. Strings sind keine erlaubten Schlüssel.'
+exercises:
+  - title: Eine Komponente aufräumen
+    task: |
+      Die Funktion hängt ein Widget ein und gibt eine Funktion zum Aushängen zurück. Sie leckt drei Dinge. Ergänze das Aufräumen so, dass nach dem Aushängen nichts mehr auf `el` zeigt.
+    start:
+      lang: js
+      code: |
+        function mountClock(el, store) {
+          const id = setInterval(() => (el.textContent = new Date().toLocaleTimeString()), 1000);
+          document.addEventListener('visibilitychange', () => el.classList.toggle('idle', document.hidden));
+          store.subscribe(() => el.dataset.theme = store.theme);
+          return () => el.remove();
+        }
+    goal: |
+      Nach dem Aushängen laufen kein Intervall, kein Listener und kein Abo mehr. Ein Heap Snapshot findet `el` nicht mehr als `Detached`.
+    hint: |
+      `setInterval` liefert eine ID für `clearInterval`. Ein `AbortController` entfernt Listener. Die meisten Stores geben bei `subscribe` eine Funktion zum Abmelden zurück.
+    solution:
+      lang: js
+      code: |
+        function mountClock(el, store) {
+          const id = setInterval(() => (el.textContent = new Date().toLocaleTimeString()), 1000);
+          const ctrl = new AbortController();
+          document.addEventListener('visibilitychange',
+            () => el.classList.toggle('idle', document.hidden), { signal: ctrl.signal });
+          const unsubscribe = store.subscribe(() => (el.dataset.theme = store.theme));
+          return () => {
+            clearInterval(id);
+            ctrl.abort();
+            unsubscribe();
+            el.remove();
+          };
+        }
+    explanation: |
+      Die Timer-Liste des Browsers, `document` und der Store leben länger als das Widget. Jede ihrer Closures zeigt auf `el`. Erst wenn alle drei weg sind, ist `el` nach `remove()` unerreichbar.
+  - title: Ein Cache mit Grenze
+    task: |
+      Der Cache speichert Antworten pro URL und wächst ohne Ende. Begrenze ihn auf 100 Einträge. Wird er voll, fliegt der Eintrag raus, der am längsten nicht benutzt wurde (LRU).
+    start:
+      lang: js
+      code: |
+        const cache = new Map();
+        export function remember(url, data) {
+          cache.set(url, data);
+        }
+        export function recall(url) {
+          return cache.get(url);
+        }
+    goal: |
+      Nach 1000 verschiedenen URLs ist `cache.size` 100. Eine gerade gelesene URL bleibt drin.
+    hint: |
+      Eine `Map` liefert ihre Schlüssel in Einfügereihenfolge. Löschen und neu setzen schiebt einen Eintrag ans Ende.
+    solution:
+      lang: js
+      code: |
+        const LIMIT = 100;
+        const cache = new Map();
+        export function remember(url, data) {
+          cache.delete(url);
+          cache.set(url, data);
+          if (cache.size > LIMIT) cache.delete(cache.keys().next().value); // ältester
+        }
+        export function recall(url) {
+          if (!cache.has(url)) return undefined;
+          const data = cache.get(url);
+          cache.delete(url);
+          cache.set(url, data); // als zuletzt benutzt markieren
+          return data;
+        }
+    explanation: |
+      Eine `Map` iteriert laut MDN in Einfügereihenfolge. Der erste Schlüssel ist also der am längsten nicht benutzte. Eine `WeakMap` hilft hier nicht: URLs sind Strings, und WeakMap-Schlüssel müssen Objekte oder nicht registrierte Symbole sein.
+  - title: Ein Leck mit DevTools finden
+    task: |
+      Füge den Code in eine Testseite ein. Klicke den Button fünfmal und finde mit dem Memory-Panel heraus, welche Variable die Knoten festhält.
+    start:
+      lang: js
+      code: |
+        const openedPanels = [];
+        button.addEventListener('click', () => {
+          const panel = document.createElement('section');
+          panel.innerHTML = '<p>Bericht</p>'.repeat(200);
+          document.body.append(panel);
+          openedPanels.push(panel);
+          panel.remove();
+        });
+    goal: |
+      Du findest im Snapshot abgehängte Elemente und im Retainers-Bereich den Pfad über `openedPanels`.
+    hint: |
+      Snapshot vor und nach den Klicks. Im Class filter `Detached` eingeben, dann ein Objekt auswählen.
+    solution:
+      lang: text
+      code: |
+        1. Memory > Heap snapshot > Take snapshot
+        2. Button 5× klicken
+        3. Take snapshot
+        4. Class filter: Detached
+           → abgehängte section- und p-Elemente
+        5. Objekt wählen, Retainers lesen:
+           openedPanels → Array → abgehängte section
+        Fix: keine DOM-Knoten in openedPanels sammeln,
+        oder openedPanels.length = 0 nach dem Entfernen
+    explanation: |
+      Laut Chrome-Doku sind „detached“ Knoten aus dem DOM entfernt, aber noch von JavaScript referenziert. Der Snapshot beginnt mit einer Garbage Collection, also ist alles, was danach noch da ist, wirklich erreichbar. Wie die Einträge genau heißen, kann je nach Chrome-Version abweichen.
+quiz:
+  - question: Was passiert mit `x` und `y`, nachdem `f()` zurückgekehrt ist?
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        function f() {
+          const x = {};
+          const y = { x };
+          x.y = y;
+        }
+        f();
+    options:
+      - 'Sie bleiben für immer, weil sie aufeinander zeigen.'
+      - 'Sie sind unerreichbar und dürfen freigegeben werden.'
+      - 'Nur `y` wird freigegeben.'
+      - 'Sie werden sofort beim `return` freigegeben.'
+    answer: 1
+    explanation: |
+      Mark-and-Sweep fragt nur nach Erreichbarkeit von den Wurzeln. Der Zyklus ist von außen nicht erreichbar. Freigeben **darf** die Engine beide, **wann** sie es tut, entscheidet sie selbst.
+  - question: Was hält ein Element am Leben, nachdem du `el.remove()` aufgerufen hast? (Mehrfachauswahl)
+    options:
+      - 'Ein Eintrag in einem globalen Array'
+      - 'Ein Click-Listener am Element selbst'
+      - 'Ein nie gestopptes `setInterval`, dessen Callback `el` benutzt'
+      - 'Eine lokale Variable einer Funktion, die schon zurückgekehrt ist und keine Closure hinterlassen hat'
+    answer: [0, 2]
+    explanation: |
+      Das globale Array und die Timer-Liste sind von einer Wurzel aus erreichbar und zeigen auf `el`. Ein Listener **am Element** hängt nur am Element. Ist das Element sonst unerreichbar, ist es der Listener auch. Lokale Variablen verschwinden mit dem Funktionsaufruf, solange keine Closure sie festhält.
+  - question: 'Was gibt dieser Code aus?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        const cache = new WeakMap();
+        cache.set({}, 'Profil');
+        console.log(cache.size);
+    options:
+      - '1'
+      - '0'
+      - 'undefined'
+      - 'TypeError'
+    answer: 2
+    explanation: |
+      `WeakMap` hat keine `size`-Eigenschaft und ist nicht iterierbar. Sonst könnte dein Code beobachten, wann der Garbage Collector Einträge entfernt. Der Zugriff auf eine fehlende Eigenschaft liefert `undefined`.
+  - question: 'Richtig oder falsch: Ein Heap Snapshot in Chrome DevTools beginnt mit einer Garbage Collection.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 0
+    explanation: |
+      Richtig, laut Chrome-Doku. Was im Snapshot steht, ist also noch erreichbar. Darum eignet sich der Vergleich zweier Snapshots, um Lecks zu finden.
+  - question: Was fehlt in diesem React-Effekt?
+    kind: Fehlersuche
+    code:
+      lang: jsx
+      code: |
+        useEffect(() => {
+          const id = setInterval(() => setNow(Date.now()), 1000);
+        }, []);
+    options:
+      - 'Das Dependency-Array muss `[now]` sein.'
+      - 'Die Cleanup-Funktion `return () => clearInterval(id);`'
+      - '`setInterval` darf in Effekten nicht vorkommen.'
+      - 'Nichts, React stoppt Intervalle beim Aushängen selbst.'
+    answer: 1
+    explanation: |
+      React ruft laut react.dev die zurückgegebene Cleanup-Funktion nach dem Aushängen auf. Ohne sie läuft das Intervall weiter und hält die Closure fest. Im Strict Mode lässt React im Entwicklungsmodus einmal zusätzlich Setup und Cleanup laufen: Dann laufen zwei Intervalle, und der Fehler fällt auf.
+  - question: Was braucht `performance.measureUserAgentSpecificMemory()` laut MDN?
+    options:
+      - 'Nur einen sicheren Kontext (HTTPS)'
+      - 'Einen sicheren Kontext und Cross-Origin-Isolation (`crossOriginIsolated`)'
+      - 'Die Erlaubnis des Nutzers per Dialog'
+      - 'Nichts, es läuft in allen Browsern'
+    answer: 1
+    explanation: |
+      Das Dokument muss in einem sicheren Kontext laufen und cross-origin-isoliert sein. Das erreicht eine Seite laut web.dev mit den Headern COOP und COEP. Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) gibt es die Methode nur in Chromium ab 89, als experimentell markiert.
+  - question: Wo legt V8 ein neues Objekt an?
+    options:
+      - 'In der alten Generation'
+      - 'Im Nursery-Bereich der jungen Generation'
+      - 'Auf dem Stack, bis die Funktion endet'
+      - 'Direkt im Code-Bereich'
+    answer: 1
+    explanation: |
+      Laut V8-Blog landen neue Objekte in der Nursery der jungen Generation. Überleben sie eine GC, kommen sie in die Intermediate-Generation, nach einer weiteren in die alte. Grund ist die Generationen-Hypothese: Die meisten Objekte sterben jung.
+sources:
+  - { title: 'MDN: Memory management', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Memory_management' }
+  - { title: 'V8: Trash talk, the Orinoco garbage collector', url: 'https://v8.dev/blog/trash-talk' }
+  - { title: 'Chrome for Developers: Fix memory problems', url: 'https://developer.chrome.com/docs/devtools/memory-problems' }
+  - { title: 'Chrome for Developers: Record heap snapshots', url: 'https://developer.chrome.com/docs/devtools/memory-problems/heap-snapshots' }
+  - { title: 'web.dev: Monitor your web page''s total memory usage with measureUserAgentSpecificMemory()', url: 'https://web.dev/articles/monitor-total-page-memory-usage' }
+  - { title: 'MDN: Performance.measureUserAgentSpecificMemory()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Performance/measureUserAgentSpecificMemory' }
+  - { title: 'MDN: Performance.memory', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Performance/memory' }
+  - { title: 'MDN browser-compat-data: Performance', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/Performance.json' }
+  - { title: 'MDN: WeakRef', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/WeakRef' }
+  - { title: 'MDN: WeakMap', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/WeakMap' }
+  - { title: 'MDN: FinalizationRegistry', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/FinalizationRegistry' }
+  - { title: 'React: useEffect', url: 'https://react.dev/reference/react/useEffect' }
+  - { title: 'Angular: takeUntilDestroyed', url: 'https://angular.dev/api/core/rxjs-interop/takeUntilDestroyed' }
+  - { title: 'Angular: DestroyRef', url: 'https://angular.dev/api/core/DestroyRef' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  DetachedNodesPlayground,
+  LeakModelPlayground,
+  WeakCachePlayground,
+} from '@/components/react/demos/performance/SpeicherMemoryLeaksPlaygrounds';
+
+## Kurz gesagt
+
+In JavaScript gibst du Speicher nie selbst frei. Das macht der **Garbage Collector** (GC). Er räumt alles weg, was dein Programm nicht mehr **erreichen** kann. Was noch erreichbar ist, bleibt, auch wenn du es nie wieder brauchst.
+
+```js
+let report = buildReport();  // anlegen: Speicher wird reserviert
+show(report);                // benutzen
+report = null;               // letzter Verweis weg: GC darf freigeben
+// Wann er es tut, entscheidet die Engine
+```
+
+Ein **Memory Leak** entsteht, wenn etwas Langlebiges auf etwas zeigt, das weg sein sollte. In Single-Page-Apps fällt das besonders auf: Die Seite lädt nie neu, und jede Route oder jeder Dialog kann ein bisschen zurücklassen. Dazu kostet die GC selbst Zeit auf dem Hauptthread, siehe [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+
+## Wie der Garbage Collector entscheidet
+
+### Erreichbar von den Wurzeln
+
+MDN beschreibt den Lebenszyklus von Speicher in drei Schritten: anlegen, benutzen, freigeben. In JavaScript passieren Anlegen und Freigeben fast unsichtbar. Freigegeben wird, was **nicht mehr erreichbar** ist. Startpunkte sind die **Wurzeln** (Roots): laut MDN in JavaScript das globale Objekt, dazu die Variablen der gerade laufenden Funktionen.
+
+```js
+window.app = { user: { name: 'Ada' } }; // erreichbar über die Wurzel window
+let temp = { big: new Array(1e6) };
+temp = null;                            // nichts zeigt mehr darauf: Müll
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 400 236" role="img" aria-labelledby="sml-reach-title">
+    <title id="sml-reach-title">Erreichbarkeit. Von der Wurzel window führen Pfeile zu app, von app zum Store, vom Store zu einem vergessenen Callback und von dort zu einem abgehängten div, das nicht mehr im Dokument hängt. Alles auf diesem Pfad bleibt im Speicher. Daneben zwei Objekte a und b, die aufeinander zeigen, aber von keiner Wurzel erreichbar sind. Sie darf der Garbage Collector freigeben.</title>
+    <defs>
+      <marker id="sml-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fontSize="14">
+      <rect x="10" y="12" width="96" height="30" rx="6" fill="#1e1226" />
+      <text x="58" y="31" textAnchor="middle" fill="#ffffff" fontWeight="700">window</text>
+      <text x="116" y="31" fill="#5b4a63">Wurzel</text>
+
+      <rect x="10" y="66" width="96" height="30" rx="6" fill="#d9efe8" stroke="#0e5c4b" />
+      <text x="58" y="85" textAnchor="middle" fill="#1e1226">app</text>
+      <rect x="10" y="120" width="96" height="30" rx="6" fill="#d9efe8" stroke="#0e5c4b" />
+      <text x="58" y="139" textAnchor="middle" fill="#1e1226">store</text>
+      <rect x="10" y="174" width="96" height="30" rx="6" fill="#fde2d4" stroke="#a8380b" />
+      <text x="58" y="193" textAnchor="middle" fill="#1e1226">callback</text>
+      <rect x="150" y="174" width="110" height="30" rx="6" fill="#fde2d4" stroke="#a8380b" strokeDasharray="4 3" />
+      <text x="205" y="193" textAnchor="middle" fill="#1e1226">div (detached)</text>
+      <text x="150" y="222" fill="#a8380b">vergessen, aber erreichbar: Leck</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" fill="none" markerEnd="url(#sml-arrow)">
+      <line x1="58" y1="42" x2="58" y2="64" />
+      <line x1="58" y1="96" x2="58" y2="118" />
+      <line x1="58" y1="150" x2="58" y2="172" />
+      <line x1="106" y1="189" x2="148" y2="189" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="14">
+      <rect x="250" y="66" width="56" height="30" rx="6" fill="#ffffff" stroke="#8f7ab8" strokeDasharray="4 3" />
+      <text x="278" y="85" textAnchor="middle" fill="#5b4a63">a</text>
+      <rect x="330" y="66" width="56" height="30" rx="6" fill="#ffffff" stroke="#8f7ab8" strokeDasharray="4 3" />
+      <text x="358" y="85" textAnchor="middle" fill="#5b4a63">b</text>
+      <text x="318" y="124" textAnchor="middle" fill="#5b4a63">Zyklus ohne Weg</text>
+      <text x="318" y="140" textAnchor="middle" fill="#5b4a63">von der Wurzel:</text>
+      <text x="318" y="156" textAnchor="middle" fill="#0e5c4b" fontWeight="700">darf weg</text>
+    </g>
+    <g stroke="#8f7ab8" strokeWidth="1.5" fill="none" markerEnd="url(#sml-arrow)">
+      <path d="M306 74 L328 74" />
+      <path d="M330 88 L308 88" />
+    </g>
+  </svg>
+  <figcaption>Vereinfachtes Modell. Der GC folgt Verweisen ab den Wurzeln. Ob du ein Objekt noch brauchst, weiß er nicht.</figcaption>
+</figure>
+
+### Mark-and-Sweep statt Referenzzählung
+
+Früher zählten manche Engines Verweise: Ein Objekt mit null Verweisen wird frei. Daran scheitern Zyklen. Laut MDN nutzt heute **keine** moderne Engine mehr Referenzzählung, alle liefern einen **Mark-and-Sweep**-Collector aus: von den Wurzeln aus alles Erreichbare markieren, den Rest freigeben.
+
+```js
+function link() {
+  const a = {};
+  const b = {};
+  a.partner = b;
+  b.partner = a; // Zyklus
+}
+link(); // Referenzzählung: beide hätten 1 Verweis. Mark-and-Sweep: beide unerreichbar
+```
+
+Ob und wann freigegeben wird, kannst du nicht steuern. Laut MDN lässt sich die GC aus JavaScript nicht auslösen, Engines bieten das höchstens hinter Flags an (in Node.js z.B. `--expose-gc`).
+
+### Generationen in V8
+
+Der V8-Blogartikel „Trash talk“ (Peter Marshall, Januar 2019) beschreibt den GC von Chrome und Node.js, genannt Orinoco. Grundlage ist die **Generationen-Hypothese**: Die meisten Objekte sterben jung.
+
+```js
+items.map((item) => ({ ...item, label: format(item) })) // viele Zwischenobjekte
+  .filter(isVisible)                                   // sterben gleich wieder
+  .forEach(render);
+```
+
+- **Junge Generation:** Neue Objekte landen in der **Nursery**. Wer eine GC überlebt, kommt in die **Intermediate**-Generation, wer noch eine überlebt, in die alte. Aufgeräumt wird sie vom **Scavenger**: Er kopiert die Überlebenden in eine freie Hälfte (Semi-Space). Laut V8 ist deshalb immer die Hälfte des Platzes der jungen Generation leer.
+- **Alte Generation:** Hier räumt der **Mark-Compact** auf: markieren, fegen, verdichten. Das Markieren beginnt, wenn sich der Heap einer Grenze nähert.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 400 136" role="img" aria-labelledby="sml-gen-title">
+    <title id="sml-gen-title">Generationen in V8. Neue Objekte kommen in die Nursery der jungen Generation, Überlebende einer GC in die Intermediate-Generation, Überlebende einer weiteren in die alte Generation. Die junge Generation räumt der Scavenger auf, die alte der Mark-Compact.</title>
+    <defs>
+      <marker id="sml-arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g transform="translate(0 8)">
+    <g fontFamily="system-ui, sans-serif" fontSize="14" fill="#1e1226">
+      <rect x="6" y="18" width="226" height="62" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <text x="14" y="12" fontWeight="700">Junge Generation</text>
+      <rect x="16" y="32" width="90" height="36" rx="6" fill="#ffffff" stroke="#8f7ab8" />
+      <text x="61" y="55" textAnchor="middle">Nursery</text>
+      <rect x="132" y="32" width="90" height="36" rx="6" fill="#ffffff" stroke="#8f7ab8" />
+      <text x="177" y="55" textAnchor="middle">Intermediate</text>
+      <rect x="282" y="18" width="112" height="62" rx="8" fill="#e8e2d8" stroke="#5b4a63" />
+      <text x="290" y="12" fontWeight="700">Alte Generation</text>
+      <text x="338" y="55" textAnchor="middle">langlebig</text>
+      <text x="14" y="100" fill="#5b4a63">Scavenger: oft, kurze Pause</text>
+      <text x="282" y="100" fill="#5b4a63">Mark-Compact:</text>
+      <text x="282" y="116" fill="#5b4a63">ganzer Heap</text>
+      <text x="14" y="116" fill="#5b4a63">{'neu: new, {}, [] …'}</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" fill="none" markerEnd="url(#sml-arrow2)">
+      <line x1="106" y1="50" x2="130" y2="50" />
+      <line x1="222" y1="50" x2="280" y2="50" />
+    </g>
+    </g>
+  </svg>
+  <figcaption>Nach V8 „Trash talk“ (2019). Die Pfeile bedeuten: hat eine GC überlebt.</figcaption>
+</figure>
+
+### GC-Pausen und Ruckeln
+
+V8 hat viel Arbeit auf Hilfsthreads verlagert. Laut „Trash talk“ scavengt V8 **parallel** auf Hilfsthreads und dem Hauptthread, bleibt dabei aber „stop-the-world“: JavaScript wartet. Beim Mark-Compact laufen Markieren und Fegen großteils **nebenläufig**, während JavaScript weiterläuft. Die Abschlussphase des Markierens pausiert aber den Hauptthread. Laut V8 sank die Scavenger-Zeit auf dem Hauptthread durch das parallele Arbeiten um 20 bis 50 %, je nach Last.
+
+```js
+// pro pointermove: neues Objekt, neues Array
+el.addEventListener('pointermove', (e) => {
+  const pos = { x: e.clientX, y: e.clientY }; // stirbt jung
+  trail.push(pos);
+  if (trail.length > 50) trail = trail.slice(-50); // neues Array, jedes Mal
+});
+```
+
+Vereinfacht: Je mehr du in heißen Pfaden anlegst, desto öfter ist die junge Generation voll und desto öfter pausiert der Scavenger den Hauptthread. Langlebige Daten wandern in die alte Generation und machen die großen Läufe teurer. In einer Animation oder Interaktion fällt so eine Pause als Ruckler auf. Erst im Performance-Panel nachsehen, ob GC-Einträge in den langsamen Frames stecken, dann Objekte wiederverwenden.
+
+## Was ein Memory Leak ist
+
+Die Chrome-Doku unterscheidet zwei Probleme:
+
+- **Memory Leak:** Ein Fehler, durch den die Seite **mit der Zeit immer mehr** Speicher braucht.
+- **Memory Bloat:** Die Seite braucht **mehr als nötig**, wächst aber nicht weiter. Zum Beispiel eine Liste mit 50.000 gerenderten Zeilen.
+
+```js
+// Bloat: viel, aber konstant
+renderAll(rows);              // 50.000 Zeilen im DOM
+// Leak: wächst mit jeder Wiederholung
+router.on('enter', () => openDialog()); // jeder Dialog hinterlässt Reste
+```
+
+Gegen Bloat helfen weniger Daten und weniger DOM, siehe [Große Datenmengen](/performance/grosse-datenmengen/). Gegen Lecks hilft nur Aufräumen. Ein Leck merkst du an der Wiederholung: Speicher, der nach jedem Durchlauf ein Stück höher liegt.
+
+## Typische Lecks in SPAs
+
+### Listener und Abos auf langlebigen Objekten
+
+Das häufigste Muster: Eine Komponente meldet sich bei etwas an, das länger lebt als sie selbst: `window`, `document`, ein globaler Store, ein WebSocket. Der Callback ist eine Closure und zeigt auf Daten und DOM der Komponente. Solange die Anmeldung besteht, bleibt alles erreichbar.
+
+```js
+function mount(el, store) {
+  const onResize = () => layout(el);
+  window.addEventListener('resize', onResize);    // window lebt ewig
+  const off = store.subscribe(() => render(el));  // Store auch
+  return () => {
+    window.removeEventListener('resize', onResize);
+    off();
+    el.remove();
+  };
+}
+```
+
+Ein Listener **am eigenen Element** ist dagegen harmlos: Wird das Element unerreichbar, ist es der Listener auch. Mehrere Listener auf einmal entfernst du am bequemsten mit `AbortController` und der Option `signal`, das steht in [Events effizient](/performance/events-effizient/).
+
+<div className="not-prose demo-island" data-pagefind-ignore><LeakModelPlayground /></div>
+
+### Timer, die weiterlaufen
+
+Ein `setInterval` läuft, bis du `clearInterval` aufrufst. Der Browser hält den Callback in seiner Timer-Liste, und mit ihm alles, was die Closure benutzt. Ein einmaliges `setTimeout` gibt seinen Callback nach dem Aufruf frei, kann aber noch auf eine längst entfernte Komponente zugreifen.
+
+```js
+const id = setInterval(() => {
+  chart.update(fetchLatest()); // hält chart fest, solange das Intervall läuft
+}, 5000);
+// beim Aushängen:
+clearInterval(id);
+```
+
+### Abgehängte DOM-Knoten
+
+Ein Knoten ist laut Chrome-Doku **detached**, wenn er aus dem DOM entfernt ist, JavaScript aber noch auf ihn verweist. Ein Verweis auf einen Knoten in einem abgehängten Teilbaum hält den ganzen Teilbaum: Über `parentNode` und `children` ist alles darin erreichbar.
+
+```js
+const rows = [];
+function addRow(text) {
+  const tr = table.insertRow();
+  tr.textContent = text;
+  rows.push(tr); // Verweis für später
+}
+table.replaceChildren(); // Tabelle geleert, aber rows hält jede Zeile
+```
+
+Typische Verstecke: Arrays mit „zuletzt geöffneten“ Elementen, Maps von ID zu Element, Variablen in Modulen, Closures in Listenern.
+
+<div className="not-prose demo-island" data-pagefind-ignore><DetachedNodesPlayground /></div>
+
+### Caches ohne Grenze
+
+Ein Cache in einer Modulvariable lebt so lange wie die Seite. Ohne Grenze wächst er mit jeder neuen Anfrage. Das ist kein Fehler im GC, sondern genau das, was du programmiert hast.
+
+```js
+const cache = new Map();
+export async function getProduct(id) {
+  if (!cache.has(id)) cache.set(id, await fetchProduct(id)); // wächst ewig
+  return cache.get(id);
+}
+```
+
+Abhilfe: eine Obergrenze (z.B. LRU, siehe Übung), ein Ablaufdatum oder eine `WeakMap`, wenn die Schlüssel Objekte sind.
+
+### Closures, die zu viel festhalten
+
+Eine Closure hält jede Variable fest, die sie benutzt. Lebt die Closure lange (als Listener, im Timer, im Cache), lebt auch das große Objekt.
+
+<CodeCompare
+  lang="js"
+  badNote="Die Closure benutzt report: 20 MB bleiben, solange der Listener lebt"
+  goodNote="Nur den kleinen Wert herausziehen, report darf weg"
+  bad={`const report = await loadReport();   // groß
+button.addEventListener('click', () => {
+  alert(report.total);
+});`}
+  good={`const { total } = await loadReport();
+button.addEventListener('click', () => {
+  alert(total);
+});`}
+/>
+
+### Observer, die nie getrennt werden
+
+`ResizeObserver`, `IntersectionObserver` und `MutationObserver` beobachten, bis du `disconnect()` aufrufst. Beobachten sie etwas Langlebiges wie `document.body`, läuft ihr Callback weiter und hält seine Closure fest.
+
+```js
+const ro = new ResizeObserver(() => resizeChart(chart));
+ro.observe(document.body); // body lebt ewig, chart damit auch
+// beim Aushängen:
+ro.disconnect();
+```
+
+## In React und Angular
+
+**React:** Ein Effekt gibt eine Cleanup-Funktion zurück. Laut react.dev ruft React sie vor jedem neuen Durchlauf mit geänderten Abhängigkeiten und nach dem Aushängen auf. Sie soll rückgängig machen, was das Setup getan hat.
+
+```jsx
+useEffect(() => {
+  const ctrl = new AbortController();
+  window.addEventListener('resize', onResize, { signal: ctrl.signal });
+  const id = setInterval(poll, 5000);
+  return () => {
+    ctrl.abort();
+    clearInterval(id);
+  };
+}, []);
+```
+
+Im Strict Mode lässt React laut react.dev im Entwicklungsmodus vor dem ersten echten Setup einmal zusätzlich Setup und Cleanup laufen. Fehlt das Cleanup, siehst du doppelte Listener oder Intervalle schon beim Entwickeln.
+
+**Angular:** `takeUntilDestroyed()` beendet laut angular.dev ein Observable, wenn der aufrufende Kontext (Komponente, Direktive, Service) zerstört wird. Ohne Argument holt es sich `DestroyRef` per Injection, braucht also einen Injection Context wie den Konstruktor. Laut angular.dev ist es seit Version 19 stabil.
+
+```ts
+export class PriceTicker {
+  private prices = inject(PriceService);
+  constructor() {
+    this.prices.updates$
+      .pipe(takeUntilDestroyed()) // beendet das Abo beim Zerstören
+      .subscribe((p) => (this.price = p));
+  }
+}
+```
+
+Für alles ohne Observable registrierst du ein Gegenstück bei `DestroyRef`. `onDestroy` gibt laut angular.dev eine Funktion zurück, mit der du den Callback wieder abmeldest.
+
+```ts
+const destroyRef = inject(DestroyRef);
+const id = setInterval(() => this.poll(), 5000);
+destroyRef.onDestroy(() => clearInterval(id));
+```
+
+## Speicher messen
+
+### Heap Snapshots vergleichen
+
+Das wichtigste Werkzeug ist das **Memory**-Panel in Chrome DevTools. Laut Chrome-Doku beginnt jede Snapshot-Aufnahme mit einer Garbage Collection. Was im Snapshot steht, ist also noch erreichbar.
+
+```text
+1. Memory > Heap snapshot > Take snapshot
+2. Verdächtige Aktion mehrmals: Dialog öffnen und schließen, 5×
+3. Take snapshot
+4. Ansicht Comparison: Welche Konstruktoren wachsen mit?
+5. Class filter: Detached  → abgehängte Knoten
+6. Objekt wählen, unten Retainers lesen: Wer hält es fest?
+```
+
+- **Summary** gruppiert nach Konstruktor. Der Filter „Objects allocated between Snapshot 1 and Snapshot 2“ zeigt nur Neues.
+- **Comparison** zeigt die Differenz zweier Snapshots.
+- **Retainers** listet die Objekte, die auf das gewählte zeigen. Der Pfad endet bei einer Wurzel, oft `Window`.
+- **Shallow Size** ist der Speicher des Objekts selbst, **Retained Size** das, was mit ihm frei würde.
+
+Laut Chrome-Doku gibt es im Memory-Panel auch den Profiltyp **Detached elements**: Er listet direkt die abgehängten Knoten, die JavaScript noch festhält. Mit **Allocations on timeline** siehst du, wann Objekte entstehen: Blaue Balken zeigen laut Chrome-Doku neue Allokationen, das sind die Leck-Kandidaten.
+
+### Performance-Panel und Task-Manager
+
+Für den groben Verlauf reichen zwei Werkzeuge. Im **Performance**-Panel schaltest du die Checkbox **Memory** ein und nimmst eine Aufnahme auf. Die Chrome-Doku rät, Anfang und Ende mit dem Button **Collect garbage** zu erzwingen. Liegt der JS-Heap am Ende höher als am Anfang, ist das ein Hinweis auf ein Leck.
+
+```js
+// Testschleife für eine Aufnahme: zehnmal dieselbe Aktion
+for (let i = 0; i < 10; i++) {
+  await openDialog();
+  await closeDialog();
+}
+```
+
+Den **Task-Manager** von Chrome öffnest du mit Umschalt+Esc. Per Rechtsklick auf die Kopfzeile blendest du die Spalte **JavaScript memory** ein. Wächst die Zahl dauernd, legt die Seite immer mehr an. Was genau, zeigt nur der Snapshot. Wie du Aufnahmen im Performance-Panel liest, steht in [Das Performance-Panel lesen](/performance/devtools-performance/).
+
+### performance.memory und measureUserAgentSpecificMemory
+
+Für Messungen im Feld gibt es zwei APIs. Die alte ist `performance.memory`. Laut MDN ist sie **veraltet** und **nicht standardisiert**, laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) nur in Chromium. Sie zeigt nur den JS-Heap. MDN nennt die Werte unzuverlässig: zu hoch, wenn Seiten sich einen Heap teilen, zu niedrig bei Workern und fremden iframes in eigenen Heaps.
+
+```js
+// nicht standardisiert, nur Chromium, ungenau
+const { usedJSHeapSize, totalJSHeapSize } = performance.memory ?? {};
+```
+
+Der Nachfolger ist `performance.measureUserAgentSpecificMemory()`. Er schätzt den Speicher der ganzen Seite inklusive DOM, iframes und Worker im selben Prozess. Laut web.dev wartet das Ergebnis auf die nächste Garbage Collection, nach einer Frist (derzeit 20 Sekunden) erzwingt Chrome eine.
+
+```js
+if (crossOriginIsolated && performance.measureUserAgentSpecificMemory) {
+  const result = await performance.measureUserAgentSpecificMemory();
+  console.log(result.bytes, result.breakdown);
+}
+```
+
+<Callout type="achtung" title="Nur mit Cross-Origin-Isolation und nur in Chromium">
+`measureUserAgentSpecificMemory()` braucht laut MDN einen sicheren Kontext und `crossOriginIsolated`. Das erreicht eine Seite mit den Response-Headern COOP und COEP. Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) gibt es die Methode ab Chrome 89, nicht in Firefox und Safari, als experimentell markiert. Diese Lernseite liegt auf GitHub Pages und kann keine eigenen Header setzen. Sie ist nicht cross-origin-isoliert, darum nutzen die Playgrounds die API nicht. Die Werte sind laut MDN und web.dev außerdem nicht zwischen Browsern vergleichbar.
+</Callout>
+
+## Schwache Referenzen
+
+### WeakMap und WeakSet
+
+Eine `WeakMap` hält ihre **Schlüssel** schwach fest. Laut MDN bestimmt die Erreichbarkeit des Schlüssels, ob der Wert lebt, nicht umgekehrt. Schlüssel müssen Objekte oder nicht registrierte Symbole sein. Damit du den GC nicht beobachten kannst, gibt es weder `size` noch Iteration.
+
+```js
+const meta = new WeakMap();
+function track(el) {
+  meta.set(el, { openedAt: Date.now() }); // hält el nicht fest
+}
+// el verschwindet aus dem DOM und aus deinem Code: Eintrag darf mit weg
+```
+
+Das passt für Zusatzdaten zu Objekten, die jemand anderes verwaltet: DOM-Knoten, Objekte einer Bibliothek, Komponenteninstanzen. Für einen Cache mit Strings oder Zahlen als Schlüssel passt es nicht.
+
+<div className="not-prose demo-island" data-pagefind-ignore><WeakCachePlayground /></div>
+
+### WeakRef und FinalizationRegistry
+
+Eine `WeakRef` zeigt auf ein Objekt, ohne es festzuhalten. `deref()` liefert das Objekt oder `undefined`, wenn es schon eingesammelt wurde. Eine `FinalizationRegistry` ruft einen Callback auf, nachdem ein registriertes Objekt eingesammelt wurde, vielleicht.
+
+```js
+const ref = new WeakRef(bigImage);
+const registry = new FinalizationRegistry((key) => console.log('weg:', key));
+registry.register(bigImage, 'hero');
+// später, in einem anderen Task:
+ref.deref()?.draw(); // kann undefined sein, muss aber nicht
+```
+
+<Callout type="achtung" title="Kein Verhalten auf GC-Timing bauen">
+Laut MDN gibt es keine Garantie, **wann** der Callback einer FinalizationRegistry läuft oder **ob** überhaupt. WeakRef und FinalizationRegistry sind laut MDN nur zum Speichersparen in lange laufenden Programmen gedacht und am besten zu vermeiden. Was du in einer Engine beobachtest, kann in einer anderen oder der nächsten Version anders sein. Für verlässliches Aufräumen nimm `try … finally` oder ein explizites `dispose()`.
+</Callout>
+
+Ein Detail aus MDN: Hast du gerade eine `WeakRef` angelegt oder `deref()` aufgerufen, bleibt das Ziel mindestens bis zum Ende des aktuellen JavaScript-Jobs am Leben. Einsammeln „siehst“ du also frühestens in einem späteren Task.
+
+## Typische Fehler
+
+- **„Der GC räumt das schon auf.“** Er räumt nur Unerreichbares auf. Was ein Listener an `window` festhält, bleibt.
+- **Nur beim Einhängen denken.** Jede Anmeldung (Listener, Abo, Timer, Observer) braucht ein Gegenstück beim Aushängen.
+- **Knoten entfernen, Verweise behalten.** `el.remove()` hängt ab, löscht aber nicht. Arrays, Maps und Closures halten weiter.
+- **Caches ohne Grenze.** Eine `Map` auf Modulebene wächst so lange wie die Sitzung.
+- **`performance.memory` als Wahrheit.** Nicht standardisiert, nur Chromium und laut MDN ungenau. Lecks findest du mit Snapshots.
+- **Auf GC-Timing bauen.** `FinalizationRegistry` und `WeakRef` sind für Speicher, nicht für Programmlogik.
+- **Einen Snapshot allein lesen.** Erst der Vergleich nach mehreren Wiederholungen trennt Lecks von Caches.
+
+<CodeCompare
+  lang="js"
+  badNote="Registriert, aber nie abgemeldet"
+  goodNote="Ein AbortController für alle Listener, dazu Timer und Abo"
+  bad={`function mount(el) {
+  window.addEventListener('scroll', () => sync(el));
+  setInterval(() => refresh(el), 10_000);
+  return () => el.remove();
+}`}
+  good={`function mount(el) {
+  const ctrl = new AbortController();
+  window.addEventListener('scroll', () => sync(el), { signal: ctrl.signal });
+  const id = setInterval(() => refresh(el), 10_000);
+  return () => { ctrl.abort(); clearInterval(id); el.remove(); };
+}`}
+/>

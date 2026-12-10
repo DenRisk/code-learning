@@ -1,0 +1,673 @@
+---
+title: Request-Waterfalls und Ressourcenpriorität
+navTitle: Waterfalls und Priorität
+topic: performance
+group: netzwerk
+summary: 'Den Wasserfall im Network-Panel lesen: Initiator, Priority und Warteschlange. Warum jede Ebene einer Request-Kette mindestens eine Rundreise kostet, wie du Ketten flach machst (früh entdecken, Promise.all, Daten mitliefern) und wie Chromium Prioritäten vergibt und fetchpriority sie verschiebt.'
+level: Fortgeschritten
+tags: [Request-Waterfall, Request-Kette, Promise.all, fetchpriority, DevTools Network]
+cheatsheet:
+  - 'Ein **Request-Waterfall** zeigt jeden Request als Balken auf einer Zeitachse. Treppen bedeuten: Ein Request startet erst, wenn ein anderer fertig ist.'
+  - 'Jede Ebene einer Kette kostet **mindestens eine Rundreise** (RTT). Vier Ebenen bei 300 ms RTT sind mindestens 1,2 s, egal wie klein die Dateien sind.'
+  - 'Im Network-Panel: **Initiator** sagt, wer den Request ausgelöst hat (Parser, Script, Redirect …). **Shift** plus Hover färbt Initiatoren grün und Abhängige rot.'
+  - 'Die Spalte **Priority** blendest du bei Bedarf per Rechtsklick auf den Tabellenkopf ein. Mit **Big request rows** siehst du unten die erste, oben die finale Priorität.'
+  - 'Ketten flach machen: **früh entdecken** (im HTML nennen, preload), **parallel laden** (`Promise.all` statt `await` nacheinander), **Daten mitliefern** (im HTML statt per Extra-Request), kein `@import`.'
+  - '`Promise.all` startet nichts. Die Requests starten beim Aufruf von `fetch()`. Parallel wird es, weil alle `fetch()` vor dem ersten `await` laufen.'
+  - 'Chromium vergibt fünf Stufen: Highest, High, Medium, Low, Lowest. Bilder starten mit Low und steigen beim Layout auf High, wenn sie im Viewport liegen.'
+  - '**preload** hilft beim Entdecken, lädt aber mit der normalen Priorität. **fetchpriority** ändert die Reihenfolge, hilft aber nicht beim Entdecken.'
+  - '`fetchpriority="high"` oder `"low"` an `img`, `link`, `script`, bei `fetch()` die Option `priority`. Laut MDN-Daten ab Chrome 101, Firefox 132, Safari 17.2 (geprüft Dezember 2026).'
+notes:
+  - point: 'Ein **Request-Waterfall** zeigt jeden Request als Balken auf einer Zeitachse. **Lange Balken** sind langsame Requests, **Treppen** sind Ketten.'
+    explain: 'Bei einer Treppe startet ein Request erst, wenn ein anderer fertig ist. Dieselben Daten liest du auch per JavaScript aus Resource Timing.'
+    code:
+      lang: js
+      code: |
+        // Startzeit und Auslöser aller Requests dieser Seite, nach Start sortiert
+        performance.getEntriesByType('resource')
+          .sort((a, b) => a.startTime - b.startTime)
+          .map((e) => [e.initiatorType, Math.round(e.startTime), e.name]);
+    preview:
+      html: '<p>Kette</p><div class="r"><i style="margin-left:0">1</i></div><div class="r"><i style="margin-left:25%">2</i></div><div class="r"><i style="margin-left:50%">3</i></div><p>Parallel</p><div class="r"><i style="margin-left:0">1</i></div><div class="r"><i style="margin-left:0">2</i></div><div class="r"><i style="margin-left:0">3</i></div>'
+      css: |
+        p { margin: 6px 0 4px; font: 700 12px system-ui; color: #1e1226; }
+        .r { margin: 0 0 4px; }
+        .r i { display: block; box-sizing: border-box; width: 25%; padding: 2px 6px; font: 12px system-ui; font-style: normal; background: #f3e8f7; border-left: 4px solid #c21366; }
+  - point: 'Jede Ebene einer Kette kostet **mindestens eine Rundreise** (RTT). Vier Ebenen bei 300 ms RTT sind mindestens 1,2 s, egal wie klein die Dateien sind.'
+    explain: 'Erst wenn die Antwort da ist, kennt der Browser den nächsten Request. Mehr Bandbreite ändert daran nichts. Abhilfe: früh entdecken, parallel laden, Daten mitliefern.'
+    code:
+      lang: text
+      code: |
+        HTML → CSS → @import base.css → Font              (blockiert das Rendern)
+        HTML → app.js → fetch products.json → hero.jpg     (verzögert das LCP-Bild)
+  - point: 'Die Spalte **Initiator** sagt, wer einen Request ausgelöst hat. **Shift** plus Hover färbt Initiatoren grün und Abhängige rot.'
+    explain: 'Mögliche Auslöser sind Parser, Script, Redirect, Early Hints oder Other. Steht bei einem wichtigen Bild „Script“, findet der Preload Scanner es nicht: Es startet erst, wenn das Skript geladen ist und gelaufen ist.'
+    code:
+      lang: html
+      code: |
+        <link rel="stylesheet" href="app.css"> <!-- Initiator: Parser -->
+        <script src="app.js" defer></script>   <!-- Initiator: Parser -->
+        <!-- app.js ruft fetch('/products.json') auf → Initiator: Script -->
+        <!-- app.js setzt img.src = 'hero.jpg'     → Initiator: Script -->
+  - point: 'Die Spalte **Priority** blendest du per Rechtsklick auf den Tabellenkopf ein. Mit **Big request rows** zeigt sie unten die erste, oben die finale Priorität.'
+    explain: 'So siehst du, ob ein Bild erst beim Layout hochgestuft wurde. Im Timing-Tab zeigt **Queueing**, ob ein Request gewartet hat, zum Beispiel weil bei HTTP/1.1 schon sechs Verbindungen offen sind.'
+  - point: '`Promise.all` startet nichts. Der Request startet beim Aufruf von `fetch()`, nicht beim `await`.'
+    explain: 'Parallel wird es, weil alle `fetch()`-Aufrufe vor dem ersten `await` stehen. Hängt ein Request wirklich vom anderen ab, bleibt diese Stufe nacheinander. Starte dann wenigstens alles Unabhängige vorher.'
+    code:
+      lang: js
+      code: |
+        const a = fetch('/a.json');
+        const b = fetch('/b.json');
+        await a;
+        await b;
+        const c = await fetch('/c.json');
+        // a und b parallel (1 Rundreise), c danach (2. Rundreise)
+  - point: 'Statt drei `await` nacheinander: **`Promise.all`**. Aus drei Rundreisen wird etwa eine.'
+    explain: '`Promise.all` lehnt laut MDN ab, sobald eines der Promises ablehnt. Sollen die anderen Ergebnisse trotzdem zählen, nimm `Promise.allSettled`.'
+    code:
+      lang: js
+      code: |
+        const [user, cart, news] = await Promise.all([
+          getJson('/api/user'),
+          getJson('/api/cart'),
+          getJson('/api/news'),
+        ]);
+  - point: 'Chromium vergibt fünf Stufen: Highest, High, Medium, Low, Lowest. **Bilder** starten mit **Low** und steigen beim Layout auf High, wenn sie im Viewport liegen.'
+    explain: 'Seit Chrome 117 bekommen die ersten fünf großen Bilder (über 10.000 px²) vorher schon Medium. Bis zum Layout konkurriert ein LCP-Bild also mit niedriger Priorität. `fetchpriority="high"` gibt ihm High von Anfang an.'
+    code:
+      lang: html
+      code: |
+        <!-- startet Low, wird nach dem Layout High -->
+        <img src="hero.jpg" alt="…">
+        <!-- startet sofort High -->
+        <img src="hero.jpg" alt="…" fetchpriority="high">
+  - point: '**preload** hilft beim Entdecken, lädt aber mit der normalen Priorität. **fetchpriority** ändert die Reihenfolge, hilft aber nicht beim Entdecken.'
+    explain: 'Ein LCP-Bild aus CSS braucht deshalb beides. Beide sind Hinweise, kein Zwang. Wenn alles wichtig ist, ist nichts wichtig: Hebe nur, was der erste Bildschirm braucht.'
+    code:
+      lang: html
+      code: |
+        <link rel="preload" href="/img/hero.avif" as="image" fetchpriority="high">
+  - point: '`fetchpriority="high"` oder `"low"` an `img`, `link`, `script`, bei `fetch()` die Option `priority`. Laut MDN-Daten ab Chrome 101, Firefox 132, Safari 17.2.'
+    explain: 'Das ist ein Hinweis: Wie stark er wirkt, entscheidet der Browser. Die Daten wurden im Dezember 2026 geprüft. web.dev nennt für Chrome Version 102.'
+    code:
+      lang: js
+      code: |
+        // Wichtig für den ersten Bildschirm
+        const products = fetch('/api/products', { priority: 'high' });
+        // Kann warten
+        fetch('/api/recommendations', { priority: 'low' });
+  - point: '**Daten mitliefern** macht die Kette kürzer: Startdaten als JSON direkt ins HTML schreiben statt per Extra-Request holen.'
+    explain: 'Ein `<script>` mit einem Typ, der kein JavaScript ist, ist laut HTML-Standard ein Datenblock: Der Browser führt ihn nicht aus. Server-Rendering macht im Prinzip dasselbe.'
+    code:
+      lang: html
+      code: |
+        <script type="application/json" id="initial-data">
+          { "products": [{ "id": 1, "image": "/hero.jpg" }] }
+        </script>
+        <script type="module">
+          const data = JSON.parse(document.getElementById('initial-data').textContent);
+        </script>
+terms:
+  - { term: 'Request-Waterfall', definition: 'Darstellung aller Requests einer Seite als Balken auf einer Zeitachse. Im Network-Panel die Spalte Waterfall.' }
+  - { term: 'Request-Kette', definition: 'Requests, die nacheinander starten müssen, weil erst die Antwort des einen den nächsten verrät. Jede Ebene kostet mindestens eine Rundreise.' }
+  - { term: 'Kritische Request-Kette', definition: 'Eine Kette aus Requests, die das erste Rendern blockieren können, z.B. HTML, CSS, @import, Font.' }
+  - { term: 'Initiator', definition: 'Wer einen Request ausgelöst hat: der HTML-Parser, ein Skript, ein Redirect, Early Hints oder etwas anderes.' }
+  - { term: 'Ressourcenpriorität', definition: 'Die Stufe, mit der der Browser einen Request einplant. Chromium nennt sie in den DevTools Highest, High, Medium, Low und Lowest.' }
+  - { term: 'fetchpriority', definition: 'HTML-Attribut (high, low, auto) an img, link und script. Ein Hinweis, der die Priorität innerhalb desselben Ressourcentyps verschiebt.' }
+  - { term: 'Queueing', definition: 'Phase im Timing-Tab: Der Request wartet, z.B. weil wichtigere Requests vorgehen oder bei HTTP/1.1 schon sechs Verbindungen offen sind.' }
+related:
+  - html/ressourcen-laden
+  - html/resource-hints
+  - html/script-laden
+  - performance/request-weg
+  - performance/performance-apis
+  - performance/lcp-bild-layout-shifts
+  - performance/requests-planen
+interview:
+  - question: Was ist ein Request-Waterfall, und warum ist eine lange Kette schlimmer als viele Dateien?
+    level: leicht
+    kind: Definition
+    short: |
+      Der Waterfall zeigt jeden Request als Balken auf einer Zeitachse. Eine Treppe heißt: Ein Request startet erst, wenn der vorige fertig ist, weil erst dessen Antwort den nächsten verrät. Jede Ebene kostet mindestens eine Rundreise. Viele parallele Requests kosten zusammen oft nur eine.
+    detail: |
+      Typische Ketten:
+
+      - HTML → CSS → `@import` → Font
+      - HTML → JS → `fetch()` → Daten → Bild aus den Daten
+
+      Bei 300 ms RTT kosten vier Ebenen mindestens 1,2 s, auch wenn jede Datei nur ein paar Byte hat. Mehr Bandbreite ändert daran nichts. Abhilfe: früh entdecken, parallel laden, Daten mitliefern.
+    pitfalls:
+      - 'Nur auf Dateigrößen schauen. Kleine Dateien in einer langen Kette sind langsamer als eine große Datei, die früh startet.'
+  - question: Was ist an diesem Code langsam, und wie machst du ihn schneller?
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        const user = await getJson('/api/user');
+        const cart = await getJson('/api/cart');
+        const news = await getJson('/api/news');
+        render(user, cart, news);
+    short: |
+      Die drei Requests hängen nicht voneinander ab, laufen aber nacheinander. Jedes `await` wartet auf die vorige Antwort, das sind drei Rundreisen statt einer. Ich starte alle drei sofort und warte mit `Promise.all` gemeinsam.
+    detail: |
+      Der Request startet beim Aufruf von `fetch()`, nicht beim `await`. Parallel wird es also, wenn alle Aufrufe vor dem ersten `await` stehen. `Promise.all` lehnt ab, sobald eines der Promises ablehnt. Sollen die anderen Ergebnisse trotzdem zählen, nimm `Promise.allSettled`. Das empfiehlt auch die Next.js-Doku.
+    example:
+      lang: js
+      code: |
+        const [user, cart, news] = await Promise.all([
+          getJson('/api/user'),
+          getJson('/api/cart'),
+          getJson('/api/news'),
+        ]);
+    pitfalls:
+      - 'Parallelisieren, was wirklich voneinander abhängt. Braucht `cart` die `user.id`, bleibt diese Stufe nacheinander.'
+  - question: Was ist der Unterschied zwischen preload und fetchpriority?
+    level: mittel
+    kind: Vergleich
+    short: |
+      preload sorgt dafür, dass der Browser eine Datei **früh entdeckt**, lädt sie aber mit der normalen Priorität ihres Typs. fetchpriority ändert die **Priorität**, hilft aber nicht beim Entdecken. Für ein LCP-Bild aus CSS brauchst du beides.
+    detail: |
+      So beschreibt es web.dev. Beide sind Hinweise, kein Zwang. Ein preload ohne Nutzen kostet Bandbreite, und ein `high` für alles macht nichts schneller: Wenn alles wichtig ist, ist nichts wichtig.
+    example:
+      lang: html
+      code: |
+        <link rel="preload" href="/img/hero.avif" as="image" fetchpriority="high">
+  - question: Das LCP-Bild startet im Waterfall erst spät. Wie findest du heraus, warum?
+    level: mittel
+    kind: Debugging
+    short: |
+      Im Network-Panel schaue ich auf drei Dinge: **Initiator** (Parser oder Script?), **Startzeit** im Waterfall (worauf wartet es?) und **Priority** (Low oder High?). Startet es per Script, ist es eine Kette. Ist es früh da, aber Low, fehlt `fetchpriority="high"`.
+    detail: |
+      - **Shift + Hover** über das Bild zeigt den Initiator grün. Ist es ein JS-Bundle, findet der Preload Scanner das Bild nicht.
+      - **Big request rows** zeigen in der Spalte Priority die erste und die finale Priorität. Low unten und High oben heißt: Chrome hat es erst beim Layout hochgestuft.
+      - Im **Timing**-Tab zeigt Queueing, ob es auf andere Requests gewartet hat.
+
+      Abhilfe je nach Ursache: Bild ins HTML, `preload`, `fetchpriority="high"`, kein `loading="lazy"`.
+    pitfalls:
+      - 'Nur die Dauer des Bild-Requests ansehen. Das Problem ist oft nicht der Download, sondern der späte Start.'
+  - question: 'Warum hat ein Bild im Network-Panel erst Low und dann High?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      In Chromium starten Bilder laut web.dev mit Low. Erst beim Layout weiß der Browser, welche Bilder im Viewport liegen, und stuft diese auf High hoch. Seit Chrome 117 bekommen die ersten fünf großen Bilder vorher schon Medium.
+    detail: |
+      Bis zum Layout verliert ein LCP-Bild deshalb Zeit gegen Skripte und andere Dateien. `fetchpriority="high"` gibt ihm die hohe Priorität von Anfang an. Mit Big request rows siehst du beide Werte: unten die erste, oben die finale Priorität.
+  - question: In einer React-App lädt jede Komponente ihre Daten im useEffect. Was ist das Problem, und wie baust du es um?
+    level: schwer
+    kind: Architektur
+    short: |
+      Das erzeugt Netzwerk-Wasserfälle: Die Eltern-Komponente lädt, rendert dann die Kinder, und erst die starten ihre Requests. react.dev nennt genau das als Nachteil. Besser: Datenbedarf auf die Route heben und parallel laden, die Daten-Funktion des Frameworks oder einen Client-Cache mit Preloading nutzen.
+    detail: |
+      react.dev listet für Fetching in Effects: läuft nicht auf dem Server, erzeugt leicht Wasserfälle, lädt nichts vorab und cacht nichts. Laut react.dev gilt das für Laden beim Mounten mit jeder Bibliothek.
+
+      In Next.js laden Layouts und Pages parallel. Innerhalb einer Komponente werden mehrere `await` aber nacheinander ausgeführt. Die Doku empfiehlt dann `Promise.all` oder eine Preload-Funktion, die den Request ohne `await` früh startet.
+    pitfalls:
+      - 'Glauben, Suspense allein löse das. Suspense zeigt einen Ladezustand. Wann ein Request startet, entscheidet dein Code.'
+exercises:
+  - title: Die Kette halbieren
+    task: |
+      Die Seite lädt einen Nutzer, seine Bestellungen, die Empfehlungen und das Bild des neuesten Artikels. Die Bestellungen brauchen die `user.id`. Die Empfehlungen hängen von nichts ab. Das Bild kommt aus den Bestellungen.
+
+      Schreib den Code so um, dass so wenige Rundreisen wie möglich hintereinander liegen.
+    start:
+      lang: js
+      code: |
+        const user = await getJson('/api/user');
+        const orders = await getJson(`/api/orders?user=${user.id}`);
+        const recs = await getJson('/api/recommendations');
+        img.src = orders[0].image;
+        showRecs(recs);
+    goal: |
+      Die Empfehlungen laden parallel zur Kette aus Nutzer, Bestellungen und Bild. Statt vier Ebenen liegen nur noch drei hintereinander.
+    hint: |
+      Starte die Empfehlungen sofort, ohne `await`. Warte erst darauf, wenn du sie brauchst.
+    solution:
+      lang: js
+      code: |
+        // startet sofort, läuft neben der Kette
+        const recsPromise = getJson('/api/recommendations');
+
+        const user = await getJson('/api/user');
+        const orders = await getJson(`/api/orders?user=${user.id}`);
+        img.src = orders[0].image; // Bild startet jetzt
+
+        showRecs(await recsPromise);
+    explanation: |
+      Die Kette user → orders → Bild bleibt, sie hängt wirklich voneinander ab. Die Empfehlungen sind aber unabhängig und starten jetzt mit dem ersten Request. Noch weiter ginge es, wenn der Server die Bestellungen gleich mit dem Nutzer liefert oder das Bild schon im HTML steht.
+  - title: Prioritäten für ein Karussell
+    task: |
+      Ein Karussell oben auf der Seite zeigt vier Bilder, sichtbar ist nur das erste. Es ist das LCP-Element. Am Ende des `body` steht ein Analytics-Skript, das nicht eilig ist.
+
+      Setz `fetchpriority` so, dass das sichtbare Bild zuerst kommt und nichts Unwichtiges vorgeht.
+    start:
+      lang: html
+      code: |
+        <div class="carousel">
+          <img src="slide-1.jpg" alt="…">
+          <img src="slide-2.jpg" alt="…">
+          <img src="slide-3.jpg" alt="…">
+          <img src="slide-4.jpg" alt="…">
+        </div>
+        <script src="analytics.js" async></script>
+    goal: |
+      Das erste Bild hat von Anfang an High, die anderen Bilder und das Skript Low.
+    hint: |
+      Laut web.dev starten Bilder mit Low und werden erst beim Layout hochgestuft. `async`-Skripte haben schon Low.
+    solution:
+      lang: html
+      code: |
+        <div class="carousel">
+          <img src="slide-1.jpg" alt="…" fetchpriority="high">
+          <img src="slide-2.jpg" alt="…" fetchpriority="low">
+          <img src="slide-3.jpg" alt="…" fetchpriority="low">
+          <img src="slide-4.jpg" alt="…" fetchpriority="low">
+        </div>
+        <script src="analytics.js" async></script>
+    explanation: |
+      Das erste Bild bekommt High schon beim Start, nicht erst nach dem Layout. Die unsichtbaren Bilder bleiben auf Low, auch wenn sie technisch im Viewport liegen und sonst hochgestuft würden. Das `async`-Skript hat laut web.dev schon Low, ein `fetchpriority="low"` daran ändert nichts. Prüf das Ergebnis in der Spalte Priority mit Big request rows.
+quiz:
+  - question: 'Jeder Request braucht 100 ms (eine RTT, Download vernachlässigt). Wie lange dauert dieser Code ungefähr?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        const a = fetch('/a.json');
+        const b = fetch('/b.json');
+        await a;
+        await b;
+        const c = await fetch('/c.json');
+    options:
+      - 'etwa 100 ms'
+      - 'etwa 200 ms'
+      - 'etwa 300 ms'
+    answer: 1
+    explanation: |
+      a und b starten sofort und laufen parallel, das ist eine Rundreise. `await a` und `await b` warten nur, sie starten nichts. c startet erst danach, das ist die zweite. Zusammen etwa 200 ms.
+  - question: Welche Spalte im Network-Panel sagt dir, wer einen Request ausgelöst hat?
+    options:
+      - Type
+      - Initiator
+      - Priority
+      - Waterfall
+    answer: 1
+    explanation: |
+      Initiator zeigt z.B. Parser, Script, Redirect, Early Hints oder Other. Mit Shift und Hover färbt das Panel Initiatoren grün und Abhängige rot.
+  - question: 'Richtig oder falsch: `<link rel="preload">` lädt eine Datei mit höherer Priorität.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Laut web.dev lässt preload den Browser die Datei früh entdecken, lädt sie aber mit der Standardpriorität ihres Typs (`as`). Die Priorität ändert `fetchpriority`.
+  - question: Mit welcher Priorität startet ein normales Bild in Chromium, bevor das Layout feststeht?
+    options:
+      - Highest
+      - High
+      - Low
+      - Lowest
+    answer: 2
+    explanation: |
+      Bilder starten laut web.dev mit Low. Beim Layout werden Bilder im Viewport auf High gehoben. Die ersten fünf großen Bilder (über 10.000 px²) bekommen seit Chrome 117 vorher schon Medium.
+  - question: Warum ist dieser Angular-Code langsamer als nötig?
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        this.http.get<User>('/api/user').subscribe((user) => {
+          this.http.get<News[]>('/api/news').subscribe((news) => {
+            this.render(user, news);
+          });
+        });
+    options:
+      - 'HttpClient lädt grundsätzlich nacheinander'
+      - 'Der News-Request startet erst im Callback des ersten, obwohl er die Nutzerdaten nicht braucht'
+      - 'subscribe blockiert den Hauptthread'
+    answer: 1
+    explanation: |
+      HttpClient-Observables sind laut angular.dev „cold“: Der Request startet erst beim `subscribe`. Das zweite `subscribe` steht im Callback des ersten, also entsteht eine Kette. `forkJoin({ user, news })` abonniert beide sofort und meldet sich, wenn beide fertig sind.
+  - question: Was macht eine Request-Kette kürzer? (mehrere richtig)
+    options:
+      - 'Daten-Requests mit `Promise.all` starten statt nacheinander mit `await`'
+      - 'Eine wichtige Datei per `<link rel="preload">` im HTML nennen'
+      - 'Startdaten als JSON direkt ins HTML schreiben'
+      - 'Mehr Bandbreite'
+      - 'Basis-CSS per `@import` aus app.css laden'
+    answer: [0, 1, 2]
+    explanation: |
+      Parallel laden, früh entdecken und Daten mitliefern sparen ganze Ebenen. Bandbreite verkürzt keine Rundreise. `@import` macht aus zwei parallelen Downloads eine Kette.
+  - question: 'Was zeigt die Spalte Priority mit „Big request rows“ in zwei Zeilen?'
+    options:
+      - 'Oben die finale, unten die erste Priorität'
+      - 'Oben die Priorität im Cache, unten im Netz'
+      - 'Oben die Priorität von HTTP/2, unten von HTTP/1.1'
+    answer: 0
+    explanation: |
+      Laut Chrome-Doku zeigt die Spalte dann die erste (unten) und die finale (oben) Priorität. So siehst du z.B., dass ein Bild erst beim Layout hochgestuft wurde.
+sources:
+  - { title: 'Chrome DevTools: Network features reference', url: 'https://developer.chrome.com/docs/devtools/network/reference' }
+  - { title: 'Chrome: Network dependency tree insight', url: 'https://developer.chrome.com/docs/performance/insights/network-dependency-tree' }
+  - { title: 'Chrome: Performance insights', url: 'https://developer.chrome.com/docs/performance/insights' }
+  - { title: 'web.dev: Optimize resource loading with the Fetch Priority API', url: 'https://web.dev/articles/fetch-priority' }
+  - { title: 'MDN: fetchpriority', url: 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/fetchpriority' }
+  - { title: 'MDN browser-compat-data (fetchpriority, Request priority)', url: 'https://github.com/mdn/browser-compat-data' }
+  - { title: 'MDN: Promise.all()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/all' }
+  - { title: 'MDN: Resource timing', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Performance_API/Resource_timing' }
+  - { title: 'WHATWG HTML: Scripting (Datenblöcke)', url: 'https://html.spec.whatwg.org/multipage/scripting.html' }
+  - { title: 'react.dev: useEffect (Fetching data with Effects)', url: 'https://react.dev/reference/react/useEffect' }
+  - { title: 'Next.js: Fetching Data', url: 'https://nextjs.org/docs/app/getting-started/fetching-data' }
+  - { title: 'Next.js: Image Component', url: 'https://nextjs.org/docs/app/api-reference/components/image' }
+  - { title: 'Angular: Making HTTP requests', url: 'https://angular.dev/guide/http/making-requests' }
+  - { title: 'RxJS: forkJoin', url: 'https://rxjs.dev/api/index/function/forkJoin' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  FetchParallelPlayground,
+  PriorityLookupPlayground,
+  WaterfallModelPlayground,
+} from '@/components/react/demos/performance/WaterfallsPrioritaetenPlaygrounds';
+
+## Kurz gesagt
+
+Eine Seite lädt selten eine Datei, sondern Dutzende. Viele davon kennt der Browser erst, wenn eine andere Datei da ist: Das HTML nennt das Skript, das Skript holt Daten, die Daten nennen das Bild. So entsteht eine **Kette**, und jede Ebene kostet mindestens eine **Rundreise** (RTT).
+
+```js
+// Vier Ebenen: jede wartet auf die vorige
+// index.html → app.js → products.json → hero.jpg
+const products = await fetch('/products.json').then((r) => r.json());
+img.src = products[0].image; // erst jetzt startet das Bild
+```
+
+Diese Lektion zeigt, wie du solche Ketten im **Waterfall** der DevTools findest, wie du sie flach machst und wie der Browser entscheidet, was zuerst lädt (**Priorität**). Was in einer einzelnen Rundreise steckt (DNS, TLS, HTTP/2, HTTP/3), steht in [Vom Request zur Antwort](/performance/request-weg/). Den Critical Rendering Path und den Preload Scanner erklärt [Ressourcen und Critical Path](/html/ressourcen-laden/), die Hinweise preload, preconnect und prefetch [Resource Hints](/html/resource-hints/).
+
+## Den Waterfall lesen
+
+Im **Network**-Panel der Chrome DevTools steht jeder Request in einer Zeile. Die Spalte **Waterfall** zeigt laut Chrome-Doku eine visuelle Aufschlüsselung der Aktivität jedes Requests, standardmäßig nach Startzeit sortiert. Du liest daraus zwei Dinge:
+
+- **Lange Balken:** Ein Request dauert lange. Ursache ist Server, Größe oder Netz.
+- **Treppen:** Ein Request startet erst, wenn ein anderer fertig ist. Ursache ist eine Kette.
+
+Um die Treppen geht es in dieser Lektion. Dieselben Daten liest du auch per JavaScript, mehr dazu in [PerformanceObserver und Timing-APIs](/performance/performance-apis/):
+
+```js
+// Startzeit und Auslöser aller Requests dieser Seite, nach Start sortiert
+performance.getEntriesByType('resource')
+  .sort((a, b) => a.startTime - b.startTime)
+  .map((e) => [e.initiatorType, Math.round(e.startTime), e.name]);
+```
+
+### Initiator: wer hat den Request ausgelöst?
+
+Die Spalte **Initiator** nennt laut Chrome-Doku den Auslöser: **Parser** (der HTML-Parser hat das Element gefunden), **Script**, **Redirect**, **Early Hints** oder **Other**. Hältst du **Shift** gedrückt und fährst über einen Request, färbt das Panel seine Initiatoren grün und seine abhängigen Requests rot. Steht über dem grünen Request noch ein grüner, ist das der Initiator des Initiators. So liest du eine ganze Kette ab.
+
+```html
+<link rel="stylesheet" href="app.css"> <!-- Initiator: Parser -->
+<script src="app.js" defer></script>   <!-- Initiator: Parser -->
+<!-- app.js ruft fetch('/products.json') auf → Initiator: Script -->
+<!-- app.js setzt img.src = 'hero.jpg'     → Initiator: Script -->
+```
+
+Steht bei einem wichtigen Bild „Script“, findet der Preload Scanner es nicht. Es startet erst, wenn das Skript geladen ist und gelaufen ist.
+
+### Queueing: warten, bevor es losgeht
+
+Klickst du einen Request an, zeigt der Tab **Timing** seine Phasen: Queueing, Stalled, DNS Lookup, Initial connection, Request sent, Waiting (TTFB), Content Download und einige mehr. Für Waterfalls zählt vor allem **Queueing**. Laut Chrome-Doku wartet ein Request dort unter anderem, wenn
+
+- es Requests mit höherer Priorität gibt,
+- bei HTTP/1.0 und HTTP/1.1 schon **sechs** TCP-Verbindungen zu diesem Ursprung offen sind.
+
+```js
+// Über HTTP/1.1: Ab dem 7. Request zum selben Ursprung wartet jeder
+// in Queueing, bis eine der sechs Verbindungen frei ist.
+const urls = Array.from({ length: 12 }, (_, i) => `/tile-${i}.png`);
+await Promise.all(urls.map((u) => fetch(u)));
+```
+
+HTTP/2 und HTTP/3 schicken viele Requests über eine Verbindung. Wie das funktioniert, steht in [Vom Request zur Antwort](/performance/request-weg/).
+
+## Request-Ketten kosten Rundreisen
+
+Ein Request auf einer bestehenden Verbindung braucht mindestens eine Rundreise: Die Anfrage geht hin, die Antwort kommt zurück. Erst dann kennt der Browser den Inhalt und damit den nächsten Request. Jede Ebene einer Kette addiert also mindestens eine RTT, egal wie klein die Datei ist.
+
+Zwei typische Ketten:
+
+```text
+HTML → CSS → @import base.css → Font              (blockiert das Rendern)
+HTML → app.js → fetch products.json → hero.jpg     (verzögert das LCP-Bild)
+```
+
+Eine Kette aus Requests, die das Rendern blockieren können, heißt **kritische Request-Kette**. Chrome prüft sie in der Insight **Network dependency tree**. Laut Chrome-Doku gibt es diese Insights im Performance-Panel und in Lighthouse. Gegen lange Ketten nennt die Doku drei Hebel: weniger kritische Ressourcen, weniger kritische Bytes und eine bessere Reihenfolge, damit alles Kritische so früh wie möglich lädt.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 400 250" role="img" aria-labelledby="wfp-chain-title">
+    <title id="wfp-chain-title">Eine Request-Kette als Treppe mit vier Ebenen. index.html löst app.js aus, Initiator Parser. app.js löst products.json aus, Initiator Script. products.json liefert die Adresse von hero.jpg, das wieder ein Skript anfordert. Jede Ebene kostet mindestens eine Rundreise, vier Ebenen also mindestens vier Rundreisen hintereinander.</title>
+    <defs>
+      <marker id="wfp-ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g fill="#f3e8f7" stroke="#8f7ab8" strokeWidth="1.5">
+      <rect x="10" y="12" width="140" height="32" rx="5" />
+      <rect x="50" y="66" width="140" height="32" rx="5" />
+      <rect x="90" y="120" width="140" height="32" rx="5" />
+      <rect x="130" y="174" width="140" height="32" rx="5" />
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="13" fill="#1e1226">
+      <text x="20" y="33">index.html</text>
+      <text x="60" y="87">app.js</text>
+      <text x="100" y="141">products.json</text>
+      <text x="140" y="195">hero.jpg</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" fill="none" markerEnd="url(#wfp-ah)">
+      <path d="M30 44 V82 H48" />
+      <path d="M70 98 V136 H88" />
+      <path d="M110 152 V190 H128" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#5b4a63">
+      <text x="200" y="87">Parser</text>
+      <text x="240" y="141">Script</text>
+      <text x="280" y="195">Script</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fontWeight="700" fill="#c21366" textAnchor="end">
+      <text x="390" y="33">+1 RTT</text>
+      <text x="390" y="87">+1 RTT</text>
+      <text x="390" y="141">+1 RTT</text>
+      <text x="390" y="195">+1 RTT</text>
+    </g>
+    <text x="10" y="236" fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">4 Ebenen = mindestens 4 Rundreisen</text>
+  </svg>
+  <figcaption>Schema ohne echte Zeiten. Rechts neben den Kästen steht der Initiator. Bei 300 ms RTT kostet diese Kette mindestens 1,2 s, auch wenn jede Datei nur ein paar Byte hat.</figcaption>
+</figure>
+
+Im Modell lädt app.js zwei Datendateien, dann das Bild aus den Daten. Die drei Varianten im Code:
+
+```js
+// await: zwei Ebenen nacheinander
+const user = await getJson('/user.json');
+const products = await getJson('/products.json');
+
+// Promise.all: eine Ebene
+const [u, p] = await Promise.all([getJson('/user.json'), getJson('/products.json')]);
+
+// preload: beide Dateien im HTML nennen, sie starten parallel zu app.js
+// <link rel="preload" href="/user.json" as="fetch" crossorigin>
+// <link rel="preload" href="/products.json" as="fetch" crossorigin>
+```
+
+Zieh die RTT hoch: Die Ersparnis wächst mit, denn jede Ebene ist eine volle RTT.
+
+<div className="not-prose demo-island" data-pagefind-ignore><WaterfallModelPlayground /></div>
+
+## Ketten flach machen
+
+Drei Wege, Ebenen zu sparen. Alle zielen darauf, dass der Browser einen Request **früher** starten kann.
+
+```text
+früh entdecken: HTML → hero.jpg   (statt über app.js)
+parallel laden: user + cart       (statt user → cart)
+mitliefern:     Daten im HTML     (statt fetch nach app.js)
+```
+
+### Früh entdecken
+
+Was im HTML steht, findet der Preload Scanner sofort. Was erst JavaScript oder CSS nennt, findet er nicht. Nenn wichtige Dateien deshalb im HTML: als echtes Element oder als `preload`.
+
+<CodeCompare
+  lang="html"
+  badNote="Das Bild kennt der Browser erst, wenn app.js geladen ist, gelaufen ist und products.json da ist."
+  goodNote="Das Bild steht im HTML. Es startet parallel zu app.js, mit hoher Priorität."
+  bad={`<div id="hero"></div>
+<script src="app.js" defer></script>
+<!-- app.js: hero.innerHTML = '<img src="/hero.jpg">' -->`}
+  good={`<img src="/hero.jpg" alt="…" fetchpriority="high">
+<script src="app.js" defer></script>`}
+/>
+
+Kommt die Datei nur aus JavaScript oder CSS, startet `preload` sie trotzdem früh. Bei `as="fetch"` brauchst du `crossorigin`, sonst passt der Preload nicht zum späteren `fetch()`. Warum, erklärt der Abschnitt zum Preload-Schlüssel in [Resource Hints](/html/resource-hints/).
+
+```html
+<link rel="preload" href="/api/products.json" as="fetch" crossorigin>
+```
+
+Auch `@import` in CSS ist eine Kette. Mehrere `<link>`-Elemente laden parallel, mehr in [Ressourcen und Critical Path](/html/ressourcen-laden/).
+
+### Parallel laden mit Promise.all
+
+Der Request startet, wenn du `fetch()` aufrufst, nicht beim `await`. Stehen mehrere `await fetch()` hintereinander, entsteht eine Kette, obwohl die Requests nichts voneinander wissen müssen.
+
+<CodeCompare
+  lang="js"
+  badNote="Drei Rundreisen hintereinander. Jede wartet auf die vorige Antwort."
+  goodNote="Alle drei starten sofort. Zusammen etwa eine Rundreise."
+  bad={`const user = await getJson('/api/user');
+const cart = await getJson('/api/cart');
+const news = await getJson('/api/news');`}
+  good={`const [user, cart, news] = await Promise.all([
+  getJson('/api/user'),
+  getJson('/api/cart'),
+  getJson('/api/news'),
+]);`}
+/>
+
+`Promise.all` lehnt laut MDN ab, sobald eines der Promises ablehnt. Sollen die anderen Ergebnisse trotzdem zählen, nimm `Promise.allSettled`. Hängt ein Request wirklich vom anderen ab (die Bestellungen brauchen die `user.id`), bleibt diese Stufe nacheinander. Starte dann wenigstens alles Unabhängige vorher.
+
+Hier lädt der Browser drei echte Dateien dieser Website, jedes Mal mit neuem Query-Parameter, damit nichts aus dem Cache kommt. Die Zeiten stammen aus Resource Timing.
+
+<div className="not-prose demo-island" data-pagefind-ignore><FetchParallelPlayground /></div>
+
+### Daten mitliefern
+
+Die kürzeste Kette ist die, die es nicht gibt. Braucht die Seite beim Start immer dieselben Daten, kann der Server sie direkt ins HTML schreiben. Ein `<script>` mit einem Typ, der kein JavaScript ist, ist laut HTML-Standard ein **Datenblock**: Der Browser führt ihn nicht aus.
+
+```html
+<script type="application/json" id="initial-data">
+  { "products": [{ "id": 1, "image": "/hero.jpg" }] }
+</script>
+<script type="module">
+  const data = JSON.parse(document.getElementById('initial-data').textContent);
+</script>
+```
+
+Server-Rendering macht im Prinzip dasselbe: Die Daten stecken schon im HTML, der Client muss sie nicht erst holen. Mehr dazu in [CSR, SSR, SSG und ISR](/performance/csr-ssr-ssg/).
+
+## Ressourcenpriorität
+
+Nicht alle Requests sind gleich wichtig. Der Browser plant sie mit einer **Priorität** ein. Der Fetch-Standard legt keine Tabelle fest, das entscheidet jeder Browser selbst. Für Chromium hat web.dev eine Tabelle veröffentlicht. Die Namen sind die aus der DevTools-Spalte **Priority**.
+
+```html
+<link rel="stylesheet" href="app.css">  <!-- Highest: CSS früh im head -->
+<script src="app.js"></script>           <!-- High: Skript früh -->
+<img src="hero.jpg" alt="…">             <!-- Low, nach dem Layout High -->
+<script src="tracking.js" async></script> <!-- Low -->
+```
+
+Fehlt die Spalte, blendest du sie per Rechtsklick auf den Kopf der Tabelle ein. Mit der Einstellung **Big request rows** zeigt sie laut Chrome-Doku zwei Werte: unten die erste, oben die finale Priorität. „Früh“ heißt laut web.dev: angefordert, bevor das erste nicht vorgeladene Bild angefordert wurde.
+
+### Bilder steigen erst beim Layout
+
+Bilder starten laut web.dev mit **Low**. Beim Layout erkennt Chrome, welche im Viewport liegen, und hebt sie auf **High**. Seit Chrome 117 bekommen die ersten fünf großen Bilder (über 10.000 px²) vorher schon **Medium**. Bis zum Layout konkurriert ein LCP-Bild also mit niedriger Priorität.
+
+```html
+<!-- startet Low, wird nach dem Layout High -->
+<img src="hero.jpg" alt="…">
+<!-- startet sofort High -->
+<img src="hero.jpg" alt="…" fetchpriority="high">
+```
+
+Die vollständige Tabelle steht in [Ressourcen und Critical Path](/html/ressourcen-laden/). Hier kannst du nachschlagen, auch mit `fetchpriority`:
+
+<div className="not-prose demo-island" data-pagefind-ignore><PriorityLookupPlayground /></div>
+
+### fetchpriority und priority
+
+Mit `fetchpriority="high"` oder `"low"` an `<img>`, `<link>` und `<script>` verschiebst du eine Ressource innerhalb dieses Schemas. Bei `fetch()` heißt die Option `priority`. Es ist ein **Hinweis**: Wie stark er wirkt, entscheidet der Browser.
+
+```js
+// Wichtig für den ersten Bildschirm
+const products = fetch('/api/products', { priority: 'high' });
+// Kann warten
+fetch('/api/recommendations', { priority: 'low' });
+```
+
+Laut MDN-Daten können Chrome ab 101, Firefox ab 132 und Safari ab 17.2 das Attribut und die Option (geprüft Dezember 2026). web.dev nennt für Chrome Version 102.
+
+<Callout type="merke" title="Entdecken und Reihenfolge sind zwei Probleme">
+Laut web.dev lässt **preload** den Browser eine Datei früh entdecken, lädt sie aber mit der Standardpriorität ihres Typs. **fetchpriority** ändert die Priorität, hilft aber nicht beim Entdecken. Ein LCP-Bild aus CSS braucht deshalb beides: `<link rel="preload" as="image" fetchpriority="high">`. Wann sich welcher Hinweis lohnt, steht in [Resource Hints](/html/resource-hints/).
+</Callout>
+
+## Angular, React und Next.js
+
+**React.** react.dev nennt Laden in Effects ausdrücklich als Quelle von Netzwerk-Wasserfällen: Die Eltern-Komponente lädt, rendert die Kinder, und erst die starten ihre Requests. Laut react.dev gilt das für Laden beim Mounten mit jeder Bibliothek. Empfohlen sind die Daten-Funktionen des Frameworks oder ein Client-Cache, der vorab lädt und den Datenbedarf auf die Route hebt.
+
+```jsx
+function ProductPage() {
+  const [product, setProduct] = useState(null);
+  useEffect(() => { getJson('/api/product').then(setProduct); }, []);
+  // Reviews starten erst, wenn product da ist und gerendert wurde
+  return product && <Reviews productId={product.id} />;
+}
+```
+
+**Next.js.** Laut Doku rendern Layouts und Pages parallel, jedes Segment lädt so früh wie möglich. Innerhalb einer Komponente laufen mehrere `await` aber nacheinander. Die Doku empfiehlt, alle `fetch()` zuerst zu starten und dann mit `Promise.all` zu warten. Für Abhängiges gibt es ein Preload-Muster: die Daten-Funktion ohne `await` aufrufen, bevor andere blockierende Arbeit startet.
+
+```tsx
+export default async function Page({ params }) {
+  const { username } = await params;
+  const artistData = getArtist(username); // startet sofort
+  const albumsData = getAlbums(username); // startet sofort
+  const [artist, albums] = await Promise.all([artistData, albumsData]);
+}
+```
+
+Für Bilder: `next/image` lädt standardmäßig lazy. `priority` ist seit Next.js 16 veraltet, `preload` fügt ein `<link rel="preload">` in den `head` ein. Details in [Resource Hints](/html/resource-hints/).
+
+**Angular.** `HttpClient` liefert laut angular.dev „cold“ Observables: Der Request startet erst beim `subscribe`, und jedes `subscribe` startet einen neuen. Ein `subscribe` im Callback eines anderen ist deshalb eine Kette. `forkJoin` aus RxJS abonniert alle sofort und meldet sich, wenn alle fertig sind, mit dem letzten Wert jedes Observables.
+
+```ts
+forkJoin({
+  user: this.http.get<User>('/api/user'),
+  news: this.http.get<News[]>('/api/news'),
+}).subscribe(({ user, news }) => this.render(user, news));
+```
+
+Für das LCP-Bild setzt `NgOptimizedImage` mit dem Attribut `priority` unter anderem `fetchpriority="high"`, siehe [Resource Hints](/html/resource-hints/).
+
+## Typische Fehler
+
+- **`await` in einer Schleife über unabhängige Requests.** Jeder Durchlauf wartet auf den vorigen. Erst alle starten, dann gemeinsam warten.
+- **Wichtige Bilder nur per JavaScript einfügen.** Der Preload Scanner sieht sie nicht, im Waterfall steht „Script“ als Initiator.
+- **Daten im Effect jeder Kind-Komponente laden.** Jede Ebene im Komponentenbaum wird zur Ebene im Waterfall.
+- **preload für eine höhere Priorität halten.** preload hilft beim Entdecken, die Priorität ändert `fetchpriority`.
+- **`fetchpriority="high"` überall.** Wenn alles wichtig ist, ist nichts wichtig. Hebe nur, was der erste Bildschirm braucht.
+- **`loading="lazy"` am LCP-Bild.** Es startet dann erst, wenn das Layout steht. Mehr in [Das LCP-Bild, Lazy Loading und Layout Shifts](/performance/lcp-bild-layout-shifts/).
+- **Nur auf schnellem WLAN testen.** Bei kurzer RTT fallen Ketten kaum auf. Drossel das Netz im Network-Panel, dann wird jede Ebene sichtbar.
+
+```js
+// Fehler: Kette in der Schleife
+for (const id of ids) items.push(await getJson(`/api/item/${id}`));
+
+// Besser: alle starten, dann warten
+const items = await Promise.all(ids.map((id) => getJson(`/api/item/${id}`)));
+```
