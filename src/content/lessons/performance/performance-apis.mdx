@@ -1,0 +1,865 @@
+---
+title: PerformanceObserver, Timing-APIs und Real User Monitoring
+navTitle: Performance-APIs und RUM
+topic: performance
+group: messen
+summary: 'Wie der Browser Messwerte als PerformanceEntry sammelt und wie du sie liest: getEntriesByType oder PerformanceObserver mit buffered, Puffergrößen, performance.now() und timeOrigin. Dazu Resource Timing im Detail (Phasen, transferSize, Timing-Allow-Origin, Server-Timing), Long Animation Frames und eigenes Real User Monitoring: beim Verstecken mit sendBeacon senden, Sampling, p75 und Datenschutz.'
+level: Fortgeschritten
+tags: [PerformanceObserver, Resource Timing, performance.now, Real User Monitoring, sendBeacon, Server-Timing]
+cheatsheet:
+  - 'Jede Messung ist ein **PerformanceEntry** mit `name`, `entryType`, `startTime` und `duration`. Zeiten sind Millisekunden ab `performance.timeOrigin`.'
+  - '`performance.getEntriesByType(type)` liest den Puffer einmal. Typen wie `largest-contentful-paint`, `layout-shift`, `event` und `longtask` stehen laut Registry **nicht** in der Timeline: Die bekommst du nur per `PerformanceObserver`.'
+  - '`observe({ type, buffered: true })` liefert auch Einträge von vor dem Start. `buffered` geht nur mit `type`, nicht mit `entryTypes`. Weitere Typen: `observe` noch einmal aufrufen.'
+  - '`PerformanceObserver.supportedEntryTypes` sagt, was der Browser kennt. `takeRecords()` holt noch nicht zugestellte Einträge, `disconnect()` beendet.'
+  - 'Puffer sind begrenzt, laut Registry z.B. `resource` 250, `largest-contentful-paint` 150, `paint` 2. Für Resource Timing gibt es `setResourceTimingBufferSize()`, das Event `resourcetimingbufferfull` und `clearResourceTimings()`.'
+  - '`performance.now()` ist monoton und relativ zu `timeOrigin`. Laut HR Time ist es auf mindestens 100 µs vergröbert, mit Cross-Origin-Isolation auf 5 µs.'
+  - 'Ein `resource`-Eintrag zerlegt jede Datei: Warteschlange, DNS, Verbindung, Warten aufs erste Byte (`requestStart` bis `responseStart`), Download (`responseStart` bis `responseEnd`).'
+  - '`transferSize` ist der komprimierte Body plus pauschal 300 Bytes für die Header. **0** heißt: aus dem lokalen Cache oder fremde Herkunft ohne `Timing-Allow-Origin`. **300** heißt: revalidiert (304).'
+  - 'Ohne `Timing-Allow-Origin` sind bei fremden Dateien alle Zwischenzeiten und `nextHopProtocol` leer. `Server-Timing` schickt Serverzeiten als Header mit, lesbar in `entry.serverTiming`.'
+  - '`long-animation-frame` (Chromium ab 123) meldet Frames über 50 ms und nennt in `scripts` die Skripte über 5 ms mit Quelle und Aufrufer.'
+  - '**RUM**: Werte bei echten Besuchen sammeln, bei `visibilitychange` zu `hidden` mit `navigator.sendBeacon()` oder `fetch(…, { keepalive: true })` senden. Nicht bei `unload`.'
+  - 'Auswerten mit Perzentilen statt Mittelwert (p75 für die Core Web Vitals). Sampling einmal pro Seitenaufruf würfeln und die Rate mitsenden. Keine personenbezogenen Daten in URLs mitschicken.'
+notes:
+  - point: 'Jeder Messwert ist ein **PerformanceEntry** mit `name`, `entryType`, `startTime` und `duration`.'
+    explain: 'Alle Zeiten sind Millisekunden mit Nachkommastellen, gezählt ab dem Start der Seite (`timeOrigin`). Was die Felder bedeuten, hängt vom Typ ab. Bei `paint` ist `duration` immer 0, weil es ein Zeitpunkt ist.'
+    code:
+      lang: js
+      code: |
+        const [fcp] = performance.getEntriesByName('first-contentful-paint');
+        fcp.entryType; // 'paint'
+        fcp.startTime; // z.B. 812.4: ms ab Navigationsstart
+        fcp.duration;  // 0: ein Zeitpunkt, keine Dauer
+  - point: '`getEntriesByType()` liest den Puffer einmal. **LCP, Layout Shifts, `event` und `longtask`** gibt es dort nicht.'
+    explain: 'Die `getEntries`-Methoden geben eine Momentaufnahme zurück. Laut Spezifikation überspringen sie alle Typen, die in der Registry nicht als „in der Timeline verfügbar“ markiert sind. Diese Typen bekommst du nur per Observer.'
+    code:
+      lang: js
+      code: |
+        performance.getEntriesByType('resource');                 // nur Dateien
+        performance.getEntriesByType('largest-contentful-paint'); // immer []
+  - point: 'Ein **PerformanceObserver** mit `buffered: true` liefert auch Einträge von vor dem Start.'
+    explain: 'Ein Observer bekommt neue Einträge, sobald sie entstehen. Mit `buffered: true` kommen die, die schon im Puffer lagen, dazu. Für jeden weiteren Typ rufst du `observe` noch einmal auf.'
+    code:
+      lang: js
+      code: |
+        const po = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) report(entry);
+        });
+        po.observe({ type: 'largest-contentful-paint', buffered: true });
+        po.observe({ type: 'paint', buffered: true }); // weiterer Typ: neuer Aufruf
+  - point: '`buffered` geht nur mit `type`, nicht mit `entryTypes`.'
+    explain: 'Laut Spezifikation wirft `entryTypes` mit `buffered` einen TypeError. Chrome hat in unserem Test nicht geworfen, aber `buffered` ignoriert. Dann fehlen still die früheren Einträge. Ein Observer darf beide Formen außerdem nicht mischen.'
+    code:
+      lang: js
+      code: |
+        // falsch: früher Einträge fehlen
+        po.observe({ entryTypes: ['paint', 'resource'], buffered: true });
+
+        // richtig: je Typ ein Aufruf
+        po.observe({ type: 'paint', buffered: true });
+        po.observe({ type: 'resource', buffered: true });
+  - point: 'Puffer sind begrenzt: `resource` fasst **250** Einträge, `paint` nur **2**.'
+    explain: 'Jeder Typ hat einen eigenen Puffer mit festem Limit. Ist er voll, kommen neue Einträge nicht mehr hinein, ein laufender Observer bekommt sie trotzdem. Für `resource` feuert dann `resourcetimingbufferfull`, und du kannst erst sichern und dann leeren.'
+    code:
+      lang: js
+      code: |
+        performance.addEventListener('resourcetimingbufferfull', () => {
+          save(performance.getEntriesByType('resource')); // erst sichern
+          performance.clearResourceTimings();             // dann leeren
+        });
+        performance.setResourceTimingBufferSize(500);     // oder größer machen
+  - point: '`performance.now()` ist **monoton** und zählt ab `timeOrigin`. Mindestens 100 µs grob, mit Cross-Origin-Isolation 5 µs.'
+    explain: 'Die Uhr läuft nie rückwärts und springt nicht, wenn jemand die Systemuhr stellt. `Date.now()` kann das. Sehr genaue Uhren helfen bei Timing-Angriffen wie Spectre, deshalb verlangt HR Time die Vergröberung.'
+    code:
+      lang: js
+      code: |
+        const t0 = performance.now();
+        renderList();
+        const ms = performance.now() - t0;          // z.B. 12.3
+
+        crossOriginIsolated; // true nur mit diesen Antwort-Headern:
+        // Cross-Origin-Opener-Policy: same-origin
+        // Cross-Origin-Embedder-Policy: require-corp
+  - point: 'Ein `resource`-Eintrag zerlegt jede Datei in **Phasen**. Eine Phase ist immer Ende minus Start.'
+    explain: 'Die Zeit vor `requestStart`, die nicht DNS oder Verbindung ist, ist Warteschlange. Zwischen `requestStart` und `responseStart` wartest du aufs erste Byte, danach kommt der Download. Bei wiederverwendeter Verbindung sind DNS, TCP und TLS 0.'
+    code:
+      lang: js
+      code: |
+        const dns = e.domainLookupEnd - e.domainLookupStart;
+        const connect = e.connectEnd - e.connectStart;      // TCP + TLS
+        const queue = e.requestStart - e.fetchStart - dns - connect;
+        const waiting = e.responseStart - e.requestStart;   // Server + Rückweg
+        const download = e.responseEnd - e.responseStart;
+    preview:
+      html: '<div class="r"><b>Warteschlange</b><i class="q" style="width:14%"></i></div><div class="r"><b>DNS</b><i class="d" style="margin-left:14%;width:10%"></i></div><div class="r"><b>Verbindung</b><i class="c" style="margin-left:24%;width:16%"></i></div><div class="r"><b>Warten aufs 1. Byte</b><i class="w" style="margin-left:40%;width:34%"></i></div><div class="r"><b>Download</b><i class="l" style="margin-left:74%;width:26%"></i></div>'
+      css: |
+        .r { margin: 0 0 8px; font-size: 12px; color: #1e1226; }
+        b { display: block; margin-bottom: 2px; }
+        i { display: block; height: 12px; border-radius: 2px; background: #c21366; }
+        .l { background: #1f6fb8; }
+  - point: '`transferSize` **0** heißt Cache oder fremde Herkunft ohne `Timing-Allow-Origin`. **300** heißt revalidiert (304).'
+    explain: 'Laut Spezifikation ist `transferSize` der komprimierte Body plus pauschal 300 Bytes für die Header. Ohne `Timing-Allow-Origin` sind bei fremden Dateien alle Zwischenzeiten und `nextHopProtocol` leer. Übrig bleiben `startTime` und `duration`.'
+    code:
+      lang: js
+      code: |
+        for (const e of performance.getEntriesByType('resource')) {
+          const fromCache = e.transferSize === 0 && e.decodedBodySize > 0; // laut MDN
+          const revalidated = e.transferSize === 300;          // 304: nur Header
+        }
+  - point: '`Server-Timing` schickt Serverzeiten als Header mit. Du liest sie in `entry.serverTiming`.'
+    explain: 'Der Server gibt einen Namen, optional eine Dauer (`dur`) und eine Beschreibung (`desc`) mit. Die Werte stehen im `navigation`- oder `resource`-Eintrag und im Network-Panel der DevTools. Schreib keine Interna in den Header, jeder kann ihn lesen.'
+    code:
+      lang: js
+      code: |
+        // Server-Timing: db;dur=53, cache;desc="Cache Read";dur=23.2
+        const [nav] = performance.getEntriesByType('navigation');
+        for (const { name, duration, description } of nav.serverTiming) {
+          console.log(name, duration, description); // 'db' 53 ''
+        }
+  - point: '**RUM**: Werte bei `visibilitychange` zu `hidden` senden, nicht bei `unload`. Auswerten mit p75 statt Mittelwert.'
+    explain: 'Laut MDN feuert `unload` gerade auf dem Handy oft nicht und kann den Back/Forward Cache verhindern. Leere die Warteschlange nach dem Senden, weil der Tab zurückkommen kann. Mittelwerte verzerren Ausreißer, nimm Perzentile.'
+    code:
+      lang: js
+      code: |
+        function flush() {
+          if (queue.size === 0) return;
+          const body = JSON.stringify([...queue]);
+          (navigator.sendBeacon && navigator.sendBeacon('/rum', body)) ||
+            fetch('/rum', { method: 'POST', body, keepalive: true });
+          queue.clear(); // der Tab kann zurückkommen: nichts doppelt senden
+        }
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'hidden') flush();
+        });
+terms:
+  - { term: 'PerformanceEntry', definition: 'Ein Messwert des Browsers mit name, entryType, startTime und duration. Unterklassen wie PerformanceResourceTiming haben mehr Felder.' }
+  - { term: 'Performance Timeline', definition: 'Die W3C-Spezifikation, die PerformanceEntry, die getEntries-Methoden und PerformanceObserver beschreibt.' }
+  - { term: 'PerformanceObserver', definition: 'Abonniert neue Einträge eines oder mehrerer Typen und ruft eine Callback-Funktion mit ihnen auf.' }
+  - { term: 'buffered', definition: 'Option von observe(): Der Observer bekommt auch Einträge, die schon vor seinem Start im Puffer lagen.' }
+  - { term: 'timeOrigin', definition: 'Startpunkt der Zeitachse eines Dokuments oder Workers, in Millisekunden seit 1970. performance.now() zählt ab hier.' }
+  - { term: 'Resource Timing', definition: 'Ein Eintrag vom Typ resource pro geladener Datei, mit Zeitpunkten für DNS, Verbindung, Anfrage und Antwort sowie Größen.' }
+  - { term: 'Timing-Allow-Origin (TAO)', definition: 'Antwort-Header, mit dem ein Server fremden Seiten erlaubt, die genauen Zeiten und Größen seiner Datei zu lesen.' }
+  - { term: 'Server-Timing', definition: 'Antwort-Header mit Kennzahlen des Servers, z.B. Datenbankzeit. Der Browser zeigt sie in serverTiming und in den DevTools.' }
+  - { term: 'Long Animation Frame (LoAF)', definition: 'Ein Frame, dessen Darstellung mehr als 50 ms verzögert war. Der Eintrag nennt die beteiligten Skripte.' }
+  - { term: 'Real User Monitoring (RUM)', definition: 'Messen bei echten Besuchen auf echten Geräten. Die Werte werden gesendet und auf dem Server zu Verteilungen ausgewertet.' }
+  - { term: 'Sampling', definition: 'Nur ein Teil der Besuche misst und sendet, z.B. 10 %. Spart Traffic und Speicher.' }
+  - { term: 'sendBeacon', definition: 'Schickt kleine Daten als POST im Hintergrund, auch wenn die Seite gerade verlassen wird. Gibt nur zurück, ob die Daten in die Warteschlange kamen.' }
+related:
+  - performance/core-web-vitals
+  - performance/metriken-lab-feld
+  - performance/devtools-performance
+  - performance/lighthouse-crux
+  - performance/hauptthread-long-tasks
+  - performance/inp-verbessern
+  - performance/navigation-bfcache
+  - performance/http-caching
+interview:
+  - question: Was ist der Unterschied zwischen performance.getEntriesByType() und einem PerformanceObserver?
+    level: leicht
+    kind: Vergleich
+    short: |
+      `getEntriesByType` liest einmal, was jetzt im Puffer liegt. Ein `PerformanceObserver` bekommt neue Einträge, sobald sie entstehen, und mit `buffered: true` auch die älteren. Manche Typen wie `largest-contentful-paint`, `layout-shift` und `event` gibt es nur per Observer.
+    detail: |
+      Laut Performance Timeline überspringen die `getEntries`-Methoden alle Typen, die in der Registry `availableFromTimeline: false` haben. Das sind `element`, `event`, `largest-contentful-paint`, `layout-shift` und `longtask`.
+
+      Der Observer hat noch einen Vorteil: Du musst nicht raten, wann du lesen sollst. Ein später LCP-Kandidat oder eine nachgeladene Datei kommt von selbst.
+    example:
+      lang: js
+      code: |
+        performance.getEntriesByType('largest-contentful-paint'); // []
+
+        new PerformanceObserver((list) => {
+          console.log(list.getEntries().at(-1)); // aktueller LCP-Kandidat
+        }).observe({ type: 'largest-contentful-paint', buffered: true });
+    pitfalls:
+      - 'Ohne `buffered: true` verpasst ein spät gestarteter Observer alles, was vorher passiert ist, z.B. Paint und LCP.'
+  - question: 'Was macht dieser Code, und was ist daran falsch?'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        const po = new PerformanceObserver(report);
+        po.observe({ entryTypes: ['paint', 'resource'], buffered: true });
+    short: |
+      Laut Spezifikation wirft `observe` einen TypeError, weil `entryTypes` nicht mit anderen Optionen kombiniert werden darf. Chrome wirft in unserem Test nicht, ignoriert aber `buffered`: Frühere Einträge fehlen. Richtig ist je Typ ein Aufruf mit `type` und `buffered: true`.
+    detail: |
+      `entryTypes` ist die ältere Form für mehrere Typen auf einmal. Die neuere Form mit `type` erlaubt Optionen wie `buffered` und `durationThreshold`. Ein Observer darf die beiden Formen nicht mischen, sonst gibt es einen `InvalidModificationError`.
+    example:
+      lang: js
+      code: |
+        const po = new PerformanceObserver(report);
+        po.observe({ type: 'paint', buffered: true });
+        po.observe({ type: 'resource', buffered: true });
+    pitfalls:
+      - 'Unbekannte Typen werfen keinen Fehler, der Observer bleibt einfach still. Prüf vorher `PerformanceObserver.supportedEntryTypes`.'
+  - question: 'Ein resource-Eintrag hat transferSize 0. Was kann das bedeuten?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Entweder kam die Datei aus dem lokalen Cache, ohne den Server zu fragen. Dann ist `decodedBodySize` größer als 0. Oder es ist eine Datei von fremder Herkunft ohne `Timing-Allow-Origin`. Dann sind auch die Zwischenzeiten wie `requestStart` 0.
+    detail: |
+      Laut Resource Timing ist `transferSize` bei einem Treffer im lokalen Cache 0, nach einer Revalidierung (304) genau 300 und sonst der komprimierte Body plus 300. Die 300 stehen pauschal für die Header, damit ihre echte Größe nichts über Cookies verrät.
+
+      Neuere Browser setzen zusätzlich `deliveryType: 'cache'`. Bei Antworten ohne CORS (`no-cors`) sind laut Spezifikation auch `encodedBodySize`, `decodedBodySize` und `responseStatus` 0.
+    pitfalls:
+      - 'Eine 0 bei einer Datei vom CDN heißt nicht automatisch Cache. Ohne TAO-Header siehst du es nicht.'
+  - question: Wie sorgst du dafür, dass RUM-Daten beim Verlassen der Seite nicht verloren gehen?
+    level: mittel
+    kind: Architektur
+    short: |
+      Werte in einer Warteschlange sammeln und bei `visibilitychange` zu `hidden` senden, mit `navigator.sendBeacon()` oder `fetch` mit `keepalive: true`. `unload` und `beforeunload` feuern laut MDN gerade auf dem Handy oft nicht und verhindern zum Teil den Back/Forward Cache.
+    detail: |
+      `hidden` kommt beim Tab-Wechsel, beim Wechsel in eine andere App, beim Schließen und beim Navigieren. Danach kann die Seite jederzeit ohne weiteres Event beendet werden. Weil der Tab auch zurückkommen kann, schickst du nur, was seit dem letzten Senden dazukam, und leerst danach die Warteschlange.
+
+      `sendBeacon` sendet per POST im Hintergrund. Der Rückgabewert sagt nur, ob die Daten angenommen wurden, nicht ob sie ankamen. Laut MDN sind höchstens 64 KiB gleichzeitig in der Warteschlange.
+    pitfalls:
+      - '`pagehide` ist mit dem Back/Forward Cache verträglich, laut MDN aber genauso unzuverlässig wie `unload`.'
+  - question: Warum ist performance.now() nicht beliebig genau?
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Genaue Uhren helfen bei Timing-Angriffen wie Spectre und beim Fingerprinting. HR Time verlangt deshalb eine Vergröberung auf mindestens 100 µs, mit Cross-Origin-Isolation auf 5 µs. Browser dürfen gröber sein und Zufall (Jitter) dazugeben.
+    detail: |
+      Cross-Origin-Isolation bekommt eine Seite mit den Headern `Cross-Origin-Opener-Policy: same-origin` und `Cross-Origin-Embedder-Policy: require-corp`. Dann ist `crossOriginIsolated` true.
+
+      Für Performance-Messungen reicht die normale Auflösung fast immer: Ein Frame dauert über 8 ms, ein Long Task über 50 ms.
+    pitfalls:
+      - '`Date.now()` ist kein Ersatz für kurze Messungen: Es springt, wenn sich die Systemuhr ändert. `performance.now()` ist monoton.'
+  - question: Warum wertet man RUM-Daten am 75. Perzentil aus und nicht als Mittelwert?
+    level: leicht
+    kind: Zusammenhang
+    short: |
+      Laut web.dev verzerren Ausreißer den Mittelwert, und er beschreibt keinen echten Besuch. Das 75. Perzentil sagt: Drei von vier Besuchen sind so schnell oder schneller. Für sehr langsame Geräte schaust du zusätzlich auf p90 oder p95.
+    detail: |
+      Am p75 bewertet Google auch die Core Web Vitals. Segmentiere nach Gerätetyp, Seite und Version, sonst mischen sich schnelle Desktop-Besuche mit langsamen Handy-Besuchen.
+    pitfalls:
+      - 'Perzentile lassen sich nicht mitteln. Der Mittelwert der p75 von zwei Seiten ist nicht das p75 beider Seiten zusammen.'
+exercises:
+  - title: Die langsamsten Dateien finden
+    task: |
+      Schreib eine Funktion, die die fünf Dateien mit der längsten `duration` als Tabelle in die Konsole schreibt. Zeig je Datei die Dauer, `initiatorType`, die übertragenen Bytes und ob sie aus dem Cache kam.
+    start:
+      lang: js
+      code: |
+        function slowest() {
+          const entries = performance.getEntriesByType('resource');
+          // sortieren, die ersten fünf, Tabelle
+        }
+    goal: |
+      `console.table` zeigt fünf Zeilen, die längste zuerst. Dateien mit `transferSize` 0 und Body sind als Cache markiert.
+    hint: |
+      Kopieren musst du vor dem Sortieren nicht, `getEntriesByType` liefert jedes Mal ein neues Array. Cache-Treffer erkennst du an `transferSize === 0 && decodedBodySize > 0`.
+    solution:
+      lang: js
+      code: |
+        function slowest() {
+          const rows = performance.getEntriesByType('resource')
+            .sort((a, b) => b.duration - a.duration)
+            .slice(0, 5)
+            .map((e) => ({
+              file: new URL(e.name).pathname.split('/').pop(),
+              ms: Math.round(e.duration),
+              type: e.initiatorType,
+              bytes: e.transferSize,
+              cache: e.transferSize === 0 && e.decodedBodySize > 0,
+            }));
+          console.table(rows);
+        }
+    explanation: |
+      `getEntriesByType` liefert eine neue Liste, sortieren ist also gefahrlos. Die Cache-Prüfung stammt so von MDN. Sie gilt nur für Dateien gleicher Herkunft oder mit TAO und CORS. Bei fremden Dateien ohne TAO ist `transferSize` immer 0, und die Spalte wäre falsch.
+  - title: Ein kleiner RUM-Sender
+    task: |
+      Sammle FCP und den letzten LCP-Kandidaten in einer Warteschlange. Schick sie gesammelt, sobald die Seite versteckt wird. Nimm `sendBeacon` und als Rückfall `fetch` mit `keepalive`. Nach dem Senden ist die Warteschlange leer.
+    start:
+      lang: js
+      code: |
+        const queue = new Map();
+
+        function flush() {
+          // senden, leeren
+        }
+    goal: |
+      Beim Tab-Wechsel geht genau ein POST an `/rum`. Kommst du zurück und wechselst noch einmal, geht nur etwas raus, wenn neue Werte dazukamen.
+    hint: |
+      Eine `Map` mit dem Namen als Schlüssel hält nur den neuesten Wert je Kennzahl. `sendBeacon` gibt `false` zurück, wenn es die Daten nicht annimmt.
+    solution:
+      lang: js
+      code: |
+        const queue = new Map();
+        const observe = (type, pick) =>
+          new PerformanceObserver((list) => pick(list.getEntries()))
+            .observe({ type, buffered: true });
+
+        observe('paint', (list) => {
+          const fcp = list.find((e) => e.name === 'first-contentful-paint');
+          if (fcp) queue.set('fcp', fcp.startTime);
+        });
+        observe('largest-contentful-paint', (list) => queue.set('lcp', list.at(-1).startTime));
+
+        function flush() {
+          if (queue.size === 0) return;
+          const body = JSON.stringify({ page: location.pathname, ...Object.fromEntries(queue) });
+          queue.clear();
+          if (!navigator.sendBeacon('/rum', body)) {
+            fetch('/rum', { method: 'POST', body, keepalive: true });
+          }
+        }
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'hidden') flush();
+        });
+    explanation: |
+      Die `Map` überschreibt alte LCP-Kandidaten, gesendet wird nur der letzte. `visibilitychange` zu `hidden` ist laut MDN der verlässlichste Zeitpunkt. Für echte Projekte nimm `web-vitals`: Die Bibliothek kennt Sonderfälle wie Hintergrund-Tabs und den Back/Forward Cache.
+  - title: p75 aus Rohdaten
+    task: |
+      Dein Server hat LCP-Werte mit Gerätetyp gespeichert. Berechne p75 getrennt für `mobile` und `desktop`.
+    start:
+      lang: js
+      code: |
+        const rows = [
+          { device: 'mobile', lcp: 2900 }, { device: 'desktop', lcp: 1200 },
+          { device: 'mobile', lcp: 3400 }, { device: 'desktop', lcp: 900 },
+          { device: 'mobile', lcp: 2100 }, { device: 'desktop', lcp: 1500 },
+          { device: 'mobile', lcp: 5200 }, { device: 'desktop', lcp: 1100 },
+        ];
+    goal: |
+      Du bekommst zwei Werte, einen je Gerätetyp, und weißt, welcher über 2,5 s liegt.
+    hint: |
+      Nearest-Rank: sortieren, dann der Wert an Position `Math.ceil(n * 0.75) - 1`.
+    solution:
+      lang: js
+      code: |
+        function p75(values) {
+          const sorted = [...values].sort((a, b) => a - b);
+          return sorted[Math.ceil(sorted.length * 0.75) - 1];
+        }
+        const by = (device) => rows.filter((r) => r.device === device).map((r) => r.lcp);
+
+        p75(by('mobile'));  // 3400
+        p75(by('desktop')); // 1200
+    explanation: |
+      Je vier Werte: Position `ceil(3) - 1 = 2`, also der dritte sortierte Wert. Mobil liegt mit 3,4 s über der Grenze von 2,5 s, Desktop mit 1,2 s darunter. Gemischt käme ein Wert dazwischen heraus, der das Handy-Problem versteckt.
+quiz:
+  - question: 'Was liefert `performance.getEntriesByType(''largest-contentful-paint'')`, nachdem die Seite einen LCP hatte?'
+    kind: Vorhersage
+    options:
+      - 'Ein Array mit allen LCP-Kandidaten'
+      - 'Ein Array mit dem letzten Kandidaten'
+      - 'Ein leeres Array'
+      - 'Einen TypeError'
+    answer: 2
+    explanation: |
+      `largest-contentful-paint` hat in der Registry `availableFromTimeline: false`. Die `getEntries`-Methoden überspringen solche Typen. Lesen kannst du sie nur mit `PerformanceObserver` und `buffered: true`.
+  - question: 'Ein Eintrag hat transferSize 0 und decodedBodySize 48 000. Was ist passiert?'
+    options:
+      - 'Die Datei kam aus dem lokalen Cache.'
+      - 'Die Datei war komprimiert.'
+      - 'Der Server hat mit 304 geantwortet.'
+      - 'Der Download wurde abgebrochen.'
+    answer: 0
+    explanation: |
+      0 heißt laut Resource Timing: lokaler Cache, kein Netz. Nach einer Revalidierung mit 304 wäre `transferSize` 300. Komprimierung zeigt sich am Unterschied zwischen `encodedBodySize` und `decodedBodySize`. Die Prüfung stammt von MDN und gilt für Dateien gleicher Herkunft oder mit TAO und CORS.
+  - question: 'Richtig oder falsch: Für RUM ist das unload-Event der sicherste Zeitpunkt zum Senden.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Laut MDN feuert `unload` gerade auf Mobilgeräten oft nicht, etwa wenn du die App wechselst und sie später schließt. Außerdem verträgt es sich nicht mit dem Back/Forward Cache. Sende bei `visibilitychange` zu `hidden`.
+  - question: Welche Werte sind bei einer Datei fremder Herkunft ohne Timing-Allow-Origin 0 oder leer?
+    options:
+      - '`requestStart`'
+      - '`nextHopProtocol`'
+      - '`domainLookupStart`'
+      - '`startTime`'
+      - '`duration`'
+    answer: [0, 1, 2]
+    explanation: |
+      Die Spezifikation listet die Zwischenzeiten von `redirectStart` bis `responseStart` und `nextHopProtocol`. `startTime` und `duration` bleiben, du weißt also, wie lange die Datei insgesamt brauchte, aber nicht warum.
+  - question: Wie fein ist performance.now() laut HR Time höchstens auf einer Seite ohne Cross-Origin-Isolation?
+    options:
+      - '1 ns'
+      - '5 µs'
+      - '100 µs'
+      - '1 ms'
+    answer: 2
+    explanation: |
+      100 µs ohne Isolation, 5 µs mit. Browser dürfen gröber sein und Jitter dazugeben. Grund sind Timing-Angriffe und Fingerprinting.
+  - question: 'Was passiert laut Spezifikation bei observe({ entryTypes: [''paint''], buffered: true })?'
+    kind: Vorhersage
+    options:
+      - 'Der Observer liefert auch frühere paint-Einträge.'
+      - 'observe wirft einen TypeError.'
+      - 'buffered wird still ignoriert, sonst läuft alles normal.'
+    answer: 1
+    explanation: |
+      Laut Performance Timeline darf neben `entryTypes` keine andere Option stehen, sonst TypeError. Chrome weicht davon ab: In unserem Test warf es nicht und ignorierte `buffered`. Mit `type: 'paint'` statt `entryTypes` funktioniert `buffered`.
+  - question: Warum würfelt man beim Sampling einmal pro Seitenaufruf und nicht für jede Kennzahl neu?
+    options:
+      - 'Weil Math.random() langsam ist'
+      - 'Damit alle Kennzahlen eines Besuchs zusammenbleiben und die Stichprobe für jede Kennzahl dieselben Besuche enthält'
+      - 'Weil sendBeacon nur einmal pro Seite aufgerufen werden darf'
+    answer: 1
+    explanation: |
+      Würfelt jede Kennzahl selbst, fehlen bei einem Besuch mal LCP, mal INP. Du kannst Werte dann nicht mehr pro Besuch zusammen auswerten. `sendBeacon` darfst du beliebig oft aufrufen.
+sources:
+  - { title: 'W3C: Performance Timeline', url: 'https://w3c.github.io/performance-timeline/' }
+  - { title: 'W3C: Timing Entry Names Registry', url: 'https://w3c.github.io/timing-entrytypes-registry/' }
+  - { title: 'W3C: Resource Timing', url: 'https://w3c.github.io/resource-timing/' }
+  - { title: 'W3C: High Resolution Time', url: 'https://w3c.github.io/hr-time/' }
+  - { title: 'W3C: Server Timing', url: 'https://w3c.github.io/server-timing/' }
+  - { title: 'MDN: performance.now()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Performance/now' }
+  - { title: 'MDN: PerformanceResourceTiming.transferSize', url: 'https://developer.mozilla.org/en-US/docs/Web/API/PerformanceResourceTiming/transferSize' }
+  - { title: 'MDN: PerformanceServerTiming', url: 'https://developer.mozilla.org/en-US/docs/Web/API/PerformanceServerTiming' }
+  - { title: 'MDN: Navigator.sendBeacon()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Navigator/sendBeacon' }
+  - { title: 'Chrome for Developers: Long Animation Frames API', url: 'https://developer.chrome.com/docs/web-platform/long-animation-frames' }
+  - { title: 'Chrome for Developers: Network features reference (Timing)', url: 'https://developer.chrome.com/docs/devtools/network/reference#timing-explanation' }
+  - { title: 'web.dev: Best practices for measuring Web Vitals in the field', url: 'https://web.dev/articles/vitals-field-measurement-best-practices' }
+  - { title: 'GitHub: web-vitals README', url: 'https://github.com/GoogleChrome/web-vitals' }
+  - { title: 'Next.js: instrumentation-client.js', url: 'https://nextjs.org/docs/app/api-reference/file-conventions/instrumentation-client' }
+  - { title: 'MDN browser-compat-data (geprüft Dezember 2026)', url: 'https://github.com/mdn/browser-compat-data' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  EntryBufferPlayground,
+  PercentilePlayground,
+  ResourceExplorerPlayground,
+  RumPayloadPlayground,
+} from '@/components/react/demos/performance/PerformanceApisPlaygrounds';
+
+## Kurz gesagt
+
+Der Browser misst ständig mit: die Navigation, jede geladene Datei, Paints, Eingaben, lange Frames. Jeder Messwert landet als **PerformanceEntry** in der **Performance Timeline**. Du liest ihn mit `performance.getEntriesByType()` oder abonnierst neue Einträge mit einem **PerformanceObserver**.
+
+```js
+// Jede Datei, die diese Seite lädt, auch die schon geladenen
+new PerformanceObserver((list) => {
+  for (const entry of list.getEntries()) {
+    console.log(entry.name, Math.round(entry.duration), 'ms');
+  }
+}).observe({ type: 'resource', buffered: true });
+```
+
+Daraus baust du **Real User Monitoring (RUM)**: Werte bei echten Besuchen sammeln, beim Verlassen der Seite senden und auf dem Server zu Perzentilen verdichten. So siehst du, wie schnell deine Seite auf den Geräten deiner Nutzer ist, nicht nur auf deinem Laptop.
+
+Schon behandelt und hier nur verlinkt: LCP-, INP- und CLS-Einträge und die Bibliothek `web-vitals` in [Core Web Vitals](/performance/core-web-vitals/), der `navigation`-Eintrag, Paint Timing und `longtask` in [FCP, TTFB, TBT](/performance/metriken-lab-feld/), `performance.mark()` und `measure()` in [Das Performance-Panel lesen](/performance/devtools-performance/).
+
+## Die Performance Timeline
+
+### Vier Felder für alles
+
+Jeder Eintrag hat laut Spezifikation vier Felder. Was sie bedeuten, hängt vom Typ ab:
+
+| Typ | `name` | `startTime` | `duration` |
+|---|---|---|---|
+| `resource` | URL der Datei | Start des Abrufs | bis zum letzten Byte |
+| `paint` | `first-contentful-paint` | Zeitpunkt | immer 0 |
+| `mark` | dein Name | Zeitpunkt | immer 0 |
+| `measure` | dein Name | Start | Länge |
+
+Alle Zeiten sind Millisekunden mit Nachkommastellen, gezählt ab dem Start der Seite (`timeOrigin`, mehr dazu unten).
+
+```js
+const [fcp] = performance.getEntriesByName('first-contentful-paint');
+fcp.entryType; // 'paint'
+fcp.startTime; // z.B. 812.4: ms ab Navigationsstart
+fcp.duration;  // 0: ein Zeitpunkt, keine Dauer
+fcp.toJSON();  // alle Felder als Objekt, praktisch zum Senden
+```
+
+### Den Puffer lesen
+
+`getEntries()`, `getEntriesByType()` und `getEntriesByName()` geben eine Momentaufnahme zurück, sortiert nach `startTime`. Was danach passiert, siehst du erst beim nächsten Aufruf.
+
+Laut Spezifikation überspringen diese Methoden alle Typen, die in der **Timing Entry Names Registry** nicht als „in der Timeline verfügbar“ markiert sind. Das sind `element`, `event`, `largest-contentful-paint`, `layout-shift` und `longtask`. Die gibt es nur per Observer.
+
+```js
+performance.getEntries();                         // alles aus der Timeline
+performance.getEntriesByType('resource');         // nur Dateien
+performance.getEntriesByName('first-contentful-paint');
+performance.getEntriesByType('largest-contentful-paint'); // immer []
+```
+
+### PerformanceObserver
+
+Ein Observer bekommt neue Einträge, sobald sie entstehen. Mit `buffered: true` liefert er zusätzlich die Einträge, die schon im Puffer lagen. Damit verpasst auch ein spät geladenes Skript nichts.
+
+```js
+const po = new PerformanceObserver((list, observer, options) => {
+  for (const entry of list.getEntries()) report(entry);
+  // nur Chromium: wie viele Einträge wegen vollem Puffer fehlen
+  if (options?.droppedEntriesCount) console.warn(options.droppedEntriesCount);
+});
+po.observe({ type: 'largest-contentful-paint', buffered: true });
+po.observe({ type: 'paint', buffered: true }); // weiterer Typ: neuer Aufruf
+```
+
+Es gibt zwei Formen von `observe()`. Die ältere nimmt mit `entryTypes` eine Liste von Typen, kennt aber keine weiteren Optionen. Laut Spezifikation wirft sie einen **TypeError**, wenn du `buffered` dazuschreibst. Chrome hat in unserem Test (Headless Chrome 153) nicht geworfen, aber `buffered` ignoriert. Ein Observer darf beide Formen auch nicht mischen, sonst gibt es einen `InvalidModificationError`.
+
+<CodeCompare
+  lang="js"
+  badNote="entryTypes mit buffered: laut Spezifikation ein TypeError, in Chrome fehlen still die früheren Einträge."
+  goodNote="Je Typ ein Aufruf mit type. Dann gehen buffered und Optionen wie durationThreshold."
+  bad={`po.observe({
+  entryTypes: ['paint', 'resource'],
+  buffered: true,
+});`}
+  good={`po.observe({ type: 'paint', buffered: true });
+po.observe({ type: 'resource', buffered: true });`}
+/>
+
+Drei Helfer gehören dazu:
+
+- `PerformanceObserver.supportedEntryTypes` listet die Typen, die der Browser kennt. Unbekannte Typen ignoriert `observe` ohne Fehler.
+- `takeRecords()` gibt die Einträge zurück, die der Observer schon hat, aber noch nicht an die Callback-Funktion geliefert hat, und leert seinen Puffer.
+- `disconnect()` beendet die Beobachtung.
+
+```js
+if (PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')) {
+  po.observe({ type: 'long-animation-frame', buffered: true });
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    po.takeRecords().forEach(report); // nicht auf die Callback-Funktion warten
+  }
+});
+```
+
+<div className="not-prose demo-island" data-pagefind-ignore><EntryBufferPlayground /></div>
+
+### Puffergrößen
+
+Jeder Typ hat einen eigenen Puffer mit festem Limit. Ist er voll, kommen neue Einträge nicht mehr hinein. Ein Observer, der schon läuft, bekommt sie trotzdem. Die Werte stammen aus der Registry:
+
+| Eintragstyp | Puffer | in der Timeline |
+|---|---|---|
+| `resource` | 250 | ja |
+| `longtask`, `long-animation-frame` | 200 | nein, ja |
+| `event`, `largest-contentful-paint`, `layout-shift`, `element` | 150 | nein |
+| `paint` | 2 | ja |
+| `first-input` | 1 | ja |
+| `navigation`, `mark`, `measure` | unbegrenzt | ja |
+
+Den Puffer für `resource` kannst du ändern. Laut Resource Timing soll er anfangs mindestens 250 Einträge fassen. Ist er voll, feuert `resourcetimingbufferfull`. In einer Single-Page-App mit vielen Chunks, Bildern und API-Aufrufen passiert das schnell.
+
+```js
+performance.addEventListener('resourcetimingbufferfull', () => {
+  save(performance.getEntriesByType('resource')); // erst sichern
+  performance.clearResourceTimings();             // dann leeren
+});
+performance.setResourceTimingBufferSize(500);     // oder größer machen
+```
+
+## performance.now() und timeOrigin
+
+`performance.now()` gibt die Millisekunden seit dem **time origin** zurück. Das ist laut HR Time beim Fenster der Start der Navigation, bei einem Worker sein Start. Die Uhr ist **monoton**: Sie läuft nie rückwärts und springt nicht, wenn jemand die Systemuhr stellt. `Date.now()` kann das.
+
+`performance.timeOrigin` ist dieser Startpunkt in Millisekunden seit 1970. Damit rechnest du Zeitpunkte zwischen Fenster und Worker um, die jeweils eine eigene Zeitachse haben.
+
+```js
+const t0 = performance.now();
+renderList();
+const ms = performance.now() - t0;          // z.B. 12.3
+
+const epoch = performance.timeOrigin + t0;  // ms seit 1970, wie Date.now()
+// Zeit aus einem Worker auf die Achse der Seite umrechnen:
+const onPage = workerTimeOrigin + workerTime - performance.timeOrigin;
+```
+
+### Genauigkeit
+
+Sehr genaue Uhren helfen bei Timing-Angriffen wie Spectre und beim Fingerprinting. HR Time verlangt deshalb, dass Zeitstempel auf **mindestens 100 µs** vergröbert werden. Ist die Seite **cross-origin isolated**, reichen **5 µs**. Browser dürfen gröber sein und zufälliges Rauschen (Jitter) dazugeben.
+
+```js
+crossOriginIsolated; // true nur mit diesen Antwort-Headern:
+// Cross-Origin-Opener-Policy: same-origin
+// Cross-Origin-Embedder-Policy: require-corp
+```
+
+Für Performance reicht die normale Auflösung fast immer. Laut MDN läuft `performance.now()` außerdem nur unter Windows weiter, während das Gerät schläft. Für lange Zeiträume über Stunden ist `Date.now()` deshalb manchmal passender.
+
+## Resource Timing
+
+### Die Phasen eines Eintrags
+
+Jede Datei, die die Seite lädt, erzeugt einen Eintrag vom Typ `resource`: CSS, Skripte, Bilder, Schriften, `fetch()`. Das HTML-Dokument selbst hat den Eintrag `navigation`, der dieselben Felder erbt.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 338" role="img" aria-labelledby="papi-rt-title">
+    <title id="papi-rt-title">Zeitleiste eines resource-Eintrags als Treppe. Von startTime bis responseEnd folgen nacheinander: Weiterleitung von redirectStart bis redirectEnd, DNS von domainLookupStart bis domainLookupEnd, TCP von connectStart bis secureConnectionStart, TLS von secureConnectionStart bis connectEnd, Warten aufs erste Byte von requestStart bis responseStart und Download von responseStart bis responseEnd. Darunter eine Klammer: duration ist responseEnd minus startTime. Ohne Timing-Allow-Origin sind bei fremden Dateien alle Zeitpunkte dazwischen 0.</title>
+    <line x1="120" y1="24" x2="120" y2="294" stroke="#8c7799" strokeWidth="1" strokeDasharray="4 3" />
+    <line x1="352" y1="24" x2="352" y2="294" stroke="#8c7799" strokeWidth="1" strokeDasharray="4 3" />
+    <g fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">
+      <text x="120" y="18" textAnchor="middle">startTime</text>
+      <text x="352" y="18" textAnchor="end">responseEnd</text>
+    </g>
+    <g fill="#c21366">
+      <rect x="120" y="33" width="30" height="12" rx="2" />
+      <rect x="158" y="75" width="32" height="12" rx="2" />
+      <rect x="190" y="117" width="32" height="12" rx="2" />
+      <rect x="222" y="159" width="30" height="12" rx="2" />
+      <rect x="258" y="201" width="54" height="12" rx="2" />
+    </g>
+    <rect x="312" y="243" width="40" height="12" rx="2" fill="#1f6fb8" />
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fontWeight="700" fill="#1e1226">
+      <text x="0" y="43">Weiterleitung</text>
+      <text x="0" y="85">DNS</text>
+      <text x="0" y="127">TCP</text>
+      <text x="0" y="169">TLS</text>
+      <text x="0" y="211">Warten aufs 1. Byte</text>
+      <text x="0" y="253">Download</text>
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#5b4a63" stroke="#ffffff" strokeWidth="3" paintOrder="stroke">
+      <text x="0" y="60">redirectStart → redirectEnd (0 ohne Redirect)</text>
+      <text x="0" y="102">domainLookupStart → domainLookupEnd</text>
+      <text x="0" y="144">connectStart → secureConnectionStart</text>
+      <text x="0" y="186">secureConnectionStart → connectEnd</text>
+      <text x="0" y="228">requestStart → responseStart</text>
+      <text x="0" y="270">responseStart → responseEnd</text>
+    </g>
+    <path d="M120 288 V296 H352 V288" fill="none" stroke="#1e1226" strokeWidth="1.5" />
+    <text x="236" y="314" fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226" textAnchor="middle">duration = responseEnd − startTime</text>
+    <text x="0" y="332" fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#a8380b">Ohne Timing-Allow-Origin: alle Zeitpunkte dazwischen 0</text>
+  </svg>
+  <figcaption>Vereinfachtes Modell eines resource-Eintrags, die Längen sind erfunden. Bei wiederverwendeter Verbindung sind DNS, TCP und TLS 0. Die Lücken vor DNS und vor der Anfrage sind Cache-Suche und Warteschlange.</figcaption>
+</figure>
+
+Eine Phase ist immer Ende minus Start. Die Zeit vor `requestStart`, die nicht DNS oder Verbindung ist, ist **Warteschlange**: Laut Chrome-Doku wartet eine Anfrage z.B., weil wichtigere Anfragen vorgehen oder unter HTTP/1.x schon sechs Verbindungen zum selben Origin offen sind.
+
+```js
+const e = performance.getEntriesByType('resource')
+  .find((r) => r.initiatorType === 'link');
+const dns = e.domainLookupEnd - e.domainLookupStart;
+const connect = e.connectEnd - e.connectStart;      // TCP + TLS
+const queue = e.requestStart - e.fetchStart - dns - connect;
+const waiting = e.responseStart - e.requestStart;   // Server + Rückweg
+const download = e.responseEnd - e.responseStart;
+```
+
+### Größen und was 0 bedeutet
+
+Drei Felder zählen Bytes:
+
+- `encodedBodySize`: der Body, wie er übertragen wurde, also komprimiert (z.B. Brotli, gzip).
+- `decodedBodySize`: der Body nach dem Entpacken.
+- `transferSize`: laut Spezifikation `encodedBodySize` plus pauschal **300** für die Header. Die echte Header-Größe könnte laut MDN verraten, ob Cookies gesetzt sind.
+
+Zwei Sonderwerte: **0** bei einem Treffer im lokalen Cache, ohne den Server zu fragen. **300** nach einer Revalidierung, wenn der Server mit 304 antwortet und nur Header schickt. Mehr zu 304 in [HTTP-Caching](/performance/http-caching/).
+
+```js
+for (const e of performance.getEntriesByType('resource')) {
+  const fromCache = e.transferSize === 0 && e.decodedBodySize > 0; // laut MDN
+  const revalidated = e.transferSize === 300;          // 304: nur Header
+  const ratio = e.decodedBodySize / e.encodedBodySize; // Kompression
+  // neuere Browser: e.deliveryType === 'cache'
+}
+```
+
+<div className="not-prose demo-island" data-pagefind-ignore><ResourceExplorerPlayground /></div>
+
+### Fremde Herkunft: Timing-Allow-Origin
+
+Lädt deine Seite eine Datei von einer anderen Herkunft, z.B. von einem CDN, darfst du laut Spezifikation nicht alles sehen. Ohne Freigabe sind alle Zwischenzeiten von `redirectStart` bis `responseStart` 0 und `nextHopProtocol` leer. MDN nennt auch `transferSize` dann 0. Übrig bleiben `startTime` und `duration`: Du weißt, wie lange es dauerte, aber nicht warum.
+
+Der Server der Datei gibt die Zeiten mit dem Header `Timing-Allow-Origin` frei, für einzelne Origins oder alle (`*`). Für die Body-Größen und `responseStatus` braucht es zusätzlich CORS: Bei `no-cors`-Antworten bleiben sie 0.
+
+```text
+Timing-Allow-Origin: https://www.example.com
+```
+
+```js
+const opaque = (e) => e.requestStart === 0 && e.responseEnd > 0;
+const blind = performance.getEntriesByType('resource').filter(opaque);
+console.log(blind.map((e) => new URL(e.name).host)); // diese Server ohne TAO
+```
+
+### Weitere Felder
+
+- `initiatorType`: Wer die Datei angefordert hat, z.B. `link`, `script`, `img`, `css` (aus einer `url()` im CSS), `fetch`, `xmlhttprequest`, `beacon`, `other`.
+- `renderBlockingStatus`: `blocking`, wenn die Datei das erste Rendern aufhalten konnte, sonst `non-blocking`.
+- `nextHopProtocol`: das Protokoll laut ALPN, z.B. `http/1.1`, `h2`, `h3`.
+- `responseStatus`: der HTTP-Status, bei `no-cors`-Antworten 0.
+- `deliveryType`: `cache`, wenn die Antwort aus dem Cache kam, sonst leer.
+
+```js
+const blocking = performance.getEntriesByType('resource')
+  .filter((e) => e.renderBlockingStatus === 'blocking')
+  .map((e) => ({ file: e.name, status: e.responseStatus, protocol: e.nextHopProtocol }));
+console.table(blocking); // Kandidaten für Critical CSS und defer
+```
+
+Die neueren Felder fehlen in manchen Browsern. Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026):
+
+| Feld | Chrome | Firefox | Safari |
+|---|---|---|---|
+| `nextHopProtocol` | ab 61 | ab 45 | ab 11 |
+| `renderBlockingStatus` | ab 107 | ab 162 | nein |
+| `responseStatus` | ab 109 | ab 129 | nein |
+| `deliveryType` | ab 117 | ab 158 | ab 26.4 |
+| `serverTiming` | ab 65 | ab 61 | ab 16.4 |
+
+### Server-Timing
+
+Was auf dem Server passiert, siehst du im Browser normalerweise nicht. Mit dem Header `Server-Timing` schickt der Server eigene Kennzahlen mit: einen Namen, optional eine Dauer (`dur`) und eine Beschreibung (`desc`). Die Werte erscheinen in `serverTiming` des `navigation`- oder `resource`-Eintrags und im Network-Panel der DevTools.
+
+```text
+Server-Timing: db;dur=53, cache;desc="Cache Read";dur=23.2
+```
+
+```js
+const [nav] = performance.getEntriesByType('navigation');
+for (const { name, duration, description } of nav.serverTiming) {
+  console.log(name, duration, description); // 'db' 53 ''
+}
+```
+
+Für fremde Dateien gilt dieselbe Regel wie oben: Nur mit `Timing-Allow-Origin` sind die Werte lesbar. Laut MDN gibt es `serverTiming` in manchen Browsern nur in sicheren Kontexten (HTTPS). Schreib keine Interna in den Header, die Besucher nicht sehen sollen: Jeder kann ihn lesen.
+
+## Long Animation Frames
+
+Ein **Long Animation Frame** ist ein Frame, dessen Darstellung mehr als 50 ms verzögert war. Anders als `longtask` sieht der Eintrag den ganzen Frame, also auch Style, Layout und Paint, und nennt die Skripte dahinter. Laut Chrome-Doku zählen dabei nur Skripte über 5 ms.
+
+```js
+new PerformanceObserver((list) => {
+  for (const frame of list.getEntries()) {
+    for (const s of frame.scripts) {
+      // z.B. 'user-callback', 'Window.requestAnimationFrame', app.js, 182
+      console.log(s.invokerType, s.invoker, s.sourceURL, Math.round(s.duration));
+    }
+  }
+}).observe({ type: 'long-animation-frame', buffered: true });
+```
+
+Weitere Felder: `blockingDuration` (wie lange Eingaben warten mussten), `renderStart`, `styleAndLayoutStart` und je Skript `forcedStyleAndLayoutDuration` für erzwungenes Layout.
+
+<Callout type="achtung" title="Long Animation Frames nur in Chromium">
+Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) gibt es `long-animation-frame` ab Chrome 123, nicht in Firefox und Safari. MDN markiert die API als experimentell. Prüf vorher `supportedEntryTypes`.
+</Callout>
+
+Wie du lange Frames zerlegst, zeigen [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/) und [INP verbessern](/performance/inp-verbessern/). Die `web-vitals`-Bibliothek hängt LoAF-Einträge im Attribution-Build an INP an.
+
+## Real User Monitoring
+
+Lighthouse misst einen Ladevorgang auf einem Gerät. **RUM** misst bei echten Besuchen: verschiedene Geräte, Netze und Klicks. Es läuft in drei Schritten: im Browser sammeln, beim Verstecken senden, auf dem Server verdichten.
+
+### Sammeln und beim Verstecken senden
+
+Laut MDN ist `visibilitychange` zu `hidden` der verlässlichste Zeitpunkt zum Senden. `unload` und `beforeunload` feuern gerade auf dem Handy oft nicht, etwa wenn du die App wechselst und sie später wegwischst. `unload` kann außerdem den Back/Forward Cache verhindern. `pagehide` ist damit verträglich, aber genauso unzuverlässig.
+
+`navigator.sendBeacon()` sendet per POST im Hintergrund, auch während die Seite verschwindet. Es gibt nur zurück, ob der Browser die Daten angenommen hat. Laut MDN dürfen höchstens 64 KiB gleichzeitig unterwegs sein. Brauchst du eine andere Methode oder Header, nimm `fetch` mit `keepalive: true`.
+
+```js
+const queue = new Set();
+const addToQueue = (metric) => queue.add(metric);
+
+function flush() {
+  if (queue.size === 0) return;
+  const body = JSON.stringify([...queue]);
+  (navigator.sendBeacon && navigator.sendBeacon('/rum', body)) ||
+    fetch('/rum', { method: 'POST', body, keepalive: true });
+  queue.clear(); // der Tab kann zurückkommen: nichts doppelt senden
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flush();
+});
+```
+
+Dieses Muster mit Warteschlange beschreibt auch die README von `web-vitals`. Die Bibliothek liefert die Werte für `addToQueue`, samt `delta` für den Fall, dass eine Kennzahl nach dem ersten Senden weiter wächst.
+
+<div className="not-prose demo-island" data-pagefind-ignore><RumPayloadPlayground /></div>
+
+### Sampling
+
+Bei viel Traffic musst du nicht jeden Besuch messen. Verbreitet ist **Sampling**: Ein fester Anteil der Seitenaufrufe misst und sendet. Würfle einmal pro Seitenaufruf, damit alle Kennzahlen eines Besuchs zusammenbleiben, und sende die Rate mit. So kann der Server hochrechnen und Seiten mit verschiedenen Raten vergleichen.
+
+```js
+const SAMPLE_RATE = 0.1;                         // 10 % der Seitenaufrufe
+const sampled = Math.random() < SAMPLE_RATE;     // einmal pro Aufruf
+
+if (sampled) {
+  onLCP((m) => addToQueue({ name: m.name, value: m.value, rate: SAMPLE_RATE }));
+}
+```
+
+Das ist eine Empfehlung, keine Vorgabe: web.dev und die `web-vitals`-README sagen zum Sampling nichts. Kleine Seiten messen besser alles, sonst sind die Perzentile zu ungenau.
+
+### Auswerten: Perzentile
+
+Laut web.dev sind Mittelwerte problematisch: Wenige Ausreißer verschieben sie stark, und sie beschreiben keinen echten Besuch. Nimm Perzentile, für die Core Web Vitals das **75. Perzentil**. Für die langsamsten Nutzer schau zusätzlich auf p90 oder p95. Trenne nach Gerätetyp, Seite und Version deines Deployments.
+
+```js
+function percentile(values, p) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.ceil(sorted.length * p) - 1]; // Nearest-Rank
+}
+percentile(lcpMobile, 0.75);  // p75: drei von vier sind so schnell
+percentile(lcpMobile, 0.95);  // die langsamen Geräte
+```
+
+<div className="not-prose demo-island" data-pagefind-ignore><PercentilePlayground /></div>
+
+Warum Google gerade p75 nimmt und wie die Schwellen aussehen, steht in [Core Web Vitals](/performance/core-web-vitals/).
+
+### Datenschutz
+
+RUM-Daten kommen von echten Menschen. web.dev rät allgemein, nur zu erfassen, was du auch auswertest. Ein paar Punkte als eigene Empfehlung:
+
+- **URLs bereinigen.** Query-Strings und IDs im Pfad können Namen, E-Mail-Adressen oder Tokens enthalten. Sende ein Routenmuster statt der echten URL.
+- **Keine Nutzer-IDs.** Für Perzentile brauchst du keine Zuordnung zu Personen.
+- **Keine fremden Dateinamen ungeprüft.** `name` von `resource`-Einträgen und `sourceURL` aus LoAF können ebenfalls Parameter enthalten.
+- **Rechtliches klären.** Ob und wie du RUM-Daten erheben darfst, klärst du mit deinem Datenschutzteam.
+
+```js
+// /orders/48213?email=a@b.de  →  /orders/:id
+const route = location.pathname.replace(/\/\d+(?=\/|$)/g, '/:id');
+const cleanName = (url) => new URL(url).origin + new URL(url).pathname; // ohne ?…
+```
+
+## In Angular, React und Next.js
+
+Starte die Observer so früh wie möglich und nur einmal. Mit `buffered: true` geht nichts verloren, auch wenn das Framework erst später startet.
+
+**Next.js** hat dafür die Datei `instrumentation-client.ts` im Projektwurzelverzeichnis oder in `src`. Laut Doku läuft sie nach dem Laden des HTML und vor der Hydration. Next.js warnt in der Entwicklung, wenn sie länger als 16 ms braucht. Für die fertigen Core Web Vitals gibt es `useReportWebVitals` (siehe [Core Web Vitals](/performance/core-web-vitals/)).
+
+```ts
+// instrumentation-client.ts
+performance.mark('app-init');
+// addToQueue wie im Abschnitt Real User Monitoring
+new PerformanceObserver((list) => list.getEntries().forEach(addToQueue))
+  .observe({ type: 'long-animation-frame', buffered: true });
+
+export function onRouterTransitionStart(url: string) {
+  performance.mark('route-start'); // weicher Seitenwechsel beginnt
+}
+```
+
+**Angular** und **React ohne Framework** setzen denselben Code in `main.ts` bzw. `main.tsx` vor `bootstrapApplication()` oder `createRoot()`. In jeder Single-Page-App gilt: Ein Routenwechsel erzeugt keinen neuen `navigation`-Eintrag, und der `resource`-Puffer füllt sich über alle Routen hinweg.
+
+## Typische Fehler
+
+- **LCP oder Layout Shifts mit `getEntriesByType` lesen.** Diese Typen stehen nicht in der Timeline, das Ergebnis ist immer leer.
+- **Den Observer ohne `buffered: true` starten.** Alles vor dem Start fehlt.
+- **`buffered` mit `entryTypes` kombinieren.** Laut Spezifikation ein TypeError, in Chrome still wirkungslos.
+- **Typen ohne Prüfung beobachten.** Unbekannte Typen melden keinen Fehler, sie liefern einfach nichts.
+- **`transferSize` 0 immer als Cache lesen.** Bei fremden Dateien ohne TAO ist es auch 0.
+- **Den vollen `resource`-Puffer übersehen.** Nach 250 Einträgen fehlen neue Dateien in `getEntriesByType`.
+- **Bei `unload` senden.** Auf Mobilgeräten geht viel verloren.
+- **Beim zweiten `hidden` alles noch einmal senden.** Warteschlange nach dem Senden leeren.
+- **Mittelwerte berichten.** Ausreißer verzerren sie, nimm p75.
+- **Vollständige URLs mitschicken.** Sie können personenbezogene Daten enthalten.
+
+<CodeCompare
+  lang="js"
+  badNote="unload feuert auf dem Handy oft nicht und kann den Back/Forward Cache verhindern. Die Daten gehen verloren."
+  goodNote="hidden kommt beim Tab-Wechsel, App-Wechsel und Schließen. Danach wird geleert, damit nichts doppelt ankommt."
+  bad={`window.addEventListener('unload', () => {
+  navigator.sendBeacon('/rum', JSON.stringify(metrics));
+});`}
+  good={`document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'hidden') return;
+  navigator.sendBeacon('/rum', JSON.stringify(metrics));
+  metrics.length = 0;
+});`}
+/>

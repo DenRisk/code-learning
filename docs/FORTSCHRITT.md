@@ -15,7 +15,7 @@ Letzte Aktualisierung: 10. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 76 CSS- und 27 HTML-Lektionen in voller Struktur. Komplett: **alle CSS-Kategorien (76/76)**; HTML Grundlagen, Formulare, HTML und der Browser |
+| 7. Inhalte nach Kategorien | laufend: 76 CSS-, 27 HTML- und 6 Performance-Lektionen in voller Struktur. Komplett: **alle CSS-Kategorien (76/76)**; HTML Grundlagen, Formulare, HTML und der Browser |
 | 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
@@ -161,6 +161,23 @@ Die Abschlusstests decken nur Lektionen ab, die es bei ihrer Erstellung gab. Nac
 Seit Runde 16 sparsam (Wunsch des Nutzers wegen Tokenverbrauchs): ein frischer Agent pro Lektion, höchstens zwei gleichzeitig, höchstens ca. 50 Testfälle pro Playground; Karteikarten (`notes`) schreibt danach ein günstigeres Modell. Brief: Scratchpad `brief-runde17.md`.
 
 Mehrere Lektionen parallel schreiben lassen funktioniert gut, wenn jeder Agent nur seine eigenen Dateien anfasst (MDX, Demo, eigene CSS-Datei unter `src/styles/demos/`). Vorgabe: `docs/LEKTIONEN-SCHREIBEN.md` und die Referenzlektion `css/box-model` lesen, alle Fakten per WebFetch prüfen, kein `npm run build` während der Dev-Server läuft. Danach selbst prüfen: Build, axe, Handy, Stichproben der Fakten.
+
+## Thema Performance
+
+Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 33 Lektionen). Fertig: 6 von 33, die Gruppe „Grundlagen und Messen“ ist komplett. Brief für Agents: Scratchpad `brief-performance.md`.
+
+**Neues Lektionsformat (Wunsch des Nutzers vom 10. Dezember 2026):** In jedem `##`/`###`-Abschnitt ein kurzes Codebeispiel; statt eines großen Playgrounds 2–4 kleine direkt im passenden Abschnitt, je eine Kernaussage, 1–3 Regler, 1–3 Messwerte, bei 375×667 etwa eine Bildschirmhöhe. Vorlage: `css/flexbox-grundlagen` (Pilot, umgebaut). Bestehende Lektionen werden vorerst nicht umgebaut (Entscheidung des Nutzers).
+
+| Lektion | Playgrounds |
+|---|---|
+| `performance/performance-arten` | Reaktionszeit (von einer anderen Session) |
+| `performance/core-web-vitals` | LCP dieser Seite, INP in drei Phasen (Event Timing), Layout Shift mit eigener Rechnung (Wert stimmt mit Chrome überein), CLS-Session-Fenster als Rechnung; ca. 30 Fälle headless |
+| `performance/metriken-lab-feld` | Navigation Timing dieser Seite, TBT-Rechner, echte Long Tasks per `longtask`-Observer; ca. 22 Fälle |
+| `performance/devtools-performance` | Flame Chart aus festen Beispieldaten (Modell), Call Tree/Bottom-Up/Event Log, „Wer blockiert?“ mit User Timing; UI laut developer.chrome.com |
+| `performance/lighthouse-crux` | Score-Rechner mit der Lighthouse-Formel (Quellcode), Median aus Läufen (erfundene Beispielwerte, gekennzeichnet), Labor oder Feld? |
+| `performance/performance-apis` | Puffer pro Entry-Typ, ein echter Resource-Eintrag, RUM-Paket (wird nicht gesendet), p75 gegen Mittelwert; Chrome ignoriert `buffered` mit `entryTypes` still (Spezifikation: TypeError); ca. 60 Prüfungen |
+
+Hinweise: Der Browser-Pane läuft oft versteckt (Timer und rAF gedrosselt); Zeitmessungen headless in Chromium. `Playground` beschriftet Werte immer mit „Vom Browser berechnet“ und hebt im `code`-Prop nur CSS/HTML hervor; JS-Beispiele gehören in die MDX. Erlaubte Code-Sprachen stehen im Schema (`bash`, nicht `shell`).
 
 ## Veröffentlichung
 

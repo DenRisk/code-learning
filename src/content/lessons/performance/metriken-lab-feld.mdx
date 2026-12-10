@@ -1,0 +1,711 @@
+---
+title: FCP, TTFB, TBT und Labor- gegen Felddaten
+navTitle: FCP, TTFB, TBT, Labor und Feld
+topic: performance
+group: messen
+summary: 'Die Kennzahlen neben den Core Web Vitals: TTFB (bis zum ersten Byte), FCP (erster sichtbarer Inhalt) und TBT (blockierte Zeit im Labor). Dazu der Unterschied zwischen Labordaten aus Lighthouse und Felddaten aus CrUX oder RUM, warum die Zahlen auseinandergehen und wie du die Werte mit Navigation Timing und Paint Timing selbst ausliest.'
+level: Fortgeschritten
+tags: [TTFB, FCP, TBT, Labordaten, Felddaten, Navigation Timing]
+cheatsheet:
+  - '**Core Web Vitals** sind nur LCP, INP und CLS. **TTFB** und **FCP** sind laut web.dev ergänzende Kennzahlen, die Probleme mit LCP erklären. **TBT** ist eine Labor-Kennzahl und Ersatz für INP im Labor.'
+  - '**TTFB** ist die Zeit vom Start der Navigation bis zum ersten Byte der Antwort. Sie enthält Weiterleitungen, Start des Service Workers, DNS, Verbindung mit TLS und die Anfrage. Gut laut web.dev bis 0,8 s, schlecht über 1,8 s.'
+  - 'Im Code ist TTFB `responseStart` des Eintrags vom Typ `navigation`. Der Eintrag beginnt bei `startTime` 0.'
+  - '**FCP** ist der Zeitpunkt, an dem zum ersten Mal Text, ein Bild, SVG oder eine nicht weiße Canvas zu sehen ist. Gut bis 1,8 s, schlecht über 3,0 s.'
+  - 'FCP enthält TTFB. Ist FCP schlecht, schau zuerst, wie groß der TTFB-Anteil ist.'
+  - '**TBT** addiert für jeden Long Task zwischen FCP und TTI den Teil **über 50 ms**. Ein Task mit 250 ms zählt also 200 ms, einer mit 35 ms gar nicht.'
+  - 'Laut web.dev ist eine TBT unter 200 ms auf durchschnittlicher Mobil-Hardware gut. In Lighthouse 10 macht TBT 30 % des Performance-Scores aus.'
+  - '**Labordaten**: ein Lauf, ein Gerät, ein Netz, meist kalter Cache. Gut zum Debuggen und Vergleichen. **Felddaten**: echte Nutzer, als Verteilung, bewertet am 75. Perzentil.'
+  - '**CrUX** sammelt Felddaten von echten Chrome-Nutzern über **28 Tage**, ohne Chrome auf iOS. Eigene Felddaten sammelst du mit RUM, z.B. mit der Bibliothek `web-vitals`.'
+  - 'INP gibt es nur im Feld, weil es echte Interaktionen braucht. TBT gibt es sinnvoll nur im Labor. Eine gute TBT garantiert keinen guten INP.'
+  - 'Widersprechen sich Labor und Feld, zählt das Feld. Das Labor hilft dir, die Ursache zu finden.'
+notes:
+  - point: 'Core Web Vitals sind nur **LCP**, **INP** und **CLS**. **TTFB** und **FCP** sind ergänzende Kennzahlen, die Probleme mit LCP erklären. **TBT** ist ein Labor-Ersatz für INP.'
+    explain: 'FCP enthält TTFB, LCP kommt nie vor FCP. Ein schlechter LCP mit schlechtem TTFB ist ein Server- oder Netzproblem. Ein guter TTFB mit spätem FCP deutet auf blockierendes CSS oder JavaScript.'
+    code:
+      lang: js
+      code: |
+        // Wo steckt die Zeit bis LCP? (vereinfachtes Modell)
+        const server = ttfb;          // Netz, Weiterleitungen, Server
+        const blocking = fcp - ttfb;  // HTML, CSS, JS bis zum ersten Bild
+        const rest = lcp - fcp;       // z.B. das große Bild nachladen
+  - point: '**TTFB** ist die Zeit vom Start der Navigation bis zum ersten Byte der Antwort. Gut laut web.dev bis 0,8 s, schlecht über 1,8 s.'
+    explain: 'Darin stecken Weiterleitungen, Start des Service Workers, DNS, Verbindung mit TLS und die Anfrage. TTFB ist also nicht nur die Serverzeit. Im Code ist es `responseStart` des `navigation`-Eintrags, dessen `startTime` immer 0 ist.'
+    code:
+      lang: js
+      code: |
+        const [nav] = performance.getEntriesByType('navigation');
+
+        const redirect = nav.redirectEnd - nav.redirectStart; // 0 ohne Redirect
+        const dns = nav.domainLookupEnd - nav.domainLookupStart;
+        const connect = nav.connectEnd - nav.connectStart;    // TCP + TLS
+        const waiting = nav.responseStart - nav.requestStart; // Server + Rückweg
+        const ttfb = nav.responseStart;                       // startTime ist 0
+  - point: '**FCP** ist der Zeitpunkt, an dem zum ersten Mal Text, ein Bild, SVG oder eine nicht weiße Canvas zu sehen ist. Gut bis 1,8 s, schlecht über 3,0 s.'
+    explain: 'Ein farbiger Hintergrund allein zählt nicht. Die Paint Timing API liefert den Eintrag `first-contentful-paint` vom Typ `paint`. Zwischen TTFB und FCP liegt alles, was das erste Bild aufhält, etwa blockierendes CSS, synchrones JavaScript im `<head>` und Webfonts.'
+    code:
+      lang: js
+      code: |
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntriesByName('first-contentful-paint')) {
+            console.log('FCP', entry.startTime); // duration ist immer 0
+          }
+        }).observe({ type: 'paint', buffered: true }); // auch frühere Einträge
+  - point: '**TBT** addiert für jeden Long Task zwischen FCP und TTI nur den Teil **über 50 ms**. Ein Task mit 250 ms zählt also 200 ms, einer mit 35 ms gar nicht.'
+    explain: 'Bis 50 ms fällt eine Wartezeit kaum auf. Was darüber liegt, müsste ein Klick sichtbar warten. Im Beispiel von web.dev war der Hauptthread 560 ms beschäftigt, blockierend waren 345 ms.'
+    code:
+      lang: js
+      code: |
+        const tasks = [250, 90, 35, 30, 155];          // ms
+        const blocking = tasks.map((d) => Math.max(0, d - 50));
+        // [200, 40, 0, 0, 105]
+        const tbt = blocking.reduce((a, b) => a + b, 0); // 345 ms
+    preview:
+      html: '<div class="row"><span class="g" style="flex:50">50</span><span class="r" style="flex:200">+200 zählt</span></div><small>Task mit 250 ms</small>'
+      css: |
+        .row { display: flex; font: 700 13px sans-serif; color: #1e1226; }
+        .row span { padding: 10px 4px; text-align: center; }
+        .g { background: #b9a5c4; }
+        .r { background: #f3b5a0; }
+        small { display: block; margin-top: 6px; font-size: 12px; color: #5b4a63; }
+  - point: 'web.dev nennt eine TBT unter **200 ms** auf durchschnittlicher Mobil-Hardware gut. In Lighthouse 10 macht TBT **30 %** des Performance-Scores aus.'
+    explain: 'Lighthouse färbt auf Mobilgeräten 0 bis 200 ms grün, 200 bis 600 ms orange, darüber rot. LCP und CLS haben je 25 %, FCP und Speed Index je 10 %. Teilst du einen langen Task in Stücke à 50 ms, sinkt sein Beitrag auf 0.'
+    code:
+      lang: js
+      code: |
+        // Lighthouse 10: Gewichte im Performance-Score
+        const weights = { TBT: 0.30, LCP: 0.25, CLS: 0.25, FCP: 0.10, SI: 0.10 };
+  - point: '**Labordaten**: ein Lauf, ein Gerät, ein Netz, meist kalter Cache. **Felddaten**: echte Nutzer als Verteilung, bewertet am 75. Perzentil.'
+    explain: 'Das Labor ist reproduzierbar und zeigt Ursachen, das Feld zeigt, was Nutzer erleben. Widersprechen sie sich, zählt das Feld. Das Labor hilft dir danach, die Ursache zu finden.'
+    preview:
+      html: '<div class="b l"><b>Labor</b>Lighthouse, Performance-Panel: ein Wert</div><div class="b f"><b>Feld</b>CrUX, RUM: eine Verteilung, p75</div>'
+      css: |
+        .b { margin: 0 0 6px; padding: 8px 10px; font-size: 14px; color: #1e1226; border-left: 8px solid; }
+        .b b { display: block; }
+        .l { background: #e3eefa; border-color: #1f6fb8; }
+        .f { background: #f7e3ee; border-color: #c21366; }
+  - point: '**CrUX** sammelt Felddaten von echten Chrome-Nutzern über **28 Tage**, ohne Chrome auf iOS. Eigene Felddaten sammelst du mit RUM, z.B. mit `web-vitals`.'
+    explain: 'Eine Verbesserung von heute siehst du in CrUX deshalb erst nach und nach, weil die 28 Tage noch alte Besuche enthalten. Chrome auf iOS, Android-WebViews und andere Chromium-Browser wie Edge sind nicht dabei.'
+    code:
+      lang: js
+      code: |
+        import { onTTFB, onFCP, onLCP, onINP, onCLS } from 'web-vitals';
+
+        const send = (metric) => navigator.sendBeacon('/rum', JSON.stringify(metric));
+        [onTTFB, onFCP, onLCP, onINP, onCLS].forEach((on) => on(send));
+  - point: 'INP gibt es nur im Feld, weil es echte Interaktionen braucht. TBT gibt es sinnvoll nur im Labor. Eine gute TBT garantiert keinen guten INP.'
+    explain: 'TBT endet bei TTI und kennt keine echten Klicks. Teure Event-Handler, Arbeit nach dem Laden und langsame Geräte zeigen sich erst im INP echter Nutzer. CLS misst das Labor nur beim Laden, im Feld die ganze Lebensdauer der Seite.'
+  - point: 'Lighthouse simuliert für Mobil standardmäßig 150 ms RTT, etwa 1,6 Mbit/s und eine 4-fach gebremste CPU. Trotzdem ist es nur ein Lauf auf deinem Rechner.'
+    explain: 'Ein Laborlauf ist ein Wert, Felddaten sind eine Verteilung. Das Labor testet ein Profil, deine Nutzer haben schnellere und viel langsamere Geräte. Außerdem lädt das Labor meist mit leerem Cache und kennt das Back/Forward Cache nicht.'
+    code:
+      lang: js
+      code: |
+        // Lighthouse-Standard „Mobil“ (simulierte Drosselung)
+        const mobile = {
+          rttMs: 150,                // Round Trip Time
+          throughputKbps: 1638.4,    // etwa 1,6 Mbit/s
+          cpuSlowdownMultiplier: 4,  // CPU 4-fach gebremst
+        };
+  - point: 'Bewerte Felddaten am 75. Perzentil, nicht als Durchschnitt: Drei von vier Besuchen sind so schnell oder schneller.'
+    explain: 'Ein paar sehr schnelle Besuche verdecken im Durchschnitt die langsamen. Die Seite wirkt dann besser, als sie für viele ist. Das 75. Perzentil bildest du aus den sortierten Werten.'
+    code:
+      lang: js
+      code: |
+        function p75(values) {
+          const sorted = [...values].sort((a, b) => a - b);
+          return sorted[Math.ceil(sorted.length * 0.75) - 1];
+        }
+        p75([900, 1200, 1500, 2100, 4800]); // 2100
+terms:
+  - { term: 'TTFB (Time to First Byte)', definition: 'Zeit vom Start der Navigation bis das erste Byte der HTML-Antwort ankommt. Im Code: responseStart des navigation-Eintrags.' }
+  - { term: 'FCP (First Contentful Paint)', definition: 'Zeitpunkt, an dem der Browser zum ersten Mal Inhalt aus dem DOM malt: Text, Bild, SVG oder nicht weiße Canvas.' }
+  - { term: 'TBT (Total Blocking Time)', definition: 'Summe der Anteile über 50 ms aller Long Tasks zwischen FCP und TTI. Eine Labor-Kennzahl.' }
+  - { term: 'TTI (Time to Interactive)', definition: 'Ältere Labor-Kennzahl: ab wann die Seite verlässlich auf Eingaben reagiert. Lighthouse nutzt sie als Ende des TBT-Zeitraums.' }
+  - { term: 'Labordaten', definition: 'Messung in einer festen, künstlichen Umgebung: ein Gerät, eine gedrosselte Verbindung, ein Ort. Beispiele: Lighthouse, Performance-Panel.' }
+  - { term: 'Felddaten', definition: 'Messwerte echter Besuche auf echten Geräten. Beispiele: CrUX, eigenes Real User Monitoring.' }
+  - { term: 'RUM (Real User Monitoring)', definition: 'Du misst im Browser deiner Nutzer mit JavaScript und schickst die Werte an deinen Server.' }
+  - { term: 'CrUX (Chrome User Experience Report)', definition: 'Öffentlicher Datensatz mit Felddaten echter Chrome-Nutzer, über 28 Tage zusammengefasst.' }
+  - { term: '75. Perzentil (p75)', definition: '75 % der Besuche sind gleich gut oder besser als dieser Wert. Core Web Vitals werden an diesem Wert bewertet.' }
+related:
+  - performance/performance-arten
+  - performance/core-web-vitals
+  - performance/lighthouse-crux
+  - performance/performance-apis
+  - performance/devtools-performance
+  - performance/hauptthread-long-tasks
+  - html/lade-events
+  - html/ressourcen-laden
+interview:
+  - question: Was ist der Unterschied zwischen TTFB, FCP und LCP?
+    level: leicht
+    kind: Vergleich
+    short: |
+      Alle drei messen das Laden, nacheinander. TTFB endet, wenn das erste Byte HTML ankommt. FCP, wenn zum ersten Mal irgendein Inhalt zu sehen ist. LCP, wenn das größte Element im Viewport gemalt ist. Nur LCP ist ein Core Web Vital, TTFB und FCP helfen, ein schlechtes LCP zu erklären.
+    detail: |
+      Die Werte bauen aufeinander auf: FCP enthält TTFB, LCP ist nie früher als FCP. Deshalb schaust du bei schlechtem LCP zuerst, wie viel davon schon TTFB ist (Server, Netz, Weiterleitungen) und wie viel zwischen TTFB und FCP liegt (blockierendes CSS und JavaScript).
+
+      Schwellen laut web.dev, jeweils am 75. Perzentil: TTFB gut bis 0,8 s, FCP gut bis 1,8 s, LCP gut bis 2,5 s.
+    pitfalls:
+      - 'TTFB als Serverzeit verstehen. Es enthält auch DNS, Verbindung, TLS und Weiterleitungen.'
+  - question: Wie berechnet sich die Total Blocking Time?
+    level: mittel
+    kind: Definition
+    short: |
+      Für jeden Long Task zwischen FCP und TTI zählt nur der Teil über 50 ms. Diese Anteile werden addiert. Tasks mit 250, 90, 35, 30 und 155 ms ergeben 200 + 40 + 0 + 0 + 105 = 345 ms TBT, obwohl der Hauptthread 560 ms beschäftigt war.
+    detail: |
+      Die Idee: Bis 50 ms merkt man eine Verzögerung kaum. Was darüber liegt, ist Zeit, in der ein Klick sichtbar warten müsste. Deshalb unterscheidet TBT zwischen vielen kurzen Tasks (TBT nahe 0) und einem langen (hohe TBT), auch bei gleicher Gesamtarbeit.
+
+      Lighthouse misst TBT standardmäßig bis TTI. web.dev nennt unter 200 ms auf durchschnittlicher Mobil-Hardware gut.
+    code:
+      lang: js
+      code: |
+        const tasks = [250, 90, 35, 30, 155];
+        const tbt = tasks
+          .map((d) => Math.max(0, d - 50))
+          .reduce((sum, b) => sum + b, 0); // 345
+  - question: 'Lighthouse zeigt 95 Punkte, die Search Console meldet aber schlechte Core Web Vitals. Wie kann das sein?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Lighthouse ist ein Labortest: ein Lauf, ein simuliertes Gerät, ein Netz, kalter Cache, keine Interaktion. Die Search Console zeigt Felddaten aus CrUX: echte Nutzer über 28 Tage, bewertet am 75. Perzentil. Langsame Geräte, schlechte Netze, Werbung, Personalisierung und echte Klicks (INP) sieht das Labor nicht. Das Feld zählt.
+    detail: |
+      Typische Gründe für den Unterschied laut web.dev:
+
+      - Viele Nutzer haben schwächere Geräte und Netze als das Testprofil.
+      - Das LCP-Element ist bei echten Nutzern ein anderes (Viewport, Login, A/B-Tests).
+      - CLS entsteht oft erst beim Scrollen, z.B. durch Bilder ohne Größe.
+      - INP gibt es im Labor gar nicht, TBT ist nur ein Ersatz.
+
+      Vorgehen: Im Feld herausfinden, welche Kennzahl und welche Seiten schlecht sind. Dann das Problem im Labor nachstellen, mit gedrosselter CPU und gedrosseltem Netz.
+    pitfalls:
+      - 'Den Lighthouse-Score als Beweis nehmen, dass die Seite für Nutzer schnell ist.'
+  - question: Wie liest du TTFB und FCP im Browser aus?
+    level: mittel
+    kind: Codeanalyse
+    short: |
+      TTFB ist `responseStart` des `navigation`-Eintrags aus Navigation Timing. FCP kommt als `paint`-Eintrag mit dem Namen `first-contentful-paint`. Beide Zeiten sind relativ zum Start der Navigation. In der Praxis nimmst du einen PerformanceObserver mit `buffered: true` oder gleich die Bibliothek `web-vitals`.
+    detail: |
+      Für echte Felddaten reicht der rohe Eintrag nicht ganz. web.dev nennt Sonderfälle: Seiten, die im Hintergrund-Tab geladen wurden, liefern FCP-Werte, die du ignorieren solltest. Aus dem Back/Forward Cache wiederhergestellte Seiten liefern keinen neuen Eintrag. Bei vorgerenderten Seiten misst du ab `activationStart`. `web-vitals` behandelt das für dich.
+    code:
+      lang: js
+      code: |
+        const [nav] = performance.getEntriesByType('navigation');
+        console.log('TTFB', nav.responseStart);
+
+        new PerformanceObserver((list) => {
+          const fcp = list.getEntriesByName('first-contentful-paint')[0];
+          if (fcp) console.log('FCP', fcp.startTime);
+        }).observe({ type: 'paint', buffered: true });
+  - question: Warum ist TBT kein Core Web Vital, INP aber schon?
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      TBT misst, wie lange der Hauptthread beim Laden blockiert war, egal ob jemand klicken wollte. INP misst die tatsächliche Wartezeit echter Interaktionen bis zum nächsten Bild. web.dev nennt TBT einen Ersatz für INP im Labor, weil es dort keine echten Nutzer gibt. Im Feld lässt sich TBT zwar messen, web.dev rät aber davon ab.
+    detail: |
+      Eine Seite kann eine gute TBT und einen schlechten INP haben: TBT endet bei TTI, INP betrachtet die ganze Lebensdauer der Seite. Teure Handler, die erst bei einem Klick laufen, und lange Darstellungsverzögerung nach dem Klick sieht TBT nicht. Laut web.dev ignoriert TBT auch Nutzerverhalten und die Tipp-Verzögerung auf Mobilgeräten.
+  - question: 'Ein Kollege will TTFB von 1,2 s auf 0,3 s drücken, obwohl LCP bei 1,9 s liegt. Wie bewertest du das?'
+    level: schwer
+    kind: Architektur
+    short: |
+      TTFB ist kein Core Web Vital. web.dev schreibt, Seiten müssen die Schwelle nicht streng einhalten, solange die Core Web Vitals nicht leiden. LCP ist mit 1,9 s schon gut. Ich würde prüfen, ob das LCP am 75. Perzentil im Feld auch gut ist und ob TTFB dort für einen großen Teil verantwortlich ist, bevor ich in Server oder CDN investiere.
+    detail: |
+      Ein hoher TTFB ist trotzdem ein Warnsignal: Er schiebt FCP und LCP direkt nach hinten. Gründe können Weiterleitungen, langsames Server-Rendering, fehlendes CDN-Caching oder ein langsamer Service-Worker-Start sein. Bei statischen Seiten hängt TTFB fast nur an Netz und CDN, bei SSR auch an der Renderzeit auf dem Server.
+exercises:
+  - title: TBT von Hand ausrechnen
+    task: |
+      Ein Lighthouse-Trace zeigt zwischen FCP und TTI diese Tasks auf dem Hauptthread (in ms): 48, 120, 51, 300, 20, 75. Berechne die TBT. Wie viele davon sind Long Tasks?
+    start:
+      lang: js
+      code: |
+        const tasks = [48, 120, 51, 300, 20, 75];
+        // TBT = ?
+    goal: |
+      Du kennst die TBT und die Zahl der Long Tasks und weißt, welche Lighthouse-Farbe das auf Mobilgeräten ergibt.
+    hint: |
+      Nur der Teil über 50 ms zählt. Ein Task mit genau 50 ms oder weniger trägt 0 bei.
+    solution:
+      lang: js
+      code: |
+        const tasks = [48, 120, 51, 300, 20, 75];
+        const blocking = tasks.map((d) => Math.max(0, d - 50));
+        // [0, 70, 1, 250, 0, 25]
+        const tbt = blocking.reduce((sum, b) => sum + b, 0); // 346
+        const longTasks = tasks.filter((d) => d > 50).length; // 4
+    explanation: |
+      346 ms TBT aus vier Long Tasks. Lighthouse zeigt 200 bis 600 ms auf Mobilgeräten orange. Der 300-ms-Task macht allein 250 ms aus. Teilst du ihn in sechs Stücke à 50 ms, fällt sein Beitrag auf 0, die TBT sinkt auf 96 ms.
+  - title: Navigation in Phasen zerlegen
+    task: |
+      Schreib eine Funktion, die aus dem `navigation`-Eintrag die Dauer von DNS, Verbindung (TCP und TLS zusammen), Warten auf das erste Byte und HTML-Download berechnet und TTFB dazu ausgibt.
+    start:
+      lang: js
+      code: |
+        function phases() {
+          const [nav] = performance.getEntriesByType('navigation');
+          // DNS, Verbindung, Warten, Download, TTFB
+        }
+    goal: |
+      Die Funktion gibt ein Objekt mit fünf Werten in Millisekunden zurück. TTFB ist mindestens so groß wie die Summe der Phasen davor.
+    hint: |
+      Jede Phase ist Ende minus Start: `domainLookupEnd - domainLookupStart`, `connectEnd - connectStart`, `responseStart - requestStart`, `responseEnd - responseStart`.
+    solution:
+      lang: js
+      code: |
+        function phases() {
+          const [nav] = performance.getEntriesByType('navigation');
+          return {
+            dns: nav.domainLookupEnd - nav.domainLookupStart,
+            connect: nav.connectEnd - nav.connectStart, // TCP + TLS
+            waiting: nav.responseStart - nav.requestStart,
+            download: nav.responseEnd - nav.responseStart,
+            ttfb: nav.responseStart, // startTime ist 0
+          };
+        }
+    explanation: |
+      Die Phasen decken TTFB nicht ganz ab: Weiterleitungen, Start des Service Workers und Lücken zwischen den Phasen (z.B. Cache-Prüfung) kommen dazu. Bei wiederverwendeter Verbindung oder DNS aus dem Cache sind DNS und Verbindung 0. Deshalb ist TTFB selbst einfach `responseStart`.
+  - title: Labor oder Feld?
+    task: |
+      Ordne zu: Welche Frage beantwortest du mit Labordaten, welche mit Felddaten?
+
+      1. Hat der letzte Merge die TBT der Startseite verschlechtert?
+      2. Wie schnell reagiert der Warenkorb-Button bei echten Nutzern?
+      3. Welcher Task blockiert beim Laden am längsten?
+      4. Erfüllt die Seite die Core Web Vitals für Mobilgeräte?
+    goal: |
+      Jede Frage hat eine Datenquelle und eine kurze Begründung.
+    solution:
+      lang: text
+      code: |
+        1. Labor: gleiche Bedingungen vor und nach dem Merge, z.B. Lighthouse in CI
+        2. Feld: INP braucht echte Klicks (CrUX oder RUM)
+        3. Labor: Performance-Panel zeigt jeden Task mit Ursache
+        4. Feld: Bewertung am 75. Perzentil echter Besuche, z.B. CrUX
+    explanation: |
+      Das Labor ist reproduzierbar und zeigt Ursachen. Das Feld zeigt, was Nutzer erleben, aber nur als Zahl ohne Trace. Du brauchst beides: Das Feld sagt dir, wo es brennt, das Labor, warum.
+quiz:
+  - question: Welche dieser Kennzahlen sind Core Web Vitals?
+    options:
+      - TTFB
+      - LCP
+      - FCP
+      - INP
+      - TBT
+      - CLS
+    answer: [1, 3, 5]
+    explanation: |
+      Core Web Vitals sind LCP, INP und CLS. TTFB und FCP ergänzen sie beim Laden, TBT ist ein Labor-Ersatz für INP.
+  - question: 'Vier Long Tasks mit je 80 ms laufen zwischen FCP und TTI. Wie hoch ist die TBT?'
+    kind: Vorhersage
+    options:
+      - '320 ms'
+      - '120 ms'
+      - '80 ms'
+      - '0 ms'
+    answer: 1
+    explanation: |
+      Jeder Task zählt mit 80 − 50 = 30 ms. Vier mal 30 ms ergibt 120 ms.
+  - question: 'Was gehört laut web.dev zu TTFB?'
+    options:
+      - 'Nur die Zeit, die der Server zum Erzeugen des HTML braucht'
+      - 'Weiterleitungen, Service-Worker-Start, DNS, Verbindung und TLS sowie die Anfrage bis zum ersten Byte'
+      - 'Alles bis zum ersten sichtbaren Inhalt'
+    answer: 1
+    explanation: |
+      TTFB beginnt mit der Navigation und endet beim ersten Byte der Antwort. Die Serverzeit ist nur ein Teil davon.
+  - question: 'Richtig oder falsch: Eine Seite mit TBT 0 ms im Labor hat im Feld garantiert einen guten INP.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. TBT endet bei TTI und kennt keine echten Klicks. Teure Event-Handler, Arbeit nach dem Laden und langsame Geräte zeigen sich erst im INP echter Nutzer.
+  - question: Über welchen Zeitraum fasst CrUX die Felddaten zusammen?
+    options:
+      - 'Den letzten Tag'
+      - 'Die letzten 7 Tage'
+      - 'Die letzten 28 Tage'
+      - 'Das letzte Jahr'
+    answer: 2
+    explanation: |
+      CrUX zeigt laut web.dev eine Verteilung von Messwerten echter Chrome-Nutzer über 28 Tage. Eine Verbesserung von heute siehst du dort also erst nach und nach.
+  - question: Welche Eigenschaft des navigation-Eintrags entspricht TTFB?
+    options:
+      - requestStart
+      - responseStart
+      - responseEnd
+      - domInteractive
+    answer: 1
+    explanation: |
+      `responseStart` ist der Zeitpunkt des ersten Bytes der Antwort, relativ zum Start der Navigation (`startTime` ist 0). `requestStart` ist der Beginn der Anfrage, `responseEnd` das letzte Byte.
+  - question: 'Warum liefert Lighthouse auf deinem schnellen Laptop trotzdem eher langsame Werte für „Mobil“?'
+    options:
+      - 'Lighthouse lädt die Seite absichtlich zehnmal hintereinander'
+      - 'Lighthouse simuliert ein langsames Netz und eine 4-fach gebremste CPU'
+      - 'Lighthouse misst auf einem Server von Google'
+    answer: 1
+    explanation: |
+      Die Standard-Drosselung für Mobil simuliert laut Lighthouse-Doku 150 ms RTT, etwa 1,6 Mbit/s und eine 4-fach langsamere CPU. Das Ergebnis ist trotzdem ein Lauf auf deinem Rechner, keine Aussage über echte Nutzer.
+sources:
+  - { title: 'web.dev: Time to First Byte (TTFB)', url: 'https://web.dev/articles/ttfb' }
+  - { title: 'web.dev: First Contentful Paint (FCP)', url: 'https://web.dev/articles/fcp' }
+  - { title: 'web.dev: Total Blocking Time (TBT)', url: 'https://web.dev/articles/tbt' }
+  - { title: 'web.dev: Web Vitals', url: 'https://web.dev/articles/vitals' }
+  - { title: 'web.dev: Why lab and field data can be different', url: 'https://web.dev/articles/lab-and-field-data-differences' }
+  - { title: 'Chrome for Developers: Lighthouse performance scoring', url: 'https://developer.chrome.com/docs/lighthouse/performance/performance-scoring' }
+  - { title: 'Chrome for Developers: Lighthouse Total Blocking Time', url: 'https://developer.chrome.com/docs/lighthouse/performance/lighthouse-total-blocking-time' }
+  - { title: 'Lighthouse: Network throttling and CPU throttling', url: 'https://github.com/GoogleChrome/lighthouse/blob/main/docs/throttling.md' }
+  - { title: 'Chrome for Developers: CrUX methodology', url: 'https://developer.chrome.com/docs/crux/methodology' }
+  - { title: 'Chrome for Developers: CrUX metrics', url: 'https://developer.chrome.com/docs/crux/methodology/metrics' }
+  - { title: 'Chrome for Developers: Long Animation Frames API', url: 'https://developer.chrome.com/docs/web-platform/long-animation-frames' }
+  - { title: 'W3C: Navigation Timing Level 2', url: 'https://w3c.github.io/navigation-timing/' }
+  - { title: 'MDN: PerformancePaintTiming', url: 'https://developer.mozilla.org/en-US/docs/Web/API/PerformancePaintTiming' }
+  - { title: 'MDN browser-compat-data (geprüft Dezember 2026)', url: 'https://github.com/mdn/browser-compat-data' }
+  - { title: 'Next.js: useReportWebVitals', url: 'https://nextjs.org/docs/app/api-reference/functions/use-report-web-vitals' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import { LongTaskPlayground, NavTimingPlayground, TbtRechnerPlayground } from '@/components/react/demos/performance/MetrikenLabFeldPlaygrounds';
+
+## Kurz gesagt
+
+Neben LCP, INP und CLS gibt es Kennzahlen, die dir sagen, **warum** etwas langsam ist. **TTFB** zeigt, wie lange das erste Byte HTML braucht. **FCP** zeigt, wann der erste Inhalt zu sehen ist. **TBT** zeigt im Labor, wie lange der Hauptthread beim Laden blockiert war.
+
+```js
+const [nav] = performance.getEntriesByType('navigation');
+const fcp = performance.getEntriesByName('first-contentful-paint')[0];
+
+console.log('TTFB', nav.responseStart); // ms ab Start der Navigation
+console.log('FCP', fcp?.startTime);     // fehlt, wenn noch nichts gemalt ist
+```
+
+Genauso wichtig ist die Frage, **woher** eine Zahl kommt. Ein Lighthouse-Lauf auf deinem Rechner ist eine **Labormessung**. Was echte Nutzer erleben, zeigen **Felddaten**. Beide gehen oft weit auseinander, und das ist kein Fehler.
+
+Warum Performance mehr als Ladezeit ist, steht in [Arten von Performance](/performance/performance-arten/). LCP, INP und CLS im Detail behandelt [Core Web Vitals](/performance/core-web-vitals/).
+
+## Welche Kennzahl misst was?
+
+web.dev teilt die Kennzahlen in zwei Gruppen. Die drei **Core Web Vitals** bewerten das Erlebnis. Weitere Kennzahlen helfen bei der Diagnose:
+
+| Kennzahl | Misst | Art | Gut laut web.dev |
+|---|---|---|---|
+| TTFB | Start bis erstes Byte | Diagnose für LCP | bis 0,8 s |
+| FCP | Start bis erster Inhalt | Diagnose für LCP | bis 1,8 s |
+| LCP | Start bis größtes Element | Core Web Vital | bis 2,5 s |
+| TBT | blockierte Zeit beim Laden | Labor-Ersatz für INP | unter 200 ms |
+| INP | Reaktion auf echte Eingaben | Core Web Vital | bis 200 ms |
+| CLS | Layout-Sprünge | Core Web Vital | bis 0,1 |
+
+Die Werte bauen beim Laden aufeinander auf: FCP enthält TTFB, LCP kommt nie vor FCP. Ein schlechter LCP mit schlechtem TTFB ist ein Server- oder Netzproblem. Ein guter TTFB mit spätem FCP deutet auf blockierendes CSS oder JavaScript.
+
+```js
+// Wo steckt die Zeit bis LCP? (vereinfachtes Modell)
+const server = ttfb;          // Netz, Weiterleitungen, Server
+const blocking = fcp - ttfb;  // HTML, CSS, JS bis zum ersten Bild
+const rest = lcp - fcp;       // z.B. das große Bild nachladen
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 440 260" role="img" aria-labelledby="mlf-axis-title">
+    <title id="mlf-axis-title">Zeitachse eines Seitenaufrufs. TTFB reicht vom Start bis zum ersten Byte, FCP bis zum ersten Inhalt, LCP bis zum größten Element. Zwischen FCP und TTI laufen drei Tasks auf dem Hauptthread. Von den beiden langen Tasks zählt nur der Teil über 50 ms rot zur TBT. Später folgt ein Klick, den nur INP im Feld erfasst.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="14" fill="#1e1226">
+      <rect x="20" y="20" width="60" height="16" rx="3" fill="#c21366" />
+      <text x="88" y="33">TTFB</text>
+      <rect x="20" y="44" width="130" height="16" rx="3" fill="#c21366" opacity="0.7" />
+      <text x="158" y="57">FCP</text>
+      <rect x="20" y="68" width="210" height="16" rx="3" fill="#1f6fb8" />
+      <text x="238" y="81">LCP (Core Web Vital)</text>
+      <path d="M150 112 V104 H330 V112" fill="none" stroke="#a8380b" strokeWidth="2" />
+      <text x="240" y="99" textAnchor="middle" fill="#a8380b" fontWeight="700">TBT: rote Teile addiert</text>
+      <text x="20" y="138" fontSize="13" fill="#5b4a63">Hauptthread</text>
+      <rect x="160" y="124" width="22" height="20" fill="#b9a5c4" />
+      <rect x="182" y="124" width="34" height="20" fill="#a8380b" />
+      <rect x="224" y="124" width="18" height="20" fill="#b9a5c4" />
+      <rect x="252" y="124" width="22" height="20" fill="#b9a5c4" />
+      <rect x="274" y="124" width="46" height="20" fill="#a8380b" />
+      <text x="190" y="166" fontSize="12" fill="#5b4a63">50 ms grau, Rest rot</text>
+      <line x1="20" y1="200" x2="420" y2="200" stroke="#1e1226" strokeWidth="2" />
+      <path d="M420 200 l-8 -5 v10 z" fill="#1e1226" />
+      <g stroke="#1e1226" strokeWidth="2">
+        <line x1="20" y1="194" x2="20" y2="206" />
+        <line x1="80" y1="194" x2="80" y2="206" />
+        <line x1="150" y1="194" x2="150" y2="206" />
+        <line x1="230" y1="194" x2="230" y2="206" />
+        <line x1="330" y1="194" x2="330" y2="206" />
+      </g>
+      <g fontSize="13" textAnchor="middle">
+        <text x="22" y="224">Start</text>
+        <text x="80" y="224">TTFB</text>
+        <text x="150" y="224">FCP</text>
+        <text x="230" y="224">LCP</text>
+        <text x="330" y="224">TTI</text>
+      </g>
+      <circle cx="392" cy="134" r="7" fill="#1f6fb8" />
+      <text x="392" y="166" fontSize="12" textAnchor="middle" fill="#1f6fb8">Klick</text>
+      <text x="392" y="182" fontSize="12" textAnchor="middle" fill="#1f6fb8">INP (Feld)</text>
+      <text x="220" y="250" fontSize="12" textAnchor="middle" fill="#5b4a63">Schema, nicht maßstabsgetreu</text>
+    </g>
+  </svg>
+  <figcaption>TTFB, FCP und LCP enden nacheinander und beginnen alle beim Start der Navigation. TBT zählt nur zwischen FCP und TTI, INP betrifft echte Eingaben während der ganzen Lebensdauer der Seite.</figcaption>
+</figure>
+
+## TTFB: bis zum ersten Byte
+
+**Time to First Byte** misst laut web.dev die Zeit vom Start der Navigation, bis das erste Byte der Antwort ankommt. Darin stecken mehrere Phasen:
+
+- Weiterleitungen (Redirects)
+- Start des Service Workers, falls einer da ist
+- DNS-Abfrage
+- Verbindungsaufbau mit TLS
+- die Anfrage, bis das erste Byte der Antwort da ist
+
+TTFB ist also nicht nur „wie schnell rechnet mein Server“. Eine einzige Weiterleitung von `http://` auf `https://` kostet schon eine ganze Rundreise mehr.
+
+```js
+const [nav] = performance.getEntriesByType('navigation');
+
+const redirect = nav.redirectEnd - nav.redirectStart; // 0 ohne Redirect
+const dns = nav.domainLookupEnd - nav.domainLookupStart;
+const connect = nav.connectEnd - nav.connectStart;    // TCP + TLS
+const waiting = nav.responseStart - nav.requestStart; // Server + Rückweg
+const ttfb = nav.responseStart;                       // startTime ist 0
+```
+
+**Schwellen laut web.dev:** gut bis 0,8 s, schlecht über 1,8 s, jeweils am 75. Perzentil. web.dev nennt die 0,8 s ausdrücklich eine grobe Richtlinie: TTFB ist kein Core Web Vital. Du musst die Schwelle nicht streng einhalten, solange LCP und Co. nicht darunter leiden.
+
+<Callout type="info" title="103 Early Hints zählen als erstes Byte">
+Schickt der Server vorab eine Antwort `103 Early Hints`, zählt laut web.dev schon sie als erstes Byte. Chrome hatte `responseStart` ab Version 115 kurz auf die endgültige Antwort umgestellt und das in Chrome 133 zurückgenommen. Den Beginn der endgültigen Antwort liefert jetzt `finalResponseHeadersStart`.
+</Callout>
+
+### Selbst nachsehen: Navigation Timing
+
+Die **Navigation Timing API** schreibt für jedes Laden eines Dokuments einen Eintrag vom Typ `navigation`. Laut Spezifikation ist sein `startTime` immer 0. Alle anderen Zeiten sind Millisekunden ab diesem Start. Bei einer schon offenen Verbindung oder DNS aus dem Cache haben die Phasen Länge 0.
+
+```js
+const [nav] = performance.getEntriesByType('navigation');
+nav.type;            // 'navigate', 'reload' oder 'back_forward'
+nav.name;            // URL des geladenen Dokuments
+nav.responseStart;   // TTFB
+nav.domInteractive;  // HTML fertig geparst
+nav.loadEventStart;  // load-Event beginnt
+```
+
+Was nach dem ersten Byte passiert, bis `DOMContentLoaded` und `load` feuern, beschreibt [Lade-Events](/html/lade-events/). Der Playground liest den echten Eintrag dieses Tabs:
+
+<div className="not-prose demo-island" data-pagefind-ignore><NavTimingPlayground /></div>
+
+Kamst du per Link von einer anderen Lektion, weist der Playground darauf hin. Diese Website ist eine Single-Page-App mit statischem Export. Klickst du auf einen Link, lädt der Browser kein neues Dokument. Es gibt dann keinen neuen `navigation`-Eintrag, die Werte gehören zur ersten Seite im Tab. Für solche „Soft Navigations“ brauchen RUM-Tools eigene Logik.
+
+## FCP: der erste sichtbare Inhalt
+
+**First Contentful Paint** ist der Zeitpunkt, an dem der Browser zum ersten Mal Inhalt aus dem DOM malt. Als Inhalt zählen laut web.dev Text, Bilder (auch Hintergrundbilder), SVG und Canvas, die nicht weiß ist. Ein farbiger Hintergrund allein zählt nicht.
+
+Die Paint Timing API kennt zwei Einträge vom Typ `paint`:
+
+- `first-paint`: irgendetwas wird gemalt, z.B. eine Hintergrundfarbe. Laut MDN ist dieser Eintrag optional, nicht jeder Browser liefert ihn.
+- `first-contentful-paint`: der erste Inhalt, also FCP.
+
+```js
+new PerformanceObserver((list) => {
+  for (const entry of list.getEntriesByName('first-contentful-paint')) {
+    console.log('FCP', entry.startTime); // duration ist immer 0
+  }
+}).observe({ type: 'paint', buffered: true }); // auch frühere Einträge
+```
+
+**Schwellen laut web.dev:** gut bis 1,8 s, schlecht über 3,0 s, am 75. Perzentil, getrennt nach Mobil und Desktop. Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) gibt es Paint Timing ab Chrome 60, Firefox 84 und Safari 14.1.
+
+Zwischen TTFB und FCP liegt alles, was das erste Bild aufhält: blockierendes CSS, synchrones JavaScript im `<head>`, Webfonts, die Text unsichtbar lassen. Den Weg dorthin erklärt [Ressourcen und Critical Path](/html/ressourcen-laden/).
+
+<Callout type="achtung" title="FCP im Feld richtig messen">
+web.dev nennt Fälle, in denen der rohe Eintrag täuscht: Lädt die Seite in einem Hintergrund-Tab, solltest du FCP verwerfen. Aus dem Back/Forward Cache wiederhergestellte Seiten liefern keinen neuen Eintrag, zählen aber als Besuch. Bei vorgerenderten Seiten misst du ab `activationStart`. Die Bibliothek `web-vitals` behandelt das mit `onFCP()`.
+</Callout>
+
+## TBT: blockierte Zeit im Labor
+
+Ein **Long Task** ist eine Aufgabe auf dem Hauptthread, die länger als 50 ms dauert. **Total Blocking Time** addiert für jeden Long Task zwischen FCP und TTI nur den Teil **über** 50 ms. Lighthouse hört laut web.dev standardmäßig bei TTI (Time to Interactive) auf.
+
+Das Beispiel von web.dev mit fünf Tasks:
+
+```js
+const tasks = [250, 90, 35, 30, 155];          // ms
+const blocking = tasks.map((d) => Math.max(0, d - 50));
+// [200, 40, 0, 0, 105]
+const tbt = blocking.reduce((a, b) => a + b, 0); // 345 ms
+// Hauptthread beschäftigt: 560 ms, blockierend: 345 ms
+```
+
+Warum nicht einfach die Gesamtzeit? Bis 50 ms fällt eine Wartezeit kaum auf. Was darüber liegt, müsste ein Klick sichtbar warten. Deshalb unterscheidet TBT zwischen vielen kurzen Tasks und einem langen, auch wenn beide gleich viel Arbeit sind:
+
+<div className="not-prose demo-island" data-pagefind-ignore><TbtRechnerPlayground /></div>
+
+**Bewertung:** web.dev nennt eine TBT unter 200 ms auf durchschnittlicher Mobil-Hardware gut. Lighthouse färbt auf Mobilgeräten 0 bis 200 ms grün, 200 bis 600 ms orange, darüber rot. Im Performance-Score von Lighthouse 10 hat TBT mit 30 % das größte Gewicht (LCP und CLS je 25 %, FCP und Speed Index je 10 %).
+
+```js
+// Lighthouse 10: Gewichte im Performance-Score
+const weights = { TBT: 0.30, LCP: 0.25, CLS: 0.25, FCP: 0.10, SI: 0.10 };
+```
+
+TBT ist laut web.dev eine **Labor-Kennzahl** und ein Ersatz für INP im Labor. Im Feld lässt sie sich messen, web.dev rät aber davon ab: Echte Nutzer klicken zu anderen Zeiten, auf anderen Geräten, und INP misst genau das direkt.
+
+### Long Tasks im Browser beobachten
+
+Long Tasks kannst du mit einem `PerformanceObserver` vom Typ `longtask` beobachten. Laut MDN-Kompatibilitätsdaten (geprüft Dezember 2026) gibt es das nur in Chromium. Der neuere Typ `long-animation-frame` (seit Chrome 123) misst statt einzelner Tasks ganze verzögerte Frames und nennt die Skripte dahinter. Mehr dazu in [PerformanceObserver und RUM](/performance/performance-apis/).
+
+```js
+if (PerformanceObserver.supportedEntryTypes.includes('longtask')) {
+  let blocking = 0;
+  new PerformanceObserver((list) => {
+    for (const task of list.getEntries()) {
+      blocking += task.duration - 50; // gemeldet werden nur Tasks > 50 ms
+    }
+  }).observe({ type: 'longtask' });
+}
+```
+
+Der Playground startet auf deinen Klick eine feste Serie von Busy-Loops. Jede Serie blockiert insgesamt 240 ms, nur anders aufgeteilt:
+
+<div className="not-prose demo-island" data-pagefind-ignore><LongTaskPlayground /></div>
+
+Wie du solche Tasks im Performance-Panel findest und zerlegst, zeigen [Das Performance-Panel lesen](/performance/devtools-performance/) und [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+
+## Labordaten und Felddaten
+
+**Labordaten** entstehen laut web.dev in einer kontrollierten Umgebung: ein Gerät, ein Netz, ein Ort, feste Einstellungen. Lighthouse und das Performance-Panel der DevTools liefern Labordaten. **Felddaten** entstehen bei allen echten Besuchen: verschiedene Geräte, Netze und Orte. Quellen sind CrUX oder dein eigenes Real User Monitoring (RUM).
+
+Lighthouse simuliert für Mobil standardmäßig eine langsame Verbindung und eine langsame CPU:
+
+```js
+// Lighthouse-Standard „Mobil“ (simulierte Drosselung, laut Lighthouse-Doku)
+const mobile = {
+  rttMs: 150,                // Round Trip Time
+  throughputKbps: 1638.4,    // etwa 1,6 Mbit/s
+  cpuSlowdownMultiplier: 4,  // CPU 4-fach gebremst
+};
+```
+
+### Warum die Zahlen auseinandergehen
+
+Ein Laborlauf ist **ein** Wert. Felddaten sind eine **Verteilung**. web.dev nennt diese Gründe für Unterschiede:
+
+- **Geräte und Netze:** Das Labor testet ein Profil. Deine Nutzer haben schnellere und viel langsamere Geräte.
+- **Cache:** Das Labor lädt meist mit leerem Cache. Wiederkehrende Nutzer haben Dateien schon im Cache.
+- **Back/Forward Cache und Vorladen:** Im Feld kommen Seiten oft sofort aus dem Back/Forward Cache. Im Labor nicht.
+- **Anderes LCP-Element:** Viewport, Login, A/B-Tests und Schriften ändern, welches Element das größte ist.
+- **Interaktion:** Im Feld endet die LCP-Messung beim ersten Scrollen oder Klick. CLS durch Bilder weiter unten entsteht oft erst beim Scrollen.
+- **Perzentil:** Feldwerte werden am 75. Perzentil bewertet. CrUX fasst echte Chrome-Nutzer über **28 Tage** zusammen.
+
+```js
+// Felddaten bewerten: 75. Perzentil (vereinfachtes Modell)
+function p75(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.ceil(sorted.length * 0.75) - 1];
+}
+p75([900, 1200, 1500, 2100, 4800]); // 2100: 75 % sind so schnell oder schneller
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 440 220" role="img" aria-labelledby="mlf-dist-title">
+    <title id="mlf-dist-title">Schema: Balkendiagramm einer erfundenen Verteilung von FCP-Werten echter Besuche. Die meisten liegen zwischen 1 und 2 Sekunden, ein langer Ausläufer reicht bis 5 Sekunden. Eine Linie markiert das 75. Perzentil bei etwa 2,4 Sekunden. Ein einzelner Punkt zeigt einen Lighthouse-Lauf bei 1,4 Sekunden.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <line x1="30" y1="170" x2="420" y2="170" stroke="#1e1226" strokeWidth="2" />
+      <g fill="#b9a5c4">
+        <rect x="40" y="150" width="34" height="20" />
+        <rect x="78" y="90" width="34" height="80" />
+        <rect x="116" y="60" width="34" height="110" />
+        <rect x="154" y="80" width="34" height="90" />
+        <rect x="192" y="110" width="34" height="60" />
+        <rect x="230" y="130" width="34" height="40" />
+        <rect x="268" y="145" width="34" height="25" />
+        <rect x="306" y="155" width="34" height="15" />
+        <rect x="344" y="160" width="34" height="10" />
+        <rect x="382" y="164" width="34" height="6" />
+      </g>
+      <line x1="236" y1="30" x2="236" y2="170" stroke="#c21366" strokeWidth="3" strokeDasharray="6 4" />
+      <text x="242" y="42" fontSize="14" fill="#c21366" fontWeight="700">p75 im Feld</text>
+      <circle cx="120" cy="40" r="7" fill="#1f6fb8" />
+      <text x="132" y="45" fontSize="14" fill="#1f6fb8" fontWeight="700">ein Laborlauf</text>
+      <g fontSize="13" textAnchor="middle">
+        <text x="40" y="190">0 s</text>
+        <text x="132" y="190">1 s</text>
+        <text x="224" y="190">2 s</text>
+        <text x="316" y="190">3 s</text>
+        <text x="408" y="190">4 s</text>
+      </g>
+      <text x="220" y="212" fontSize="12" textAnchor="middle" fill="#5b4a63">Schema mit erfundener Verteilung, keine echten Daten</text>
+    </g>
+  </svg>
+  <figcaption>Ein Laborlauf ist ein Punkt. Im Feld zählt die ganze Verteilung, bewertet am 75. Perzentil. Der lange Ausläufer rechts kommt von langsamen Geräten und Netzen, die im Labor fehlen.</figcaption>
+</figure>
+
+### Welche Kennzahl gibt es wo?
+
+| Kennzahl | Labor | Feld |
+|---|---|---|
+| TTFB | ja | ja |
+| FCP | ja | ja |
+| LCP | ja | ja |
+| CLS | nur beim Laden | ganze Lebensdauer der Seite |
+| TBT | ja | möglich, aber nicht empfohlen |
+| INP | nein, braucht echte Klicks | ja |
+
+Laut der CrUX-Doku zählen nur Chrome-Nutzer, die Nutzungsstatistiken senden und ihren Verlauf synchronisieren. Chrome auf iOS, Android-WebViews und andere Chromium-Browser wie Edge sind nicht dabei. CrUX sammelt neben LCP, INP und CLS auch FCP und, als experimentelle Kennzahl, TTFB.
+
+```js
+// Eigene Felddaten (RUM) mit der Bibliothek web-vitals
+import { onTTFB, onFCP, onLCP, onINP, onCLS } from 'web-vitals';
+
+const send = (metric) => navigator.sendBeacon('/rum', JSON.stringify(metric));
+[onTTFB, onFCP, onLCP, onINP, onCLS].forEach((on) => on(send));
+```
+
+<Callout type="merke" title="Feld zuerst, Labor zum Finden">
+web.dev rät: Felddaten haben Vorrang, weil sie zeigen, was Nutzer erleben. Labordaten sind reproduzierbar und zeigen Ursachen. Sie helfen auch bei Nutzern, die es mit langsamen Geräten gar nicht bis zur Messung schaffen. Welche Werkzeuge welche Daten liefern, zeigt [Lighthouse, PageSpeed Insights, CrUX und WebPageTest](/performance/lighthouse-crux/).
+</Callout>
+
+## In Next.js und Angular
+
+**Next.js** liefert den Hook `useReportWebVitals` aus `next/web-vitals`. Laut Next.js-Doku meldet er TTFB, FCP, LCP, INP und CLS. Er muss in einer Client Component stehen, die du im Root-Layout einbindest:
+
+```tsx
+'use client';
+import { useReportWebVitals } from 'next/web-vitals';
+
+export function WebVitals() {
+  useReportWebVitals((metric) => {
+    // metric.name: 'TTFB' | 'FCP' | 'LCP' | 'INP' | 'CLS'
+    navigator.sendBeacon('/rum', JSON.stringify(metric));
+  });
+  return null;
+}
+```
+
+**Angular** und **React ohne Framework** binden die Bibliothek `web-vitals` direkt ein, z.B. einmal in `main.ts`. In allen Single-Page-Apps gilt: Navigation Timing und FCP gehören zum ersten Laden. Wechsel per Router erzeugen keinen neuen `navigation`-Eintrag.
+
+```ts
+// main.ts (Angular), nach bootstrapApplication
+import { onFCP, onTTFB } from 'web-vitals';
+
+onTTFB((m) => console.log('TTFB', m.value, m.rating));
+onFCP((m) => console.log('FCP', m.value, m.rating));
+```
+
+## Typische Fehler
+
+- **TTFB mit Serverzeit gleichsetzen.** Weiterleitungen, DNS, Verbindung und TLS stecken mit drin.
+- **TBT als Ersatz für INP im Feld nehmen.** TBT endet bei TTI und kennt keine echten Klicks.
+- **Einen Laborlauf als Wahrheit nehmen.** Ein Lauf schwankt, und echte Nutzer sind langsamer und vielfältiger.
+- **Felddaten als Durchschnitt lesen.** Bewertet wird das 75. Perzentil, der Durchschnitt versteckt die langsamen Besuche.
+- **Nach einem Fix sofort CrUX prüfen.** Die 28 Tage enthalten noch alte Besuche.
+- **FCP aus Hintergrund-Tabs mitzählen.** web.dev rät, nur Seitenaufrufe zu zählen, die die ganze Zeit im Vordergrund waren.
+- **In einer SPA nach jedem Routenwechsel den `navigation`-Eintrag lesen.** Er gehört zum ersten Laden.
+
+<CodeCompare
+  lang="js"
+  badNote="Durchschnitt: Ein paar sehr schnelle Besuche verdecken die langsamen. Die Seite wirkt besser, als sie für viele ist."
+  goodNote="75. Perzentil wie bei den Core Web Vitals: Drei von vier Besuchen sind so schnell oder schneller."
+  bad={`const avg = values.reduce((a, b) => a + b, 0) / values.length;
+report('FCP', avg);`}
+  good={`const sorted = [...values].sort((a, b) => a - b);
+const p75 = sorted[Math.ceil(sorted.length * 0.75) - 1];
+report('FCP', p75);`}
+/>

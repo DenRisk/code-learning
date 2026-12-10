@@ -60,7 +60,7 @@ export default function ReaktionszeitPlayground() {
             {label}
           </button>
           <p className="rz-status" role="status">
-            {state === 'done' ? `Fertig nach ${delay} ms` : ' '}
+            {state === 'done' ? `Fertig nach ${delay} ms` : '\u00A0'}
           </p>
         </div>
       }

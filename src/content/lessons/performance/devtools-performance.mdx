@@ -1,0 +1,788 @@
+---
+title: 'Das Performance-Panel lesen: Flame Charts und Long Tasks'
+navTitle: Performance-Panel lesen
+topic: performance
+group: messen
+summary: 'Wie du im Performance-Panel der Chrome DevTools aufnimmst, drosselst und die Spuren liest: Main, Interactions, Layout Shifts, Network und Timings. Im Mittelpunkt steht der Flame Chart mit Self Time und Total Time, dazu Call Tree, Bottom-Up und Event Log, der Weg vom Long Task zur langsamen Funktion und eigene Einträge mit performance.mark und performance.measure.'
+level: Fortgeschritten
+tags: [DevTools, Performance-Panel, Flame Chart, Long Tasks, User Timing, Self Time]
+cheatsheet:
+  - 'Beim Öffnen zeigt das Performance-Panel **Live-Metriken**: LCP, CLS und INP der Seite, auf Wunsch im Vergleich mit Felddaten aus CrUX. Für Details nimmst du auf: **Record** für Interaktionen, **Record and reload** für das Laden.'
+  - 'Vor dem Aufnehmen drosseln: unter **Capture settings** CPU und Netz. Die Chrome-Doku nimmt **4x slowdown** als Annäherung an ein Mobilgerät, **20x** für schwache Geräte.'
+  - '**Flame Chart:** x-Achse = Zeit, y-Achse = Aufrufstapel. Oben der Aufrufer, darunter, was er aufruft. Ein breiterer Balken hat länger gedauert.'
+  - '**Total Time** = Zeit in der Funktion samt allem, was sie aufruft. **Self Time** = Total Time minus die Total Times der direkten Kinder.'
+  - '**Call Tree** zeigt den Weg von oben, **Bottom-Up** fasst gleiche Funktionen zusammen und sortiert nach Self Time, **Event Log** zeigt alles in zeitlicher Reihenfolge.'
+  - 'Long Tasks im Main-Track haben ein **rotes Dreieck**, der Teil über 50 ms ist rot schraffiert. Interaktionen über 200 ms bekommen im Interactions-Track ein rotes Dreieck.'
+  - 'Vom Long Task zur Funktion: Task anklicken, im Summary- oder Bottom-Up-Tab die größte Self Time suchen, dem Link zur Quelldatei folgen.'
+  - '`performance.mark()` und `performance.measure()` erscheinen im **Timings-Track**. Mit `detail.devtools` oder `console.timeStamp()` baust du eigene Tracks (Capture settings: **Show custom tracks**).'
+notes:
+  - point: 'Das Panel zeigt beim Öffnen **Live-Metriken** (LCP, CLS, INP). Für Details nimmst du auf: **Record** für Interaktionen, **Record and reload** für das Laden.'
+    explain: 'Die Live-Metriken ändern sich, während du klickst und navigierst. Auf Wunsch stellt das Panel sie neben Felddaten aus CrUX. Mit Record arbeitest du an der Seite und stoppst dann, Record and reload stoppt kurz nach dem Laden von selbst.'
+    code:
+      lang: js
+      code: |
+        // Zum Üben: Diesen Handler aufnehmen (Record), einmal klicken, stoppen.
+        slowButton.addEventListener('click', () => {
+          const end = performance.now() + 150;
+          while (performance.now() < end) {} // 150 ms Hauptthread blockiert
+        });
+  - point: 'Vor dem Aufnehmen **drosseln**: unter **Capture settings** CPU und Network. Die Chrome-Doku nimmt **4x slowdown** als Annäherung an ein Mobilgerät, **20x** für schwache Geräte.'
+    explain: 'Dein Entwicklerrechner ist viel schneller als ein durchschnittliches Handy. Ein Task, der ungedrosselt 20 ms dauert, wird so zum Long Task. Mit **Calibrate** legst du eigene CPU-Stufen an.'
+    code:
+      lang: js
+      code: |
+        // Dieselbe Arbeit, einmal ohne und einmal mit „CPU: 4x slowdown“
+        const t0 = performance.now();
+        items.sort(compare);
+        console.log(`sort: ${performance.now() - t0} ms`); // gedrosselt etwa viermal so lang
+  - point: 'Im **Flame Chart** ist die x-Achse die Zeit und die y-Achse der Aufrufstapel. Oben steht der Aufrufer, darunter, was er aufruft. Ein breiterer Balken hat länger gedauert.'
+    explain: 'Ganz oben steht die Task, darunter das Ereignis, z.B. `Event: click`, darunter dein Code. Gelb ist Skriptarbeit, Lila ist Rendering (Style, Layout). Der Stapel spiegelt deine Aufrufe.'
+    code:
+      lang: js
+      code: |
+        function onClick() {   // Zeile 3 im Stapel
+          filterItems();       // Zeile 4, ruft matches auf (Zeile 5)
+          sortItems();         // Zeile 4, ruft compare auf, compare ruft formatPrice
+          render();            // Zeile 4, ruft formatPrice auf
+        }
+    preview:
+      html: '<div class="r t">Task 180 ms</div><div class="r e">Event: click</div><div class="r o">onClick</div><div class="r f"><span class="a">filterItems</span><span class="b">sortItems</span><span class="c">render</span></div><small>Modell mit runden Zahlen. Breite = Dauer, unten = aufgerufen.</small>'
+      css: |
+        body { font: 12px sans-serif; color: #1e1226; }
+        .r { margin: 0 0 3px; padding: 4px 6px; }
+        .t { background: #d6d0dc; }
+        .e { background: #f6dc8c; }
+        .o { background: #f2c48d; }
+        .f { display: flex; padding: 0; gap: 0; }
+        .f span { padding: 4px 6px; overflow: hidden; white-space: nowrap; }
+        .a { flex: 40; background: #c7e3b0; }
+        .b { flex: 94; background: #b9d4f2; }
+        .c { flex: 38; background: #d3c2ef; }
+        small { display: block; margin-top: 6px; color: #5b4a63; }
+  - point: '**Total Time** ist die Zeit in der Funktion samt allem, was sie aufruft. **Self Time** ist Total Time minus die Total Times der **direkten** Kinder.'
+    explain: 'Optimiere dort, wo die Self Time groß ist. Ein breiter Balken mit kleiner Self Time reicht die Zeit nur nach unten weiter. Enkel musst du nicht extra abziehen, sie stecken schon in den Total Times der Kinder.'
+    code:
+      lang: js
+      code: |
+        function selfTime(node) {
+          const children = node.children ?? [];
+          return node.total - children.reduce((sum, c) => sum + c.total, 0);
+        }
+        // compare: 70 − 24 (formatPrice) = 46 ms
+  - point: '**Call Tree** folgt dem Aufrufweg von oben. **Bottom-Up** fasst gleiche Funktionen zusammen und zeigt, was in der Summe direkt am meisten Zeit gekostet hat. **Event Log** zeigt alles in zeitlicher Reihenfolge.'
+    explain: 'Bottom-Up findet Kosten, die im Flame Chart verstreut sind. Im Beispiel rufen `compare` und `render` dieselbe Funktion auf: Im Flame Chart sind es zwei schmale Balken, im Bottom-Up eine Zeile mit der Summe. Alle drei Tabs zeigen nur den Bereich, den du markiert hast.'
+    code:
+      lang: js
+      code: |
+        function compare(a, b) {
+          return formatPrice(a).localeCompare(formatPrice(b)); // Aufrufer 1
+        }
+        function render(list) {
+          list.forEach((item) => row(item.name, formatPrice(item))); // Aufrufer 2
+        }
+        // Flame Chart: zwei schmale Balken. Bottom-Up: eine Zeile mit der Summe.
+  - point: 'Ein **Long Task** blockiert den Hauptthread länger als 50 ms. Im Main-Track hat er ein **rotes Dreieck**, der Teil über 50 ms ist **rot schraffiert**.'
+    explain: 'Solange ein Long Task läuft, wartet jeder Klick. Interaktionen über 200 ms bekommen zusätzlich im Interactions-Track ein rotes Dreieck. Im Beispiel dauert die Task 180 ms, davon sind 130 ms über der Grenze.'
+    code:
+      lang: js
+      code: |
+        // Erzeugt einen Long Task von gut 180 ms: rotes Dreieck, 130 ms rot schraffiert
+        function onClick() {
+          filterItems(); //  40 ms
+          sortItems();   //  94 ms
+          render();      //  38 ms
+        }
+    preview:
+      html: '<div class="bar"><span class="a">50 ms</span><span class="b">130 ms rot</span></div><small>Task 180 ms: Grenze bei 50 ms (Modell)</small>'
+      css: |
+        body { font: 12px sans-serif; color: #1e1226; }
+        .bar { display: flex; height: 32px; line-height: 32px; text-align: center; }
+        .a { flex: 50; background: #d6d0dc; }
+        .b { flex: 130; color: #fff; background: repeating-linear-gradient(45deg, #d9534f 0 3px, #f4c7c7 3px 6px); font-weight: 700; text-shadow: 0 0 3px #7a1a18; }
+        small { display: block; margin-top: 6px; color: #5b4a63; }
+  - point: 'Vom Long Task zur Funktion: **Task anklicken**, Bereich markieren, im **Bottom-Up**-Tab nach Self Time sortieren und dem Link in der Summary zur Quelldatei folgen.'
+    explain: 'Im Summary-Tab steht ein Link zu Datei und Zeile, z.B. `app.js:42`. Lila Layout-Blöcke mit Dreieck sind erzwungenes Layout, die Warnung führt zur auslösenden Zeile. Mit **Dim 3rd parties** graut das Panel Skripte von Drittanbietern aus.'
+    code:
+      lang: js
+      code: |
+        // Hierhin führt der Link: sortItems → compare → hier verbrennt die Zeit
+        function compare(a, b) {
+          // 46 ms Self Time: Formatierung bei jedem Vergleich neu
+          return formatPrice(a).localeCompare(formatPrice(b));
+        }
+  - point: '`performance.mark()` setzt einen Zeitpunkt, `performance.measure()` einen Zeitraum. Beide erscheinen im **Timings-Track**.'
+    explain: 'Der Flame Chart zeigt Funktionen. Mit User Timing misst du einen ganzen Abschnitt deiner App. `performance.measure()` gibt einen `PerformanceMeasure` mit `duration` zurück, du kannst den Wert also auch im Code auslesen.'
+    code:
+      lang: js
+      code: |
+        function handleClick() {
+          performance.mark('sort:start');
+          sortItems(items);
+          const m = performance.measure('sort', 'sort:start'); // Ende: jetzt
+          console.log(`sort: ${m.duration.toFixed(1)} ms`);
+        }
+  - point: 'Eigene Tracks baust du mit einem `devtools`-Objekt in `detail` oder mit `console.timeStamp()`. Das Panel zeigt sie nach **Capture settings > Show custom tracks**.'
+    explain: 'Der `performance.measure()`-Eintrag bleibt auch in der Performance Timeline. `console.timeStamp()` ist laut Doku für minimalen Overhead gebaut und legt dort keinen Eintrag an. Erlaubte Farben sind z.B. `primary`, `secondary`, `tertiary` und `error`.'
+    code:
+      lang: js
+      code: |
+        const t0 = performance.now();
+        filterItems();
+        performance.measure('Filter', {
+          start: t0,
+          detail: {
+            devtools: { dataType: 'track-entry', track: 'Suche', trackGroup: 'Meine App', color: 'tertiary' },
+          },
+        });
+        console.timeStamp('Sortieren', t0, undefined, 'Suche', 'Meine App', 'primary');
+  - point: 'Einen Long Task teilst du auf, indem du zwischen den Schritten eine neue Task beginnst. Aufteilen hilft nur bis zur Größe des größten Stücks.'
+    explain: 'Im Main-Track siehst du danach mehrere schmalere Task-Balken, dazwischen kann der Browser Eingaben verarbeiten und zeichnen. Im Beispiel bleibt `sortItems` mit 94 ms für sich ein Long Task. Bessere Wege zum Abgeben des Hauptthreads zeigt die Lektion „INP verbessern“.'
+    code:
+      lang: js
+      code: |
+        const nextTask = () =>
+          new Promise((r) => setTimeout(r, 0));
+
+        async function onClick() {
+          filterItems();
+          await nextTask();
+          sortItems();
+          await nextTask();
+          render();
+        }
+  - point: 'Typischer Fehler: ein **falscher Mark-Name**. Dann wirft `performance.measure()` einen SyntaxError. Eine gemeinsame Konstante verhindert Tippfehler.'
+    explain: 'Im Beispiel der Lektion heißt die Marke `render-start`, gemessen wird aber ab `renderStart`. Weitere Fehler: den breitesten Balken jagen (gesucht ist die größte Self Time), ohne Drosselung messen und nur einmal aufnehmen. Zeiten schwanken, nimm vor und nach einer Änderung mehrmals auf.'
+    code:
+      lang: js
+      code: |
+        const START = 'render-start';
+        performance.mark(START);
+        render();
+        performance.measure('render', START);
+terms:
+  - { term: 'Performance-Panel', definition: 'Bereich der Chrome DevTools, der aufzeichnet, was der Browser während Laden und Interaktion tut, und es als Zeitleiste zeigt.' }
+  - { term: 'Track', definition: 'Eine Spur in der Zeitleiste des Performance-Panels, z.B. Main (Hauptthread), Network, Interactions oder Timings.' }
+  - { term: 'Flame Chart', definition: 'Darstellung von Aufrufen über die Zeit: x-Achse Zeit, y-Achse Aufrufstapel. Jeder Balken ist ein Ereignis oder Funktionsaufruf, seine Breite die Dauer.' }
+  - { term: 'Total Time', definition: 'Zeit, die eine Aktivität inklusive aller von ihr aufgerufenen Aktivitäten braucht.' }
+  - { term: 'Self Time', definition: 'Zeit, die direkt in einer Aktivität verbracht wird, ohne ihre Kinder.' }
+  - { term: 'Bottom-Up', definition: 'Tab im Performance-Panel, der Aktivitäten zusammenfasst und zeigt, welche direkt am meisten Zeit gekostet haben.' }
+  - { term: 'User Timing', definition: 'Web-API mit performance.mark() (Zeitpunkt) und performance.measure() (Zeitraum). Die Einträge landen in der Performance Timeline und im Timings-Track.' }
+  - { term: 'CPU-Drosselung', definition: 'Einstellung in den DevTools, die die CPU künstlich verlangsamt, z.B. 4x slowdown, damit Probleme schwacher Geräte sichtbar werden.' }
+related:
+  - performance/metriken-lab-feld
+  - performance/core-web-vitals
+  - performance/hauptthread-long-tasks
+  - performance/inp-verbessern
+  - performance/lighthouse-crux
+  - css/rendering-pipeline
+  - css/layout-thrashing
+  - css/critical-css-devtools
+interview:
+  - question: Was zeigt ein Flame Chart im Performance-Panel?
+    level: leicht
+    kind: Definition
+    short: |
+      Er zeigt, was auf einem Thread über die Zeit passiert. Die x-Achse ist die Zeit, die y-Achse der Aufrufstapel: oben der Aufrufer, darunter die Funktionen, die er aufruft. Je breiter ein Balken, desto länger hat er gedauert.
+    detail: |
+      Im Main-Track beginnt jeder Stapel mit einer **Task**. Darunter steht das Ereignis, z.B. `Event: click`, darunter die Funktionen deines Codes. Laut Chrome-Doku ist gelbe Farbe Skriptarbeit, lila Rendering (Style, Layout).
+
+      Wichtig: Breite heißt **Total Time**. Ein breiter Balken kann fast nichts selbst tun und die Zeit nur an seine Kinder weitergeben. Was eine Funktion selbst kostet, ist die Self Time.
+    pitfalls:
+      - 'Den breitesten Balken für den Schuldigen halten. Oben ist der Balken fast immer am breitesten, weil er alles darunter enthält.'
+  - question: Was ist der Unterschied zwischen Self Time und Total Time?
+    level: mittel
+    kind: Vergleich
+    short: |
+      Total Time ist die Zeit in einer Funktion samt allem, was sie aufruft. Self Time ist nur die Zeit, die direkt in ihr verbracht wird. Self Time = Total Time minus die Total Times der direkten Kinder.
+    detail: |
+      So steht es in der Chrome-Doku: Self Time ist die Zeit, die direkt in der Aktivität verbracht wird, Total Time die Zeit in der Aktivität oder einem ihrer Kinder.
+
+      Optimieren lohnt sich dort, wo die Self Time groß ist. Eine Funktion mit hoher Total Time und kleiner Self Time ist nur der Weg dorthin.
+    example:
+      lang: text
+      code: |
+        compare        Total 70 ms
+          formatPrice  Total 24 ms
+        Self Time compare = 70 − 24 = 46 ms
+    pitfalls:
+      - 'Self Times von Enkeln abziehen. Abgezogen werden nur die Total Times der direkten Kinder, die Enkel stecken schon darin.'
+  - question: 'Ein Klick fühlt sich zäh an. Wie gehst du im Performance-Panel vor?'
+    level: mittel
+    kind: Debugging
+    short: |
+      CPU auf 4x drosseln, Record drücken, den Klick auslösen, stoppen. Im Interactions-Track die Interaktion mit rotem Dreieck suchen, darunter im Main-Track den Long Task. Den Task anklicken, im Bottom-Up-Tab nach Self Time sortieren und dem Link zur Quelldatei folgen.
+    detail: |
+      - **Interactions-Track:** zeigt Eingabeverzögerung, Verarbeitung und Darstellungsverzögerung. Über 200 ms gibt es ein rotes Dreieck.
+      - **Main-Track:** Long Tasks haben ein rotes Dreieck, der Teil über 50 ms ist rot schraffiert.
+      - **Summary:** zeigt Details zum gewählten Eintrag und einen Link zur Codezeile.
+      - **Lila Layout-Blöcke mit Dreieck** deuten auf erzwungenes Layout, siehe [Layout Thrashing](/css/layout-thrashing/).
+
+      Danach hängt die Lösung vom Ergebnis ab: Arbeit verkleinern, aufteilen oder verschieben. Das zeigt [INP verbessern](/performance/inp-verbessern/).
+    pitfalls:
+      - 'Ohne Drosselung auf einem schnellen Rechner messen. Dann bleibt der Task oft unter 50 ms und du siehst kein Problem.'
+  - question: Wann nimmst du Bottom-Up und wann Call Tree?
+    level: mittel
+    kind: Vergleich
+    short: |
+      Bottom-Up, wenn ich wissen will, welche Funktion selbst am meisten Zeit kostet. Er fasst gleiche Funktionen über alle Aufrufer zusammen. Call Tree, wenn ich wissen will, welcher Einstieg (Event, Timer) die meiste Arbeit auslöst.
+    detail: |
+      Laut Chrome-Doku zeigt Call Tree, welche Root-Aktivitäten die meiste Arbeit verursachen. Bottom-Up zeigt, welche Aktivitäten in der Summe direkt am meisten Zeit gekostet haben. Event Log zeigt die Aktivitäten in der Reihenfolge, in der sie passiert sind.
+
+      Beispiel: Eine Formatierfunktion wird von zwei Stellen aufgerufen, je 25 ms. Im Flame Chart sind es zwei schmale Balken. Im Bottom-Up steht sie mit 50 ms ganz oben.
+    pitfalls:
+      - 'Bottom-Up ohne Zeitauswahl lesen. Dann mischt er die ganze Aufnahme. Markier erst den Bereich, der dich interessiert.'
+  - question: Wie machst du eigene Abschnitte deines Codes im Performance-Panel sichtbar?
+    level: mittel
+    kind: Codeanalyse
+    short: |
+      Mit User Timing: `performance.mark()` setzt einen Zeitpunkt, `performance.measure()` einen Zeitraum. Beide erscheinen im Timings-Track. Für eigene Tracks gibt es die Extensibility API: ein `devtools`-Objekt in `detail` oder `console.timeStamp()` mit Track-Namen.
+    detail: |
+      `performance.measure()` liefert einen `PerformanceMeasure` mit `duration` zurück. Du kannst die Werte also auch im Code auslesen und an dein Monitoring schicken. Wie, zeigt [PerformanceObserver und RUM](/performance/performance-apis/).
+
+      `console.timeStamp()` ist laut Chrome-Doku für minimalen Overhead gebaut und legt keine Einträge in der Performance Timeline an. Eigene Tracks zeigt das Panel nach **Capture settings > Show custom tracks**.
+    code:
+      lang: js
+      code: |
+        performance.mark('sort:start');
+        sortItems(items);
+        const m = performance.measure('sort', 'sort:start');
+        console.log(m.duration);
+    pitfalls:
+      - 'Einen Mark-Namen verwenden, den es nicht gibt. `performance.measure()` wirft dann einen SyntaxError.'
+  - question: 'Ein Task dauert 180 ms. formatPrice hat zusammen 52 ms Self Time. Du machst formatPrice doppelt so schnell. Was zeigt die nächste Aufnahme?'
+    level: schwer
+    kind: Vorhersage
+    short: |
+      Der Task wird um etwa 26 ms kürzer, also rund 154 ms. Er bleibt ein Long Task mit rotem Dreieck, nur die rote Schraffur über 50 ms wird kürzer.
+    detail: |
+      Gespart wird nur Self Time. Alles andere im Task bleibt gleich. Damit der Task unter 50 ms fällt, musst du auch die anderen großen Self Times angehen oder die Arbeit auf mehrere Tasks verteilen.
+
+      Das ist ein Modell. In echt schwanken Aufnahmen, und schnellerer Code kann andere Effekte haben, z.B. weniger Garbage Collection. Deshalb nach jeder Änderung neu aufnehmen, am besten mehrmals.
+    pitfalls:
+      - 'Erwarten, dass eine schnellere Funktion den Long Task beseitigt. Ein Long Task verschwindet erst, wenn die ganze Task unter 50 ms bleibt.'
+exercises:
+  - title: Self Time ausrechnen
+    task: |
+      Ein Ausschnitt aus einer Aufnahme. Rechne für jede Zeile die Self Time aus und sag, welche Funktion du zuerst ansiehst.
+    start:
+      lang: text
+      code: |
+        handleInput     Total 120 ms
+          validate      Total 15 ms
+          search        Total 95 ms
+            normalize   Total 20 ms
+            score       Total 70 ms
+    goal: |
+      Jede Zeile hat eine Self Time, und die Summe aller Self Times ist 120 ms.
+    hint: |
+      Zieh von jeder Total Time nur die Total Times der direkten Kinder ab.
+    solution:
+      lang: text
+      code: |
+        handleInput  120 − (15 + 95) = 10 ms
+        validate     15 ms (keine Kinder)
+        search       95 − (20 + 70)  = 5 ms
+        normalize    20 ms
+        score        70 ms
+        Summe: 10 + 15 + 5 + 20 + 70 = 120 ms
+    explanation: |
+      `search` ist der zweitbreiteste Balken, arbeitet aber selbst nur 5 ms. Die Zeit steckt in `score` mit 70 ms Self Time. Dort fängst du an. Im Bottom-Up-Tab stünde `score` ganz oben.
+  - title: Eine Funktionskette messbar machen
+    task: |
+      Miss `loadData`, `transform` und `render` einzeln und die ganze Kette, sodass alles im Timings-Track erscheint und du die Dauer im Code ausgeben kannst.
+    start:
+      lang: js
+      code: |
+        function update() {
+          const raw = loadData();
+          const rows = transform(raw);
+          render(rows);
+        }
+    goal: |
+      Vier Einträge vom Typ measure: drei für die Funktionen, einer für `update`. Die Dauer jedes Eintrags steht in der Konsole.
+    hint: |
+      Setz vor jeder Funktion eine Marke und miss danach von der Marke bis jetzt. `performance.measure(name, startMark)` misst bis zum aktuellen Zeitpunkt.
+    solution:
+      lang: js
+      code: |
+        function step(name, fn) {
+          performance.mark(`${name}:start`);
+          const result = fn();
+          const m = performance.measure(name, `${name}:start`);
+          console.log(name, m.duration.toFixed(1), 'ms');
+          return result;
+        }
+
+        function update() {
+          performance.mark('update:start');
+          const raw = step('loadData', loadData);
+          const rows = step('transform', () => transform(raw));
+          step('render', () => render(rows));
+          performance.measure('update', 'update:start');
+        }
+    explanation: |
+      Die kleine Hilfsfunktion `step` spart Wiederholung. Im Timings-Track liegen danach `update` und darunter die drei Abschnitte. Der Name in `measure` muss zu einer vorhandenen Marke passen, sonst gibt es einen SyntaxError.
+  - title: Einen Long Task aufteilen
+    task: |
+      `onSave` dauert 150 ms: `validate` 40 ms, `serialize` 45 ms, `updateUi` 65 ms. Teile die Arbeit so auf, dass zwischen den Schritten Eingaben verarbeitet werden können. Wie viele Long Tasks bleiben?
+    start:
+      lang: js
+      code: |
+        function onSave() {
+          validate();
+          serialize();
+          updateUi();
+        }
+    goal: |
+      Drei Tasks statt einer. Du kannst sagen, welche davon noch über 50 ms liegt.
+    hint: |
+      Ein `await` auf ein Promise mit `setTimeout(…, 0)` beendet die aktuelle Task. Der Rest läuft in einer neuen.
+    solution:
+      lang: js
+      code: |
+        const nextTask = () => new Promise((r) => setTimeout(r, 0));
+
+        async function onSave() {
+          validate();        // 40 ms
+          await nextTask();
+          serialize();       // 45 ms
+          await nextTask();
+          updateUi();        // 65 ms: bleibt ein Long Task
+        }
+    explanation: |
+      Im Main-Track siehst du danach drei Tasks. Zwei liegen unter 50 ms, `updateUi` hat weiter ein rotes Dreieck. Aufteilen hilft nur bis zur Größe des größten Stücks. Bessere Wege zum Abgeben des Hauptthreads, z.B. `scheduler.yield()`, zeigt [INP verbessern](/performance/inp-verbessern/).
+quiz:
+  - question: Was zeigt die y-Achse eines Flame Charts im Performance-Panel?
+    options:
+      - Die Zeit
+      - Den Aufrufstapel
+      - Die CPU-Auslastung in Prozent
+      - Die Speichernutzung
+    answer: 1
+    explanation: |
+      Laut Chrome-Doku ist die x-Achse die Zeit und die y-Achse der Aufrufstapel. Oben steht der Aufrufer, darunter das, was er aufgerufen hat.
+  - question: Was bedeutet ein breiter Balken im Flame Chart?
+    options:
+      - Die Funktion wurde oft aufgerufen.
+      - Die Funktion oder etwas, das sie aufruft, hat lange gedauert.
+      - Die Funktion hat viel Speicher belegt.
+      - Die Funktion steht tief im Aufrufstapel.
+    answer: 1
+    explanation: |
+      Breite ist Dauer, also Total Time. Ob die Funktion die Zeit selbst verbraucht oder ihre Kinder, zeigt erst die Self Time.
+  - question: 'compare hat eine Total Time von 70 ms. Darunter liegt nur formatPrice mit 24 ms Total Time. Wie groß ist die Self Time von compare?'
+    kind: Vorhersage
+    options:
+      - '24 ms'
+      - '46 ms'
+      - '70 ms'
+      - '94 ms'
+    answer: 1
+    explanation: |
+      Self Time = Total Time minus Total Time der direkten Kinder: 70 − 24 = 46 ms.
+  - question: 'Richtig oder falsch: Bei einem Long Task im Main-Track ist der ganze Balken rot schraffiert.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Laut Chrome-Doku hat der Task ein rotes Dreieck, und nur der Teil über 50 ms ist rot schraffiert. Bei 180 ms sind das 130 ms.
+  - question: 'Eine Funktion wird von zwei Stellen aufgerufen. Welcher Tab zeigt ihre Zeit zusammengefasst und nach Self Time sortiert?'
+    options:
+      - Call Tree
+      - Bottom-Up
+      - Event Log
+      - Summary
+    answer: 1
+    explanation: |
+      Bottom-Up fasst gleiche Aktivitäten zusammen und zeigt, welche direkt am meisten Zeit gekostet haben. Call Tree folgt dem Aufrufweg, Event Log der Zeit.
+  - question: Welche Einträge erscheinen ohne weitere Einstellung im Timings-Track?
+    options:
+      - "performance.mark('a')"
+      - "performance.measure('b', 'a')"
+      - "console.log('c')"
+      - "fetch('/api')"
+    answer: [0, 1]
+    explanation: |
+      Marken und Messungen aus der User Timing API stehen laut Chrome-Doku im Timings-Track. `console.log` erscheint dort nicht, und Anfragen stehen im Network-Track.
+  - question: Was passiert bei diesem Code?
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        performance.mark('render-start');
+        render();
+        performance.measure('render', 'renderStart');
+    options:
+      - 'Der Eintrag render misst von 0 bis jetzt.'
+      - 'performance.measure wirft einen SyntaxError.'
+      - 'Der Eintrag erscheint nur in der Konsole.'
+    answer: 1
+    explanation: |
+      Die Marke heißt `render-start`, gemessen wird ab `renderStart`. Laut MDN wirft `measure` einen SyntaxError, wenn es eine angegebene Marke nicht gibt.
+sources:
+  - { title: 'Chrome DevTools: Performance features reference', url: 'https://developer.chrome.com/docs/devtools/performance/reference' }
+  - { title: 'Chrome DevTools: Analyze runtime performance', url: 'https://developer.chrome.com/docs/devtools/performance' }
+  - { title: 'Chrome DevTools: Customize your performance data with extensibility APIs', url: 'https://developer.chrome.com/docs/devtools/performance/extension' }
+  - { title: 'Chrome DevTools: Annotate and share your performance findings', url: 'https://developer.chrome.com/docs/devtools/performance/annotations' }
+  - { title: 'MDN: Performance.measure()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Performance/measure' }
+  - { title: 'MDN: Performance.mark()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Performance/mark' }
+  - { title: 'MDN: console.time()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/console/time_static' }
+  - { title: 'W3C: User Timing', url: 'https://w3c.github.io/user-timing/' }
+  - { title: 'react.dev: React Performance tracks', url: 'https://react.dev/reference/dev-tools/react-performance-tracks' }
+  - { title: 'angular.dev: Profiling with the Chrome DevTools', url: 'https://angular.dev/best-practices/profiling-with-chrome-devtools' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  CallTreeBottomUpPlayground,
+  FlameChartPlayground,
+  WerBlockiertPlayground,
+} from '@/components/react/demos/performance/DevtoolsPerformancePlaygrounds';
+
+## Kurz gesagt
+
+Lighthouse und Felddaten sagen dir, **dass** etwas langsam ist. Das Performance-Panel der Chrome DevTools zeigt, **was** langsam ist: welche Task, welche Funktion, welche Zeile. Du nimmst auf, was der Browser tut, und liest es als Zeitleiste.
+
+```js
+// Typischer Fund im Panel: ein Klick-Handler, der zu viel auf einmal tut
+button.addEventListener('click', () => {
+  const visible = items.filter(matches); // filtern
+  visible.sort(compare);                 // sortieren
+  render(visible);                       // DOM neu bauen
+});
+```
+
+Die Kernfähigkeit ist, einen **Flame Chart** zu lesen und darin **Long Tasks** bis zur Ursache zu verfolgen. Was TBT und Labordaten sind, steht in [FCP, TTFB, TBT und Labor- gegen Felddaten](/performance/metriken-lab-feld/). Die Core Web Vitals erklärt [Core Web Vitals](/performance/core-web-vitals/). Hier geht es um das Werkzeug.
+
+## Live-Metriken und Aufnahme
+
+Öffnest du das Panel, zeigt es laut Chrome-Doku zuerst **Live-Metriken**: die drei Core Web Vitals LCP, CLS und INP der aktuellen Seite. Sie ändern sich, während du klickst und navigierst. Auf Wunsch stellt das Panel sie neben Felddaten aus CrUX.
+
+Für Details nimmst du auf:
+
+- **Record:** Aufnahme starten, mit der Seite arbeiten, stoppen. Für Klicks, Tippen, Scrollen.
+- **Record and reload:** lädt die Seite neu und stoppt kurz nach dem Laden von selbst. Für das Laden.
+
+```js
+// Zum Üben: Diesen Handler aufnehmen (Record), einmal klicken, stoppen.
+// Die Live-Metriken zeigen danach einen höheren INP-Wert.
+slowButton.addEventListener('click', () => {
+  const end = performance.now() + 150;
+  while (performance.now() < end) {} // 150 ms Hauptthread blockiert
+});
+```
+
+### Drosseln: CPU und Netz
+
+Dein Entwicklerrechner ist viel schneller als ein durchschnittliches Handy. Unter **Capture settings** stellst du deshalb **CPU** und **Network** auf langsamere Stufen. Die Chrome-Doku nimmt **4x slowdown** als Annäherung an ein Mobilgerät und **20x slowdown** für schwache Geräte. Mit **Calibrate** legst du eigene CPU-Stufen an.
+
+```js
+// Dieselbe Arbeit, einmal ohne und einmal mit „CPU: 4x slowdown“
+const t0 = performance.now();
+items.sort(compare);
+console.log(`sort: ${performance.now() - t0} ms`); // gedrosselt etwa viermal so lang
+```
+
+Ein Task, der ungedrosselt 20 ms dauert, wird so zum Long Task. Genau das erleben Nutzer auf schwächeren Geräten.
+
+## Die Tracks
+
+Die Aufnahme besteht aus Spuren (Tracks) übereinander, alle auf derselben Zeitachse. Laut Chrome-Doku:
+
+| Track | Was du siehst |
+|---|---|
+| **Main** | Arbeit des Hauptthreads als Flame Chart: Tasks, JavaScript, Style, Layout, Paint |
+| **Interactions** | Klicks und Tastendrücke mit Eingabeverzögerung, Verarbeitung und Darstellungsverzögerung. Über 200 ms ein rotes Dreieck |
+| **Layout shifts** | Verschiebungen als lila Rauten, in Gruppen zusammengefasst |
+| **Network** | Anfragen als Wasserfall. Render-blocking Anfragen haben ein rotes Dreieck |
+| **Timings** | Eigene Einträge aus `performance.mark()` und `performance.measure()` |
+| **Frames** (Bereich) | Jeder Frame, grün, wenn er rechtzeitig gezeichnet wurde |
+
+Ein einziger Klick kann in fast allen Tracks Spuren hinterlassen:
+
+```js
+button.addEventListener('click', async () => { // Interactions: der Klick
+  performance.mark('load:start');              // Timings: eine Marke
+  const res = await fetch('/api/items');       // Network: die Anfrage
+  list.prepend(renderItems(await res.json())); // Main: JS, Style, Layout, Paint
+                                               // Layout shifts: falls Inhalt darunter springt
+  performance.measure('load', 'load:start');   // Timings: ein Zeitraum
+});
+```
+
+Was Style, Layout und Paint bedeuten, steht in [Rendering-Pipeline](/css/rendering-pipeline/). Render-blocking Anfragen und Selector Stats behandelt [Critical CSS und Analyse mit DevTools](/css/critical-css-devtools/).
+
+## Flame Charts lesen
+
+Im Main-Track ist jeder Balken ein Ereignis oder ein Funktionsaufruf. Laut Chrome-Doku:
+
+- **x-Achse = Zeit.** Ein breiterer Balken hat länger gedauert.
+- **y-Achse = Aufrufstapel.** Oben der Aufrufer, darunter, was er aufgerufen hat.
+- **Farben:** Gelb ist Skriptarbeit, Lila ist Rendering (Style, Layout).
+
+Ganz oben steht die **Task**, die der Browser ausführt. Darunter das Ereignis, z.B. `Event: click`, darunter dein Code. Der Stapel spiegelt also deine Aufrufe:
+
+```js
+function onClick() {   // Zeile 3 im Stapel
+  filterItems();       // Zeile 4, ruft matches auf (Zeile 5)
+  sortItems();         // Zeile 4, ruft compare auf, compare ruft formatPrice
+  render();            // Zeile 4, ruft formatPrice auf
+}
+```
+
+Das Beispiel im Playground ist genau dieser Klick, als festes Modell mit runden Zahlen:
+
+<div className="not-prose demo-island" data-pagefind-ignore><FlameChartPlayground /></div>
+
+### Self Time und Total Time
+
+Die Chrome-Doku definiert zwei Zeiten:
+
+- **Total Time:** Zeit in der Aktivität oder einem ihrer Kinder. Das ist die Breite des Balkens.
+- **Self Time:** Zeit, die direkt in der Aktivität verbracht wird.
+
+Du rechnest die Self Time aus, indem du von der Total Time die Total Times der **direkten** Kinder abziehst:
+
+```js
+function selfTime(node) {
+  const children = node.children ?? [];
+  return node.total - children.reduce((sum, c) => sum + c.total, 0);
+}
+// compare: 70 − 24 (formatPrice) = 46 ms
+```
+
+Daraus folgt die wichtigste Regel: **Optimiere dort, wo die Self Time groß ist.** Ein breiter Balken mit kleiner Self Time reicht die Zeit nur nach unten weiter.
+
+### Call Tree, Bottom-Up und Event Log
+
+Unter dem Flame Chart gibt es Tabs, die dieselben Daten als Tabelle zeigen. Laut Chrome-Doku:
+
+- **Call Tree:** Welche Root-Aktivitäten verursachen die meiste Arbeit? Folgt dem Aufrufweg von oben.
+- **Bottom-Up:** Welche Aktivitäten haben in der Summe direkt am meisten Zeit gekostet? Gleiche Funktionen werden zusammengefasst.
+- **Event Log:** Alle Aktivitäten in der Reihenfolge, in der sie passiert sind.
+
+Bottom-Up findet Kosten, die im Flame Chart verstreut sind:
+
+```js
+function compare(a, b) {
+  return formatPrice(a).localeCompare(formatPrice(b)); // Aufrufer 1
+}
+function render(list) {
+  list.forEach((item) => row(item.name, formatPrice(item))); // Aufrufer 2
+}
+// Flame Chart: zwei schmale Balken. Bottom-Up: eine Zeile mit der Summe.
+```
+
+<div className="not-prose demo-island" data-pagefind-ignore><CallTreeBottomUpPlayground /></div>
+
+Laut Chrome-Doku zeigen alle drei Tabs nur den Bereich, den du in der Aufnahme markiert hast. Markier also erst den Long Task, dann lies Bottom-Up.
+
+## Long Tasks finden
+
+Ein **Long Task** blockiert den Hauptthread länger als 50 ms. Solange er läuft, wartet jeder Klick. Im Main-Track markiert das Panel ihn laut Chrome-Doku mit einem **roten Dreieck**, und der Teil über 50 ms ist **rot schraffiert**.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 222" role="img" aria-labelledby="dtp-fig-title">
+    <title id="dtp-fig-title">Vereinfachter Flame Chart eines Klicks. Oben eine Task von 180 ms mit rotem Dreieck in der Ecke. Ab der gestrichelten Linie bei 50 ms ist sie rot schraffiert. Darunter Event click, onClick und die Funktionen filterItems, sortItems und render, darunter matches, compare und formatPrice. Die x-Achse ist die Zeit, die y-Achse der Aufrufstapel.</title>
+    <defs>
+      <pattern id="dtp-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="6" height="6" fill="#f4c7c7" />
+        <rect width="3" height="6" fill="#d9534f" />
+      </pattern>
+      <marker id="dtp-ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fontSize="11" fill="#1e1226">
+      <rect x="40" y="30" width="80" height="20" rx="2" fill="#d6d0dc" />
+      <rect x="120" y="30" width="208" height="20" fill="url(#dtp-hatch)" />
+      <path d="M318 30 L328 30 L328 40 z" fill="#c62828" />
+      <text x="45" y="44">Task 180 ms</text>
+      <rect x="41.6" y="54" width="284.8" height="20" rx="2" fill="#f6dc8c" />
+      <text x="46" y="68">Event: click</text>
+      <rect x="43.2" y="78" width="281.6" height="20" rx="2" fill="#f2c48d" />
+      <text x="48" y="92">onClick</text>
+      <rect x="46.4" y="102" width="64" height="20" rx="2" fill="#c7e3b0" />
+      <text x="50" y="116" fontSize="10">filterItems</text>
+      <rect x="110.4" y="102" width="150.4" height="20" rx="2" fill="#b9d4f2" />
+      <text x="115" y="116">sortItems</text>
+      <rect x="260.8" y="102" width="60.8" height="20" rx="2" fill="#d3c2ef" />
+      <text x="265" y="116">render</text>
+      <rect x="54.4" y="126" width="48" height="20" rx="2" fill="#a9d6a0" />
+      <text x="57" y="140" fontSize="10">matches</text>
+      <rect x="116.8" y="126" width="112" height="20" rx="2" fill="#9fc2ec" />
+      <text x="121" y="140">compare</text>
+      <rect x="273.6" y="126" width="44.8" height="20" rx="2" fill="#e9b5d6" />
+      <text x="276" y="140" fontSize="10">format…</text>
+      <rect x="152" y="150" width="38.4" height="20" rx="2" fill="#e9b5d6" />
+      <text x="155" y="164" fontSize="10">format…</text>
+    </g>
+    <line x1="120" y1="20" x2="120" y2="176" stroke="#c62828" strokeWidth="1.5" strokeDasharray="4 3" />
+    <g fontFamily="system-ui, sans-serif" fontSize="11" fill="#1e1226">
+      <text x="120" y="15" textAnchor="middle" fill="#a01818">50 ms</text>
+      <text x="224" y="15" textAnchor="middle" fill="#a01818">rot: 130 ms über der Grenze</text>
+    </g>
+    <line x1="40" y1="190" x2="330" y2="190" stroke="#1e1226" strokeWidth="1.5" markerEnd="url(#dtp-ah)" />
+    <text x="185" y="208" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">x: Zeit, Breite = Dauer</text>
+    <line x1="24" y1="30" x2="24" y2="172" stroke="#1e1226" strokeWidth="1.5" markerEnd="url(#dtp-ah)" />
+    <text x="14" y="101" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226" transform="rotate(-90 14 101)">y: Aufrufstapel</text>
+  </svg>
+</figure>
+
+```js
+// Erzeugt einen Long Task von gut 180 ms: rotes Dreieck, 130 ms rot schraffiert
+function onClick() {
+  filterItems(); //  40 ms
+  sortItems();   //  94 ms
+  render();      //  38 ms
+}
+```
+
+Interaktionen über 200 ms bekommen zusätzlich im **Interactions-Track** ein rotes Dreieck. Warum der Hauptthread überhaupt blockiert, erklärt [Hauptthread, Long Tasks und die Kosten von JavaScript](/performance/hauptthread-long-tasks/).
+
+### Vom Long Task zur Funktion
+
+So gehst du laut Chrome-Doku vor:
+
+1. **Task mit rotem Dreieck anklicken.** Der Summary-Tab zeigt Details dazu.
+2. **Bereich markieren** und im **Bottom-Up**-Tab nach Self Time sortieren.
+3. **Funktion mit der größten Self Time** im Flame Chart anklicken. Im Summary-Tab steht ein Link zur Datei und Zeile, z.B. `app.js:42`. Er führt zur passenden Zeile im Quellcode.
+4. **Lila Layout-Blöcke mit Dreieck** sind erzwungenes Layout. Die Warnung im Summary-Tab führt zur Zeile, die es auslöst, siehe [Layout Thrashing](/css/layout-thrashing/).
+
+```js
+// Hierhin führt der Link: sortItems → compare → hier verbrennt die Zeit
+function compare(a, b) {
+  // 46 ms Self Time: Formatierung bei jedem Vergleich neu
+  return formatPrice(a).localeCompare(formatPrice(b));
+}
+```
+
+Mit **Dim 3rd parties** graut das Panel Skripte von Drittanbietern aus. So siehst du schneller, welcher Code dir gehört.
+
+### So sieht ein aufgeteilter Task aus
+
+Teilst du die Arbeit in mehrere Tasks, zeigt der Main-Track danach mehrere schmalere Task-Balken. Dazwischen kann der Browser Eingaben verarbeiten und zeichnen.
+
+<CodeCompare
+  lang="js"
+  badNote="Eine Task von rund 180 ms. Ein Klick in dieser Zeit wartet."
+  goodNote="Drei Tasks. sortItems bleibt mit 94 ms für sich ein Long Task."
+  bad={`function onClick() {
+  filterItems();
+  sortItems();
+  render();
+}`}
+  good={`const nextTask = () =>
+  new Promise((r) => setTimeout(r, 0));
+
+async function onClick() {
+  filterItems();
+  await nextTask();
+  sortItems();
+  await nextTask();
+  render();
+}`}
+/>
+
+Aufteilen hilft nur bis zur Größe des größten Stücks. Bessere Wege, den Hauptthread abzugeben, zeigt [INP verbessern](/performance/inp-verbessern/).
+
+<Callout type="info" title="Insights und Annotationen">
+Im **Insights**-Tab links im Panel fasst Chrome Befunde zur Aufnahme zusammen, z.B. zu erzwungenem Layout. Bestandene Prüfungen stehen eingeklappt unter „Passed insights“. Im **Annotations**-Tab sammelst du eigene Notizen: Doppelklick auf einen Eintrag beschriftet ihn, über den Pfeil verbindest du zwei Einträge, Shift und Ziehen beschriftet einen Zeitraum. Die Notizen werden in der gespeicherten Aufnahme mitgesichert.
+</Callout>
+
+## Eigene Einträge im Timings-Track
+
+Der Flame Chart zeigt Funktionen. Oft willst du aber wissen, wie lange ein **Abschnitt** deiner App dauert, z.B. „Suche filtern“. Dafür gibt es die **User Timing API**:
+
+- `performance.mark(name)` setzt einen Zeitpunkt.
+- `performance.measure(name, startMark)` misst von der Marke bis jetzt und gibt einen `PerformanceMeasure` mit `duration` zurück.
+
+Beide Einträge zeigt das Panel im **Timings-Track**.
+
+```js
+function handleClick() {
+  performance.mark('sort:start');
+  sortItems(items);
+  const m = performance.measure('sort', 'sort:start'); // Ende: jetzt
+  console.log(`sort: ${m.duration.toFixed(1)} ms`);
+}
+```
+
+Der Playground macht genau das mit einer festen Kette von Funktionen. Jede blockiert den Hauptthread eine feste Zeit. Gemessen wird echt, auf diesem Gerät:
+
+<div className="not-prose demo-island" data-pagefind-ignore><WerBlockiertPlayground /></div>
+
+Die gemessenen Werte liegen gleichauf mit den geplanten oder knapp darüber, denn die Schleife endet erst, wenn die Zeit sicher um ist. Und sortItems bleibt auch aufgeteilt über 50 ms.
+
+### Eigene Tracks: die Extensibility API
+
+Für mehr Struktur kannst du eigene Tracks anlegen. Laut Chrome-Doku gibt es zwei Wege, beide erscheinen erst nach **Capture settings > Show custom tracks**:
+
+- `performance.measure()` mit einem `devtools`-Objekt in `detail`. Der Eintrag bleibt auch in der Performance Timeline.
+- `console.timeStamp()` mit Track-Namen. Laut Doku für minimalen Overhead gebaut, ohne Eintrag in der Performance Timeline.
+
+```js
+const t0 = performance.now();
+filterItems();
+performance.measure('Filter', {
+  start: t0,
+  detail: {
+    devtools: { dataType: 'track-entry', track: 'Suche', trackGroup: 'Meine App', color: 'tertiary' },
+  },
+});
+console.timeStamp('Sortieren', t0, undefined, 'Suche', 'Meine App', 'primary');
+```
+
+Erlaubte Farben sind laut Doku Namen wie `primary`, `secondary`, `tertiary` (jeweils auch mit `-light` und `-dark`) und `error`.
+
+### console.time für schnelle Messungen
+
+`console.time()` und `console.timeEnd()` schreiben die Dauer in die Konsole. Für einen schnellen Blick reicht das. Für Analyse im Panel und Monitoring nimm User Timing, denn nur dessen Einträge kannst du später auslesen.
+
+```js
+console.time('sort');
+sortItems(items);
+console.timeEnd('sort'); // Konsole: „sort: 93.4 ms“ (Beispielausgabe)
+```
+
+## In Angular und React
+
+Beide Frameworks schreiben eigene Tracks ins Performance-Panel, über dieselbe Extensibility API:
+
+- **React:** Laut react.dev gibt es **Scheduler** (Arbeit nach Priorität: Blocking, Transition, Suspense, Idle) und **Components** (Render-Dauer als Flame Chart). Im Development-Build sind sie an. Im Profiling-Build (`react-dom/profiling`) gibt es standardmäßig nur die Scheduler-Tracks, im Production-Build standardmäßig keine.
+- **Angular:** Laut angular.dev schaltet `enableProfiling()` einen eigenen Track ein, mit Bootstrap, Change Detection, Komponenten und Lifecycle-Hooks. Das geht nur im Development-Modus.
+
+```ts
+// Angular: vor dem Bootstrap aufrufen, damit der Start mit drin ist
+import { enableProfiling } from '@angular/core';
+import { bootstrapApplication } from '@angular/platform-browser';
+
+enableProfiling();
+bootstrapApplication(AppComponent);
+```
+
+Laut react.dev kostet die Instrumentierung selbst zusätzliche Zeit. Die Framework-Tracks zeigen dir also, **wo** die Zeit hingeht. Wie lange etwas bei Nutzern dauert, misst du im Production-Build.
+
+## Typische Fehler
+
+- **Den breitesten Balken jagen.** Breite ist Total Time. Gesucht ist die größte Self Time.
+- **Ohne Drosselung messen.** Auf einem schnellen Rechner bleiben viele Tasks unter 50 ms.
+- **Die ganze Aufnahme in Bottom-Up lesen.** Markier erst den Bereich um den Long Task.
+- **Nur einmal aufnehmen.** Zeiten schwanken. Nimm vor und nach einer Änderung mehrmals auf.
+- **Falscher Mark-Name.** `performance.measure()` wirft dann einen SyntaxError:
+
+<CodeCompare
+  lang="js"
+  badNote="Die Marke heißt render-start, gemessen wird ab renderStart: SyntaxError."
+  goodNote="Ein gemeinsamer Name in einer Konstante verhindert Tippfehler."
+  bad={`performance.mark('render-start');
+render();
+performance.measure('render', 'renderStart');`}
+  good={`const START = 'render-start';
+performance.mark(START);
+render();
+performance.measure('render', START);`}
+/>
