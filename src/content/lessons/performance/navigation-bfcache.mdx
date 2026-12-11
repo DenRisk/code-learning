@@ -1,0 +1,872 @@
+---
+title: Back/Forward Cache und Speculation Rules
+navTitle: bfcache und Speculation Rules
+topic: performance
+group: rendering-strategien
+summary: 'Wie Zurück und Vor sofort gehen und die nächste Seite schon fertig ist, bevor jemand klickt. Der Back/Forward Cache (bfcache) hält die ganze Seite samt JavaScript-Zustand im Speicher. Was ihn blockiert (unload, Cache-Control: no-store, offene Verbindungen, window.opener), wie du mit pageshow, pagehide und notRestoredReasons arbeitest. Dazu Speculation Rules: prefetch und prerender, Listen- und Dokumentregeln, eagerness, die Limits in Chrome, Kosten, Nebenwirkungen und Analytics.'
+level: Fortgeschritten
+tags: [bfcache, pageshow, pagehide, notRestoredReasons, Speculation Rules, prefetch, prerender, eagerness, document.prerendering]
+cheatsheet:
+  - '**bfcache** (Back/Forward Cache): Der Browser hält beim Wegnavigieren einen Schnappschuss der **ganzen Seite** im Speicher, samt JavaScript-Heap. Zurück und Vor gehen dann sofort.'
+  - 'Der bfcache ist **nicht** der HTTP-Cache. Der HTTP-Cache speichert nur Antworten. Mit ihm muss der Browser trotzdem neu parsen, rendern und JavaScript ausführen.'
+  - 'Laut web.dev (Chrome-Nutzungsdaten): etwa 1 von 10 Navigationen am Desktop und 1 von 5 mobil sind Zurück oder Vor.'
+  - 'Rückkehr erkennen: `pageshow` mit `event.persisted === true`. `load` und `DOMContentLoaded` kommen dabei nicht noch einmal.'
+  - 'Typische Blocker laut web.dev: `unload`-Listener (Firefox Desktop), `Cache-Control: no-store` (außer in Chrome mit Bedingungen), `window.opener`, offene IndexedDB-Verbindungen, laufende `fetch`/XHR, offene WebSocket-/WebRTC-Verbindungen.'
+  - '`unload` feuert in Chrome seit Version 155 (Oktober 2026) standardmäßig nicht mehr. Ersatz: `pagehide` zum Aufräumen, `visibilitychange` zum Sichern.'
+  - '**notRestoredReasons** (Chrome 123) im Navigation-Eintrag sagt nach einer History-Navigation ohne bfcache, warum. `null` heißt nicht „aus dem bfcache“, dafür gibt es `persisted`.'
+  - 'Nach der Rückkehr: veraltete Daten auffrischen (Warenkorb, Login) und einen Seitenaufruf für Analytics zählen.'
+  - '**Speculation Rules**: JSON in `<script type="speculationrules">`. `prefetch` holt nur das Dokument, `prerender` lädt und rendert die Seite unsichtbar, samt JavaScript.'
+  - '**Listenregeln** (`urls`) nennen feste URLs, Standard-eagerness `immediate`. **Dokumentregeln** (`where` mit `href_matches`, `selector_matches`, `and`, `not`) passen auf Links der Seite, Standard `conservative`.'
+  - '**eagerness** in Chrome: `immediate` sofort, `eager` nach 10 ms Hover, `moderate` nach 200 ms Hover, `conservative` beim Drücken. Mobil gelten Viewport-Heuristiken.'
+  - 'Nie spekulieren auf URLs mit Nebenwirkungen (Abmelden, „In den Warenkorb“). Analytics in vorgerenderten Seiten erst nach `prerenderingchange`.'
+  - 'Support (BCD, geprüft Dezember 2026): Chromium mit prefetch und prerender, Safari 27.3 nur prefetch, Firefox nur in der Vorschau.'
+notes:
+  - point: 'Der **bfcache** hält die ganze Seite im Speicher, nicht nur die Antworten. Der HTTP-Cache ist etwas anderes.'
+    explain: 'Laut web.dev ist der bfcache ein Schnappschuss der ganzen Seite samt JavaScript-Heap. Bei Zurück oder Vor wird nichts neu geladen, geparst oder ausgeführt. Der HTTP-Cache speichert nur Antworten, der Browser muss trotzdem neu rendern. Etwa 1 von 10 Navigationen am Desktop und 1 von 5 mobil sind Zurück oder Vor.'
+    code:
+      lang: js
+      code: |
+        let clicks = 0;
+        button.addEventListener('click', () => clicks++);
+        // Weg und zurück per bfcache: clicks hat noch den alten Wert,
+        // denn der JavaScript-Heap wurde nur eingefroren.
+  - point: 'Rückkehr erkennen: **`pageshow`** mit `event.persisted === true`. `load` kommt nicht noch einmal.'
+    explain: 'Aus dem bfcache wird nichts neu geladen, also feuern `load` und `DOMContentLoaded` nicht. `pageshow` feuert bei jeder Rückkehr. Init-Code, der nur in `load` steht, läuft nach Zurück deshalb nicht noch einmal.'
+    code:
+      lang: js
+      code: |
+        window.addEventListener('pageshow', (event) => {
+          if (event.persisted) console.log('aus dem bfcache');
+        });
+  - point: '**unload** ist raus: `pagehide` zum Aufräumen, `visibilitychange` zum Sichern.'
+    explain: 'Ein `unload`-Listener macht die Seite in Firefox am Desktop untauglich für den bfcache. In Chrome läuft er seit Version 155 (6. Oktober 2026) nicht mehr, außer auf iOS. Mobil wird eine Seite oft gar nicht entladen, deshalb ist `visibilitychange` auf `hidden` der letzte sichere Moment.'
+    code:
+      lang: js
+      code: |
+        window.addEventListener('pagehide', () => socket.close());
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'hidden') saveDraft();
+        });
+  - point: '**`Cache-Control: no-store`** blockiert den bfcache in den meisten Browsern. Chrome erlaubt es mit Ausnahmen.'
+    explain: 'Chrome hat das bis April 2025 ausgerollt. Nicht erlaubt ist es, wenn sich Cookies geändert haben, die Seite WebSocket, WebTransport oder WebRTC nutzt oder ein `fetch` ebenfalls `no-store` bekam. Die Seite bleibt dann höchstens 3 statt 10 Minuten. Andere Browser blockieren weiter.'
+    code:
+      lang: text
+      code: |
+        Cache-Control: no-store   → in Chrome trotzdem bfcache, aber nicht wenn …
+          - sich Cookies oder andere Anmeldedaten geändert haben
+          - die Seite WebSocket, WebTransport oder WebRTC nutzt
+          - ein fetch/XHR der Seite ebenfalls no-store bekam
+          Höchstdauer: 3 statt 10 Minuten
+  - point: 'Weitere Blocker: offene **IndexedDB-Verbindungen**, laufende `fetch`/XHR, offene WebSocket- oder WebRTC-Verbindungen und ein `window.opener`.'
+    explain: 'Schließ Verbindungen in `pagehide` und öffne sie bei `pageshow` mit `persisted` neu. Gegen `window.opener` hilft `rel="noopener"`. Laut MDN wirkt `target="_blank"` schon so, als stünde `noopener` da.'
+    code:
+      lang: js
+      code: |
+        window.addEventListener('pagehide', () => db.close());
+        window.addEventListener('pageshow', async (event) => {
+          if (event.persisted) db = await openDb();
+        });
+  - point: '**`notRestoredReasons`** (Chrome 123) nennt im Navigation-Eintrag die Gründe, warum der bfcache nicht griff.'
+    explain: 'Das Objekt hat unter anderem `reasons` und `children` für same-origin-iframes. Fremde iframes erscheinen nur als `"masked"`. `null` heißt nicht „aus dem bfcache“, ob das so war, sagt nur `pageshow` mit `persisted`. Die genauen Texte der Gründe können sich ändern.'
+    code:
+      lang: js
+      code: |
+        const [nav] = performance.getEntriesByType('navigation');
+        if (nav.type === 'back_forward' && nav.notRestoredReasons) {
+          const reasons = nav.notRestoredReasons.reasons.map((r) => r.reason);
+          navigator.sendBeacon('/rum', JSON.stringify({ bfcacheBlocked: reasons }));
+        }
+  - point: 'Nach der Rückkehr **auffrischen und zählen**: Warenkorb, Login und Analytics.'
+    explain: 'Die Seite kommt so zurück, wie sie war. Veraltete oder sensible Daten frischst du in `pageshow` mit `persisted` auf. Viele Analytics-Skripte zählen nur beim ersten Laden, also sende dort einen Seitenaufruf mit eigenem Navigationstyp.'
+    code:
+      lang: js
+      code: |
+        window.addEventListener('pageshow', (event) => {
+          if (!event.persisted) return;
+          updateCartBadge();
+          sendPageview({ navigationType: 'back_forward_cache' });
+        });
+  - point: '**Speculation Rules** sind JSON in `<script type="speculationrules">`. `prefetch` holt nur das Dokument, `prerender` rendert die Seite unsichtbar.'
+    explain: 'Laut MDN holt `prefetch` nur den Body des Dokuments, ohne Unterressourcen. `prerender` lädt die Seite mit Unterressourcen und JavaScript in einem unsichtbaren Tab und kostet etwa so viel wie ein iframe. Beim Klick tauscht Chrome nur noch den Tab aus.'
+    code:
+      lang: html
+      code: |
+        <script type="speculationrules">
+        {
+          "prefetch": [{ "urls": ["/preise/"] }],
+          "prerender": [{ "urls": ["/anmelden/"] }]
+        }
+        </script>
+  - point: '**Listenregeln** nennen feste `urls`, **Dokumentregeln** passen per `where` auf Links der Seite.'
+    explain: 'Für `where` gibt es `href_matches`, `selector_matches`, `and` und `not`. Dokumentregeln gelten auch für später eingefügte Links. Ohne Angabe gilt für Listenregeln `immediate`, für Dokumentregeln `conservative`.'
+    code:
+      lang: json
+      code: |
+        {
+          "prerender": [{
+            "where": { "and": [
+              { "href_matches": "/produkte/*" },
+              { "not": { "selector_matches": ".no-prerender" } }
+            ] }
+          }]
+        }
+  - point: '**eagerness** steuert, wann der Browser loslegt: `immediate`, `eager`, `moderate`, `conservative`.'
+    explain: 'In Chrome am Desktop startet `eager` nach 10 ms Hover, `moderate` nach 200 ms Hover oder Drücken und `conservative` beim Drücken. Mobil gelten Heuristiken. Bei `immediate` erlaubt Chrome nur 10 Prerenders, bei den anderen Stufen höchstens 2.'
+    code:
+      lang: json
+      code: |
+        { "prerender": [{ "where": { "href_matches": "/blog/*" }, "eagerness": "moderate" }] }
+  - point: 'Nie auf URLs mit **Nebenwirkungen** spekulieren. Analytics in vorgerenderten Seiten erst nach `prerenderingchange`.'
+    explain: 'MDN nennt Abmelden, Sprache wechseln und „In den Warenkorb“ als unsicher. Beim Prerender läuft das JavaScript der Zielseite, bevor sie jemand sieht. Prüfe deshalb `document.prerendering` und warte auf die Aktivierung.'
+    code:
+      lang: js
+      code: |
+        if (document.prerendering) {
+          document.addEventListener('prerenderingchange', initAnalytics, { once: true });
+        } else {
+          initAnalytics();
+        }
+terms:
+  - { term: 'bfcache (Back/Forward Cache)', definition: 'Speicher im Browser für ganze Seiten. Beim Wegnavigieren wird die Seite eingefroren, bei Zurück oder Vor wieder aufgetaut, mit DOM und JavaScript-Zustand.' }
+  - { term: 'pageshow / pagehide', definition: 'Page-Transition-Events am `window`. `persisted` sagt bei `pageshow`, ob die Seite aus dem bfcache kommt, bei `pagehide`, ob der Browser sie dort ablegen will.' }
+  - { term: 'notRestoredReasons', definition: 'Eigenschaft von `PerformanceNavigationTiming`. Listet nach einer History-Navigation die Gründe, warum die Seite nicht aus dem bfcache kam, auch für iframes.' }
+  - { term: 'History-Navigation', definition: 'Navigation durch den Verlauf, also Zurück oder Vor. Im Navigation-Eintrag hat sie den Typ `back_forward`.' }
+  - { term: 'Speculation Rules', definition: 'JSON-Regeln, mit denen eine Seite dem Browser sagt, welche künftigen Seiten er vorab laden (prefetch) oder vorrendern (prerender) darf.' }
+  - { term: 'Prerender', definition: 'Die nächste Seite wird wie in einem unsichtbaren Tab geladen und ausgeführt. Beim Klick ersetzt sie den sichtbaren Tab (Aktivierung).' }
+  - { term: 'eagerness', definition: 'Wie früh der Browser eine Regel umsetzt: `immediate`, `eager`, `moderate` oder `conservative`.' }
+  - { term: 'Aktivierung', definition: 'Der Moment, in dem eine vorgerenderte Seite sichtbar wird. Danach ist `document.prerendering` false und `prerenderingchange` feuert.' }
+  - { term: 'Soft Navigation', definition: 'Seitenwechsel innerhalb einer Single-Page-App per JavaScript. Das Dokument bleibt dasselbe, bfcache und Speculation Rules greifen dabei nicht.' }
+related:
+  - html/lade-events
+  - html/resource-hints
+  - performance/http-caching
+  - performance/service-worker-cache
+  - performance/code-splitting
+  - performance/csr-ssr-ssg
+  - performance/performance-apis
+  - performance/core-web-vitals
+  - css/view-transitions
+interview:
+  - question: Was ist der bfcache, und wie unterscheidet er sich vom HTTP-Cache?
+    level: leicht
+    kind: Definition
+    short: |
+      Der bfcache hält beim Wegnavigieren einen Schnappschuss der ganzen Seite im Speicher, samt DOM und JavaScript-Heap. Bei Zurück oder Vor zeigt der Browser ihn sofort wieder. Der HTTP-Cache speichert nur Antworten auf Requests: Damit spart der Browser das Netz, muss aber neu parsen, rendern und JavaScript ausführen.
+    detail: |
+      web.dev nennt ihn eine Browser-Optimierung für sofortiges Zurück und Vor. Laut Chrome-Nutzungsdaten sind etwa 1 von 10 Navigationen am Desktop und 1 von 5 mobil Zurück oder Vor.
+
+      Die Seite merkt die Rückkehr nur an `pageshow` mit `persisted: true`. `load` und `DOMContentLoaded` kommen nicht noch einmal, Timer und Promises laufen dort weiter, wo sie eingefroren wurden.
+    pitfalls:
+      - 'Den bfcache mit `Cache-Control`-Optimierung verwechseln. Mit HTTP-Headern schaltest du ihn nicht ein.'
+      - 'Erwarten, dass Init-Code in `load` nach der Rückkehr noch einmal läuft.'
+  - question: Eine Seite kommt nie aus dem bfcache. Wie findest du den Grund?
+    level: mittel
+    kind: Debugging
+    short: |
+      Lokal in den Chrome-DevTools: Application, Back-forward Cache, Run Test. Der Test zeigt die Gründe. Im Feld lese ich `notRestoredReasons` aus dem Navigation-Eintrag und schicke die Gründe an mein Monitoring.
+    detail: |
+      `performance.getEntriesByType('navigation')[0].notRestoredReasons` gibt es laut Chrome-Doku seit Chrome 123. Es ist ein Objekt mit `reasons` (Liste von `{ reason }`) und `children` für same-origin-iframes. Für fremde iframes steht beim Elternteil nur `"masked"`.
+
+      `null` heißt: keine History-Navigation oder keine Gründe. Ob die Seite wirklich aus dem bfcache kam, sagt nur `pageshow` mit `persisted`. Die Doku warnt, dass sich die genauen Texte der Gründe ändern können.
+    pitfalls:
+      - 'Im Next.js-Dev-Server testen. Er schickt `Cache-Control: no-store` und hält eine Verbindung für Hot Reloading offen.'
+      - 'Auf exakte Grund-Texte wie `"unload-handler"` filtern. Chrome hat ihn schon umbenannt.'
+  - question: Was ist an diesem Code problematisch?
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        window.addEventListener('unload', () => {
+          navigator.sendBeacon('/analytics', JSON.stringify(stats));
+          socket.close();
+        });
+    short: |
+      `unload` ist unzuverlässig und schlecht für den bfcache. In Chrome feuert es seit Version 155 standardmäßig gar nicht mehr, in Firefox am Desktop macht es die Seite untauglich für den bfcache. Daten schicke ich bei `visibilitychange` auf `hidden`, die Verbindung schließe ich in `pagehide` und öffne sie in `pageshow` neu.
+    detail: |
+      Die Chrome-Doku beschreibt den Ausbau: ab Chrome 146 (März 2026) schrittweise, 100 % mit Chrome 155 (Oktober 2026). Auf iOS nutzt Chrome WebKit, dort kann `unload` noch feuern. Seiten können es per Permissions-Policy wieder einschalten, zuverlässiger wird es auf Mobilgeräten dadurch nicht.
+
+      Mobil wird eine Seite oft gar nicht entladen, sondern der Tab im Hintergrund beendet. Deshalb ist `visibilitychange` der letzte sichere Moment zum Sichern.
+    pitfalls:
+      - 'Auf `beforeunload` ausweichen. Laut web.dev blockiert es den bfcache in modernen Browsern nicht mehr, ist aber genauso unzuverlässig.'
+  - question: Wann nimmst du prefetch, wann prerender?
+    level: mittel
+    kind: Vergleich
+    short: |
+      prefetch holt nur das HTML-Dokument, ohne Unterressourcen, und ist billig. prerender lädt und rendert die ganze Seite samt JavaScript, laut MDN etwa so teuer wie ein iframe. Ich nehme prefetch großzügig, prerender nur, wenn der Klick sehr wahrscheinlich ist, etwa mit `moderate` beim Hover.
+    detail: |
+      Beim Klick auf eine vorgerenderte Seite tauscht Chrome nur noch den Tab, die Seite ist praktisch sofort da. Ein Prefetch spart nur die Wartezeit auf das Dokument, CSS, JavaScript und Bilder kommen danach.
+
+      Safari 27.3 unterstützt laut BCD nur prefetch. prerender ist dort und in Firefox nicht verfügbar, die Regel wird dann einfach ignoriert.
+    pitfalls:
+      - 'Viele Seiten mit `immediate` prerendern. Chrome erlaubt dort laut Doku nur 10 Prerenders, der Rest kostet Daten und Serverlast.'
+  - question: Wie setzt du Speculation Rules in einem Online-Shop ein?
+    level: schwer
+    kind: Architektur
+    short: |
+      Dokumentregeln statt fester Listen: Produktseiten per `href_matches` mit `moderate` prerendern, andere interne Links mit `conservative` prefetchen. Ausgeschlossen werden Abmelden, Warenkorb-Aktionen und alles mit Nebenwirkungen, per `not` und einer Klasse wie `.no-prerender`. Analytics zählt erst nach der Aktivierung.
+    detail: |
+      - **Nebenwirkungen:** Der Server erkennt Vorab-Requests am Header `Sec-Purpose` (`prefetch` bzw. `prefetch;prerender`) und verschiebt Zähler, Werbe-Conversions und Ähnliches.
+      - **JavaScript:** Läuft in vorgerenderten Seiten. Was erst bei Sichtbarkeit passieren soll, wartet auf `prerenderingchange`.
+      - **Aktualität:** Chrome hält Prefetches laut MDN bis zu 5 Minuten. Preise und Warenkorb danach im Client auffrischen.
+      - **Messen:** `activationStart > 0` markiert vorgerenderte Seitenaufrufe. Treffer gegen ausgelöste Spekulationen vergleichen.
+      - **CSP:** Für Inline-Regeln braucht `script-src` laut MDN `'inline-speculation-rules'`, einen Hash oder eine Nonce.
+    pitfalls:
+      - 'Alles mit `/*` und `immediate` prerendern, inklusive `/logout`.'
+  - question: Warum hilft der bfcache bei Zurück innerhalb einer Single-Page-App nicht, und was macht Next.js stattdessen?
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Der bfcache arbeitet mit Dokumenten. Bei einer Soft Navigation bleibt das Dokument dasselbe, Zurück ist dann ein `popstate` im selben Dokument, und der Router rendert neu. Next.js kann mit Cache Components den Zustand der letzten Routen per React `<Activity>` behalten. Speculation Rules gelten laut Chrome-Doku ebenfalls nur für echte Seitenwechsel.
+    detail: |
+      Laut Next.js-Doku (16.5) behält der App Router mit `cacheComponents` bis zu 3 Routen. `useRouter().bfcacheId` hilft, Zustand bei neuen Navigationen gezielt zurückzusetzen, bei Zurück und Vor aber zu behalten. Fürs Vorladen nutzt Next.js `<Link>`-Prefetching, siehe [Code Splitting](/performance/code-splitting/).
+
+      Der echte bfcache greift trotzdem: wenn jemand die App verlässt und mit Zurück wiederkommt. Dann bleibt die ganze SPA samt Zustand erhalten, wenn nichts blockiert.
+    pitfalls:
+      - 'Erwarten, dass `pageshow` bei Routenwechseln in der App feuert.'
+exercises:
+  - title: unload ersetzen
+    task: |
+      Die Seite sichert einen Entwurf und schließt einen WebSocket in `unload`. Bau es so um, dass der bfcache nicht blockiert wird und die Verbindung nach der Rückkehr wieder steht.
+    start:
+      lang: js
+      code: |
+        let socket = new WebSocket('wss://example.com/live');
+
+        window.addEventListener('unload', () => {
+          localStorage.setItem('draft', editor.value);
+          socket.close();
+        });
+    goal: |
+      Kein `unload` mehr. Der Entwurf wird gesichert, sobald die Seite verborgen wird. Die Verbindung wird beim Verlassen geschlossen und nach einer Rückkehr aus dem bfcache neu geöffnet.
+    hint: |
+      `visibilitychange` mit `document.visibilityState === 'hidden'` zum Sichern, `pagehide` und `pageshow` mit `persisted` für die Verbindung.
+    solution:
+      lang: js
+      code: |
+        let socket = connect();
+
+        function connect() {
+          return new WebSocket('wss://example.com/live');
+        }
+
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'hidden') {
+            localStorage.setItem('draft', editor.value); // auch mobil der letzte sichere Moment
+          }
+        });
+
+        window.addEventListener('pagehide', () => socket.close());
+
+        window.addEventListener('pageshow', (event) => {
+          if (event.persisted) socket = connect(); // aus dem bfcache zurück
+        });
+    explanation: |
+      `unload` feuert in Chrome nicht mehr und blockiert in Firefox den bfcache. web.dev empfiehlt `pagehide` statt `unload` und rät, offene Verbindungen vor dem Verlassen zu schließen. Ob ein offener WebSocket blockiert, hängt vom Browser ab: Chrome (seit 149) und Safari tun es laut web.dev nicht, andere schon. Mit `pageshow` und `persisted` stellst du die Verbindung nach der Rückkehr wieder her.
+  - title: Nach der Rückkehr auffrischen und zählen
+    task: |
+      Ein Shop zeigt die Anzahl im Warenkorb und zählt Seitenaufrufe nur beim ersten Laden. Nach Zurück aus dem bfcache stimmen Anzeige und Statistik nicht. Ergänze den Code.
+    start:
+      lang: js
+      code: |
+        async function updateCartBadge() {
+          const res = await fetch('/api/cart/count');
+          badge.textContent = await res.text();
+        }
+
+        updateCartBadge();
+        sendPageview();
+    goal: |
+      Nach jeder Rückkehr aus dem bfcache werden die Warenkorb-Anzeige aktualisiert und ein Seitenaufruf gezählt, als eigener Typ erkennbar.
+    hint: |
+      Nur `pageshow` meldet die Rückkehr. `load` kommt nicht noch einmal.
+    solution:
+      lang: js
+      code: |
+        async function updateCartBadge() {
+          const res = await fetch('/api/cart/count');
+          badge.textContent = await res.text();
+        }
+
+        updateCartBadge();
+        sendPageview({ navigationType: 'navigate' });
+
+        window.addEventListener('pageshow', (event) => {
+          if (!event.persisted) return; // erstes Laden ist oben schon erledigt
+          updateCartBadge();
+          sendPageview({ navigationType: 'back_forward_cache' });
+        });
+    explanation: |
+      Aus dem bfcache kommt die Seite mit dem alten Zustand zurück. web.dev empfiehlt, veraltete oder sensible Daten in `pageshow` mit `persisted` aufzufrischen und dort einen Seitenaufruf zu senden, weil Analytics sonst Rückkehrer nicht zählt. Ein eigener Navigationstyp hilft, die Trefferquote des bfcache zu messen.
+  - title: Dokumentregeln für einen Blog
+    task: |
+      Schreib Speculation Rules für einen Blog: Artikel unter `/blog/` sollen beim Hover vorgerendert werden. Alle anderen internen Links sollen erst beim Drücken vorab geladen werden. `/logout` und Links mit der Klasse `no-prerender` sind tabu. Ein Analytics-Skript soll in vorgerenderten Seiten erst nach der Aktivierung zählen.
+    start:
+      lang: html
+      code: |
+        <script type="speculationrules">
+        {
+          "prerender": [{ "urls": ["/blog/1", "/blog/2"], "eagerness": "immediate" }]
+        }
+        </script>
+    goal: |
+      prerender mit `moderate` per Dokumentregel für `/blog/*`, prefetch mit `conservative` für den Rest, `/logout` und `.no-prerender` ausgeschlossen. Analytics wartet auf `prerenderingchange`.
+    hint: |
+      `where` mit `and`, `href_matches` und `not`. Für Analytics: `document.prerendering` prüfen.
+    solution:
+      lang: html
+      code: |
+        <script type="speculationrules">
+        {
+          "prerender": [{
+            "where": { "and": [
+              { "href_matches": "/blog/*" },
+              { "not": { "selector_matches": ".no-prerender" } }
+            ] },
+            "eagerness": "moderate"
+          }],
+          "prefetch": [{
+            "where": { "and": [
+              { "href_matches": "/*" },
+              { "not": { "href_matches": "/logout" } },
+              { "not": { "selector_matches": ".no-prerender" } }
+            ] },
+            "eagerness": "conservative"
+          }]
+        }
+        </script>
+        <script>
+          if (document.prerendering) {
+            document.addEventListener('prerenderingchange', sendPageview, { once: true });
+          } else {
+            sendPageview();
+          }
+        </script>
+    explanation: |
+      Dokumentregeln passen auf Links, die gerade auf der Seite stehen, auch auf später eingefügte. `moderate` startet am Desktop laut Chrome-Doku nach 200 ms Hover, `conservative` erst beim Drücken. Chrome hält bei diesen Stufen höchstens 2 Prerenders, ältere fliegen raus. So bleiben Kosten klein. `/logout` steht nicht unter `/blog/*` und ist im prefetch ausdrücklich ausgeschlossen. Die Analytics-Prüfung folgt dem Muster aus MDN und Chrome-Doku.
+quiz:
+  - question: Was hält der bfcache im Speicher?
+    options:
+      - 'Nur die HTML-Antwort, wie der HTTP-Cache'
+      - 'Die ganze Seite samt DOM und JavaScript-Heap'
+      - 'Nur die Scrollposition und Formularwerte'
+      - 'Die Service-Worker-Antworten der Seite'
+    answer: 1
+    explanation: |
+      Laut web.dev ist der bfcache ein Schnappschuss der ganzen Seite im Speicher, einschließlich JavaScript-Heap. Der HTTP-Cache speichert nur Antworten auf Requests. Im ersten Playground siehst du das am Zähler, der nach Zurück noch denselben Wert hat.
+  - question: 'Die Seite kommt aus dem bfcache zurück. Was steht im Log?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        window.addEventListener('load', () => console.log('load'));
+        window.addEventListener('pageshow', (e) => console.log('pageshow', e.persisted));
+    options:
+      - '`load`, dann `pageshow true`'
+      - 'nur `pageshow true`'
+      - 'nur `pageshow false`'
+      - 'nichts'
+    answer: 1
+    explanation: |
+      Aus dem bfcache wird nichts neu geladen, also kein `load`. `pageshow` feuert bei jeder Rückkehr, mit `persisted: true`. Beim ersten Laden käme `load` und danach `pageshow false`.
+  - question: 'Eine Seite mit `Cache-Control: no-store` kann in Chrome grundsätzlich nicht in den bfcache.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Laut Chrome-Doku erlaubt Chrome seit dem Rollout im Frühjahr 2025 auch solche Seiten, mit Ausnahmen: nicht nach einer Cookie-Änderung, nicht mit WebSocket, WebTransport oder WebRTC und nicht, wenn ein `fetch` ebenfalls `no-store` bekam. Sie bleiben höchstens 3 statt 10 Minuten. Andere Browser blockieren solche Seiten weiter.
+  - question: '`notRestoredReasons` ist `null`. Was weißt du?'
+    options:
+      - 'Die Seite kam sicher aus dem bfcache.'
+      - 'Der Browser unterstützt die API nicht.'
+      - 'Es war keine History-Navigation, oder es gab keine Gründe. Ob die Seite aus dem bfcache kam, sagt `pageshow`.'
+      - 'Ein fremdes iframe hat den bfcache blockiert.'
+    answer: 2
+    explanation: |
+      Laut Chrome-Doku ist der Wert `null` bei Navigationen, die keine History-Navigation sind, und wenn es keine Gründe gibt. Fehlt die API ganz, gibt es die Eigenschaft nicht. Fremde iframes erscheinen als `"masked"`.
+  - question: Welche URLs gehören nicht in Speculation Rules?
+    options:
+      - '`/logout`'
+      - '`/warenkorb/add?id=42`'
+      - '`/blog/bfcache-erklaert`'
+      - '`/sprache?lang=en` (setzt ein Cookie)'
+    answer: [0, 1, 3]
+    explanation: |
+      MDN nennt GET-URLs mit Nebenwirkungen auf dem Server als unsicher: Abmelden, Sprache wechseln, In den Warenkorb, Zähler und Ähnliches. Ein Artikel ohne Nebenwirkung ist ein guter Kandidat.
+  - question: 'Welche eagerness gilt in Chrome, wenn eine Dokumentregel (`where`) keine angibt?'
+    options:
+      - '`immediate`'
+      - '`eager`'
+      - '`moderate`'
+      - '`conservative`'
+    answer: 3
+    explanation: |
+      Laut Chrome-Doku gilt für Listenregeln `immediate`, für Dokumentregeln `conservative`. Im zweiten Playground siehst du den Unterschied, wenn du eagerness auf „nicht angegeben“ stellst.
+  - question: Dieser Code soll vorgerenderte Seitenaufrufe nur zählen, wenn die Seite wirklich gezeigt wird. Was ist falsch?
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        const [nav] = performance.getEntriesByType('navigation');
+        if (nav.type === 'prerender') {
+          document.addEventListener('prerenderingchange', sendPageview, { once: true });
+        } else {
+          sendPageview();
+        }
+    options:
+      - 'Den Navigationstyp `prerender` gibt es nicht. Prüfen musst du `document.prerendering`.'
+      - '`prerenderingchange` feuert am `window`, nicht am `document`.'
+      - '`{ once: true }` verhindert, dass das Event ankommt.'
+      - 'Nichts, der Code ist richtig.'
+    answer: 0
+    explanation: |
+      Navigation Timing kennt nur `navigate`, `reload` und `back_forward`. Die Chrome-Doku warnt, dass `type` keinen Wert `prerender` hat. Während des Prerenderns ist `document.prerendering` true, bei der Aktivierung feuert `prerenderingchange` am `document`. Später erkennst du vorgerenderte Seiten an `activationStart > 0`.
+sources:
+  - { title: 'web.dev: Back/forward cache (aktualisiert 16. Oktober 2026)', url: 'https://web.dev/articles/bfcache' }
+  - { title: 'Chrome for Developers: bfcache notRestoredReasons API', url: 'https://developer.chrome.com/docs/web-platform/bfcache-notrestoredreasons' }
+  - { title: 'Chrome for Developers: Enabling bfcache for Cache-Control: no-store (aktualisiert 9. September 2025)', url: 'https://developer.chrome.com/docs/web-platform/bfcache-ccns' }
+  - { title: 'Chrome for Developers: Deprecating the unload event (aktualisiert 16. Oktober 2026)', url: 'https://developer.chrome.com/docs/web-platform/deprecating-unload' }
+  - { title: 'Chrome for Developers: Prerender pages in Chrome (aktualisiert 13. November 2026)', url: 'https://developer.chrome.com/docs/web-platform/prerender-pages' }
+  - { title: 'Chrome DevTools: Debug speculation rules', url: 'https://developer.chrome.com/docs/devtools/application/debugging-speculation-rules' }
+  - { title: 'MDN: Speculation Rules API', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Speculation_Rules_API' }
+  - { title: 'MDN: Window pageshow event', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/pageshow_event' }
+  - { title: 'MDN Browser Compat Data: html/elements/script.json (speculationrules)', url: 'https://github.com/mdn/browser-compat-data/blob/main/html/elements/script.json' }
+  - { title: 'W3C: Navigation Timing Level 2 (Editor’s Draft, 2. Dezember 2026)', url: 'https://w3c.github.io/navigation-timing/' }
+  - { title: 'Next.js 16.5: useRouter (bfcacheId)', url: 'https://nextjs.org/docs/app/api-reference/functions/use-router' }
+  - { title: 'Next.js 16.5: Preserving UI state', url: 'https://nextjs.org/docs/app/guides/preserving-ui-state' }
+  - { title: 'Next.js 16.5: useReportWebVitals', url: 'https://nextjs.org/docs/app/api-reference/functions/use-report-web-vitals' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  BackSpeedPlayground,
+  BfcacheCheckPlayground,
+  SpeculationRulesPlayground,
+} from '@/components/react/demos/performance/NavigationBfcachePlaygrounds';
+
+## Kurz gesagt
+
+Zwei Techniken machen Seitenwechsel sofort. Der **Back/Forward Cache** (bfcache) hält die letzte Seite komplett im Speicher. Drückst du Zurück, ist sie in einem Augenblick wieder da, samt Scrollposition und JavaScript-Zustand. **Speculation Rules** arbeiten in die andere Richtung: Die Seite sagt dem Browser, welche nächsten Seiten er schon vorab laden oder sogar fertig rendern darf.
+
+```js
+// bfcache: Seite kommt aus dem Speicher zurück
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) console.log('aus dem bfcache');
+});
+```
+
+```html
+<!-- Speculation Rules: nächste Seite vorab rendern -->
+<script type="speculationrules">
+{ "prerender": [{ "where": { "href_matches": "/blog/*" }, "eagerness": "moderate" }] }
+</script>
+```
+
+Laut web.dev (Artikel vom 16. Oktober 2026, nach Chrome-Nutzungsdaten) sind etwa **1 von 10 Navigationen am Desktop und 1 von 5 mobil** Zurück oder Vor. Jede davon kann sofort sein. Die Grundlagen zu `pageshow` und den Lade-Events stehen in [Lade-Events](/html/lade-events/), die Resource Hints für einzelne Dateien in [Resource Hints](/html/resource-hints/).
+
+## Der Back/Forward Cache
+
+### Was im bfcache liegt
+
+Beim Wegnavigieren friert der Browser die Seite ein, statt sie wegzuwerfen. Laut web.dev ist das ein Schnappschuss der **ganzen Seite** im Speicher, einschließlich JavaScript-Heap. Bei Zurück taut er sie wieder auf. Nichts wird neu geladen, geparst oder ausgeführt.
+
+```js
+let clicks = 0;
+button.addEventListener('click', () => clicks++);
+// Weg und zurück per bfcache: clicks hat noch den alten Wert,
+// denn der JavaScript-Heap wurde nur eingefroren.
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 196" role="img" aria-labelledby="nbf-fig-title">
+    <title id="nbf-fig-title">Vergleich. Links der HTTP-Cache: Er speichert einzelne Antworten wie HTML, CSS und JavaScript. Bei Zurück muss der Browser daraus neu parsen, rendern und JavaScript ausführen. Rechts der bfcache: Er speichert die ganze Seite mit DOM, JavaScript-Heap und Scrollposition. Bei Zurück zeigt er sie sofort und feuert pageshow.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="86" y="18" fontSize="14" fontWeight="700" textAnchor="middle">HTTP-Cache</text>
+      <text x="274" y="18" fontSize="14" fontWeight="700" textAnchor="middle">bfcache</text>
+    </g>
+    <g fill="#ece6f5" stroke="#8f7ab8" strokeWidth="1.5">
+      <rect x="16" y="30" width="140" height="24" rx="4" />
+      <rect x="16" y="58" width="140" height="24" rx="4" />
+      <rect x="16" y="86" width="140" height="24" rx="4" />
+    </g>
+    <rect x="196" y="30" width="156" height="80" rx="8" fill="#e3f1e7" stroke="#1b7f3b" strokeWidth="2" />
+    <g fontFamily="ui-monospace, monospace" fontSize="12.5" fill="#1e1226" textAnchor="middle">
+      <text x="86" y="46">index.html</text>
+      <text x="86" y="74">style.css</text>
+      <text x="86" y="102">app.js</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226" textAnchor="middle">
+      <text x="274" y="52">DOM</text>
+      <text x="274" y="72">JavaScript-Heap</text>
+      <text x="274" y="92">Scrollposition</text>
+    </g>
+    <g stroke="#1e1226" strokeWidth="2" fill="none">
+      <path d="M86 116 v18" />
+      <path d="M80 128 l6 8 l6 -8" />
+      <path d="M274 116 v18" />
+      <path d="M268 128 l6 8 l6 -8" />
+    </g>
+    <rect x="8" y="144" width="156" height="44" rx="6" fill="#fbe9e7" />
+    <rect x="196" y="144" width="156" height="44" rx="6" fill="#1b7f3b" />
+    <g fontFamily="system-ui, sans-serif" fontSize="13" textAnchor="middle">
+      <text x="86" y="162" fill="#1e1226">neu parsen, rendern,</text>
+      <text x="86" y="180" fill="#1e1226">JavaScript ausführen</text>
+      <text x="274" y="162" fill="#ffffff" fontWeight="700">sofort zeigen,</text>
+      <text x="274" y="180" fill="#ffffff">pageshow feuert</text>
+    </g>
+  </svg>
+  <figcaption>Der HTTP-Cache spart das Netz, der bfcache spart alles. Beide können zusammen vorkommen: Ohne bfcache kommen die Dateien oft aus dem HTTP-Cache.</figcaption>
+</figure>
+
+<Callout type="merke" title="bfcache ist nicht der HTTP-Cache">
+Mit `Cache-Control`, ETag und Co. steuerst du den HTTP-Cache, siehe [HTTP-Caching](/performance/http-caching/). Den bfcache schaltest du nicht per Header ein. Er ist immer da, du kannst ihn nur blockieren. Auch der [Service Worker](/performance/service-worker-cache/) ist etwas anderes: Er beantwortet Requests, der bfcache macht gar keine.
+</Callout>
+
+Laut web.dev haben alle großen Browser einen bfcache, Chrome seit Version 96. Wie lange eine Seite dort bleibt, legt der Browser fest. web.dev sagt nur, dass Seiten nicht lange bleiben. Chrome nennt 10 Minuten als Standard.
+
+### Kam diese Seite aus dem bfcache?
+
+Zwei Werte verraten es. `pageshow` mit `persisted` meldet jede Rückkehr. Der Navigation-Eintrag (siehe [Performance-APIs](/performance/performance-apis/)) gehört zum Dokument: Bei einer Rückkehr aus dem bfcache gibt es kein neues Laden, also auch keinen neuen Eintrag. Wurde die Seite bei Zurück dagegen neu geladen, hat der Eintrag den Typ `back_forward` und in Chrome die Gründe in `notRestoredReasons`.
+
+```js
+const [nav] = performance.getEntriesByType('navigation');
+console.log(nav.type); // 'navigate', 'reload' oder 'back_forward'
+console.log(nav.notRestoredReasons); // Chrome 123+, sonst undefined
+```
+
+Die Links im Text dieser Seite sind App-Navigationen mit `next/link`: Das Dokument bleibt dasselbe, der bfcache spielt keine Rolle. Der Link „Andere Lektion“ im Playground öffnet deshalb ein neues Dokument. Zähl hoch, öffne sie, drück **Zurück**.
+
+<div className="not-prose demo-island" data-pagefind-ignore><BfcacheCheckPlayground /></div>
+
+Im Dev-Server landest du beim Typ `back_forward` mit Gründen. In Chromium 153 (headless, gemessen Dezember 2026) standen dort `masked`, `response-cache-control-no-store` und `websocket-used-with-ccns`: Der Dev-Server schickt `Cache-Control: no-store` und hält einen WebSocket für das Hot Reloading offen. Genau diese Kombination schließt Chrome aus (siehe unten). Im fertigen Build ist beides weg.
+
+## Was den bfcache blockiert
+
+Die Liste folgt web.dev. Der bfcache soll nichts kaputt machen: Wo der Browser nicht sicher einfrieren kann, lässt er es.
+
+### unload-Listener
+
+Ein `unload`-Listener macht die Seite laut web.dev in Firefox am Desktop untauglich für den bfcache. Chrome hat `unload` abgeschafft: Laut Chrome-Doku startete der Ausbau mit Chrome 146 (März 2026) und erreichte 100 % mit Chrome 155 (6. Oktober 2026). Der Handler läuft dort nicht mehr, außer auf iOS (WebKit) oder wenn die Seite ihn per Permissions-Policy wieder einschaltet.
+
+<CodeCompare
+  lang="js"
+  badNote="Läuft in Chrome nicht, blockiert in Firefox den bfcache, ist mobil unzuverlässig."
+  goodNote="pagehide zum Aufräumen, visibilitychange zum Sichern."
+  bad={`window.addEventListener('unload', () => {
+  saveDraft();
+  socket.close();
+});`}
+  good={`window.addEventListener('pagehide', () => socket.close());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') saveDraft();
+});`}
+/>
+
+`beforeunload` blockiert laut web.dev in modernen Browsern nicht mehr, ist aber unzuverlässig. Hänge es nur an, solange wirklich ungespeicherte Änderungen da sind, und nimm es danach wieder weg.
+
+### Cache-Control: no-store
+
+Seiten, deren Hauptdokument `Cache-Control: no-store` schickt, haben Browser bisher nicht in den bfcache gelegt. Chrome hat das laut Chrome-Doku geändert, ausgerollt bis April 2025. Ausnahmen bleiben:
+
+```text
+Cache-Control: no-store   → in Chrome trotzdem bfcache, aber nicht wenn …
+  - sich Cookies oder andere Anmeldedaten geändert haben
+  - die Seite WebSocket, WebTransport oder WebRTC nutzt
+  - ein fetch/XHR der Seite ebenfalls no-store bekam
+  Höchstdauer: 3 statt 10 Minuten
+```
+
+Andere Browser blockieren solche Seiten weiter. Die Chrome-Doku rät deshalb, `no-store` sparsam zu verwenden. Eine Alternative für private Seiten (eigene Empfehlung): `private, no-cache`. Der Browser darf speichern, muss aber vor dem Wiederverwenden beim Server nachfragen, siehe [HTTP-Caching](/performance/http-caching/).
+
+### Offene Verbindungen und window.opener
+
+Laut web.dev können auch diese Dinge blockieren:
+
+- offene IndexedDB-Verbindungen und laufende Transaktionen,
+- laufende `fetch()`- oder XHR-Anfragen,
+- offene WebSocket- oder WebRTC-Verbindungen (Chrome seit 149 und Safari blockieren bei offenem WebSocket nicht, andere Browser schon),
+- ein `window.opener`, der nicht `null` ist: Ein anderes Fenster könnte die Seite noch ansprechen.
+
+```js
+// Verbindungen beim Verlassen schließen, bei der Rückkehr neu öffnen
+window.addEventListener('pagehide', () => db.close());
+window.addEventListener('pageshow', async (event) => {
+  if (event.persisted) db = await openDb();
+});
+```
+
+Gegen `window.opener` hilft `rel="noopener"`. Laut MDN wirkt `target="_blank"` an Links schon so, als stünde `noopener` da. Ein Opener entsteht also vor allem bei `window.open()`.
+
+```html
+<a href="/hilfe/" target="_blank" rel="noopener">Hilfe</a>
+```
+
+### Gründe im Feld lesen: notRestoredReasons
+
+Der DevTools-Test zeigt die Gründe nur auf deinem Rechner. Im Feld gibt es seit Chrome 123 laut Chrome-Doku `notRestoredReasons`. Das Objekt hat `url`, `src`, `id`, `name`, `reasons` (Liste von Objekten mit `reason`) und `children` für same-origin-iframes.
+
+```js
+const [nav] = performance.getEntriesByType('navigation');
+if (nav.type === 'back_forward' && nav.notRestoredReasons) {
+  const reasons = nav.notRestoredReasons.reasons.map((r) => r.reason);
+  navigator.sendBeacon('/rum', JSON.stringify({ bfcacheBlocked: reasons }));
+}
+```
+
+Beispiele aus der Doku: `"unload-listener"`, `"response-cache-control-no-store"`, `"related-active-contents"` (die Seite wurde aus einer anderen geöffnet, die noch auf sie zeigt). Fremde iframes erscheinen beim Elternteil nur als `"masked"`. Laut Doku steht `"masked"` manchmal auch für browserinterne Gründe. Die Doku warnt: Die genauen Texte können sich ändern. In Chrome 123 hieß der erste Grund noch `"unload-handler"`.
+
+## Mit dem bfcache richtig umgehen
+
+### Zustand sichern: visibilitychange
+
+Mobil wird eine Seite oft gar nicht entladen. Der Browser schiebt den Tab in den Hintergrund und beendet ihn später. Der letzte sichere Moment ist deshalb `visibilitychange` auf `hidden`. Das blockiert den bfcache nicht.
+
+```js
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    navigator.sendBeacon('/rum', JSON.stringify(metrics));
+  }
+});
+```
+
+`pagehide` passt zum Aufräumen. Laut web.dev heißt `persisted: true` dort nur, dass der Browser es versuchen will, nicht dass es klappt. Chromium kennt zusätzlich `freeze` und `resume`.
+
+### Veraltete Daten auffrischen
+
+Die Seite kommt so zurück, wie sie war. Warenkorb, Login-Status oder Preise können sich inzwischen geändert haben. web.dev empfiehlt, solche Daten in `pageshow` aufzufrischen. Nach einem Logout sollten auch sensible Inhalte verschwinden.
+
+```js
+window.addEventListener('pageshow', async (event) => {
+  if (!event.persisted) return;
+  const res = await fetch('/api/session');
+  if (!res.ok) location.reload(); // abgemeldet: nichts Altes zeigen
+  else updateCartBadge(await res.json());
+});
+```
+
+Nicht alles muss neu: Ein halb gelesener Artikel oder ein offener Filter sollen meist genau so bleiben. Das ist ja der Sinn.
+
+### Analytics: Rückkehr zählen
+
+Viele Analytics-Skripte zählen nur beim ersten Laden. Rückkehrer aus dem bfcache fehlen dann. web.dev rät, in `pageshow` mit `persisted` einen Seitenaufruf zu senden und ihn als eigenen Navigationstyp zu markieren. So misst du auch, wie oft der bfcache trifft.
+
+```js
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) sendPageview({ navigationType: 'back_forward_cache' });
+});
+```
+
+Next.js macht das in `useReportWebVitals` laut Doku schon: `navigationType` kann `"back-forward-cache"` und `"prerender"` sein.
+
+### Testen in den DevTools
+
+In Chrome: **Application → Back-forward Cache → Run Test**. Die DevTools navigieren weg und zurück und zeigen, ob es geklappt hat, und wenn nicht, warum. Lighthouse hat laut web.dev seit Version 10.0 einen eigenen Audit dafür.
+
+```js
+// In der Konsole nach Zurück: Woher kam diese Seite?
+performance.getEntriesByType('navigation')[0].type;
+```
+
+Teste im Build, nicht im Dev-Server. Der Next.js-Dev-Server schickt `Cache-Control: no-store` und nutzt eine Verbindung für Hot Reloading.
+
+## Speculation Rules
+
+### prefetch und prerender
+
+Speculation Rules sind JSON in einem `script`-Element. Laut MDN gibt es zwei Aktionen:
+
+- **prefetch** holt nur den Body des Dokuments, keine Unterressourcen. Das Ergebnis liegt in einem eigenen Speicher pro Dokument, nicht im HTTP-Cache.
+- **prerender** lädt die Seite in einem unsichtbaren Tab, mit Unterressourcen und JavaScript. Laut MDN kostet das etwa so viel wie ein iframe. Beim Klick tauscht Chrome nur noch den Tab aus.
+
+```html
+<script type="speculationrules">
+{
+  "prefetch": [{ "urls": ["/preise/"] }],
+  "prerender": [{ "urls": ["/anmelden/"] }]
+}
+</script>
+```
+
+Eine statische Seite braucht dafür keinen Server: Das `script`-Element reicht. Browser ohne Unterstützung ignorieren es. Im Vergleich zu `<link rel="prefetch">` (siehe [Resource Hints](/html/resource-hints/)) senkt die Regel laut MDN die Priorität bei Bedarf selbst und respektiert Daten- und Energiesparmodus.
+
+### Listenregeln und Dokumentregeln
+
+Eine **Listenregel** nennt feste URLs in `urls`. Eine **Dokumentregel** beschreibt mit `where`, auf welche Links der Seite sie passt. Dafür gibt es `href_matches` (URL-Muster mit `*`), `selector_matches` (CSS-Selektor) und die Verknüpfungen `and` und `not`.
+
+```json
+{
+  "prerender": [{
+    "where": { "and": [
+      { "href_matches": "/produkte/*" },
+      { "not": { "selector_matches": ".no-prerender" } }
+    ] }
+  }]
+}
+```
+
+Dokumentregeln passen sich an: Kommt ein neuer Link dazu, gilt die Regel auch für ihn. Den Schlüssel `"source": "list"` oder `"document"` brauchst du laut BCD seit Chrome 122 nicht mehr. Im Playground zählt die Seite, auf wie viele Links im Artikel eine Regel passen würde. Die Regel selbst wird nur angezeigt.
+
+<div className="not-prose demo-island" data-pagefind-ignore><SpeculationRulesPlayground /></div>
+
+### eagerness: wann der Browser loslegt
+
+`eagerness` sagt, wie früh der Browser die Regel umsetzt. Die Werte und Grenzen stehen so in der Chrome-Doku (aktualisiert 13. November 2026):
+
+| eagerness | Desktop | Mobil | Limit in Chrome |
+|---|---|---|---|
+| `immediate` | sofort | sofort | 50 Prefetches, 10 Prerenders |
+| `eager` | 10 ms Hover | 50 ms nach Sichtbarkeit | 2 Prerenders, Prefetch 2 (mobil 6), FIFO |
+| `moderate` | 200 ms Hover oder Drücken | Heuristik, 500 ms nach Scroll-Ende | wie `eager` |
+| `conservative` | Drücken | Drücken | wie `eager` |
+
+```json
+{ "prefetch": [{ "where": { "href_matches": "/*" }, "eagerness": "conservative" }] }
+```
+
+Ohne Angabe gilt für Listenregeln `immediate`, für Dokumentregeln `conservative`. Eine Listenregel mit `immediate` braucht keinen Link: Chrome lädt die URLs, sobald es die Regel sieht. FIFO heißt: Kommt eine neue Spekulation dazu, fliegt die älteste raus. Chrome spekuliert laut Doku gar nicht bei Datensparmodus, Energiesparmodus mit wenig Akku, knappem Speicher, abgeschalteter Einstellung „Seiten vorab laden“ oder im Hintergrund-Tab.
+
+### Kosten und Nebenwirkungen
+
+Jede Spekulation, auf die kein Klick folgt, kostet Daten beim Nutzer und Last auf dem Server. Chrome hält einen Prefetch laut MDN bis zu 5 Minuten. Der Inhalt kann also so alt sein. Gefährlich sind URLs, die auf dem Server etwas auslösen. MDN nennt Abmelden, Sprache wechseln, „In den Warenkorb“, Anmeldungen mit SMS-Code und Nutzungszähler.
+
+```js
+// Server: Vorab-Requests erkennen und Nebenwirkungen verschieben
+app.get('/artikel/:id', (req, res) => {
+  const speculative = req.get('Sec-Purpose')?.startsWith('prefetch');
+  if (!speculative) countView(req.params.id);
+  res.send(renderArticle(req.params.id));
+});
+```
+
+Der Header lautet laut MDN `Sec-Purpose: prefetch` bzw. `prefetch;prerender`. Prerender geht laut Chrome-Doku standardmäßig nur auf demselben Origin. Auf einer anderen Subdomain derselben Site muss die Zielseite `Supports-Loading-Mode: credentialed-prerender` schicken, fremde Sites gehen gar nicht. Gibt es eine Content Security Policy, braucht `script-src` für Inline-Regeln laut MDN `'inline-speculation-rules'`, einen Hash oder eine Nonce.
+
+### Vorgerenderte Seiten: JavaScript läuft schon
+
+Beim Prerender läuft das JavaScript der Zielseite, bevor jemand sie sieht. Laut MDN ist es deshalb unsicher, beim Laden Storage zu schreiben, Analytics zu senden oder Werbe-Impressionen zu zählen. Laut Chrome-Doku hält Chrome aufdringliche APIs wie Dialoge bis zur Aktivierung zurück und rendert fremde iframes erst dann.
+
+```js
+if (document.prerendering) {
+  document.addEventListener('prerenderingchange', initAnalytics, { once: true });
+} else {
+  initAnalytics();
+}
+```
+
+Später erkennst du einen vorgerenderten Aufruf an `activationStart`. Der Navigationstyp hilft nicht: Navigation Timing kennt nur `navigate`, `reload` und `back_forward`.
+
+```js
+const [nav] = performance.getEntriesByType('navigation');
+const wasPrerendered = nav.activationStart > 0;
+```
+
+Laut Chrome-Doku werden Core Web Vitals ab der Aktivierung gemessen. Vorgerenderte Seiten haben dadurch oft ein LCP von fast 0. Getestet wird in den DevTools unter **Application → Background services → Speculative loads**, mit den Ansichten *Rules* und *Speculations*.
+
+<Callout type="achtung" title="Speculation Rules: Unterstützung (BCD, geprüft Dezember 2026)">
+- **Chrome und Edge:** Speculation Rules ab 109, `prefetch` ab 110, `where` und `eagerness` ab 121. `prerender` ist in den Kompatibilitätsdaten als experimentell markiert.
+- **Safari:** ab 27.3 mit `prefetch`, Dokumentregeln und `eagerness`, aber **ohne** `prerender`.
+- **Firefox:** nur in der Vorschau, mit Listenregeln für `prefetch` und den Werten `immediate` und `moderate`.
+
+MDN führt die API als „Limited availability“, also nicht Baseline. Sie ist eine reine Verbesserung: Wo sie fehlt, lädt die Seite normal.
+</Callout>
+
+```js
+if (HTMLScriptElement.supports?.('speculationrules')) {
+  // Regeln einfügen
+} else {
+  // Rückfall laut MDN: <link rel="prefetch">
+}
+```
+
+## Wie schnell ist Zurück?
+
+Was die drei Wege beim Klick kosten, zeigt das Modell. Ohne bfcache baut der Browser die Seite neu, auch wenn alle Dateien im HTTP-Cache liegen. Mit bfcache oder Prerender ist die Arbeit schon getan.
+
+```js
+// Feld-Messung: welcher Weg war es?
+window.addEventListener('pageshow', (e) => {
+  const [nav] = performance.getEntriesByType('navigation');
+  const kind = e.persisted ? 'bfcache' : nav.activationStart > 0 ? 'prerender' : nav.type;
+  console.log(kind);
+});
+```
+
+<div className="not-prose demo-island" data-pagefind-ignore><BackSpeedPlayground /></div>
+
+## In Frameworks
+
+Speculation Rules und bfcache arbeiten mit **Dokumenten**. In einer Single-Page-App ist ein Routenwechsel eine Soft Navigation: Das Dokument bleibt, der Router tauscht den Inhalt. Laut Chrome-Doku gelten Speculation Rules nur für echte Seitenwechsel. Vorrendern lässt sich aber der erste Aufruf der App von einer anderen Seite aus.
+
+```tsx
+// Next.js: Soft Navigation, prefetcht selbst (siehe Code Splitting)
+<Link href="/produkte">Produkte</Link>
+// Echte Dokument-Navigation, hier greifen bfcache und Speculation Rules
+<a href="/hilfe/">Hilfe</a>
+```
+
+Next.js hat für Zurück innerhalb der App einen eigenen Weg. Laut Doku (16.5) behält der App Router mit `cacheComponents` den Zustand von bis zu 3 Routen per React `<Activity>`. `useRouter().bfcacheId` ändert sich bei neuen Navigationen und bleibt bei Zurück und Vor gleich. Die Doku nennt es ein Werkzeug für die Migration, neue Komponenten setzen Zustand besser gezielt zurück.
+
+```tsx
+const { bfcacheId } = useRouter();
+return <form key={bfcacheId}>{/* neu bei Push, erhalten bei Zurück */}</form>;
+```
+
+Diese Lernseite ist ein statischer Export (siehe [CSR, SSR, SSG und ISR](/performance/csr-ssr-ssg/)). Sie nutzt keine Speculation Rules: Fast alle Links sind App-Navigationen, und `<Link>` prefetcht schon. Wie Prefetching für Chunks arbeitet, steht in [Code Splitting](/performance/code-splitting/).
+
+## Typische Fehler
+
+### Init-Code nur in load
+
+Nach Zurück aus dem bfcache kommt kein `load`. Wer dort Daten holt oder zählt, zeigt alte Werte und verpasst Aufrufe.
+
+```js
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) refreshAndCount(); // load kommt nicht
+});
+```
+
+### unload oder no-store aus Gewohnheit
+
+Ein vergessener `unload`-Listener aus einer alten Bibliothek oder `no-store` auf jeder Seite kostet in vielen Browsern den bfcache. Prüf mit dem DevTools-Test und mit `notRestoredReasons`.
+
+```text
+Permissions-Policy: unload=()
+```
+
+Dieser Header verbietet laut web.dev `unload`-Handler auf der Seite, auch aus Skripten von Drittanbietern. Unterstützt wird er nur in Chromium.
+
+### Spekulieren auf Seiten mit Nebenwirkungen
+
+Eine Regel mit `/*` trifft auch `/logout`. Schließ solche Links aus.
+
+```json
+{ "not": { "href_matches": "/logout" } }
+```
+
+### Alles sofort prerendern
+
+`immediate` für viele Seiten kostet Daten, Akku und Serverlast, und Chrome bricht nach 10 Prerenders ab. Für Dokumentregeln ist `moderate` oder `conservative` meist die bessere Wahl.
+
+```json
+{ "prerender": [{ "where": { "href_matches": "/blog/*" }, "eagerness": "moderate" }] }
+```
+
+### Analytics zählt vorgerenderte Seiten doppelt
+
+Ohne Prüfung zählt ein Analytics-Skript jede vorgerenderte Seite, auch wenn niemand klickt.
+
+```js
+if (document.prerendering) {
+  document.addEventListener('prerenderingchange', sendPageview, { once: true });
+} else sendPageview();
+```
+
+### Im Dev-Server testen
+
+Der Next.js-Dev-Server schickt `Cache-Control: no-store`. Teste bfcache-Verhalten im Build, zum Beispiel mit `npm run preview`.
+
+```bash
+curl -sI http://localhost:3000/ | grep -i cache-control
+```

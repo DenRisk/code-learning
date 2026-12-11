@@ -1,0 +1,871 @@
+---
+title: Hydration, Streaming und Server Components
+navTitle: Hydration und Streaming
+topic: performance
+group: rendering-strategien
+summary: 'Was Hydration im Browser kostet, warum eine Seite fertig aussieht und trotzdem nicht reagiert, woher Hydration-Fehler kommen und wie du sie vermeidest. Dazu selektive und inkrementelle Hydration, Inseln und Resumability, Streaming mit Suspense und loading.js, und was React Server Components am Bundle sparen.'
+level: Experte
+tags: [Hydration, Streaming, Server Components, Suspense, '@defer hydrate', RSC-Payload]
+cheatsheet:
+  - '**Hydration:** Das Framework übernimmt das Server-HTML, führt den Komponentencode im Browser noch einmal aus und hängt die Event-Listener an. Erst danach reagiert die Seite.'
+  - 'Sichtbar heißt nicht bedienbar. Laut web.dev kann Hydration TBT und INP deutlich verschlechtern, auch wenn sie FCP verbessert.'
+  - 'Der erste Render im Browser muss genau das Server-HTML ergeben. Typische Brüche: `Date`, `Math.random()`, `window`/`localStorage` im Render, `typeof window`, falsch verschachteltes HTML.'
+  - 'Browser-Werte richtig: `useSyncExternalStore` mit `getServerSnapshot`, zwei Durchgänge mit `useEffect` oder `use(browser())` (React 19.3) in einer `<Suspense>`-Grenze. `suppressHydrationWarning` nur für Text oder Attribute, eine Ebene tief.'
+  - '**Selektive Hydration** (React 18+): Jede `<Suspense>`-Grenze hydriert für sich. Ein Klick zieht seine Grenze vor. Ohne Grenzen hydriert React die ganze Seite in einem blockierenden Durchgang.'
+  - '**Angular:** inkrementelle Hydration mit `@defer (hydrate on …)`. Event Replay merkt sich Klicks vor der Hydration und spielt sie danach ab.'
+  - '**Inseln** (Astro): Nur interaktive Teile bekommen JavaScript. **Resumability** (Qwik): keine Hydration, ein globaler Listener lädt Handler bei Bedarf.'
+  - '**Streaming:** Erst die Shell, dann jeder `<Suspense>`-Bereich, sobald seine Daten da sind. Senkt TTFB und FCP. Das LCP-Element gehört in die Shell, Fallbacks brauchen die Höhe des Inhalts.'
+  - 'Nach dem ersten Byte steht der Statuscode fest. Puffernde Proxys, CDNs oder Kompression können Streaming aushebeln.'
+  - '**Server Components** schicken keinen Komponentencode in den Browser. `''use client''` markiert die Grenze. Props über die Grenze müssen serialisierbar sein und landen im RSC-Payload.'
+notes:
+  - point: '**Hydration** übernimmt das Server-HTML, statt es neu zu bauen. Das Framework führt die Komponenten im Browser noch einmal aus und hängt die Event-Listener an.'
+    explain: 'Laut react.dev hängt React bei der Hydration die Logik der Komponenten an das HTML vom Server. Dafür rendert es im Browser, vergleicht das Ergebnis mit dem DOM und hängt Listener an. Den DOM baut es dabei nicht neu.'
+    code:
+      lang: jsx
+      code: |
+        // Browser: das Server-HTML übernehmen statt neu bauen
+        import { hydrateRoot } from 'react-dom/client';
+        import App from './App.js';
+
+        hydrateRoot(document, <App />);
+  - point: '**Sichtbar heißt nicht bedienbar.** Zwischen dem ersten Bild und dem Ende der Hydration reagiert die Seite nicht.'
+    explain: 'Server-gerenderte Seiten können laut web.dev geladen und bedienbar aussehen, reagieren aber nicht auf Eingaben. Die Hydration läuft auf dem Hauptthread und kann laut web.dev TBT und INP deutlich verschlechtern, auch wenn FCP besser wird. Vor dem JavaScript gilt nur das Standardverhalten des Browsers: Links und Formulare funktionieren, `onClick` nicht.'
+    code:
+      lang: jsx
+      code: |
+        function LikeButton() {
+          const [likes, setLikes] = useState(0);
+          // Server: nur HTML "<button>Gefällt mir (0)</button>"
+          // Browser: erst nach der Hydration hängt onClick
+          return <button onClick={() => setLikes(likes + 1)}>Gefällt mir ({likes})</button>;
+        }
+  - point: 'Der erste Render im Browser muss **genau das Server-HTML** ergeben. Sonst gibt es einen Hydration-Fehler.'
+    explain: 'Laut react.dev meldet React sonst im Entwicklungsmodus einen Hydration-Fehler. Im besten Fall wird es langsamer, im schlimmsten hängen Handler am falschen Element. Typische Auslöser sind Zeit, Zufall, Browser-Werte und falsch verschachteltes HTML.'
+    code:
+      lang: jsx
+      code: |
+        // Jede Zeile ergibt auf Server und Client etwas anderes
+        <p>{new Date().toLocaleTimeString()}</p>          // Zeit und Zeitzone
+        <p>{Math.random()}</p>                            // Zufall
+        <p>{localStorage.getItem('name')}</p>             // gibt es auf dem Server nicht
+        <p>{typeof window !== 'undefined' ? 'Browser' : 'Server'}</p>
+        <p><div>Block in Absatz</div></p>                 // Parser baut um
+  - point: 'Browser-Werte richtig zeigen: erst den **Server-Wert** rendern, danach den Wert aus dem Browser. Dafür gibt es `useSyncExternalStore` mit `getServerSnapshot`.'
+    explain: 'Laut react.dev läuft `getServerSnapshot` nur auf dem Server und beim Hydrieren. Beide Male kommt `null`, also derselbe Text. Danach liest React den echten Wert. Zwei Durchgänge mit `useEffect` funktionieren auch, machen die Hydration aber langsamer.'
+    code:
+      lang: jsx
+      code: |
+        const noSubscribe = () => () => {};   // Zeitzone ändert sich nicht
+        const getTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+        function TimeZone() {
+          const tz = useSyncExternalStore(noSubscribe, getTz, () => null);
+          return <p>{tz ?? '–'}</p>;
+        }
+  - point: '`suppressHydrationWarning` schaltet nur die **Warnung** ab, und nur eine Ebene tief.'
+    explain: 'Laut react.dev gleicht React abweichenden Text dabei nicht an. Es ist für bewusst verschiedene Werte gedacht, etwa einen Zeitstempel. Als Pflaster für echte Unterschiede taugt es nicht.'
+    code:
+      lang: jsx
+      code: |
+        <time dateTime={iso} suppressHydrationWarning>
+          {new Date(iso).toLocaleString()}
+        </time>
+  - point: '**Selektive Hydration:** Seit React 18 hydriert jede `<Suspense>`-Grenze für sich. Ohne Grenzen hydriert React die ganze Seite in einem blockierenden Durchgang.'
+    explain: 'Laut Next.js-Doku hydriert React die Teile einzeln, sobald sie eintreffen, und zieht vor, womit der Nutzer gerade interagiert. Ein Klick hydriert seine Grenze sofort, wenn ihr Code geladen ist. Sonst stoppt React das Ereignis und gibt der Grenze höchste Priorität.'
+    code:
+      lang: jsx
+      code: |
+        <Header />
+        <Suspense fallback={<ArticleSkeleton />}>
+          <Article />
+        </Suspense>
+        <Suspense fallback={<CommentsSkeleton />}>
+          <Comments />      {/* eigene Einheit: kann vorgezogen werden */}
+        </Suspense>
+  - point: '**Angular:** Blöcke mit `@defer (hydrate on …)` bleiben unhydriert, bis ihr Auslöser feuert. **Event Replay** spielt frühe Klicks danach ab.'
+    explain: 'Den Inhalt eines solchen Blocks rendert der Server trotzdem, nicht den Platzhalter. Laut angular.dev ist inkrementelle Hydration mit `provideClientHydration()` automatisch an, und Event Replay mit ihr ebenfalls. Hydriert wird von oben nach unten: Ein Auslöser in einem inneren Block hydriert zuerst die äußeren.'
+    code:
+      lang: html
+      code: |
+        @defer (hydrate on interaction) {
+          <app-comments />
+        } @placeholder {
+          <p>Kommentare</p>
+        }
+        <!-- weitere: hydrate on idle | viewport | hover | immediate | timer(2s), hydrate when cond, hydrate never -->
+  - point: '**Inseln** (Astro) und **Resumability** (Qwik) gehen weiter: nur interaktive Teile bekommen JavaScript, oder es gibt gar keine Hydration.'
+    explain: 'Bei Astro ist die Seite statisches HTML, und nur Komponenten mit `client:*`-Direktive bekommen JavaScript. Bei Qwik schreibt der Server Listener und Zustand ins HTML, und ein globaler Listener lädt den Handler erst, wenn er gebraucht wird. Beides braucht ein eigenes Framework.'
+    code:
+      lang: jsx
+      code: |
+        // Astro: nur diese Komponente bekommt JavaScript, sobald sie sichtbar ist
+        <Comments client:visible />
+
+        // Qwik: der Handler ist ein eigener Chunk, geladen beim ersten Klick
+        <button onClick$={() => likes.value++}>Gefällt mir</button>
+  - point: '**Streaming** schickt erst die **Shell**, dann jeden `<Suspense>`-Bereich, sobald seine Daten da sind.'
+    explain: 'Die Shell ist alles außerhalb der Suspense-Grenzen samt Fallbacks. Laut Next.js-Doku entspricht TTFB ohne Streaming der langsamsten Abfrage, mit Streaming hängt FCP nicht mehr an den Daten. Streaming macht aber weder die Daten noch die Hydration schneller.'
+    code:
+      lang: jsx
+      code: |
+        <h1>{product.name}</h1>                    {/* LCP-Element in der Shell */}
+        <Suspense fallback={<div style={{ minHeight: 240 }} aria-busy="true" />}>
+          <Reviews productId={id} />               {/* Fallback in passender Höhe: kein CLS */}
+        </Suspense>
+    preview:
+      html: '<div class="r"><b>1</b><div class="s">Shell: Überschrift (LCP) + Fallbacks</div></div><div class="r"><b>2</b><div class="p">Bewertungen kommen nach</div></div><div class="r"><b>3</b><div class="p q">Empfehlungen kommen nach</div></div>'
+      css: |
+        .r { display: flex; gap: 8px; align-items: stretch; margin: 6px 0; font-size: 12px; color: #1e1226; }
+        .r b { flex: none; width: 22px; text-align: center; padding-top: 8px; }
+        .r div { flex: 1; padding: 10px 8px; border-radius: 4px; }
+        .s { background: #e3f4ee; border-left: 4px solid #1b7f3b; font-weight: 700; }
+        .p { background: #ece6f5; border-left: 4px solid #8f7ab8; }
+        .q { background: #f3e8f7; }
+  - point: 'Nach dem ersten Byte steht der **Statuscode** fest. Prüf darum vor der ersten Suspense-Grenze, ob es die Seite gibt.'
+    explain: 'Laut react.dev kannst du nach dem ersten Byte keinen Statuscode mehr setzen. Next.js macht aus einem späten `notFound()` deshalb kein HTTP-404, sondern fügt `noindex` ein. Puffernde Proxys, CDNs und Kompression können Streaming außerdem aufheben.'
+    code:
+      lang: jsx
+      code: |
+        export default async function PostPage({ params }) {
+          const { slug } = await params;
+          if (!(await postExists(slug))) notFound();   // vor der Grenze: echtes 404
+          return <Suspense fallback={<p>Lädt …</p>}><Post slug={slug} /></Suspense>;
+        }
+  - point: '**Server Components** schicken keinen Komponentencode in den Browser. `use client` markiert die Grenze, und Props über sie müssen serialisierbar sein.'
+    explain: 'Laut react.dev markiert `''use client''` die Datei und alles, was sie importiert, als Client-Code. Setz die Grenze an die interaktiven Blätter, nicht an die ganze Seite. Props landen im RSC-Payload im HTML, darum nur nötige Felder übergeben. Normale Funktionen sind nicht serialisierbar.'
+    code:
+      lang: jsx
+      code: |
+        // search.js
+        'use client';
+        export default function Search() { /* useState, onChange … */ }
+
+        // layout.js: Server Component
+        import Search from './search';
+        import Logo from './logo';           // bleibt Server Component
+        export default function Layout({ children }) {
+          return <><nav><Logo /><Search /></nav><main>{children}</main></>;
+        }
+terms:
+  - { term: 'Hydration', definition: 'Das Framework übernimmt den DOM aus dem Server-HTML, statt ihn neu zu bauen. Es führt die Komponenten im Browser aus und hängt Event-Listener an.' }
+  - { term: 'Hydration-Fehler (Mismatch)', definition: 'Der erste Render im Browser ergibt etwas anderes als das Server-HTML. React meldet das im Entwicklungsmodus und verwirft im Zweifel Arbeit.' }
+  - { term: 'Selektive Hydration', definition: 'React 18+: Jede Suspense-Grenze hydriert unabhängig. Grenzen, mit denen der Nutzer interagiert, kommen zuerst dran.' }
+  - { term: 'Inkrementelle Hydration', definition: 'Angular: Blöcke in `@defer` mit `hydrate`-Auslöser bleiben nach dem Laden unhydriert, bis ihr Auslöser feuert.' }
+  - { term: 'Event Replay', definition: 'Angular merkt sich Ereignisse vor der Hydration und löst sie danach noch einmal aus.' }
+  - { term: 'Inselarchitektur', definition: 'Die Seite ist statisches HTML. Nur einzelne interaktive Komponenten (Inseln) bekommen JavaScript und hydrieren für sich.' }
+  - { term: 'Resumability', definition: 'Ansatz von Qwik: Der Server schreibt Listener und Zustand ins HTML. Der Browser setzt dort fort, ohne die Komponenten noch einmal auszuführen.' }
+  - { term: 'Streaming SSR', definition: 'Der Server schickt das HTML in Stücken: erst die Shell, dann jeden Suspense-Bereich, sobald er fertig ist.' }
+  - { term: 'Shell', definition: 'Der Teil der App außerhalb aller Suspense-Grenzen, samt Fallbacks. Er geht als Erstes an den Browser.' }
+  - { term: 'Server Component', definition: 'React-Komponente, die nur auf dem Server (oder beim Build) läuft. Ihr Code kommt nicht ins Client-Bundle, nur ihr Ergebnis.' }
+  - { term: 'RSC-Payload', definition: 'Kompakte, serialisierte Form des gerenderten Server-Component-Baums. Enthält Ergebnisse, Verweise auf Client Components und deren Props.' }
+related:
+  - performance/csr-ssr-ssg
+  - performance/hauptthread-long-tasks
+  - performance/inp-verbessern
+  - performance/code-splitting
+  - performance/bundle-groesse
+  - html/html-in-frameworks
+  - html/content-modelle
+  - performance/core-web-vitals
+  - performance/lcp-bild-layout-shifts
+interview:
+  - question: Was ist Hydration, und warum reagiert eine server-gerenderte Seite manchmal nicht auf Klicks?
+    level: leicht
+    kind: Definition
+    short: |
+      Hydration heißt: Das Framework übernimmt das HTML vom Server, führt die Komponenten im Browser noch einmal aus und hängt die Event-Listener an. Bis das passiert ist, sieht die Seite fertig aus, aber kein Klick-Handler hängt.
+    detail: |
+      Der Browser malt das Server-HTML, sobald es da ist. Danach muss er noch das JavaScript laden, parsen und ausführen. React baut dabei den Komponentenbaum im Speicher auf, vergleicht ihn mit dem DOM und hängt Listener an.
+
+      web.dev beschreibt genau das Problem: Server-gerenderte Seiten können geladen und bedienbar aussehen, reagieren aber nicht auf Eingaben. Die Hydration selbst läuft auf dem Hauptthread und kann laut web.dev TBT und INP deutlich verschlechtern, auch wenn FCP besser wird.
+    pitfalls:
+      - 'Hydration baut den DOM nicht neu, sie übernimmt ihn. Neu gebaut wird nur, wenn etwas nicht passt.'
+      - 'Vor der Hydration gilt nur das Standardverhalten des Browsers: Links und Formulare funktionieren, `onClick` nicht.'
+  - question: 'Die Konsole meldet einen Hydration-Fehler bei `<p>Stand: {new Date().toLocaleTimeString()}</p>`. Warum, und wie behebst du ihn?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Server und Browser rendern zu verschiedenen Zeiten, oft in anderen Zeitzonen. Der Text passt nicht zum Server-HTML. Ich rendere beim ersten Mal denselben Wert wie der Server und setze die Uhrzeit danach, z.B. im Effekt oder über `useSyncExternalStore` mit Server-Snapshot.
+    detail: |
+      Laut react.dev muss der erste Render im Browser genau das Server-HTML ergeben. Die Next.js-Doku nennt als häufige Ursachen: falsch verschachteltes HTML, `typeof window`-Abfragen, Browser-APIs wie `localStorage` im Render, zeitabhängige Werte wie `Date()`, Browser-Erweiterungen und CDNs, die das HTML verändern.
+
+      Lösungen je nach Fall: Wert einmal auf dem Server berechnen und als Prop weitergeben. Zwei Durchgänge mit `useEffect`. `useSyncExternalStore` mit `getServerSnapshot`. In React 19.3 `use(browser())` in einer Suspense-Grenze. Für bewusst verschiedene Texte `suppressHydrationWarning`.
+    example:
+      lang: jsx
+      code: |
+        function Clock() {
+          const [time, setTime] = useState(null); // wie auf dem Server
+          useEffect(() => setTime(new Date().toLocaleTimeString()), []);
+          return <p>Stand: {time ?? '–'}</p>;
+        }
+    pitfalls:
+      - '`suppressHydrationWarning` wirkt laut react.dev nur eine Ebene tief, und React gleicht den Text dann nicht an.'
+      - '`typeof window !== ''undefined''` im Render ist selbst eine Ursache, keine Lösung.'
+  - question: 'React 18, Streaming SSR: Der Nutzer klickt in die Kommentare, bevor sie hydriert sind. Was passiert?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Steckt der Bereich in einer eigenen Suspense-Grenze und ist sein Code geladen, hydriert React genau diese Grenze sofort, synchron in der Capture-Phase des Klicks, und der Handler läuft. Ist der Code noch nicht da, stoppt React das Ereignis und gibt der Grenze höchste Priorität.
+    detail: |
+      Das ist selektive Hydration. Laut React Working Group (Diskussion #130) lösen diskrete Ereignisse wie Klicks und Tastendrücke eine synchrone Hydration ihrer Grenze aus. Persistente Ereignisse wie `focusin` oder `mouseenter` spielt React nach der Hydration ab, je Typ nur das letzte.
+
+      Ohne Suspense-Grenzen gibt es diese Wahl nicht. Die Next.js-Doku sagt: Dann hydriert React die ganze Seite in einem blockierenden Durchgang. Ein Klick wartet, bis dieser Durchgang fertig ist. Bevor React überhaupt läuft, hängt gar kein Listener.
+    pitfalls:
+      - 'Annehmen, React spiele jeden frühen Klick nach. Das tut Angulars Event Replay, React seit 18 nur in wenigen Fällen.'
+  - question: Was verbessert Streaming SSR, und was nicht?
+    level: mittel
+    kind: Vergleich
+    short: |
+      Streaming schickt die Shell sofort und jeden Suspense-Bereich, sobald seine Daten da sind. Das senkt TTFB und FCP, weil langsame Daten nicht mehr die ganze Antwort aufhalten. Es macht weder die Daten noch die Hydration schneller.
+    detail: |
+      Laut Next.js-Doku entspricht TTFB ohne Streaming der langsamsten Abfrage. Mit Streaming geht die Shell raus, sobald Layout und Fallbacks gerendert sind.
+
+      Grenzen: Ein LCP-Element in einer Suspense-Grenze malt erst, wenn deren Inhalt eintrifft. Fallbacks ohne passende Höhe erzeugen CLS. Nach dem ersten Byte steht der Statuscode fest, ein später `notFound()` wird kein HTTP-404. Puffernde Proxys, CDNs und Kompression können die Stücke sammeln.
+    pitfalls:
+      - 'Das LCP-Element in eine Suspense-Grenze legen.'
+      - 'Glauben, Streaming verkürze die Hydration. Es teilt sie höchstens in Grenzen auf.'
+  - question: Was ist der Unterschied zwischen SSR und React Server Components?
+    level: schwer
+    kind: Vergleich
+    short: |
+      SSR rendert alle Komponenten zu HTML, und im Browser laufen sie danach noch einmal zur Hydration. Server Components laufen nur auf dem Server oder beim Build. Ihr Code kommt nie ins Client-Bundle, nur ihr Ergebnis im RSC-Payload. Beides lässt sich kombinieren.
+    detail: |
+      react.dev beschreibt Server Components als Komponenten, die vorab rendern, getrennt von der Client-App oder dem SSR-Server, einmal beim Build oder pro Request. Nur Client-Module werden gebündelt und im Browser ausgeführt.
+
+      In Next.js sind Layouts und Seiten standardmäßig Server Components. `'use client'` markiert eine Grenze: Die Datei und alles, was sie importiert, kommt ins Client-Bundle. Client Components werden trotzdem auf dem Server zu HTML vorgerendert und im Browser hydriert.
+    pitfalls:
+      - '`''use server''` markiert keine Server Components, sondern Server Functions. Für Server Components gibt es laut react.dev keine Direktive.'
+      - 'Glauben, Client Components hätten kein SSR. Sie werden vorgerendert und hydriert.'
+  - question: 'Eine Produktseite ist komplett `''use client''`, weil oben ein Warenkorb-Button sitzt. Wie baust du sie um?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Ich nehme `'use client'` aus der Seite und lege nur den Button in eine eigene Client Component. Die Seite bleibt Server Component und gibt dem Button nur die Daten, die er braucht, z.B. die Produkt-ID.
+    detail: |
+      Die Next.js-Doku rät, `'use client'` an die interaktiven Blätter des Baums zu setzen, nicht an große Teile der Oberfläche. Alles, was eine Client-Datei importiert, landet im Client-Bundle. Server Components, die du als `children` übergibst, nicht.
+
+      Props über die Grenze werden in den RSC-Payload serialisiert, der im HTML steht. Darum nur nötige Felder übergeben, nicht das ganze Produktobjekt. Langsame Bereiche wie Bewertungen kommen in eine eigene Suspense-Grenze.
+    example:
+      lang: jsx
+      code: |
+        // app/product/[id]/page.js: Server Component
+        export default async function Page({ params }) {
+          const { id } = await params;
+          const product = await getProduct(id);
+          return (
+            <main>
+              <h1>{product.name}</h1>
+              <AddToCart productId={product.id} />  {/* 'use client' */}
+            </main>
+          );
+        }
+    pitfalls:
+      - 'Funktionen als Props von Server an Client geben. Erlaubt sind nur Server Functions.'
+exercises:
+  - title: Hydration-Fehler beseitigen
+    task: |
+      Diese Komponente wirft mit SSR einen Hydration-Fehler. Behebe ihn, ohne die Anzeige im Browser zu verlieren.
+    start:
+      lang: jsx
+      code: |
+        'use client';
+
+        export function Greeting() {
+          const name = localStorage.getItem('name') ?? 'Gast';
+          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          return <p>Hallo {name}, deine Zeitzone: {tz}</p>;
+        }
+    goal: |
+      Server und erster Render im Browser ergeben denselben Text. Danach zeigt die Komponente Name und Zeitzone aus dem Browser.
+    hint: |
+      Auf dem Server gibt es weder `localStorage` noch die Zeitzone des Besuchers. Nimm `useSyncExternalStore` mit einem `getServerSnapshot`, der einen festen Platzhalter liefert.
+    solution:
+      lang: jsx
+      code: |
+        'use client';
+        import { useSyncExternalStore } from 'react';
+
+        const noSubscribe = () => () => {};
+        const read = () =>
+          `${localStorage.getItem('name') ?? 'Gast'}|${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
+
+        export function Greeting() {
+          const value = useSyncExternalStore(noSubscribe, read, () => null);
+          if (value === null) return <p>Hallo!</p>; // Server und Hydration
+          const [name, tz] = value.split('|');
+          return <p>Hallo {name}, deine Zeitzone: {tz}</p>;
+        }
+    explanation: |
+      `getServerSnapshot` läuft laut react.dev auf dem Server und beim Hydrieren. Beide Male kommt `null`, also derselbe Text. Danach liest React `getSnapshot` und rendert die echten Werte. Der Snapshot ist ein String, weil `getSnapshot` bei gleichem Zustand einen gleichen Wert liefern muss; ein neues Objekt pro Aufruf würde endlos neu rendern.
+  - title: Client-Grenze nach unten schieben
+    task: |
+      Die ganze Artikelseite ist eine Client Component, nur weil sie einen Like-Button hat. Teile sie so, dass nur der Button JavaScript braucht.
+    start:
+      lang: jsx
+      code: |
+        'use client';
+        import { useState } from 'react';
+        import { renderMarkdown } from 'big-markdown-lib';
+
+        export default function Article({ post }) {
+          const [likes, setLikes] = useState(post.likes);
+          return (
+            <article>
+              <div dangerouslySetInnerHTML={{ __html: renderMarkdown(post.body) }} />
+              <button onClick={() => setLikes(likes + 1)}>Gefällt mir ({likes})</button>
+            </article>
+          );
+        }
+    goal: |
+      `Article` ist eine Server Component. `big-markdown-lib` landet nicht im Client-Bundle. Nur `LikeButton` hat `'use client'` und bekommt nur `post.likes`.
+    solution:
+      lang: jsx
+      code: |
+        // like-button.js
+        'use client';
+        import { useState } from 'react';
+
+        export function LikeButton({ initial }) {
+          const [likes, setLikes] = useState(initial);
+          return <button onClick={() => setLikes(likes + 1)}>Gefällt mir ({likes})</button>;
+        }
+
+        // article.js: Server Component, keine Direktive
+        import { renderMarkdown } from 'big-markdown-lib';
+        import { LikeButton } from './like-button';
+
+        export default function Article({ post }) {
+          return (
+            <article>
+              <div dangerouslySetInnerHTML={{ __html: renderMarkdown(post.body) }} />
+              <LikeButton initial={post.likes} />
+            </article>
+          );
+        }
+    explanation: |
+      Alles, was eine `'use client'`-Datei importiert, kommt ins Client-Bundle, auch die Markdown-Bibliothek. Als Server Component läuft `renderMarkdown` nur auf dem Server, und der Browser bekommt das fertige HTML. Über die Grenze geht nur eine Zahl, die im RSC-Payload steht.
+  - title: Eine langsame Seite streamen
+    task: |
+      Die Seite wartet auf drei Abfragen nacheinander, bevor der Server irgendetwas schickt. Bau sie so um, dass Überschrift und Produktdaten zuerst kommen und Bewertungen und Empfehlungen nachströmen.
+    start:
+      lang: jsx
+      code: |
+        export default async function Page({ params }) {
+          const { id } = await params;
+          const product = await getProduct(id);       // 200 ms
+          const reviews = await getReviews(id);       // 900 ms
+          const recs = await getRecommendations(id);  // 1800 ms
+          return (
+            <main>
+              <h1>{product.name}</h1>
+              <Reviews items={reviews} />
+              <Recommendations items={recs} />
+            </main>
+          );
+        }
+    goal: |
+      Die Überschrift steht in der Shell. Bewertungen und Empfehlungen haben je eine Suspense-Grenze mit Fallback in passender Höhe und laden ihre Daten selbst.
+    hint: |
+      Async Server Components dürfen selbst `await`en. Leg die langsamen Abfragen in die Komponenten, die sie brauchen.
+    solution:
+      lang: jsx
+      code: |
+        import { Suspense } from 'react';
+
+        export default async function Page({ params }) {
+          const { id } = await params;
+          const product = await getProduct(id);
+          return (
+            <main>
+              <h1>{product.name}</h1>
+              <Suspense fallback={<div style={{ minHeight: 240 }} aria-busy="true" />}>
+                <Reviews productId={id} />
+              </Suspense>
+              <Suspense fallback={<div style={{ minHeight: 320 }} aria-busy="true" />}>
+                <Recommendations productId={id} />
+              </Suspense>
+            </main>
+          );
+        }
+
+        async function Reviews({ productId }) {
+          const reviews = await getReviews(productId);
+          return <ReviewList items={reviews} />;
+        }
+    explanation: |
+      Vorher addierten sich die Zeiten, und TTFB lag bei der Summe aller Abfragen. Jetzt geht die Shell nach der Produktabfrage raus. Beide Bereiche laden parallel und ersetzen ihre Fallbacks einzeln. Die Überschrift bleibt in der Shell, das ist gut für LCP. Die Mindesthöhen verhindern Layout Shifts.
+quiz:
+  - question: 'Klick bei 1300 ms, die ganze Seite hydriert ohne Suspense von 1200 bis 2000 ms in einem Durchgang. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Der Klick geht verloren'
+      - 'Der Klick wartet bis etwa 2000 ms, dann läuft der Handler'
+      - 'React unterbricht die Hydration und behandelt den Klick sofort'
+      - 'React lädt die Seite neu'
+    answer: 1
+    explanation: |
+      Ohne Suspense-Grenzen hydriert React laut Next.js-Doku in einem blockierenden Durchgang. Der Browser stellt den Klick in die Warteschlange. Danach hängt der Listener, und der Handler läuft. Verloren wäre ein Klick nur vor 1200 ms, bevor React überhaupt läuft. Im ersten Playground siehst du beide Fälle.
+  - question: Welche dieser Zeilen führen im Render einer server-gerenderten Komponente zu einem Hydration-Fehler?
+    options:
+      - '`<p>{Math.random()}</p>`'
+      - '`<p>{props.title}</p>` mit einem Titel vom Server'
+      - '`<p>{window.innerWidth} px</p>`'
+      - '`<p><div>Text</div></p>`'
+    answer: [0, 2, 3]
+    explanation: |
+      Zufall und Browser-Werte ergeben auf Server und Client verschiedene Werte, `window` gibt es auf dem Server gar nicht. `div` in `p` baut der HTML-Parser um, der DOM passt dann nicht mehr zum Komponentenbaum. Ein Prop vom Server ist auf beiden Seiten gleich.
+  - question: 'Richtig oder falsch: `suppressHydrationWarning` auf einem Element behebt den Unterschied, React übernimmt den Text aus dem Browser.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Laut react.dev schaltet es nur die Warnung ab, eine Ebene tief. React versucht nicht, abweichenden Text anzugleichen. Gedacht ist es für bewusst verschiedene Werte wie einen Zeitstempel.
+  - question: 'Was gehört bei Streaming mit Suspense in die Shell, also außerhalb jeder Grenze?'
+    options:
+      - 'Das LCP-Element, z.B. Überschrift oder Hauptbild'
+      - 'Die langsamste Datenabfrage'
+      - 'Möglichst nichts, damit TTFB minimal ist'
+      - 'Alle Client Components'
+    answer: 0
+    explanation: |
+      Die Next.js-Doku rät, LCP-Elemente außerhalb oder oberhalb von Suspense-Grenzen zu rendern. Sonst malen sie erst, wenn ihr Bereich eintrifft und das Skript zum Austausch gelaufen ist.
+  - question: 'Ein Server Component gibt `onSelect={(id) => console.log(id)}` an eine Client Component. Was passiert?'
+    kind: Fehlersuche
+    code:
+      lang: jsx
+      code: |
+        // page.js (Server Component)
+        import { Picker } from './picker'; // 'use client'
+
+        export default function Page() {
+          return <Picker onSelect={(id) => console.log(id)} />;
+        }
+    options:
+      - 'Es klappt, die Funktion läuft im Browser'
+      - 'Fehler: Normale Funktionen sind nicht serialisierbar'
+      - 'Es klappt, die Funktion läuft auf dem Server'
+      - 'Die Funktion wird ohne Meldung weggelassen'
+    answer: 1
+    explanation: |
+      Props über die Client-Grenze müssen laut react.dev serialisierbar sein. Erlaubt sind z.B. Primitive, einfache Objekte, Arrays, `Date`, `Map`, `Set`, Promises, JSX und Server Functions. Eine normale Funktion gehört nicht dazu. Die Logik gehört in die Client Component oder in eine Server Function mit `'use server'`.
+  - question: Was markiert `'use server'`?
+    options:
+      - 'Eine Server Component'
+      - 'Server Functions, die der Client aufrufen kann'
+      - 'Eine Datei, die nie gebündelt wird'
+      - 'Eine Komponente, die gestreamt wird'
+    answer: 1
+    explanation: |
+      react.dev nennt es ein häufiges Missverständnis: Für Server Components gibt es keine Direktive. `'use server'` markiert Server Functions. In Next.js sind Seiten und Layouts ohnehin Server Components, solange keine `'use client'`-Grenze dazwischen liegt.
+  - question: 'Angular, `@defer (hydrate on interaction)` um die Kommentare, Event Replay aktiv. Der Nutzer klickt vor der Hydration auf „Gefällt mir“. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Der Klick geht verloren, der Block hydriert'
+      - 'Angular hydriert den Block und spielt den Klick danach ab'
+      - 'Angular rendert den Block neu und verwirft das Server-HTML'
+      - 'Nichts, `hydrate on interaction` gilt nur für Hover'
+    answer: 1
+    explanation: |
+      Laut angular.dev ist Event Replay mit inkrementeller Hydration automatisch an. Der Klick löst die Hydration des Blocks aus, Angular lädt dessen Code, hydriert ihn und spielt den gemerkten Klick danach ab.
+sources:
+  - { title: 'react.dev: hydrateRoot', url: 'https://react.dev/reference/react-dom/client/hydrateRoot' }
+  - { title: 'react.dev: renderToPipeableStream', url: 'https://react.dev/reference/react-dom/server/renderToPipeableStream' }
+  - { title: 'react.dev: useSyncExternalStore', url: 'https://react.dev/reference/react/useSyncExternalStore' }
+  - { title: 'react.dev: browser', url: 'https://react.dev/reference/react-dom/browser' }
+  - { title: 'react.dev: Server Components', url: 'https://react.dev/reference/rsc/server-components' }
+  - { title: 'react.dev: ''use client''', url: 'https://react.dev/reference/rsc/use-client' }
+  - { title: 'react.dev: React v18.0', url: 'https://react.dev/blog/2022/03/29/react-v18' }
+  - { title: 'React Working Group: New Suspense SSR Architecture in React 18 (Juni 2021)', url: 'https://github.com/reactwg/react-18/discussions/37' }
+  - { title: 'React Working Group: New in 18, Selective Hydration (März 2022)', url: 'https://github.com/reactwg/react-18/discussions/130' }
+  - { title: 'Next.js: Server and Client Components', url: 'https://nextjs.org/docs/app/getting-started/server-and-client-components' }
+  - { title: 'Next.js: Streaming', url: 'https://nextjs.org/docs/app/guides/streaming' }
+  - { title: 'Next.js: loading.js', url: 'https://nextjs.org/docs/app/api-reference/file-conventions/loading' }
+  - { title: 'Next.js: cacheComponents', url: 'https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheComponents' }
+  - { title: 'Next.js: Text content does not match server-rendered HTML', url: 'https://nextjs.org/docs/messages/react-hydration-error' }
+  - { title: 'Next.js: Preventing flash before hydration', url: 'https://nextjs.org/docs/app/guides/preventing-flash-before-hydration' }
+  - { title: 'Angular: Hydration', url: 'https://angular.dev/guide/hydration' }
+  - { title: 'Angular: Incremental Hydration', url: 'https://angular.dev/guide/incremental-hydration' }
+  - { title: 'web.dev: Rendering on the Web (aktualisiert Januar 2026)', url: 'https://web.dev/articles/rendering-on-the-web' }
+  - { title: 'Astro: Islands architecture', url: 'https://docs.astro.build/en/concepts/islands/' }
+  - { title: 'Qwik: Resumable vs. Hydration', url: 'https://qwik.dev/docs/concepts/resumable/' }
+---
+
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import {
+  HydrationTimelinePlayground,
+  HydrationMismatchPlayground,
+  StreamingModelPlayground,
+  RscPayloadPlayground,
+} from '@/components/react/demos/performance/HydrationStreamingPlaygrounds';
+
+## Kurz gesagt
+
+Mit Server-Rendering kommt fertiges HTML im Browser an. Es ist schnell sichtbar, aber noch tot: Kein Klick-Handler hängt daran. Erst die **Hydration** macht es bedienbar. Das Framework lädt sein JavaScript, führt die Komponenten noch einmal aus und hängt die Listener an den vorhandenen DOM.
+
+```jsx
+// Browser: das Server-HTML übernehmen statt neu bauen
+import { hydrateRoot } from 'react-dom/client';
+import App from './App.js';
+
+hydrateRoot(document, <App />);
+```
+
+Diese Lektion zeigt, was Hydration kostet, woher Hydration-Fehler kommen und wie du weniger oder später hydrierst. Dazu kommen **Streaming**, also HTML in Stücken, und **Server Components**, die gar kein JavaScript in den Browser schicken. Was CSR, SSR, SSG und ISR sind und wann du welche Strategie nimmst, steht in [CSR, SSR, SSG und ISR](/performance/csr-ssr-ssg/).
+
+## Was Hydration tut
+
+### Sichtbar heißt nicht bedienbar
+
+Laut react.dev „hängt“ React bei der Hydration die Logik der Komponenten an das HTML vom Server. Dafür rendert es die Komponenten im Browser, vergleicht das Ergebnis mit dem DOM und hängt Event-Listener an. Den DOM baut es dabei nicht neu.
+
+```jsx
+function LikeButton() {
+  const [likes, setLikes] = useState(0);
+  // Server: nur HTML "<button>Gefällt mir (0)</button>"
+  // Browser: erst nach der Hydration hängt onClick
+  return <button onClick={() => setLikes(likes + 1)}>Gefällt mir ({likes})</button>;
+}
+```
+
+Zwischen dem ersten Bild und dem Ende der Hydration liegt eine Lücke. web.dev beschreibt sie so: Server-gerenderte Seiten können geladen und bedienbar aussehen, reagieren aber nicht auf Eingaben.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 400 168" role="img" aria-labelledby="hyd-gap-title">
+    <title id="hyd-gap-title">Zeitleiste einer server-gerenderten Seite. Das HTML kommt an und wird gemalt, die Seite ist ab FCP sichtbar. Danach lädt das JavaScript, dann läuft die Hydration als lange Aufgabe. Erst danach ist die Seite bedienbar. Zwischen FCP und Ende der Hydration liegt die Lücke: sichtbar, aber nicht bedienbar.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">
+      <text x="10" y="34">Netzwerk</text>
+      <text x="10" y="70">Hauptthread</text>
+    </g>
+    <rect x="86" y="22" width="70" height="18" rx="4" fill="#8a8494" />
+    <rect x="156" y="22" width="110" height="18" rx="4" fill="#8f7ab8" />
+    <rect x="266" y="58" width="110" height="18" rx="4" fill="#c62828" />
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" textAnchor="middle">
+      <text x="121" y="35" fill="#ffffff">HTML</text>
+      <text x="211" y="35" fill="#1e1226">JavaScript</text>
+      <text x="321" y="71" fill="#ffffff">Hydration</text>
+    </g>
+    <line x1="156" y1="88" x2="156" y2="104" stroke="#1e1226" strokeWidth="1.5" />
+    <line x1="376" y1="88" x2="376" y2="104" stroke="#1e1226" strokeWidth="1.5" />
+    <line x1="156" y1="96" x2="376" y2="96" stroke="#1e1226" strokeWidth="1.5" strokeDasharray="4 3" />
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226" textAnchor="middle">
+      <text x="156" y="120">FCP: sichtbar</text>
+      <text x="358" y="120">bedienbar</text>
+      <text x="266" y="148" fontWeight="700">Lücke: sieht fertig aus, reagiert nicht</text>
+    </g>
+  </svg>
+  <figcaption>Vereinfachtes Schema ohne echte Zeiten.</figcaption>
+</figure>
+
+Bevor das JavaScript läuft, gilt nur das Standardverhalten des Browsers. Echte Links und Formulare funktionieren schon, ein `onClick` noch nicht.
+
+### Kosten auf dem Hauptthread
+
+web.dev nennt das Problem „eine App zum Preis von zwei“: Der Server schickt die Oberfläche als HTML und dazu die Daten und den ganzen Code, der im Browser alles noch einmal ausführt. Diese Arbeit läuft auf dem Hauptthread. Laut web.dev kann sie TBT und INP deutlich verschlechtern, auch wenn FCP besser wird.
+
+```js
+// Was der Browser nach dem HTML noch tut (vereinfacht)
+await loadScripts();          // Download
+parseAndCompile();            // Parsen, Kompilieren
+renderComponents();           // Komponentencode läuft noch einmal
+attachListeners();            // erst jetzt reagiert die Seite
+```
+
+Fällt ein Klick in diese Arbeit, wartet er: Das ist Eingabeverzögerung, ein Teil von INP. Wie du lange Aufgaben findest, steht in [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/), wie du sie aufteilst, in [INP verbessern](/performance/inp-verbessern/).
+
+## Hydration-Fehler
+
+### Ursachen
+
+Laut react.dev muss der erste Render im Browser genau das Server-HTML ergeben. Sonst meldet React im Entwicklungsmodus einen Hydration-Fehler. React erholt sich von manchen dieser Fehler, die Doku sagt aber: im besten Fall wird es langsamer, im schlimmsten hängen Handler am falschen Element.
+
+```jsx
+// Jede Zeile ergibt auf Server und Client etwas anderes
+<p>{new Date().toLocaleTimeString()}</p>          // Zeit und Zeitzone
+<p>{Math.random()}</p>                            // Zufall
+<p>{localStorage.getItem('name')}</p>             // gibt es auf dem Server nicht
+<p>{typeof window !== 'undefined' ? 'Browser' : 'Server'}</p>
+<p><div>Block in Absatz</div></p>                 // Parser baut um
+```
+
+Die Next.js-Doku nennt dazu Browser-Erweiterungen und CDNs, die das HTML verändern, und iOS, das Telefonnummern automatisch verlinkt. Warum `div` in `p` den DOM verändert, zeigt [HTML in Frameworks](/html/html-in-frameworks/).
+
+### Browser-Werte richtig zeigen
+
+Die Regel: Beim Hydrieren rendert die Komponente denselben Wert wie der Server, danach den Wert aus dem Browser. Für Werte aus dem Browser gibt es dafür `useSyncExternalStore` mit drittem Argument. `getServerSnapshot` läuft laut react.dev nur auf dem Server und beim Hydrieren.
+
+<CodeCompare
+  lang="jsx"
+  badNote="Server und Browser rendern verschieden: Hydration-Fehler."
+  goodNote="Beim Hydrieren null wie auf dem Server, danach der echte Wert."
+  bad={`function TimeZone() {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return <p>{tz}</p>;
+}`}
+  good={`const noSubscribe = () => () => {};   // Zeitzone ändert sich nicht
+const getTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+function TimeZone() {
+  const tz = useSyncExternalStore(noSubscribe, getTz, () => null);
+  return <p>{tz ?? '–'}</p>;
+}`}
+/>
+
+Im Playground stehen drei solche Werte. Zeitzone und Fensterbreite kommen über `useSyncExternalStore`, die Uhrzeit über zwei Durchgänge mit `useEffect`. Der Button lädt das HTML dieser Seite noch einmal und liest, was der Server geschrieben hat.
+
+<div className="not-prose demo-island" data-pagefind-ignore><HydrationMismatchPlayground /></div>
+
+### Weitere Auswege
+
+Zwei Durchgänge mit `useEffect` funktionieren überall. react.dev warnt: Das macht die Hydration langsamer, weil die Komponente zweimal rendert. Seit React 19.3 gibt es `use(browser())`: Auf dem Server bricht die Komponente ab, und das HTML enthält den Fallback der nächsten `<Suspense>`-Grenze. Im Browser rendert sie normal.
+
+```jsx
+import { Suspense, use } from 'react';
+import { browser } from 'react-dom';
+
+function SavedDraft() {
+  use(browser());                       // nur im Browser rendern
+  return <p>{localStorage.getItem('draft')}</p>;
+}
+
+<Suspense fallback={<p>Entwurf lädt …</p>}><SavedDraft /></Suspense>
+```
+
+Unterscheidet sich ein Text bewusst, etwa ein Zeitstempel, schaltet `suppressHydrationWarning` die Warnung ab. Laut react.dev wirkt es nur eine Ebene tief, und React gleicht den Text nicht an. In Angular überspringt `ngSkipHydration` eine Komponente samt Kindern. Die Doku nennt es einen Notbehelf.
+
+```jsx
+<time dateTime={iso} suppressHydrationWarning>
+  {new Date(iso).toLocaleString()}
+</time>
+```
+
+## Weniger oder später hydrieren
+
+### Selektive Hydration in React
+
+Seit React 18 ist jede `<Suspense>`-Grenze eine eigene Einheit für die Hydration. Laut Next.js-Doku hydriert React die Teile einzeln, sobald sie eintreffen, und zieht vor, womit der Nutzer gerade interagiert. Ohne Grenzen hydriert React die ganze Seite in einem blockierenden Durchgang.
+
+```jsx
+<Header />
+<Suspense fallback={<ArticleSkeleton />}>
+  <Article />
+</Suspense>
+<Suspense fallback={<CommentsSkeleton />}>
+  <Comments />      {/* eigene Einheit: kann vorgezogen werden */}
+</Suspense>
+```
+
+Was bei einem Klick passiert, beschreibt die React Working Group (Diskussion #130, März 2022): Ein Klick oder Tastendruck hydriert seine Grenze sofort, synchron in der Capture-Phase, wenn ihr Code geladen ist. Sonst stoppt React das Ereignis und gibt der Grenze höchste Priorität. Ereignisse wie `focusin` oder `mouseenter` spielt React nach der Hydration ab, je Typ nur das letzte.
+
+### Angular: inkrementelle Hydration und Event Replay
+
+In Angular bleiben Blöcke mit `@defer` und einem `hydrate`-Auslöser nach dem Laden unhydriert. Ihren Inhalt rendert der Server trotzdem, nicht den Platzhalter. Laut angular.dev ist inkrementelle Hydration mit `provideClientHydration()` automatisch an (geprüft Dezember 2026).
+
+```html
+@defer (hydrate on interaction) {
+  <app-comments />
+} @placeholder {
+  <p>Kommentare</p>
+}
+<!-- weitere: hydrate on idle | viewport | hover | immediate | timer(2s), hydrate when cond, hydrate never -->
+```
+
+**Event Replay** merkt sich Klicks und andere Ereignisse vor der Hydration und spielt sie danach ab. Mit inkrementeller Hydration ist es laut angular.dev automatisch an. Ohne sie schaltest du es mit `withEventReplay()` ein. Hydriert wird von oben nach unten: Ein Auslöser in einem inneren Block hydriert zuerst die äußeren.
+
+### Inseln und Resumability
+
+Zwei Ansätze außerhalb von React und Angular gehen weiter. **Inseln** (Astro): Die Seite ist statisches HTML, und nur Komponenten mit `client:*`-Direktive bekommen JavaScript. Jede Insel hydriert für sich. **Resumability** (Qwik): Laut Qwik-Doku gibt es gar keine Hydration. Der Server schreibt Listener und Zustand ins HTML, ein globaler Listener lädt den Code eines Handlers erst, wenn er gebraucht wird.
+
+```jsx
+// Astro: nur diese Komponente bekommt JavaScript, sobald sie sichtbar ist
+<Comments client:visible />
+
+// Qwik: der Handler ist ein eigener Chunk, geladen beim ersten Klick
+<button onClick$={() => likes.value++}>Gefällt mir</button>
+```
+
+Probier die Strategien am Modell aus. Der Klick zielt immer auf „Gefällt mir“ in den Kommentaren. Das HTML ist ab 400 ms sichtbar, der Slider beginnt bei 500 ms.
+
+<div className="not-prose demo-island" data-pagefind-ignore><HydrationTimelinePlayground /></div>
+
+Keine Strategie ist umsonst: Inseln und Resumability brauchen ein eigenes Framework. Event Replay und Nachladen verschieben die Wartezeit auf den ersten Klick. Dafür lädt der Kommentar-Block in der Angular-Variante ohne Klick nie. Bei Qwik hängt sie davon ab, ob der Handler schon vorab geladen wurde.
+
+## Streaming
+
+### HTML in Stücken
+
+Ohne Streaming wartet der Server auf alle Daten, bevor er das erste Byte schickt. Mit Streaming schickt React laut react.dev zuerst die **Shell**: alles außerhalb von `<Suspense>`-Grenzen, dazu die Fallbacks. Sobald ein Bereich fertig ist, folgt sein HTML mit einem kleinen Inline-Skript, das den Fallback ersetzt.
+
+```js
+import { renderToPipeableStream } from 'react-dom/server';
+
+const { pipe } = renderToPipeableStream(<App />, {
+  bootstrapScripts: ['/main.js'],      // ruft im Browser hydrateRoot auf
+  onShellReady() {
+    res.setHeader('content-type', 'text/html');
+    pipe(res);                         // Shell jetzt senden, der Rest folgt
+  },
+});
+```
+
+`renderToPipeableStream` ist für Node.js. Für Umgebungen mit Web Streams (Deno, Edge-Runtimes) gibt es `renderToReadableStream`. Für Crawler und statische Generierung nennt react.dev `onAllReady`: Es feuert erst, wenn alles fertig ist.
+
+### Wirkung auf TTFB, FCP, LCP und CLS
+
+Laut Next.js-Doku entspricht TTFB ohne Streaming der langsamsten Abfrage. Mit Streaming geht die Shell raus, sobald Layouts und Fallbacks gerendert sind, und FCP hängt nicht mehr an den Daten. LCP dagegen kann leiden: Ein LCP-Element in einer Grenze malt erst, wenn ihr Inhalt eingetroffen ist.
+
+```jsx
+<h1>{product.name}</h1>                    {/* LCP-Element in der Shell */}
+<Suspense fallback={<div style={{ minHeight: 240 }} aria-busy="true" />}>
+  <Reviews productId={id} />               {/* Fallback in passender Höhe: kein CLS */}
+</Suspense>
+```
+
+Im Modell hat eine Produktseite drei Bereiche mit verschieden langsamen Daten. Das Produkt enthält das LCP-Element.
+
+<div className="not-prose demo-island" data-pagefind-ignore><StreamingModelPlayground /></div>
+
+Streaming macht die Daten nicht schneller und die Hydration nicht kürzer. Es teilt die Hydration aber in Einheiten auf, siehe selektive Hydration oben. Was die Metriken bedeuten, steht in [Core Web Vitals](/performance/core-web-vitals/) und [FCP, TTFB, TBT](/performance/metriken-lab-feld/).
+
+### loading.js in Next.js
+
+Der einfachste Weg in Next.js ist `loading.js` neben `page.js`. Laut Doku legt Next.js die Seite dann in eine `<Suspense>`-Grenze mit deiner Komponente als Fallback. Das Layout gehört zur Shell.
+
+```jsx
+// app/dashboard/loading.js
+export default function Loading() {
+  return <div className="skeleton" aria-busy="true" style={{ minHeight: 480 }} />;
+}
+```
+
+Das ist eine Grenze für die ganze Seite. Die Doku rät für die meisten Seiten zu eigenen `<Suspense>`-Grenzen nah an den langsamen Daten, damit mehr echter Inhalt in der Shell steht.
+
+### Statuscode und Puffer
+
+Mit dem ersten Byte gehen auch Statuscode und Header raus. Laut react.dev kannst du danach keinen Statuscode mehr setzen. Next.js macht aus einem späten `notFound()` deshalb kein HTTP-404, sondern fügt `noindex` ein. Prüf darum, ob es die Seite gibt, bevor die erste Grenze kommt.
+
+```jsx
+export default async function PostPage({ params }) {
+  const { slug } = await params;
+  if (!(await postExists(slug))) notFound();   // vor der Grenze: echtes 404
+  return <Suspense fallback={<p>Lädt …</p>}><Post slug={slug} /></Suspense>;
+}
+```
+
+Jede Schicht, die die Antwort sammelt, hebt den Effekt auf. Die Next.js-Doku nennt Reverse Proxys wie Nginx (puffern standardmäßig, abschaltbar mit dem Header `X-Accel-Buffering: no`), CDNs, Serverless-Plattformen ohne Streaming-Modus und Kompression mit Gzip oder Brotli.
+
+### Partial Prerendering in Next.js 16
+
+Mit `cacheComponents` rendert Next.js 16 laut Doku eine statische Shell beim Build vor und liefert sie sofort aus. Die dynamischen Teile in `<Suspense>`-Grenzen streamen pro Request nach. Das ist Partial Prerendering (PPR); die alte Option `experimental.ppr` ist entfernt.
+
+```ts
+// next.config.ts (Next.js 16)
+const nextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true, // laut Doku ausdrücklich setzen
+};
+export default nextConfig;
+```
+
+Wie du mit `'use cache'` festlegst, was in die Shell darf, steht in [CSR, SSR, SSG und ISR](/performance/csr-ssr-ssg/). Diese Lernseite selbst ist ein statischer Export: GitHub Pages liefert fertige HTML-Dateien, Streaming pro Request gibt es hier also nicht. Hydration aber schon, alle Playgrounds sind Client Components.
+
+## Server Components
+
+### Kein JavaScript für Server-Komponenten
+
+React Server Components laufen laut react.dev vorab, getrennt von der Client-App: einmal beim Build oder pro Request. Sie dürfen `async` sein und direkt `await`en. Ihr Code und ihre Bibliotheken kommen nicht ins Bundle, der Browser bekommt nur das Ergebnis.
+
+```jsx
+// Server Component: keine Direktive nötig (in Next.js Standard)
+import { marked } from 'marked';            // bleibt auf dem Server
+
+export default async function Post({ id }) {
+  const post = await db.posts.get(id);
+  return <article dangerouslySetInnerHTML={{ __html: marked(post.body) }} />;
+}
+```
+
+Laut react.dev werden nur Client-Module gebündelt und im Browser ausgeführt. Server Components können deshalb keine Hooks wie `useState` nutzen und keine Event-Handler haben.
+
+### Die Client-Grenze
+
+`'use client'` am Anfang einer Datei markiert laut react.dev die Datei und alles, was sie importiert, als Client-Code. Client Components werden laut Next.js-Doku trotzdem auf dem Server zu HTML vorgerendert und im Browser hydriert. Setz die Grenze deshalb an die interaktiven Blätter, nicht an die ganze Seite.
+
+```jsx
+// search.js
+'use client';
+export default function Search() { /* useState, onChange … */ }
+
+// layout.js: Server Component
+import Search from './search';
+import Logo from './logo';           // bleibt Server Component
+export default function Layout({ children }) {
+  return <><nav><Logo /><Search /></nav><main>{children}</main></>;
+}
+```
+
+Server Components, die du als `children` an eine Client Component gibst, gehören nicht zu deren Modulgraph. Sie rendern auf dem Server. Ein echtes Beispiel, wie sich die Grenze aufs Bundle auswirkt: Diese Lernseite lud früher die Demos aller Lektionen auf jeder Seite, weil sich alle Lektionen eine Route teilten. Seit jede Lektion eine eigene Route hat, lädt jede Seite nur ihre Client Components, siehe [Bundle-Größe](/performance/bundle-groesse/).
+
+### Was über die Grenze geht: der RSC-Payload
+
+Server Components werden in den **RSC-Payload** gerendert. Laut Next.js-Doku enthält er die Ergebnisse der Server Components, Platzhalter mit Verweisen auf die JavaScript-Dateien der Client Components und die Props für sie. Beim ersten Laden steht er im HTML, bei Navigationen holt Next.js nur ihn.
+
+<CodeCompare
+  lang="jsx"
+  badNote="Eine normale Funktion ist nicht serialisierbar: Fehler."
+  goodNote="Nur Daten über die Grenze, die Logik lebt im Client."
+  bad={`// Server Component
+<Picker items={items} onSelect={(id) => save(id)} />`}
+  good={`// Server Component
+<Picker items={items.map((i) => ({ id: i.id, name: i.name }))} />
+// Picker ('use client') ruft selbst eine Server Function auf`}
+/>
+
+Erlaubt sind laut react.dev unter anderem Primitive, einfache Objekte, Arrays, `Map`, `Set`, `Date`, Promises, JSX und Server Functions. Nicht erlaubt: normale Funktionen, Klassen und deren Instanzen. Die Next.js-Doku rät, nur die nötigen Felder zu übergeben, denn alles landet im HTML. Wie groß der Payload dieser Seite ist, liest der Playground aus.
+
+<div className="not-prose demo-island" data-pagefind-ignore><RscPayloadPlayground /></div>
+
+### 'use server' ist etwas anderes
+
+react.dev nennt es ein häufiges Missverständnis: Server Components haben keine Direktive. `'use server'` markiert **Server Functions**, die der Client aufrufen kann, etwa als Formular-Action.
+
+```js
+// actions.js
+'use server';
+
+export async function addLike(postId) {
+  await db.likes.add(postId);   // läuft auf dem Server
+}
+```
+
+In Angular sparst du Client-JavaScript stattdessen mit `@defer`, siehe [Code Splitting](/performance/code-splitting/).
+
+## Typische Fehler
+
+- **Browser-Werte im Render:** `Date`, `Math.random()`, `window`, `localStorage` oder `typeof window` ergeben Hydration-Fehler. Erst den Server-Wert rendern, dann den Browser-Wert.
+- **`suppressHydrationWarning` als Pflaster:** Es schaltet nur die Warnung ab, eine Ebene tief.
+- **Alles in `'use client'`:** Eine Direktive oben in der Seite zieht alle Importe ins Bundle. Nur interaktive Blätter markieren.
+- **Ganze Objekte über die Grenze:** Jedes Feld landet im RSC-Payload im HTML. Nur nötige Felder übergeben.
+- **Keine Suspense-Grenzen:** Dann hydriert React in einem langen Durchgang, und ein Klick wartet.
+- **LCP-Element in einer Grenze, Fallback ohne Höhe:** schlechteres LCP und CLS.
+- **Streaming hinter einem puffernden Proxy:** Die Stücke kommen alle auf einmal.
+- **`notFound()` nach dem ersten Byte:** kein HTTP-404 mehr.
+
+<CodeCompare
+  lang="jsx"
+  badNote="Die ganze Seite wird Client-Code."
+  goodNote="Nur der Button braucht JavaScript."
+  bad={`'use client';
+export default function ProductPage({ product }) {
+  return <main><h1>{product.name}</h1><AddToCart product={product} /></main>;
+}`}
+  good={`export default function ProductPage({ product }) {
+  return <main><h1>{product.name}</h1><AddToCart productId={product.id} /></main>;
+}`}
+/>
+
+<Callout type="merke" title="Merke: drei Fragen pro Komponente">
+Muss sie im Browser laufen? Wenn nein: Server Component. Muss sie sofort bedienbar sein? Wenn nein: später hydrieren. Wartet sie auf langsame Daten? Dann eine eigene Suspense-Grenze.
+</Callout>
