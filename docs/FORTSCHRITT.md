@@ -15,7 +15,7 @@ Letzte Aktualisierung: 10. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 76 CSS-, 27 HTML- und 31 Performance-Lektionen in voller Struktur. Komplett: **alle CSS-Kategorien (76/76)**, **alle Performance-Lektionen (31/31)**; HTML Grundlagen, Formulare, HTML und der Browser |
+| 7. Inhalte nach Kategorien | laufend: 77 CSS-, 28 HTML-, 32 Performance- und 12 Accessibility-Lektionen in voller Struktur. Komplett: **alle CSS-Kategorien (77/77)**, **alle Performance-Lektionen (32/32)**; HTML Grundlagen, Formulare, HTML und der Browser |
 | 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
@@ -164,9 +164,11 @@ Mehrere Lektionen parallel schreiben lassen funktioniert gut, wenn jeder Agent n
 
 ## Thema Performance
 
-Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 31 Lektionen). **Komplett: 31 von 31.** Die Gruppen „Daten und gefühlte Performance“ und „Praxis und Interview“ sind im neuen, verständlichen Stil geschrieben. Brief für Agents: Scratchpad `brief-performance.md`.
+Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 32 Lektionen). **Komplett: 32 von 32.** Die Gruppen „Daten und gefühlte Performance“ und „Praxis und Interview“ sind im neuen, verständlichen Stil geschrieben. Brief für Agents: Scratchpad `brief-performance.md`.
 
 **Verständlicher Stil (11. Dezember 2026):** Der Nutzer fand die Performance-Lektionen zu komplex und technisch. Neuer Stil: mehr Visualisierungen (kleine SVG-Diagramme), leichte Sprache, höchstens ein Alltagsvergleich pro Lektion (Baustein `Analogy`), keine Normnummern im Fließtext, Sonderfälle und Interview-Tiefe im aufklappbaren Block `Deeper` („Genauer hingeschaut“). Umgebaut: performance-arten, core-web-vitals, metriken-lab-feld, devtools-performance, lighthouse-crux, performance-apis, request-weg, waterfalls-prioritaeten, http-caching (Pilot). Die übrigen 15 Lektionen bleiben vorerst im alten Stil (Wunsch des Nutzers: lieber neue Lektionen im neuen Stil). Neue Lektionen nur noch im neuen Stil.
+
+**Best Practices (11. Dezember 2026):** Je Thema eine Lektion „Best Practices“ im neuen Stil: html/html-best-practices, css/css-best-practices, performance/performance-best-practices, accessibility/best-practices (order 10.5). Je 16 Regeln mit Code, Grafik und Link zur ausführlichen Lektion, Regel-Finder und Vorher/Nachher-Playground, 12 Karteikarten. Fakten nur aus den bestehenden Lektionen. html-best-practices verlinkt die noch geplante Lektion html/valides-html.
 
 **Neues Lektionsformat (Wunsch des Nutzers vom 10. Dezember 2026):** In jedem `##`/`###`-Abschnitt ein kurzes Codebeispiel; statt eines großen Playgrounds 2–4 kleine direkt im passenden Abschnitt, je eine Kernaussage, 1–3 Regler, 1–3 Messwerte, bei 375×667 etwa eine Bildschirmhöhe. Vorlage: `css/flexbox-grundlagen` (Pilot, umgebaut). Bestehende Lektionen werden vorerst nicht umgebaut (Entscheidung des Nutzers).
 

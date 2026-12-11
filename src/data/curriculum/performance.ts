@@ -93,6 +93,7 @@ export const performanceGroups: TopicGroup[] = [
     outline: [
       { slug: 'performance-antipatterns', title: 'Antipatterns und Mythen', priority: ['interview'] },
       { slug: 'performance-audit', title: 'Eine Seite prüfen und verbessern, auch auf schwachen Geräten', priority: ['praxis'] },
+      { slug: 'performance-best-practices', title: 'Best Practices für schnelle Seiten', priority: ['praxis', 'interview'] },
       { slug: 'performance-interviewfragen', title: 'Typische Performance-Interviewfragen', priority: ['interview'] },
       { slug: 'performance-abschlusstest', title: 'Abschließender Wissenstest', priority: ['interview'] },
     ],

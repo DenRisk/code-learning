@@ -97,6 +97,7 @@ export const htmlGroups: TopicGroup[] = [
       { slug: 'valides-html', title: 'Valides HTML und häufige Antipatterns', priority: ['praxis'] },
       { slug: 'native-statt-js', title: 'Native Elemente statt eigener JavaScript-Lösungen', priority: ['interview'] },
       { slug: 'html-in-frameworks', title: 'HTML in Angular und React', priority: ['interview', 'praxis'] },
+      { slug: 'html-best-practices', title: 'Best Practices für HTML', priority: ['praxis', 'interview'] },
       { slug: 'html-interviewfragen', title: 'Typische Interviewfragen und Aufgaben', priority: ['interview'] },
       { slug: 'html-abschlusstest', title: 'Abschließender Wissenstest', priority: ['interview'] },
     ],

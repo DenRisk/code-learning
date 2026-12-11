@@ -137,6 +137,7 @@ export const cssGroups: TopicGroup[] = [
       { slug: 'scoping-ansaetze', title: 'CSS Modules, CSS-in-JS und Angular View Encapsulation', priority: ['interview'] },
       { slug: 'design-tokens-theming', title: 'Design Tokens, Theming und Dark Mode', priority: ['praxis'] },
       { slug: 'css-antipatterns', title: 'Spezifitätsprobleme und Antipatterns', priority: ['interview'] },
+      { slug: 'css-best-practices', title: 'Best Practices für CSS', priority: ['praxis', 'interview'] },
     ],
   },
   {
