@@ -15,7 +15,7 @@ Letzte Aktualisierung: 10. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 77 CSS-, 28 HTML-, 32 Performance- und 12 Accessibility-Lektionen in voller Struktur. Komplett: **alle CSS-Kategorien (77/77)**, **alle Performance-Lektionen (32/32)**; HTML Grundlagen, Formulare, HTML und der Browser |
+| 7. Inhalte nach Kategorien | laufend: 77 CSS-, 28 HTML-, 32 Performance- und 15 Accessibility-Lektionen in voller Struktur (Accessibility-Ausbau auf 38 läuft, Angular-Kurs mit 80 Lektionen geplant). Komplett: **alle CSS-Kategorien (77/77)**, **alle Performance-Lektionen (32/32)**; HTML Grundlagen, Formulare, HTML und der Browser |
 | 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
@@ -158,9 +158,19 @@ Die Abschlusstests decken nur Lektionen ab, die es bei ihrer Erstellung gab. Nac
 
 ### Arbeitsweise mit Subagents
 
-Seit Runde 16 sparsam (Wunsch des Nutzers wegen Tokenverbrauchs): ein frischer Agent pro Lektion, höchstens zwei gleichzeitig, höchstens ca. 50 Testfälle pro Playground; Karteikarten (`notes`) schreibt danach ein günstigeres Modell. Brief: Scratchpad `brief-runde17.md`.
+Seit Runde 16 sparsam (Wunsch des Nutzers wegen Tokenverbrauchs): ein frischer Agent pro Lektion, höchstens zwei gleichzeitig (seit 11.12.2026 auf Wunsch des Nutzers fünf), höchstens ca. 50 Testfälle pro Playground; Karteikarten (`notes`) schreibt danach ein günstigeres Modell. Brief: Scratchpad `brief-runde17.md`.
 
 Mehrere Lektionen parallel schreiben lassen funktioniert gut, wenn jeder Agent nur seine eigenen Dateien anfasst (MDX, Demo, eigene CSS-Datei unter `src/styles/demos/`). Vorgabe: `docs/LEKTIONEN-SCHREIBEN.md` und die Referenzlektion `css/box-model` lesen, alle Fakten per WebFetch prüfen, kein `npm run build` während der Dev-Server läuft. Danach selbst prüfen: Build, axe, Handy, Stichproben der Fakten.
+
+## Thema Accessibility (Ausbau ab 11. Dezember 2026)
+
+Auftrag des Nutzers: Kurs auf Vollständigkeit und Tiefe prüfen und nach 13 Themenbereichen erweitern (Liste im Scratchpad `a11y-themenliste.md`), frameworkunabhängig, Schlecht/Gut im Vergleich, Demos selbst barrierefrei. Bestandsaufnahme: fachlich solide; korrigiert wurden EN 301 549 (V3.2.1 nur unter der Web-Richtlinie gelistet, für BFSG noch keine Vermutungswirkung; V4.1.1 vom 2.9.2026 erst nach Listung), WCAG ≠ Rechtskonformität (BFSGV, BITV § 4), Zielgröße-Ausnahmen, Dialog-Tab-Verhalten, ariaNotify experimentell, axe und WCAG 2.2. Neue Gruppen: grundlagen, semantik, tastatur, wahrnehmung, formulare, dynamik, komponenten, mobil, kognitiv, testen, recht, praxis. Alte Gruppen-IDs (kern, interaktion) entfallen, Slugs bleiben (Fortschritt bleibt erhalten). Brief: Scratchpad `brief-a11y.md`.
+
+Fertig (neu): wcag-verstehen, screenreader-accessibility-tree, verstecken.
+
+## Thema Angular (geplant, ab 11. Dezember 2026)
+
+Kursplan mit 80 Lektionen nach den 24 Themenbereichen des Nutzers, Stand Angular 22.3 (Fakten im Scratchpad `angular-facts.md`, Brief `brief-angular.md`). RxJS 7.8.2 ist installiert, damit Marble-Diagramme echtes RxJS nutzen. Moderne APIs zuerst, klassische gekennzeichnet, API-Status (stabil/experimentell/deprecated/entfernt) je Lektion.
 
 ## Thema Performance
 
@@ -225,7 +235,7 @@ Soll später der Workflow übernehmen: Token mit `workflow`-Scope einrichten, Wo
 
 ## Architekturentscheidungen
 
-**Themen, Kategorien, Kursplan.** Ein Thema (`src/data/topics.ts`) hat Kategorien (`groups`). Kategorien von HTML und CSS haben einen Kursplan (`outline`) mit Slug, Titel und Priorität. Accessibility hat keinen Kursplan und funktioniert unverändert.
+**Themen, Kategorien, Kursplan.** Ein Thema (`src/data/topics.ts`) hat Kategorien (`groups`). Kategorien von HTML und CSS haben einen Kursplan (`outline`) mit Slug, Titel und Priorität. Accessibility hat seit 11.12.2026 einen Kursplan (`src/data/curriculum/accessibility.ts`, 12 Gruppen, 38 Lektionen); Angular ebenfalls (`src/data/curriculum/angular.ts`, 23 Gruppen, 80 Lektionen, Thema noch „planned“, bis die erste Lektion fertig ist).
 Warum: Die Themenseite kann so den ganzen Kurs zeigen, auch was noch fehlt, ohne leere Lektionsseiten zu erzeugen. Eine Lektion ist verfügbar, sobald ihre MDX-Datei existiert. Der Build prüft, dass jede Lektion im Kursplan steht und jede verwandte Lektion bekannt ist.
 
 **Reihenfolge und Nummern** kommen aus dem Kursplan. Die Nummer einer Lektion bleibt gleich, wenn andere dazukommen.
@@ -311,7 +321,7 @@ Nach dem ersten Laden werden HTML und CSS direkt ersetzt statt das iframe neu zu
 - `CodeView` kennt kein JavaScript-Highlighting (`lang="text"` als Ausweg). Hex-Farben wie `#c62828` sind seit Runde 12 ein Token.
 - `IsWherePlayground`: Der Scroll-Container `.iw-table-wrap` hat kein tabindex, keine Rolle und kein Label (axe meldet es bisher nicht, weil er bei den getesteten Breiten nicht scrollt).
 - Der Dev-Server wird von der App nach einiger Zeit gestoppt. Vor dem Fortsetzen pausierter Agents `preview_start next-dev` aufrufen.
-- Accessibility-Lektionen nutzen weiterhin ihr eigenes Format (ohne Interviewfragen/Übungen). Das ist so gewollt und funktioniert mit dem neuen Schema.
+- Accessibility-Lektionen haben seit 11.12.2026 Interviewfragen, Übungen und 7 Quizfragen; React-Code wurde durch frameworkfreies HTML/JS ersetzt (Wunsch: Framework-Inhalte nur in eigenen Themen).
 - `next dev` und `npm run build` nie gleichzeitig laufen lassen: beide schreiben nach `.next/`.
 - Beim Schreiben von Dateien können Escape-Sequenzen wie `\u200B` als echtes unsichtbares Zeichen auf der Platte landen. Nach jeder Runde nach U+00A0, U+00AD, U+200B–U+200F, U+2060, U+FEFF suchen und im Code als `\u…` schreiben.
 - Bei axe im Dunkelmodus vorher Übergänge abschalten (`*{transition:none!important}`), sonst meldet axe Kontrastfehler aus halb umgeschalteten Farben.

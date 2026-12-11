@@ -22,10 +22,10 @@ const GROUPS: Group[] = [
     items: [
       {
         id: 'ci',
-        text: 'Linter (jsx-a11y) und axe-Tests laufen in CI ohne Fehler.',
+        text: 'Linter und axe-Tests laufen in CI ohne Fehler.',
         how: (
           <>
-            Prüfe, ob <code>eslint-plugin-jsx-a11y</code> aktiv ist und ein axe-Test mit den Tags für WCAG 2.0, 2.1 und 2.2
+            Prüfe, ob ein Linter mit Barrierefreiheitsregeln (z.B. html-validate) aktiv ist und ein axe-Test mit den Tags für WCAG 2.0, 2.1 und 2.2
             (Stufe A und AA) in der Pipeline läuft. Schau auch auf Ergebnisse mit dem Status „incomplete“. Die muss ein Mensch
             prüfen.
           </>

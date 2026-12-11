@@ -27,6 +27,7 @@ export const iconPaths = {
   code: '<path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/>',
   braces: '<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/>',
   ts: '<path d="M3 8h7.5M6.75 8v9"/><path d="M20 9.2A2.6 2.6 0 0 0 17.7 8h-.6a2.3 2.3 0 0 0 0 4.5h1a2.3 2.3 0 0 1 0 4.5h-.8a2.6 2.6 0 0 1-2.4-1.3"/>',
+  angular: '<path d="M12 2.5 3.5 5.5l1.3 11.2L12 21.5l7.2-4.8 1.3-11.2L12 2.5Z"/><path d="m8.5 16 3.5-9 3.5 9M9.8 13h4.4"/>',
   atom: '<circle cx="12" cy="12" r="1.4"/><ellipse cx="12" cy="12" rx="10" ry="4"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(120 12 12)"/>',
   gauge: '<path d="M4.3 18a9 9 0 1 1 15.4 0"/><path d="m12 14.5 4-5"/><circle cx="12" cy="14.5" r="1.4"/><path d="M12 6.5v1.5M6.3 9l1.1 1M17.7 9l-1.1 1"/>',
   shield: '<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.3 7.5 9.5 4.3-1.2 7.5-4.9 7.5-9.5V6L12 3Z"/><path d="m8.8 12.2 2.3 2.3 4.4-4.6"/>',

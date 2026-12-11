@@ -79,8 +79,13 @@ const LIKELY_FACTS = (
   <ul>
     <li>Das BFSG gilt seit dem 28. Juni 2025. Für neue Websites oder Shops gibt es keine Übergangsfrist.</li>
     <li>
-      Technische Messlatte ist die Norm EN 301 549. Im EU-Amtsblatt gelistet ist derzeit V3.2.1 mit WCAG 2.1 AA. Wer neu
-      baut, orientiert sich am besten direkt an WCAG 2.2 AA.
+      Technische Orientierung ist die Norm EN 301 549. Für das BFSG ist im EU-Amtsblatt bisher keine Fassung gelistet
+      (Stand Dezember 2026). Praktisch gilt V3.2.1 mit WCAG 2.1 AA als Maßstab, die neue V4.1.1 verweist auf WCAG 2.2 AA.
+      Wer neu baut, orientiert sich am besten direkt an WCAG 2.2 AA.
+    </li>
+    <li>
+      WCAG AA allein reicht nicht. Dazu kommen zum Beispiel die Barrierefreiheitsinformation und barrierefreie
+      Zahlungs- und Anmeldefunktionen.
     </li>
     <li>Ausnahmen gibt es nur in engen Grenzen, etwa bei unverhältnismäßiger Belastung. Wer sich darauf beruft, muss das begründen.</li>
   </ul>
@@ -96,7 +101,11 @@ const RESULTS: Record<'public' | 'b2b' | 'other' | 'product' | 'micro' | 'servic
           Das BFSG richtet sich an die Wirtschaft. Für öffentliche Stellen des Bundes gelten das
           Behindertengleichstellungsgesetz (BGG) und die BITV 2.0. Länder und Kommunen haben eigene Regeln.
         </p>
-        <p>Auch dort ist die technische Grundlage die EN 301 549 und damit WCAG. Dazu kommt eine Erklärung zur Barrierefreiheit.</p>
+        <p>
+          Für Behörden ist die EN 301 549 V3.2.1 im EU-Amtsblatt gelistet, ihr Teil für Websites entspricht WCAG 2.1 AA.
+          Dazu kommen eine Erklärung zur Barrierefreiheit und beim Bund Erläuterungen in Gebärdensprache und Leichter
+          Sprache auf der Startseite.
+        </p>
       </>
     ),
   },

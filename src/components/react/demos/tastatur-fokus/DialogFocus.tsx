@@ -32,7 +32,8 @@ export default function DialogFocus() {
       goodNote={
         <>
           <code>showModal()</code> legt den Dialog über alles und macht den Rest der Seite inert. Der Fokus springt auf
-          die harmlose Option „Abbrechen“, <kbd>Tab</kbd> bleibt im Dialog, <kbd>Esc</kbd> schließt. Danach steht der
+          die harmlose Option „Abbrechen“, <kbd>Tab</kbd> erreicht die Seite dahinter nicht mehr (höchstens die
+          Browserleiste), <kbd>Esc</kbd> schließt. Danach steht der
           Fokus wieder auf „Eintrag löschen“.
         </>
       }

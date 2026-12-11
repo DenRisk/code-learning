@@ -35,7 +35,9 @@ const CARDS: Card[] = [
     q: 'Welche Konformitätsstufe streben Projekte normalerweise an, und warum?',
     a: (
       <p>
-        WCAG AA. Auf diese Stufe verweist die EN 301 549 und damit auch BFSG und BITV 2.0. AAA ist für ganze Seiten oft nicht
+        WCAG AA. Die Norm EN 301 549 übernimmt für Websites die Kriterien der Stufen A und AA. Für Behörden ist sie
+        gelistet und bringt über die BITV 2.0 die Konformitätsvermutung. Für das BFSG ist sie die praktische Orientierung. Rechtlich ist WCAG AA nötig, aber nicht
+        genug: Gesetz und Verordnung verlangen mehr, etwa Infos zur Barrierefreiheit. AAA ist für ganze Seiten oft nicht
         erreichbar. Einzelne AAA-Kriterien kann man aber gezielt umsetzen.
       </p>
     ),
@@ -74,7 +76,7 @@ const CARDS: Card[] = [
     q: 'Wie testest du Barrierefreiheit?',
     a: (
       <p>
-        In Schichten: eslint-plugin-jsx-a11y im Editor, jest-axe oder @axe-core/playwright in CI, dann von Hand mit Tastatur,
+        In Schichten: Linter-Regeln für Barrierefreiheit im Editor, axe-core bzw. @axe-core/playwright in CI, dann von Hand mit Tastatur,
         Screenreader (NVDA oder VoiceOver) und 200 bzw. 400 % Zoom. Automatik findet nur einen Teil. In der GOV.UK-Studie
         fanden alle Tools zusammen 71 % der eingebauten Barrieren.
       </p>

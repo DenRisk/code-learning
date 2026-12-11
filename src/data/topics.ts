@@ -1,4 +1,6 @@
 import type { IconName } from '@/lib/icons';
+import { accessibilityGroups } from './curriculum/accessibility';
+import { angularGroups } from './curriculum/angular';
 import { cssGroups } from './curriculum/css';
 import { htmlGroups } from './curriculum/html';
 import { performanceGroups } from './curriculum/performance';
@@ -36,12 +38,7 @@ export const topics: Topic[] = [
     short: 'Barrierefreie Webentwicklung für alle Nutzer.',
     icon: 'person',
     status: 'active',
-    groups: [
-      { id: 'kern', title: 'Kern', description: 'Das Fundament: Prinzipien, HTML, Tastatur, ARIA' },
-      { id: 'wahrnehmung', title: 'Wahrnehmung', description: 'Sehen und Erkennen: Kontrast, Bilder, Bewegung' },
-      { id: 'interaktion', title: 'Formulare & Dynamik', description: 'Eingaben und Inhalte, die sich ändern' },
-      { id: 'praxis', title: 'Praxis', description: 'Prüfen, Recht und Bewerbung' },
-    ],
+    groups: accessibilityGroups,
   },
   {
     id: 'html',
@@ -84,6 +81,17 @@ export const topics: Topic[] = [
     icon: 'ts',
     status: 'planned',
     groups: [],
+  },
+  {
+    id: 'angular',
+    title: 'Angular',
+    subtitle: 'Komponenten, Signals und RxJS',
+    description:
+      'Angular 22 von Grund auf und in der Tiefe: Komponenten, Templates, Dependency Injection, Signals, RxJS, Change Detection, Routing, Forms, HTTP, State, SSR, Testing und Architektur. Moderne APIs zuerst, klassische Ansätze für bestehende Projekte.',
+    short: 'Modernes Angular mit Signals, RxJS und klarer Architektur.',
+    icon: 'angular',
+    status: 'planned',
+    groups: angularGroups,
   },
   {
     id: 'react',
