@@ -15,7 +15,7 @@ Letzte Aktualisierung: 10. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 76 CSS-, 27 HTML- und 24 Performance-Lektionen in voller Struktur. Komplett: **alle CSS-Kategorien (76/76)**; HTML Grundlagen, Formulare, HTML und der Browser |
+| 7. Inhalte nach Kategorien | laufend: 76 CSS-, 27 HTML- und 31 Performance-Lektionen in voller Struktur. Komplett: **alle CSS-Kategorien (76/76)**, **alle Performance-Lektionen (31/31)**; HTML Grundlagen, Formulare, HTML und der Browser |
 | 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
@@ -164,7 +164,7 @@ Mehrere Lektionen parallel schreiben lassen funktioniert gut, wenn jeder Agent n
 
 ## Thema Performance
 
-Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 33 Lektionen). Fertig: 24 von 33, die Gruppen „Grundlagen und Messen“, „Netzwerk und Caching“, „Bilder und Schriften“, „JavaScript zur Laufzeit“, „Bundle und Build“ und „Rendering-Strategien“ sind komplett. Brief für Agents: Scratchpad `brief-performance.md`.
+Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 31 Lektionen). **Komplett: 31 von 31.** Die Gruppen „Daten und gefühlte Performance“ und „Praxis und Interview“ sind im neuen, verständlichen Stil geschrieben. Brief für Agents: Scratchpad `brief-performance.md`.
 
 **Verständlicher Stil (11. Dezember 2026):** Der Nutzer fand die Performance-Lektionen zu komplex und technisch. Neuer Stil: mehr Visualisierungen (kleine SVG-Diagramme), leichte Sprache, höchstens ein Alltagsvergleich pro Lektion (Baustein `Analogy`), keine Normnummern im Fließtext, Sonderfälle und Interview-Tiefe im aufklappbaren Block `Deeper` („Genauer hingeschaut“). Umgebaut: performance-arten, core-web-vitals, metriken-lab-feld, devtools-performance, lighthouse-crux, performance-apis, request-weg, waterfalls-prioritaeten, http-caching (Pilot). Die übrigen 15 Lektionen bleiben vorerst im alten Stil (Wunsch des Nutzers: lieber neue Lektionen im neuen Stil). Neue Lektionen nur noch im neuen Stil.
 
@@ -196,6 +196,13 @@ Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 33 Lektionen). Fertig
 | `performance/csr-ssr-ssg` | Zeitleisten-Modell CSR/SSR/SSG/ISR, echtes HTML dieser Seite gegen CSR-Hülle, Entscheidungshilfe (Faustregel) |
 | `performance/hydration-streaming` | Klick vor der Hydration (Modell, 5 Strategien), Server-HTML gegen DOM ohne Mismatch (echt), Streaming-Modell, RSC-Payload dieser Seite zählen |
 | `performance/navigation-bfcache` | echtes pageshow/pagehide-Log mit notRestoredReasons, Speculation-Rules-Baukasten (nur als Text, nie eingefügt), Zurück-Modell |
+| `performance/requests-planen` | seriell gegen parallel (Modell), Such-Race mit AbortController/Ignorieren/Debounce, Deduplizierung |
+| `performance/grosse-datenmengen` | echte Messung 100 bis 10.000 Zeilen, virtuelle Liste mit Mini-Karte, Offset gegen Cursor (Modell) |
+| `performance/gefuehlte-performance` | Wartezeit vier Arten gezeigt, optimistischer Merken-Button mit Rollback, Spinner-Flackern |
+| `performance/performance-antipatterns` | Mythos oder Fakt?, Finde das Antipattern |
+| `performance/performance-audit` | Audit-Fahrplan nach Symptom, CPU-Verlangsamung (Modell), Vorher/Nachher-Beispiel |
+| `performance/performance-interviewfragen` | Wo anfangen? (Symptom → Schritte) |
+| `performance/performance-abschlusstest` | 42 Fragen aus allen 8 Bereichen, Auswertung pro Bereich |
 
 Hinweise: Der Browser-Pane läuft oft versteckt
 

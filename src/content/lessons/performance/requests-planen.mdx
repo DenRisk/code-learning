@@ -1,0 +1,1020 @@
+---
+title: Parallele Requests, Deduplizierung, Abbrechen und Prefetching
+navTitle: Requests planen
+topic: performance
+group: daten
+summary: 'Wie du Daten-Requests so planst, dass niemand unnötig wartet: Unabhängiges parallel starten, gleiche Requests nur einmal schicken, veraltete Antworten abbrechen oder ignorieren und Daten vorab laden, wenn der Nutzer gleich klickt. Mit AbortController, Promise.allSettled, einem geteilten Promise, TanStack Query, Angular (switchMap, shareReplay, httpResource) und der fetch-Memoization in Next.js.'
+level: Fortgeschritten
+tags: [Promise.all, Promise.allSettled, Deduplizierung, Race Condition, AbortController, Prefetching, TanStack Query, switchMap]
+cheatsheet:
+  - 'Unabhängige Requests **parallel** starten, abhängige als Kette. Die Gesamtzeit ist dann der **längste Weg**, nicht die Summe.'
+  - 'Ein Request startet beim Aufruf von `fetch()`. Starte Unabhängiges früh ohne `await` und warte erst, wenn du das Ergebnis brauchst.'
+  - '`Promise.all` scheitert, sobald ein Promise scheitert. Die anderen Requests laufen trotzdem weiter. `Promise.allSettled` liefert für jedes Ergebnis einen eigenen Status.'
+  - '**Deduplizierung:** Gleiche Requests, die gleichzeitig laufen, teilen ein Promise. Ein **Cache** behält das Ergebnis zusätzlich eine Zeit lang (`staleTime` in TanStack Query, Standard 0).'
+  - 'Geteilte Promises nach einem Fehler aus dem Cache löschen, sonst bleibt der Fehler hängen.'
+  - '**Race Condition:** Antworten kommen nicht in der Reihenfolge der Requests. Die langsamste, älteste kann die neueste überschreiben.'
+  - 'Abbrechen: `controller.abort()`, `fetch(url, { signal })` lehnt dann mit `AbortError` ab. Pro Request ein neuer `AbortController`.'
+  - 'Ignorieren: Merk dir den neuesten Request und wirf ältere Antworten weg. In React das `ignore`-Flag im Cleanup des Effects.'
+  - '`AbortSignal.timeout(ms)` bricht nach einer Zeit ab (`TimeoutError`), `AbortSignal.any([...])` kombiniert Signale. Laut MDN-Daten in allen großen Browsern (geprüft Dezember 2026).'
+  - '**Debounce** spart Requests beim Tippen. Abbrechen oder Ignorieren brauchst du trotzdem.'
+  - '**Prefetching** bei Absicht (Hover, Fokus) braucht einen Cache, der das Ergebnis behält. Jeder ungenutzte Prefetch kostet Daten, Akku und Serverlast.'
+  - 'Angular: Jedes `subscribe` ist ein eigener Request, `unsubscribe` bricht ab, `switchMap` bricht die alte Suche ab, `shareReplay` teilt. Next.js: gleiche `fetch`-GETs laufen pro Server-Render nur einmal.'
+notes:
+  - point: 'Starte **Unabhängiges parallel**. Dann zählt nur der **längste Weg**, nicht die Summe.'
+    explain: 'Im Beispiel braucht `user` 400 ms, `orders` 300 ms (nach `user`) und `news` 500 ms. Nacheinander sind das 1200 ms. Parallel, wo es geht, sind es nur 700 ms: `user` und danach `orders`. Die Werte sind ausgedacht.'
+    preview:
+      html: '<p><b>Nacheinander: 1200 ms</b></p><div class="r"><i class="a" style="width:80px">user</i><i class="a" style="width:60px">orders</i><i class="b" style="width:100px">news</i></div><p><b>Parallel: 700 ms</b></p><div class="r"><i class="a" style="width:80px">user</i><i class="a" style="width:60px">orders</i></div><div class="r"><i class="b" style="width:100px">news</i></div>'
+      css: |
+        body { font-size: 12px; color: #1e1226; }
+        p { margin: 6px 0 3px; }
+        .r { display: flex; margin-bottom: 3px; }
+        i { box-sizing: border-box; padding: 3px 0; font-style: normal; text-align: center; border-radius: 3px; border: 1px solid #8c7799; }
+        .a { background: #c21366; border-color: #c21366; color: #fff; }
+        .b { background: #f3e8f7; }
+  - point: 'Ein Request startet beim Aufruf von `fetch()`, **nicht beim `await`**.'
+    explain: 'Starte Unabhängiges früh und warte erst, wenn du das Ergebnis brauchst. So läuft `news` neben der Kette und ist meist schon fertig.'
+    code:
+      lang: js
+      code: |
+        const newsPromise = getJson('/api/news'); // startet sofort
+        const user = await getJson('/api/user');
+        const orders = await getJson(`/api/orders?user=${user.id}`);
+        const news = await newsPromise;           // meist schon fertig
+  - point: '`Promise.all` scheitert mit dem ersten Fehler. `Promise.allSettled` wartet auf alle.'
+    explain: 'Bei `Promise.all` laufen die anderen Requests trotzdem weiter, ihr Ergebnis geht nur verloren. `Promise.allSettled` liefert für jedes Ergebnis einen eigenen Status. So kannst du die News zeigen, auch wenn der Nutzer fehlt.'
+    code:
+      lang: js
+      code: |
+        const [user, news] = await Promise.allSettled([getJson('/api/user'), getJson('/api/news')]);
+        // je { status: 'fulfilled', value } oder { status: 'rejected', reason }
+        if (news.status === 'fulfilled') showNews(news.value);
+        if (user.status === 'rejected') showLoginHint();
+  - point: '**Deduplizierung:** Teile nicht das Ergebnis, sondern das **laufende Promise**.'
+    explain: 'Drei Komponenten fragen gleichzeitig nach denselben Daten. Dann geht nur ein Request raus. Ist das Promise fertig, löschst du den Eintrag, auch nach einem Fehler. Sonst bleibt der Fehler im Cache hängen.'
+    code:
+      lang: js
+      code: |
+        const inFlight = new Map();
+
+        function getJsonOnce(url) {
+          if (!inFlight.has(url)) {
+            const promise = getJson(url).finally(() => inFlight.delete(url)); // auch nach Fehler
+            inFlight.set(url, promise);
+          }
+          return inFlight.get(url);
+        }
+  - point: 'Ein **Cache** behält das Ergebnis. Bei TanStack Query steuert `staleTime`, wie lange.'
+    explain: 'Deduplizierung teilt nur, was gerade läuft. Ein Cache behält das Ergebnis eine Zeit lang. Gleiche Daten erkennt die Bibliothek am Query-Key. Ohne `staleTime` gelten die Daten sofort als veraltet, der Standard ist 0.'
+    code:
+      lang: js
+      code: |
+        useQuery({
+          queryKey: ['user', userId],   // gleicher Key = gleiche Daten
+          queryFn: ({ signal }) => getJson(`/api/users/${userId}`, { signal }),
+          staleTime: 30_000,            // 30 s lang kein neuer Request
+        });
+  - point: 'Bei einer **Race Condition** überschreibt eine alte, langsame Antwort die neue.'
+    explain: 'Du tippst „react“. Die Suche nach „r“ ist langsam, die nach „react“ ist schnell. Kommt „r“ zuletzt an, zeigt die Liste Treffer für „r“, obwohl im Feld „react“ steht. Antworten kommen nicht in der Reihenfolge der Requests an.'
+    code:
+      lang: js
+      code: |
+        input.addEventListener('input', async () => {
+          const items = await search(input.value);
+          render(items); // die letzte Antwort gewinnt, nicht die neueste Eingabe
+        });
+  - point: '**Abbrechen** mit `AbortController`: pro Request ein neuer Controller.'
+    explain: 'Rufst du `abort()` auf, lehnt `fetch` mit einem `AbortError` ab. Ein abgebrochenes Signal bleibt abgebrochen, darum brauchst du für jede Suche einen neuen Controller. Der Abbruch ist gewollt, zeig ihn nicht als Fehler.'
+    code:
+      lang: js
+      code: |
+        let controller;
+        async function runSearch(q) {
+          controller?.abort();                         // alte Suche abbrechen
+          controller = new AbortController();
+          try {
+            const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+            render(await res.json());
+          } catch (err) {
+            if (err.name !== 'AbortError') showError(err); // Abbruch ist kein Fehler
+          }
+        }
+  - point: 'In React hilft das **`ignore`-Flag** im Cleanup des Effects.'
+    explain: 'Nicht jeder Schritt lässt sich abbrechen. Das Flag wirft ältere Antworten weg. Laut react.dev ist es der zuverlässigste Weg. Am besten nutzt du beides: Abbrechen spart Bandbreite, das Flag schützt den State.'
+    code:
+      lang: jsx
+      code: |
+        useEffect(() => {
+          let ignore = false;
+          search(query).then((items) => {
+            if (!ignore) setItems(items); // nur die aktuelle Suche schreibt
+          });
+          return () => { ignore = true; }; // läuft, bevor die nächste Suche startet
+        }, [query]);
+  - point: '**Debounce** spart Requests beim Tippen. Gegen alte Antworten schützt es nicht allein.'
+    explain: 'Die Suche startet erst nach einer kurzen Tipp-Pause, z.B. 300 ms. Aus fünf Requests wird einer. Eine Race Condition kann es trotzdem geben, wenn du nach der Pause weitertippst. Abbrechen oder Ignorieren brauchst du weiter.'
+    code:
+      lang: js
+      code: |
+        let timer;
+        input.addEventListener('input', () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => runSearch(input.value), 300); // erst nach 300 ms Ruhe
+        });
+  - point: '**Prefetching** startet den Request bei Hover oder Fokus, noch vor dem Klick.'
+    explain: 'Du brauchst einen Cache, der das Ergebnis behält, sonst lädt der Klick neu. Jeder Prefetch, den niemand nutzt, kostet Datenvolumen, Akku und Serverlast. Lade darum nur bei Absicht vorab und nur lesende Requests.'
+    code:
+      lang: js
+      code: |
+        function prefetchOrder(id) {
+          void queryClient.query({
+            queryKey: ['order', id],                // derselbe Key wie auf der Detailseite
+            queryFn: () => getJson(`/api/orders/${id}`),
+            staleTime: 60_000,                      // frische Daten nicht nochmal laden
+          }).catch(() => {});                       // ein Prefetch darf still scheitern
+        }
+
+        link.addEventListener('pointerenter', () => prefetchOrder(id));
+        link.addEventListener('focus', () => prefetchOrder(id));
+  - point: 'In Angular ist **jedes `subscribe` ein eigener Request**. `switchMap` bricht ab, `shareReplay` teilt.'
+    explain: 'Laut angular.dev bricht `unsubscribe` einen laufenden Request ab. `switchMap` meldet sich von der alten Suche ab, sobald eine neue Eingabe kommt. `shareReplay` teilt einen Request mit allen Abonnenten.'
+    code:
+      lang: ts
+      code: |
+        results$ = this.query.valueChanges.pipe(
+          debounceTime(300),
+          switchMap((q) => this.http.get<Item[]>('/api/search', { params: { q } })), // alte Suche wird abgebrochen
+        );
+
+        user$ = this.http.get<User>('/api/user').pipe(shareReplay({ bufferSize: 1, refCount: true }));
+terms:
+  - { term: 'Deduplizierung', definition: 'Gleiche Requests, die gleichzeitig laufen, werden zu einem zusammengefasst. Alle Aufrufer bekommen dasselbe Promise.' }
+  - { term: 'In-flight-Promise', definition: 'Das Promise eines Requests, der gerade läuft. Wer es speichert und weitergibt, vermeidet doppelte Requests.' }
+  - { term: 'Race Condition', definition: 'Zwei asynchrone Vorgänge laufen gleichzeitig, und das Ergebnis hängt davon ab, welcher zuerst fertig wird. Beim Laden: Eine alte Antwort überschreibt eine neue.' }
+  - { term: 'AbortController', definition: 'Objekt mit einem signal und der Methode abort(). Das signal gibst du an fetch, abort() bricht den Request ab.' }
+  - { term: 'staleTime', definition: 'Option in TanStack Query: wie lange Daten als frisch gelten. In dieser Zeit lädt die Bibliothek sie nicht neu. Standard 0.' }
+  - { term: 'Prefetching', definition: 'Daten vorab laden, bevor der Nutzer sie anfordert, z.B. beim Darüberfahren mit der Maus.' }
+  - { term: 'Debounce', definition: 'Eine Aktion erst ausführen, wenn eine bestimmte Zeit lang kein neues Ereignis kam, z.B. 300 ms Tipp-Pause.' }
+related:
+  - performance/waterfalls-prioritaeten
+  - performance/request-weg
+  - performance/http-caching
+  - performance/events-effizient
+  - performance/code-splitting
+  - performance/navigation-bfcache
+  - performance/grosse-datenmengen
+  - performance/gefuehlte-performance
+interview:
+  - question: Was ist eine Race Condition beim Laden von Daten, und wie verhinderst du sie?
+    level: leicht
+    kind: Definition
+    short: |
+      Zwei Requests laufen gleichzeitig, und ihre Antworten kommen in anderer Reihenfolge an, als sie gestartet wurden. Dann überschreibt eine alte Antwort die neue, z.B. bei einem Suchfeld. Ich breche alte Requests mit `AbortController` ab oder ignoriere Antworten, die nicht zum neuesten Request gehören.
+    detail: |
+      Der Browser garantiert keine Reihenfolge der Antworten. Ein kurzes Suchwort mit vielen Treffern kann länger dauern als ein langes.
+
+      - **Abbrechen** spart Bandbreite und Arbeit im Browser.
+      - **Ignorieren** schützt auch dann, wenn nach dem `fetch` noch weitere asynchrone Schritte kommen. react.dev nennt ein `ignore`-Flag den zuverlässigsten Weg.
+
+      Am besten beides: abbrechen und vor dem Schreiben in den State prüfen.
+    pitfalls:
+      - 'Glauben, Debounce allein reiche. Auch nach einer Tipp-Pause kann eine langsame alte Antwort nach der neuen ankommen.'
+  - question: Was ist an diesem React-Code falsch?
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: jsx
+      code: |
+        useEffect(() => {
+          fetchResults(query).then((items) => setItems(items));
+        }, [query]);
+    short: |
+      Es gibt kein Cleanup. Ändert sich `query` schnell, laufen mehrere Requests. Die Antwort, die zuletzt ankommt, landet im State, auch wenn sie zu einer alten Eingabe gehört. Ich setze im Cleanup ein `ignore`-Flag und breche den Request zusätzlich mit `AbortController` ab.
+    detail: |
+      react.dev zeigt genau dieses Muster: `let ignore = false`, im Cleanup `ignore = true`, vor `setItems` prüfen. Im Development mountet Strict Mode jede Komponente zweimal. Du siehst dann zwei Requests im Network-Panel, laut react.dev ist das in Ordnung. In Produktion ist es einer.
+    example:
+      lang: jsx
+      code: |
+        useEffect(() => {
+          let ignore = false;
+          const controller = new AbortController();
+          fetchResults(query, { signal: controller.signal })
+            .then((items) => { if (!ignore) setItems(items); })
+            .catch((err) => { if (err.name !== 'AbortError') setError(err); });
+          return () => { ignore = true; controller.abort(); };
+        }, [query]);
+    pitfalls:
+      - 'Den `AbortError` als Fehlermeldung anzeigen. Ein Abbruch ist gewollt, kein Fehler.'
+  - question: Was ist der Unterschied zwischen Deduplizierung und Caching?
+    level: mittel
+    kind: Vergleich
+    short: |
+      Deduplizierung teilt einen Request, der **gerade läuft**: Drei Komponenten fragen gleichzeitig, es geht ein Request raus. Caching behält das **Ergebnis** eine Zeit lang: Auch wer später fragt, bekommt die Daten ohne neuen Request.
+    detail: |
+      Ein einfacher In-flight-Cache speichert das laufende Promise unter einem Schlüssel und löscht es, sobald es fertig ist. TanStack Query macht beides: Gleichzeitige Anfragen mit demselben Query-Key werden zusammengefasst. Wie lange das Ergebnis frisch bleibt, regelt `staleTime`. Standard ist 0, die Daten gelten also sofort als veraltet und werden beim nächsten Mount neu geladen.
+
+      Dazu kommt der HTTP-Cache des Browsers als eigene Ebene, gesteuert vom Server über `Cache-Control`.
+    pitfalls:
+      - 'Für Prefetching nur Deduplizierung nutzen. Ist der Prefetch vor dem Klick fertig, lädt der Klick neu.'
+  - question: 'Ein Request in `Promise.all` scheitert. Was passiert mit den anderen?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        const [user, news] = await Promise.all([
+          getJson('/api/user'),   // scheitert nach 100 ms
+          getJson('/api/news'),   // dauert 500 ms
+        ]);
+    short: |
+      `Promise.all` lehnt nach 100 ms ab, mit dem Fehler von `user`. Der News-Request läuft aber weiter, bis er fertig ist. Promises haben kein eingebautes Abbrechen. Sein Ergebnis geht einfach verloren.
+    detail: |
+      Willst du die anderen stoppen, gib allen dasselbe `AbortSignal` und ruf im `catch` `controller.abort()` auf. Sollen die anderen Ergebnisse trotzdem zählen (News zeigen, auch wenn der Nutzer fehlt), nimm `Promise.allSettled`: Es wartet auf alle und liefert je `{ status, value }` oder `{ status, reason }`.
+  - question: Du baust ein Suchfeld mit Vorschlägen. Worauf achtest du bei den Requests?
+    level: schwer
+    kind: Architektur
+    short: |
+      Das Feld zeigt jeden Buchstaben sofort. Die Suche startet erst nach einer kurzen Tipp-Pause (Debounce). Jede neue Suche bricht die alte ab, und vor dem Anzeigen prüfe ich, ob die Antwort zur aktuellen Eingabe gehört. Schon gesuchte Begriffe kommen aus einem Cache.
+    detail: |
+      - **Debounce** spart Requests, verhindert aber keine Race Condition.
+      - **Abbrechen** mit `AbortController` oder in Angular mit `switchMap`.
+      - **Cache pro Suchbegriff**: Wer „rea“ löscht und neu tippt, bekommt das Ergebnis sofort.
+      - Leere oder sehr kurze Eingaben gar nicht schicken.
+      - Fehler und Abbruch unterscheiden: `AbortError` still schlucken.
+
+      Mehr zu Debounce und Throttle in [Events effizient](/performance/events-effizient/).
+    pitfalls:
+      - 'Das Eingabefeld selbst debouncen. Dann wirkt schon das Tippen träge.'
+  - question: Wann lohnt sich Prefetching von Daten, und was kostet es?
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Wenn der nächste Schritt wahrscheinlich ist und die Daten nicht gleich wieder veralten: z.B. beim Darüberfahren oder Fokus auf einem Link. Jeder Prefetch, den niemand nutzt, kostet Datenvolumen, Akku und Serverlast.
+    detail: |
+      Prefetching braucht einen Cache, der das Ergebnis behält, bis der Klick kommt. In TanStack Query lädt man dazu mit demselben Query-Key vor und setzt eine `staleTime`. Laut Doku lädt die Methode nur, wenn die Daten älter als `staleTime` sind. Nicht genutzte vorab geladene Daten räumt die Bibliothek nach `gcTime` weg.
+
+      Nur lesende Requests vorab laden, nie etwas, das auf dem Server etwas ändert. Für ganze Seiten gibt es Speculation Rules, siehe [bfcache und Speculation Rules](/performance/navigation-bfcache/).
+exercises:
+  - title: Ein Promise teilen
+    task: |
+      Drei Komponenten rufen beim Start gleichzeitig `getJson('/api/user')` auf. Im Network-Panel stehen drei gleiche Requests.
+
+      Schreib eine Funktion `getJsonOnce(url)`, die für gleichzeitige Aufrufe nur einen Request schickt. Nach einem Fehler soll der nächste Aufruf es neu versuchen.
+    start:
+      lang: js
+      code: |
+        async function getJson(url) {
+          const res = await fetch(url);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.json();
+        }
+    goal: |
+      Gleichzeitige Aufrufe mit derselben URL bekommen dasselbe Promise. Sobald es fertig ist (Erfolg oder Fehler), startet der nächste Aufruf einen neuen Request.
+    hint: |
+      Speichere nicht das Ergebnis, sondern das laufende Promise in einer `Map`. Lösch den Eintrag in `finally`.
+    solution:
+      lang: js
+      code: |
+        const inFlight = new Map();
+
+        function getJsonOnce(url) {
+          if (!inFlight.has(url)) {
+            const promise = getJson(url).finally(() => inFlight.delete(url));
+            inFlight.set(url, promise);
+          }
+          return inFlight.get(url);
+        }
+    explanation: |
+      Der erste Aufruf legt das Promise ab, alle weiteren bekommen dasselbe. `finally` löscht den Eintrag nach Erfolg und nach Fehler. So bleibt kein Fehler im Cache hängen. Soll das Ergebnis auch für spätere Aufrufe reichen, speicherst du zusätzlich Wert und Zeitpunkt, wie `staleTime` in TanStack Query.
+  - title: Die Suche absichern
+    task: |
+      Die Suche schickt bei jeder Eingabe einen Request. Manchmal zeigt die Liste Treffer für ein älteres Suchwort.
+
+      Bau den Code so um, dass eine neue Suche die alte abbricht. Ein Abbruch soll keine Fehlermeldung zeigen.
+    start:
+      lang: js
+      code: |
+        input.addEventListener('input', async () => {
+          const res = await fetch(`/api/search?q=${encodeURIComponent(input.value)}`);
+          render(await res.json());
+        });
+    goal: |
+      Es läuft immer nur die neueste Suche. Ältere Requests werden abgebrochen, ihr `AbortError` wird still behandelt.
+    hint: |
+      Merk dir den Controller außerhalb des Listeners. Ein abgebrochener Controller bleibt abgebrochen, du brauchst pro Suche einen neuen.
+    solution:
+      lang: js
+      code: |
+        let controller;
+
+        input.addEventListener('input', async () => {
+          controller?.abort();                  // alte Suche abbrechen
+          controller = new AbortController();
+          try {
+            const url = `/api/search?q=${encodeURIComponent(input.value)}`;
+            const res = await fetch(url, { signal: controller.signal });
+            render(await res.json());
+          } catch (err) {
+            if (err.name !== 'AbortError') showError(err);
+          }
+        });
+    explanation: |
+      `abort()` lässt das `fetch` der alten Suche mit `AbortError` ablehnen. Laut MDN kann es auch das Lesen des Bodys abbrechen, also auch `res.json()`. Der `catch` filtert den Abbruch heraus. Mit einem Debounce davor sparst du zusätzlich Requests.
+  - title: Angular-Suche mit switchMap
+    task: |
+      In Angular startet jede Eingabe ein eigenes `subscribe`. Alte Suchen laufen weiter, und ihre Antworten überschreiben neue.
+
+      Bau daraus einen Stream mit Debounce, der alte Suchen abbricht.
+    start:
+      lang: ts
+      code: |
+        this.query.valueChanges.subscribe((q) => {
+          this.http.get<Item[]>('/api/search', { params: { q } })
+            .subscribe((items) => (this.items = items));
+        });
+    goal: |
+      Gesucht wird erst nach 300 ms Tipp-Pause, nicht bei gleicher Eingabe, und eine neue Suche bricht die laufende ab.
+    hint: |
+      `switchMap` beendet das innere Observable der vorigen Eingabe. Bei HttpClient bricht das den Request ab.
+    solution:
+      lang: ts
+      code: |
+        items$ = this.query.valueChanges.pipe(
+          debounceTime(300),
+          distinctUntilChanged(),
+          switchMap((q) => this.http.get<Item[]>('/api/search', { params: { q } })),
+        );
+        // im Template: @for (item of items$ | async; track item.id) { … }
+    explanation: |
+      Laut angular.dev bricht `unsubscribe` einen laufenden HttpClient-Request ab. `switchMap` meldet sich vom vorigen inneren Observable ab, sobald ein neuer Wert kommt. Die `async`-Pipe räumt beim Zerstören der Komponente auf.
+quiz:
+  - question: 'user dauert 400 ms, orders braucht die `user.id` und dauert 300 ms, news dauert 500 ms. Wie lange dauert dieser Code ungefähr?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        const newsPromise = getJson('/api/news');
+        const user = await getJson('/api/user');
+        const orders = await getJson(`/api/orders?user=${user.id}`);
+        const news = await newsPromise;
+    options:
+      - 'etwa 500 ms'
+      - 'etwa 700 ms'
+      - 'etwa 1200 ms'
+    answer: 1
+    explanation: |
+      news startet sofort und läuft neben der Kette. user → orders braucht 400 + 300 = 700 ms. news ist nach 500 ms schon fertig. Es zählt der längste Weg: etwa 700 ms.
+  - question: 'Richtig oder falsch: Scheitert ein Promise in `Promise.all`, bricht der Browser die anderen Requests ab.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. `Promise.all` lehnt sofort ab, aber die anderen Requests laufen weiter. Abbrechen musst du selbst, z.B. mit einem gemeinsamen `AbortSignal`.
+  - question: 'Womit lehnt `fetch` ab, wenn du `controller.abort()` ohne Argument aufrufst?'
+    options:
+      - 'Mit einer `DOMException` namens `AbortError`'
+      - 'Mit einer `DOMException` namens `TimeoutError`'
+      - 'Gar nicht, das Promise bleibt für immer offen'
+      - 'Es erfüllt sich mit `undefined`'
+    answer: 0
+    explanation: |
+      Ohne Grund setzt `abort()` laut MDN eine `DOMException` `AbortError` als Grund. `TimeoutError` kommt von `AbortSignal.timeout()`.
+  - question: Was ist an diesem Cache falsch?
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        const cache = new Map();
+        function getJsonCached(url) {
+          if (!cache.has(url)) cache.set(url, getJson(url));
+          return cache.get(url);
+        }
+    options:
+      - 'Map kann keine Promises speichern'
+      - 'Scheitert ein Request einmal, bekommen alle späteren Aufrufe dasselbe abgelehnte Promise'
+      - 'Gleichzeitige Aufrufe schicken trotzdem mehrere Requests'
+    answer: 1
+    explanation: |
+      Das Promise bleibt für immer in der Map, auch wenn es abgelehnt wurde. Lösch es bei einem Fehler (oder nach dem Ende, wenn du nur laufende Requests teilen willst). Gleichzeitige Aufrufe teilt dieser Code dagegen richtig.
+  - question: Was verringert die Zahl der Requests, die ein Suchfeld schickt? (mehrere richtig)
+    options:
+      - 'Debounce'
+      - 'Ein Cache für schon gesuchte Begriffe'
+      - '`AbortController`'
+      - '`Promise.all`'
+    answer: [0, 1]
+    explanation: |
+      Debounce schickt erst nach einer Tipp-Pause, ein Cache beantwortet bekannte Begriffe ohne Request. `AbortController` bricht laufende Requests ab: Gesendet wurden sie trotzdem. `Promise.all` wartet nur auf mehrere Promises.
+  - question: 'Ein Angular-Service gibt `this.http.get(''/api/user'')` zurück. Drei Komponenten abonnieren dieses Observable. Wie viele Requests gehen raus?'
+    options:
+      - '1'
+      - '3'
+      - '0'
+    answer: 1
+    explanation: |
+      Laut angular.dev löst jedes `subscribe` auf dasselbe HttpClient-Observable einen eigenen Request aus. Teilen kannst du es mit `shareReplay({ bufferSize: 1, refCount: true })` oder einem Service, der das Ergebnis hält.
+  - question: 'Richtig oder falsch: In Next.js laufen zwei gleiche `fetch`-GET-Aufrufe (gleiche URL, gleiche Optionen) in Layout und Page beim selben Server-Render nur einmal.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 0
+    explanation: |
+      Richtig. Laut Next.js-Doku werden solche `fetch`-Aufrufe während eines Server-Renders automatisch gemerkt (memoized). Das gilt nur für diesen einen Render, nicht über Requests hinweg, und nicht in Route Handlers.
+sources:
+  - { title: 'MDN: AbortController', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortController' }
+  - { title: 'MDN: AbortController.abort()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortController/abort' }
+  - { title: 'MDN: AbortSignal.timeout()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static' }
+  - { title: 'MDN: AbortSignal.any()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/any_static' }
+  - { title: 'MDN browser-compat-data: AbortSignal', url: 'https://github.com/mdn/browser-compat-data/blob/main/api/AbortSignal.json' }
+  - { title: 'MDN: Promise.all()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/all' }
+  - { title: 'MDN: Promise.allSettled()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/allSettled' }
+  - { title: 'react.dev: Synchronizing with Effects (Fetching data)', url: 'https://react.dev/learn/synchronizing-with-effects' }
+  - { title: 'react.dev: use', url: 'https://react.dev/reference/react/use' }
+  - { title: 'TanStack Query: Overview', url: 'https://tanstack.com/query/latest/docs/framework/react/overview' }
+  - { title: 'TanStack Query: Important Defaults', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/important-defaults' }
+  - { title: 'TanStack Query: useQuery (staleTime, gcTime)', url: 'https://tanstack.com/query/latest/docs/framework/react/reference/useQuery' }
+  - { title: 'TanStack Query: Query Cancellation', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/query-cancellation' }
+  - { title: 'TanStack Query: Prefetching', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/prefetching' }
+  - { title: 'TanStack Query: QueryClient', url: 'https://tanstack.com/query/latest/docs/reference/QueryClient' }
+  - { title: 'Angular: Making HTTP requests', url: 'https://angular.dev/guide/http/making-requests' }
+  - { title: 'Angular: Reactive data fetching with httpResource', url: 'https://angular.dev/guide/http/http-resource' }
+  - { title: 'Angular API: httpResource', url: 'https://angular.dev/api/common/http/httpResource' }
+  - { title: 'RxJS: switchMap (Quelltext und Doku)', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/operators/switchMap.ts' }
+  - { title: 'RxJS: shareReplay (Quelltext und Doku)', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/operators/shareReplay.ts' }
+  - { title: 'Next.js: fetch (Memoization)', url: 'https://nextjs.org/docs/app/api-reference/functions/fetch' }
+  - { title: 'Next.js: Fetching Data', url: 'https://nextjs.org/docs/app/getting-started/fetching-data' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import {
+  DedupPlayground,
+  ParallelPlayground,
+  SearchRacePlayground,
+} from '@/components/react/demos/performance/RequestsPlanenPlaygrounds';
+
+## Kurz gesagt
+
+Eine Seite holt ihre Daten mit vielen kleinen Requests. Wie du sie planst, entscheidet oft mehr über die Wartezeit als die Größe der Antworten. Vier Regeln helfen:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 240" role="img" aria-labelledby="rqp-ov-title">
+    <title id="rqp-ov-title">Vier Kacheln. Parallel: zwei Balken starten gleichzeitig. Nur einmal: drei Komponenten teilen einen Request. Abbrechen: ein alter Request wird gestoppt, ein neuer läuft. Vorab: Der Request startet beim Hover, noch vor dem Klick.</title>
+    <g fill="#fbf7fc" stroke="#d9cde0" strokeWidth="1.2">
+      <rect x="2" y="2" width="174" height="114" rx="8" />
+      <rect x="184" y="2" width="174" height="114" rx="8" />
+      <rect x="2" y="124" width="174" height="114" rx="8" />
+      <rect x="184" y="124" width="174" height="114" rx="8" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="14" y="24">Parallel</text>
+      <text x="196" y="24">Nur einmal</text>
+      <text x="14" y="146">Abbrechen</text>
+      <text x="196" y="146">Vorab laden</text>
+    </g>
+    <g fill="#f3e8f7" stroke="#8c7799" strokeWidth="1.2">
+      <rect x="14" y="38" width="100" height="14" rx="3" />
+      <rect x="14" y="58" width="140" height="14" rx="3" />
+      <rect x="14" y="78" width="70" height="14" rx="3" />
+      <rect x="196" y="36" width="44" height="14" rx="3" />
+      <rect x="196" y="56" width="44" height="14" rx="3" />
+      <rect x="196" y="76" width="44" height="14" rx="3" />
+      <rect x="14" y="162" width="80" height="14" rx="3" />
+    </g>
+    <rect x="300" y="52" width="46" height="22" rx="4" fill="#c21366" />
+    <text x="323" y="67" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="11" fill="#ffffff">API</text>
+    <g stroke="#5b4a63" strokeWidth="1.4" fill="none">
+      <path d="M240 43 L268 63 M240 63 H298 M240 83 L268 63" />
+      <path d="M86 158 L98 180 M98 158 L86 180" stroke="#c21366" strokeWidth="2.2" />
+    </g>
+    <rect x="102" y="186" width="62" height="14" rx="3" fill="#c21366" />
+    <g stroke="#1e1226" strokeWidth="1.5" strokeDasharray="3 3">
+      <line x1="206" y1="156" x2="206" y2="206" />
+      <line x1="284" y1="156" x2="284" y2="206" />
+    </g>
+    <rect x="206" y="176" width="98" height="14" rx="3" fill="#c21366" />
+    <g fontFamily="system-ui, sans-serif" fontSize="11" fill="#4a3a55">
+      <text x="210" y="166">Hover</text>
+      <text x="288" y="166">Klick</text>
+      <text x="14" y="108">gleichzeitig starten</text>
+      <text x="196" y="108">1 Request für 3</text>
+      <text x="14" y="228">alte Suche stoppen</text>
+      <text x="196" y="228">laden, bevor geklickt wird</text>
+    </g>
+  </svg>
+  <figcaption>Die vier Regeln dieser Lektion als Schema.</figcaption>
+</figure>
+
+- **Parallel:** Was nicht voneinander abhängt, startet gleichzeitig.
+- **Nur einmal:** Brauchen drei Komponenten dieselben Daten, reicht ein Request.
+- **Abbrechen:** Ist eine Antwort veraltet, bevor sie ankommt, brauchst du sie nicht.
+- **Vorab laden:** Was der Nutzer gleich braucht, kannst du vorher holen.
+
+```js
+await Promise.all([getUser(), getNews()]);       // parallel
+getUserOnce();                                   // nur einmal, auch bei 3 Aufrufen
+controller.abort();                              // alte Anfrage abbrechen
+link.onpointerenter = () => prefetchOrder(42);   // vorab laden
+```
+
+## Parallel oder nacheinander?
+
+Eine Kontoseite braucht drei Dinge. Die Werte sind ausgedacht:
+
+| Request | dauert | braucht vorher |
+| --- | --- | --- |
+| `user` | 400 ms | nichts |
+| `orders` | 300 ms | die `user.id` |
+| `news` | 500 ms | nichts |
+
+Nacheinander dauert das 400 + 300 + 500 = 1200 ms. Aber nur `orders` muss warten. `news` kann sofort starten. Dann zählt nur der **längste Weg**: `user` und danach `orders`, zusammen 700 ms.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 200" role="img" aria-labelledby="rqp-par-title">
+    <title id="rqp-par-title">Oben nacheinander: user 400 ms, dann orders 300 ms, dann news 500 ms, fertig nach 1200 ms. Unten parallel, wo möglich: user und news starten zugleich, orders startet nach user. Fertig nach 700 ms.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="4" y="16">Nacheinander: 1200 ms</text>
+      <text x="4" y="110">Parallel, wo möglich: 700 ms</text>
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">
+      <text x="4" y="37">user</text>
+      <text x="4" y="57">orders</text>
+      <text x="4" y="77">news</text>
+      <text x="4" y="131">user</text>
+      <text x="4" y="151">orders</text>
+      <text x="4" y="171">news</text>
+    </g>
+    <g fill="#c21366">
+      <rect x="60" y="26" width="90" height="14" rx="3" />
+      <rect x="150" y="46" width="68" height="14" rx="3" />
+      <rect x="60" y="120" width="90" height="14" rx="3" />
+      <rect x="150" y="140" width="68" height="14" rx="3" />
+    </g>
+    <g fill="#f3e8f7" stroke="#8c7799" strokeWidth="1.2">
+      <rect x="218" y="66" width="112" height="14" rx="3" />
+      <rect x="60" y="160" width="112" height="14" rx="3" />
+    </g>
+    <g stroke="#1e1226" strokeWidth="2" strokeDasharray="4 3">
+      <line x1="330" y1="22" x2="330" y2="86" />
+      <line x1="218" y1="116" x2="218" y2="180" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11" fill="#4a3a55">
+      <text x="224" y="151">braucht user.id</text>
+      <text x="60" y="194">Rot: die Kette. Sie bestimmt die Gesamtzeit.</text>
+    </g>
+  </svg>
+  <figcaption>Beispielwerte. Gestrichelt: Hier ist alles fertig.</figcaption>
+</figure>
+
+Ein Request startet beim Aufruf von `fetch()`, nicht beim `await`. Starte also Unabhängiges zuerst und warte später:
+
+<CodeCompare
+  lang="js"
+  badNote="Drei Stufen hintereinander: etwa 1200 ms."
+  goodNote="news läuft neben der Kette: etwa 700 ms."
+  bad={`const user = await getJson('/api/user');
+const orders = await getJson(\`/api/orders?user=\${user.id}\`);
+const news = await getJson('/api/news');`}
+  good={`const newsPromise = getJson('/api/news'); // startet sofort
+const user = await getJson('/api/user');
+const orders = await getJson(\`/api/orders?user=\${user.id}\`);
+const news = await newsPromise; // meist schon fertig`}
+/>
+
+Wie solche Ketten im Network-Panel aussehen und wie `Promise.all` sie flach macht: [Waterfalls und Priorität](/performance/waterfalls-prioritaeten/).
+
+<div className="not-prose demo-island" data-pagefind-ignore><ParallelPlayground /></div>
+
+### Wenn ein Request scheitert
+
+`Promise.all` scheitert, sobald ein Promise scheitert. Dann fehlen dir auch die News, obwohl sie da wären. `Promise.allSettled` wartet auf alle und liefert für jedes Ergebnis einen eigenen Status:
+
+```js
+const [user, news] = await Promise.allSettled([getJson('/api/user'), getJson('/api/news')]);
+// je { status: 'fulfilled', value } oder { status: 'rejected', reason }
+if (news.status === 'fulfilled') showNews(news.value);
+if (user.status === 'rejected') showLoginHint();
+```
+
+<Deeper>
+- Scheitert ein Promise in `Promise.all`, laufen die anderen Requests trotzdem weiter. Ein Promise kann nicht abbrechen, was es nur beobachtet. Willst du den Rest stoppen, gib allen dasselbe `AbortSignal` und ruf im `catch` `controller.abort()` auf.
+- Viele Requests auf einmal (z.B. 100 Artikel einzeln) sind selten gut. Besser ist ein Endpunkt, der alles in einer Antwort liefert, oder eine Grenze, wie viele gleichzeitig laufen. Warum bei HTTP/1.1 nur sechs Verbindungen gleichzeitig offen sind: [Waterfalls und Priorität](/performance/waterfalls-prioritaeten/).
+</Deeper>
+
+## Dieselben Daten nur einmal laden
+
+Kopfzeile, Seitenleiste und Profil zeigen alle den Namen des Nutzers. Jede Komponente lädt ihn selbst. Im Network-Panel stehen dann drei gleiche Requests. **Deduplizierung** (deduplication) heißt: Gleiche Requests, die gleichzeitig laufen, werden zu einem.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 250" role="img" aria-labelledby="rqp-dedup-title">
+    <title id="rqp-dedup-title">Oben ohne Teilen: Kopfzeile, Seitenleiste und Profil schicken je einen Request an die API, drei Requests. Unten mit geteiltem Promise: Alle drei fragen dasselbe Promise, nur ein Request geht an die API.</title>
+    <defs>
+      <marker id="rqp-ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="4" y="16">Ohne Teilen: 3 Requests</text>
+      <text x="4" y="140">Geteiltes Promise: 1 Request</text>
+    </g>
+    <g fill="#f3e8f7" stroke="#8c7799" strokeWidth="1.2">
+      <rect x="4" y="26" width="96" height="24" rx="4" />
+      <rect x="4" y="56" width="96" height="24" rx="4" />
+      <rect x="4" y="86" width="96" height="24" rx="4" />
+      <rect x="4" y="150" width="96" height="24" rx="4" />
+      <rect x="4" y="180" width="96" height="24" rx="4" />
+      <rect x="4" y="210" width="96" height="24" rx="4" />
+    </g>
+    <rect x="140" y="170" width="80" height="44" rx="6" fill="#e3f4ee" stroke="#0e5c4b" strokeWidth="1.4" />
+    <g fill="#c21366">
+      <rect x="266" y="26" width="88" height="84" rx="6" />
+      <rect x="266" y="150" width="88" height="84" rx="6" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">
+      <text x="12" y="42">Kopfzeile</text>
+      <text x="12" y="72">Seitenleiste</text>
+      <text x="12" y="102">Profil</text>
+      <text x="12" y="166">Kopfzeile</text>
+      <text x="12" y="196">Seitenleiste</text>
+      <text x="12" y="226">Profil</text>
+      <text x="180" y="189" textAnchor="middle" fill="#0e5c4b" fontWeight="700">1 Promise</text>
+      <text x="180" y="205" textAnchor="middle" fill="#0e5c4b">geteilt</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#ffffff" fontWeight="700" textAnchor="middle">
+      <text x="310" y="73">API</text>
+      <text x="310" y="197">API</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" fill="none" markerEnd="url(#rqp-ah)">
+      <path d="M100 38 H262" />
+      <path d="M100 68 H262" />
+      <path d="M100 98 H262" />
+      <path d="M100 162 L136 184" />
+      <path d="M100 192 H136" />
+      <path d="M100 222 L136 200" />
+      <path d="M220 192 H262" />
+    </g>
+  </svg>
+  <figcaption>Schema: Wer fragt, während der Request läuft, bekommt dasselbe Promise.</figcaption>
+</figure>
+
+```js
+// Drei Komponenten, ein Moment: drei gleiche Requests
+header.load(getJson('/api/user'));
+sidebar.load(getJson('/api/user'));
+profile.load(getJson('/api/user'));
+```
+
+### Ein Promise teilen
+
+Der Trick: Speichere nicht das Ergebnis, sondern das **laufende Promise** (in-flight promise). Wer währenddessen fragt, bekommt dasselbe Promise. Ist es fertig, wird der Eintrag gelöscht.
+
+```js
+const inFlight = new Map();
+
+function getJsonOnce(url) {
+  if (!inFlight.has(url)) {
+    const promise = getJson(url).finally(() => inFlight.delete(url)); // auch nach Fehler
+    inFlight.set(url, promise);
+  }
+  return inFlight.get(url);
+}
+```
+
+<Deeper>
+- **Der Schlüssel** muss alles enthalten, was die Antwort ändert: URL, Parameter, oft auch Sprache oder Nutzer. Sonst bekommt eine Komponente fremde Daten.
+- **Fehler** nicht im Cache lassen. Sonst bekommt jeder spätere Aufruf dasselbe abgelehnte Promise.
+- **Teilen und Abbrechen** vertragen sich schlecht: Bricht eine Komponente das geteilte `fetch` ab, verlieren alle die Daten. Brich einen geteilten Request erst ab, wenn niemand mehr wartet.
+- Nur **lesende** Requests teilen. Zwei Klicks auf „Bestellen“ sind zwei Bestellungen, kein Duplikat.
+</Deeper>
+
+Probier die drei Strategien aus. Klick auf „Seite laden“ und dann auf „Widget dazu“:
+
+<div className="not-prose demo-island" data-pagefind-ignore><DedupPlayground /></div>
+
+### Teilen oder behalten?
+
+Deduplizierung teilt nur, was **gerade läuft**. Kommt eine Komponente nach der Antwort, lädt sie neu. Ein **Cache** behält das Ergebnis eine Zeit lang. Bibliotheken wie TanStack Query machen beides. Gleiche Daten erkennt die Bibliothek am **Query-Key**:
+
+```js
+useQuery({
+  queryKey: ['user', userId],                      // gleicher Key = gleiche Daten
+  queryFn: ({ signal }) => getJson(`/api/users/${userId}`, { signal }),
+  staleTime: 30_000,                               // 30 s lang kein neuer Request
+});
+```
+
+Ohne `staleTime` gelten die Daten sofort als veraltet (stale). Der Standard ist 0. Gleichzeitige Anfragen fasst die Bibliothek trotzdem zusammen.
+
+<Deeper>
+- Laut TanStack-Doku lädt die Bibliothek veraltete Daten automatisch neu, wenn eine neue Komponente sie nutzt, das Fenster wieder den Fokus bekommt oder das Netz zurückkommt.
+- Nicht mehr genutzte Daten bleiben laut Doku 5 Minuten im Speicher (`gcTime`), dann räumt sie die Bibliothek weg.
+- Gescheiterte Requests versucht sie standardmäßig 3-mal neu, mit wachsender Pause.
+- Der **HTTP-Cache** des Browsers ist eine eigene Ebene darunter, gesteuert vom Server: [HTTP-Caching](/performance/http-caching/).
+</Deeper>
+
+## Alte Antworten verhindern
+
+Du tippst „react“ ins Suchfeld. Jeder Buchstabe startet eine Suche. Die Suche nach „r“ hat viele Treffer und ist langsam. Die nach „react“ ist schnell. Kommt „r“ zuletzt an, zeigt die Liste Treffer für „r“. Im Feld steht aber „react“.
+
+Das ist eine **Race Condition** (Wettlauf): Zwei Requests laufen gleichzeitig. Ihre Antworten kommen nicht unbedingt in der Reihenfolge an, in der sie gestartet sind.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 176" role="img" aria-labelledby="rqp-race-title">
+    <title id="rqp-race-title">Die Suche nach r startet zuerst und dauert lange. Die Suche nach react startet später und ist schnell fertig. Die Liste zeigt erst react, dann kommt die alte Antwort r an und überschreibt sie. Im Feld steht react, die Liste zeigt r.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">
+      <text x="4" y="31">Suche „r“</text>
+      <text x="4" y="61">Suche „react“</text>
+      <text x="4" y="101">Liste zeigt</text>
+    </g>
+    <rect x="92" y="20" width="208" height="14" rx="3" fill="#f3e8f7" stroke="#8c7799" strokeWidth="1.2" />
+    <rect x="160" y="50" width="56" height="14" rx="3" fill="#f3e8f7" stroke="#8c7799" strokeWidth="1.2" />
+    <rect x="216" y="88" width="84" height="20" rx="3" fill="#e3f4ee" stroke="#0e5c4b" strokeWidth="1.2" />
+    <rect x="300" y="88" width="56" height="20" rx="3" fill="#c21366" />
+    <g stroke="#1e1226" strokeWidth="1.5" strokeDasharray="3 3">
+      <line x1="216" y1="44" x2="216" y2="114" />
+      <line x1="300" y1="14" x2="300" y2="114" />
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="11">
+      <text x="222" y="102" fill="#0e5c4b">react</text>
+      <text x="306" y="102" fill="#ffffff">r</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#c21366" fontWeight="700">
+      <text x="4" y="140">Feld: „react“. Liste: Treffer für „r“.</text>
+    </g>
+    <text x="4" y="160" fontFamily="system-ui, sans-serif" fontSize="12" fill="#4a3a55">Die ältere, langsamere Antwort gewinnt.</text>
+  </svg>
+  <figcaption>Schema mit zwei von fünf Suchen. Zeit läuft nach rechts.</figcaption>
+</figure>
+
+```js
+input.addEventListener('input', async () => {
+  const items = await search(input.value);
+  render(items); // die letzte Antwort gewinnt, nicht die neueste Eingabe
+});
+```
+
+### Abbrechen mit AbortController
+
+Ein `AbortController` hat ein `signal` und die Methode `abort()`. Du gibst das Signal an `fetch`. Rufst du `abort()` auf, bricht der Request ab, und das Promise von `fetch` lehnt mit einem `AbortError` ab. Pro Request brauchst du einen neuen Controller: Ein abgebrochenes Signal bleibt abgebrochen.
+
+```js
+let controller;
+async function runSearch(q) {
+  controller?.abort();                         // alte Suche abbrechen
+  controller = new AbortController();
+  try {
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+    render(await res.json());
+  } catch (err) {
+    if (err.name !== 'AbortError') showError(err); // Abbruch ist kein Fehler
+  }
+}
+```
+
+<Deeper>
+- `AbortSignal.timeout(5000)` bricht nach 5 s ab, dann mit `TimeoutError` statt `AbortError`. Laut MDN zählt dabei nur aktive Zeit: Liegt die Seite im bfcache, pausiert der Timer.
+- `AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])` bricht ab, sobald eines der Signale abbricht.
+- Unterstützung laut MDN-Daten (geprüft Dezember 2026): `AbortSignal.timeout()` ab Chrome 124, Firefox 100, Safari 16. `AbortSignal.any()` ab Chrome 116, Firefox 124, Safari 17.4.
+- `abort()` kann laut MDN auch das Lesen der Antwort abbrechen, also `res.json()`.
+- Abbrechen stoppt nur den Browser. Der Server hat die Anfrage vielleicht schon bearbeitet.
+</Deeper>
+
+### Veraltete Antworten ignorieren
+
+Nicht jeder Schritt lässt sich abbrechen. Kommen nach dem `fetch` noch weitere asynchrone Schritte, hilft ein zweiter Schutz: Merk dir den neuesten Request und wirf ältere Antworten weg. In React steht das im Cleanup des Effects:
+
+```jsx
+useEffect(() => {
+  let ignore = false;
+  search(query).then((items) => {
+    if (!ignore) setItems(items); // nur die aktuelle Suche schreibt
+  });
+  return () => { ignore = true; }; // läuft, bevor die nächste Suche startet
+}, [query]);
+```
+
+<Deeper>
+- react.dev nennt ein `ignore`-Flag den zuverlässigsten Weg gegen diese Race Condition. `AbortController` allein reiche nicht, wenn nach dem `fetch` noch weitere asynchrone Schritte kommen.
+- Am besten beides: abbrechen spart Bandbreite, das Flag schützt den State.
+- Im Development mountet Strict Mode jede Komponente zweimal. Du siehst dann zwei Requests im Network-Panel. Laut react.dev ist das in Ordnung, in Produktion ist es einer.
+</Deeper>
+
+### Weniger Requests mit Debounce
+
+**Debounce** wartet, bis eine kurze Tipp-Pause kommt, z.B. 300 ms. Erst dann startet die Suche. Aus fünf Requests wird einer. Eine Race Condition kann es trotzdem geben, wenn du nach einer Pause weitertippst. Abbrechen oder Ignorieren brauchst du also weiter.
+
+```js
+let timer;
+input.addEventListener('input', () => {
+  clearTimeout(timer);
+  timer = setTimeout(() => runSearch(input.value), 300); // erst nach 300 ms Ruhe
+});
+```
+
+Debounce, Throttle und ihre Varianten im Detail: [Events effizient](/performance/events-effizient/).
+
+Probier es aus. Ohne Schutz gewinnt hier fast immer die falsche Antwort:
+
+<div className="not-prose demo-island" data-pagefind-ignore><SearchRacePlayground /></div>
+
+## Vorab laden (Prefetching)
+
+Ein Nutzer bewegt die Maus auf „Bestellung #42“. Bis er klickt, vergeht ein kurzer Moment. Startest du den Request schon jetzt, ist die Antwort beim Klick schon unterwegs oder da. Das heißt **Prefetching** (vorab laden).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 176" role="img" aria-labelledby="rqp-pre-title">
+    <title id="rqp-pre-title">Ohne Prefetch: Der Request startet erst beim Klick, danach wartet der Nutzer die ganze Ladezeit. Mit Prefetch: Der Request startet schon beim Hover. Beim Klick ist er fast fertig, die Wartezeit ist kurz.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="4" y="16">Ohne Prefetch</text>
+      <text x="4" y="104">Mit Prefetch beim Hover</text>
+    </g>
+    <g stroke="#1e1226" strokeWidth="1.5" strokeDasharray="3 3">
+      <line x1="40" y1="24" x2="40" y2="60" />
+      <line x1="130" y1="24" x2="130" y2="60" />
+      <line x1="40" y1="112" x2="40" y2="148" />
+      <line x1="130" y1="112" x2="130" y2="148" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11" fill="#4a3a55">
+      <text x="44" y="34">Hover</text>
+      <text x="134" y="34">Klick</text>
+      <text x="44" y="122">Hover</text>
+      <text x="134" y="122">Klick</text>
+    </g>
+    <rect x="130" y="40" width="130" height="14" rx="3" fill="#c21366" />
+    <rect x="40" y="128" width="130" height="14" rx="3" fill="#c21366" />
+    <g stroke="#0e5c4b" strokeWidth="2" fill="none">
+      <path d="M130 66 V72 H260 V66" />
+      <path d="M130 154 V160 H170 V154" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#0e5c4b" fontWeight="700">
+      <text x="140" y="88">Wartezeit nach dem Klick</text>
+      <text x="180" y="163">nur noch kurz</text>
+    </g>
+  </svg>
+  <figcaption>Schema. Rot: der Request für die Bestellung.</figcaption>
+</figure>
+
+Wichtig: Prefetching braucht einen Cache, der das Ergebnis **behält**. Nur laufende Requests teilen reicht nicht. Ist der Prefetch vor dem Klick fertig, würde der Klick sonst neu laden. Mit TanStack Query lädst du mit demselben Query-Key vor, den später die Detailseite nutzt:
+
+```js
+function prefetchOrder(id) {
+  void queryClient.query({
+    queryKey: ['order', id],                // derselbe Key wie auf der Detailseite
+    queryFn: () => getJson(`/api/orders/${id}`),
+    staleTime: 60_000,                      // frische Daten nicht nochmal laden
+  }).catch(() => {});                       // ein Prefetch darf still scheitern
+}
+```
+
+<Deeper>
+- In der aktuellen TanStack-Doku heißt die Methode `queryClient.query`. Das ältere `prefetchQuery` ist als veraltet markiert (geprüft Dezember 2026).
+- Laut Doku lädt die Methode nur, wenn die Daten älter als `staleTime` sind. Ohne `staleTime` lädt jeder Hover neu.
+- Nutzt keine Komponente die vorab geladenen Daten, räumt die Bibliothek sie nach `gcTime` weg.
+</Deeper>
+
+### Was Prefetching kostet
+
+Jeder Prefetch, den niemand nutzt, kostet Datenvolumen, Akku und Serverlast. Lade also nur vorab, was wahrscheinlich gebraucht wird: bei einer **Absicht** wie Hover oder Fokus. Nicht jeden Link auf der Seite gleich beim Laden.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 120" role="img" aria-labelledby="rqp-cost-title">
+    <title id="rqp-cost-title">Beispiel mit 20 Links zu je 15 Kilobyte. Alle beim Laden vorab: 300 Kilobyte. Nur bei Hover, zwei Links: 30 Kilobyte.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">
+      <text x="4" y="16">Alle 20 Links beim Laden: 300 kB</text>
+      <text x="4" y="66">Nur bei Hover (hier 2 Links): 30 kB</text>
+    </g>
+    <rect x="4" y="24" width="300" height="18" rx="3" fill="#c21366" />
+    <rect x="4" y="74" width="30" height="18" rx="3" fill="#0e5c4b" />
+    <text x="4" y="112" fontFamily="system-ui, sans-serif" fontSize="11" fill="#4a3a55">Beispielwerte: 20 Links, je 15 kB Daten.</text>
+  </svg>
+  <figcaption>Ausgedachte Werte. Ungenutzte Prefetches sind reine Kosten.</figcaption>
+</figure>
+
+<CodeCompare
+  lang="js"
+  badNote="Lädt alle 20 Bestellungen, auch wenn der Nutzer keine öffnet."
+  goodNote="Lädt nur, worauf der Nutzer zeigt. Fokus deckt die Tastatur ab."
+  bad={`// beim Laden: alle Bestellungen vorab
+orders.forEach((o) => prefetchOrder(o.id));`}
+  good={`// nur bei Absicht: Hover oder Fokus
+link.addEventListener('pointerenter', () => prefetchOrder(id));
+link.addEventListener('focus', () => prefetchOrder(id));`}
+/>
+
+Lade nur **lesende** Requests vorab, nie etwas, das auf dem Server etwas ändert. Für ganze Seiten gibt es Speculation Rules: [bfcache und Speculation Rules](/performance/navigation-bfcache/). JavaScript-Chunks vorab laden: [Code Splitting](/performance/code-splitting/).
+
+## Angular, React und Next.js
+
+| Aufgabe | Angular | React | Next.js (Server) |
+| --- | --- | --- | --- |
+| Gleiches nur einmal | `shareReplay` | TanStack Query (Query-Key) | `fetch` wird pro Render gemerkt |
+| Alte Suche stoppen | `switchMap`, `httpResource` | `ignore`-Flag, `signal` | – |
+| Vorab laden | Service, der das Ergebnis hält | `queryClient.query` | Preload-Funktion ohne `await` |
+
+### Angular
+
+Ein HttpClient-Observable startet erst beim `subscribe`. Laut angular.dev schickt **jedes** `subscribe` einen eigenen Request, und `unsubscribe` bricht einen laufenden Request ab. Daraus folgen zwei Werkzeuge aus RxJS: `switchMap` meldet sich von der alten Suche ab, sobald eine neue Eingabe kommt. `shareReplay` teilt einen Request mit allen Abonnenten.
+
+```ts
+results$ = this.query.valueChanges.pipe(
+  debounceTime(300),
+  switchMap((q) => this.http.get<Item[]>('/api/search', { params: { q } })), // alte Suche wird abgebrochen
+);
+
+user$ = this.http.get<User>('/api/user').pipe(shareReplay({ bufferSize: 1, refCount: true }));
+```
+
+<Deeper>
+- Ohne `refCount: true` bleibt `shareReplay` laut RxJS-Doku auch dann an der Quelle angemeldet, wenn niemand mehr zuhört.
+- `httpResource` lädt Daten abhängig von Signals. Ändert sich die Eingabe, während ein Request läuft, bricht die Ressource ihn laut angular.dev ab, bevor sie den neuen schickt. Die API ist laut angular.dev seit Version 22 stabil (geprüft Dezember 2026).
+</Deeper>
+
+### React
+
+Lädst du in einem Effect, schützt das `ignore`-Flag vor alten Antworten (siehe oben). react.dev nennt weitere Nachteile: kein Vorab-Laden, kein Cache, leicht Wasserfälle. Die Doku empfiehlt die Datenfunktionen deines Frameworks oder einen Client-Cache wie TanStack Query.
+
+Mit `use` und Suspense muss das Promise **gecacht** sein. Ein Promise, das beim Rendern neu entsteht, ist bei jedem Rendern ein neues. React zeigt dann immer wieder den Fallback. So sieht ein einfacher Cache aus, wie ihn react.dev zeigt:
+
+```jsx
+const cache = new Map();
+function fetchData(url) {
+  if (!cache.has(url)) cache.set(url, getJson(url)); // dasselbe Promise bei jedem Render
+  return cache.get(url);
+}
+
+function Albums() {
+  const albums = use(fetchData('/api/albums'));
+  return <AlbumList albums={albums} />;
+}
+```
+
+### Next.js
+
+In Server Components merkt sich Next.js `fetch`-Aufrufe mit `GET`, gleicher URL und gleichen Optionen während eines Renders (memoization). Rufen Layout und Page dieselbe URL ab, läuft der Request nur einmal. Für Datenbank-Aufrufe ohne `fetch` gibt es `React.cache`:
+
+```tsx
+import { cache } from 'react';
+
+// pro Server-Request nur einmal, egal wie viele Komponenten fragen
+export const getUser = cache(async (id: string) => db.user.findUnique({ where: { id } }));
+```
+
+<Deeper>
+- Die Memoization gilt laut Next.js-Doku nur für einen Render. Sie ist getrennt vom Daten-Cache, der über Requests hinweg bleibt.
+- In Route Handlers gilt sie nicht, sie gehören nicht zum Komponentenbaum.
+- Übergibst du ein `signal` von einem `AbortController`, schaltest du die Memoization für diesen `fetch` ab.
+- Die Doku empfiehlt eine Preload-Funktion: den Request früh ohne `await` starten, damit er parallel zu anderer Arbeit läuft. Dafür muss die Funktion gleiche Aufrufe zusammenfassen.
+</Deeper>
+
+## Typische Fehler
+
+### await in einer Schleife
+
+Jeder Durchlauf wartet auf den vorigen. Bei zehn unabhängigen Artikeln sind das zehn Stufen.
+
+```js
+for (const id of ids) items.push(await getJson(`/api/items/${id}`)); // nacheinander
+const all = await Promise.all(ids.map((id) => getJson(`/api/items/${id}`))); // parallel
+```
+
+### Fehler bleiben im Cache
+
+Ein Cache, der abgelehnte Promises behält, liefert den Fehler für immer aus.
+
+```js
+cache.set(url, getJson(url).catch((err) => {
+  cache.delete(url); // nächster Aufruf versucht es neu
+  throw err;
+}));
+```
+
+### Der Abbruch als Fehlermeldung
+
+Ein `AbortError` ist gewollt. Zeigst du ihn an, sieht der Nutzer bei jedem Tippen „Fehler“.
+
+```js
+try {
+  render(await fetch(url, { signal }).then((r) => r.json()));
+} catch (err) {
+  if (err.name !== 'AbortError') showError(err); // Abbruch still ignorieren
+}
+```
+
+### Einen abgebrochenen Controller wiederverwenden
+
+Ein Signal bleibt nach `abort()` abgebrochen. Jeder spätere `fetch` damit lehnt sofort ab.
+
+```js
+controller.abort();
+controller = new AbortController(); // für den nächsten Request immer neu
+```
+
+### Alles vorab laden
+
+Prefetching für jeden Link beim Laden kostet mehr, als es bringt. Lade bei Hover oder Fokus und setz eine `staleTime`, damit nicht jeder Hover neu lädt.
+
+```js
+link.addEventListener('pointerenter', () => prefetchOrder(id), { once: true }); // einmal reicht
+```

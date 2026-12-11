@@ -1,0 +1,1234 @@
+---
+title: Antipatterns und Mythen der Web-Performance
+navTitle: Antipatterns und Mythen
+topic: performance
+group: praxis
+summary: 'Ein Rückblick auf den ganzen Performance-Kurs: 14 typische Fehler, die Seiten langsam machen, von der Messung über Netzwerk, Bilder und JavaScript bis zu Bundle und Daten. Zu jedem siehst du, was passiert, warum es bremst und wie es besser geht. Dazu 8 verbreitete Mythen mit klarem Urteil: Stimmt, stimmt nicht oder kommt drauf an.'
+level: Fortgeschritten
+tags: [Antipatterns, Mythen, Code-Review, Lazy Loading, Caching, Lighthouse]
+cheatsheet:
+  - '**Erst messen, dann ändern.** Mit gedrosselter CPU (DevTools: 4x als Annäherung an ein Handy), mehrmals, vorher und nachher.'
+  - 'Im Flame Chart die größte **Self Time** suchen, nicht den breitesten Balken. Der breiteste ist oft nur der Aufrufer.'
+  - 'Unabhängige Requests **parallel** starten: erst alle `fetch()`, dann warten. Jede Stufe einer Kette kostet mindestens eine Rundreise.'
+  - 'Lange `max-age` nur für Dateien **mit Hash im Namen**. HTML bekommt `no-cache`.'
+  - 'Das **LCP-Bild** nie `loading="lazy"`. Es gehört ins HTML, gern mit `fetchpriority="high"`. Jedes Bild bekommt `width` und `height`.'
+  - 'Zu große Dateien: Ein Bild kostet dekodiert etwa **Breite × Höhe × 4 Bytes**. Bei Schriften nur WOFF2 und nur die Zeichen, die du brauchst.'
+  - 'Lange Schleifen nach etwa **50 ms** unterbrechen, mit einer echten neuen Task. `await Promise.resolve()` reicht nicht.'
+  - 'Fremde Skripte nie ohne `async` oder `defer` in den `head`. Ein langsamer fremder Server hält sonst die ganze Seite auf.'
+  - 'Jede Anmeldung braucht ein **Gegenstück**: Listener, Timer, Abos und Observer beim Aushängen wieder abmelden.'
+  - 'Kein dynamischer Zugriff wie `Icons[name]` auf einen Namespace. `''use client''` nur an die interaktiven Blätter.'
+  - 'Filtern und Seiten gehören auf den Server. Alte Antworten abbrechen (`AbortController`) oder ignorieren.'
+  - 'Mythen: **Lighthouse 100** heißt nicht schnell, der **Durchschnitt** reicht nicht (p75), **HTTP/2** ersetzt kein Bundling. Mehr Caching und SSR: **kommt drauf an**.'
+notes:
+  - point: '**Erst messen, dann ändern**, und zwar gedrosselt, mehrmals, vorher und nachher.'
+    explain: 'Auf deinem Laptop fühlt sich alles schnell an. Auf einem Mittelklasse-Handy wird derselbe Task schnell zum Long Task (länger als 50 ms). Die Chrome-Doku nimmt 4x CPU-Drosselung als Annäherung an ein Mobilgerät. Zeiten schwanken von Lauf zu Lauf, ein einzelner Lauf kann Zufall sein.'
+    code:
+      lang: js
+      code: |
+        // Erst messen, dann ändern, dann wieder messen
+        performance.mark('filter-start');
+        applyFilter();
+        performance.measure('filter', 'filter-start');
+  - point: 'Im Flame Chart nicht den breitesten Balken jagen, sondern die größte **Self Time**.'
+    explain: 'Der breiteste Balken ist oft nur der Aufrufer ganz oben. Er arbeitet selbst kaum. Self Time ist die Zeit, die eine Funktion selbst arbeitet, ohne ihre Kinder. Im Tab Bottom-Up sortiert DevTools danach.'
+    code:
+      lang: js
+      code: |
+        function onClick() {           // Total 120 ms, Self 2 ms
+          const rows = filterRows();   // Total 100 ms, Self 95 ms <- hier ansetzen
+          render(rows);                // Total 18 ms
+        }
+  - point: '**`await` in einer Schleife** macht aus unabhängigen Requests eine Kette.'
+    explain: 'Jede Stufe kostet mindestens eine Rundreise. Vier Requests mit je 300 ms sind nacheinander mindestens 1,2 s, parallel etwa 0,3 s. Ein Request startet beim Aufruf von `fetch()`, nicht beim `await`. Darum: erst alle starten, dann einmal warten.'
+    code:
+      lang: js
+      code: |
+        // schlecht: vier Stufen
+        for (const id of ids) {
+          items.push(await getJson(`/api/items/${id}`));
+        }
+
+        // gut: alle starten, einmal warten
+        const items = await Promise.all(
+          ids.map((id) => getJson(`/api/items/${id}`)),
+        );
+  - point: '**Lange `max-age` nur für Dateien mit Hash im Namen.** HTML bekommt `no-cache`.'
+    explain: 'Solange eine gespeicherte Antwort frisch ist, fragt der Browser gar nicht nach. Bei fester URL und einem Tag Cache sehen Nutzer nach dem Deploy bis zu 24 Stunden das alte CSS. Mit Hash im Namen bekommt jede Version eine neue URL, und das HTML zeigt immer auf die neue Datei.'
+    code:
+      lang: text
+      code: |
+        # schlecht
+        /styles.css
+        Cache-Control: max-age=86400
+
+        # gut
+        /index.html
+        Cache-Control: no-cache
+        /styles.8c1e2a.css
+        Cache-Control: max-age=31536000, immutable
+  - point: 'Das **LCP-Bild** bekommt nie `loading="lazy"`.'
+    explain: 'Mit lazy wartet der Browser auf CSS und Layout, bevor er das Bild überhaupt lädt. Das verzögert den LCP. Besser: Bild eager lassen, `fetchpriority="high"` setzen und Maße angeben. Vorsicht bei `next/image` und `NgOptimizedImage`: Sie laden standardmäßig lazy.'
+    code:
+      lang: html
+      code: |
+        <!-- schlecht -->
+        <img src="hero.avif" alt="…" loading="lazy">
+
+        <!-- gut -->
+        <img src="hero.avif" alt="…" width="1600" height="900"
+             fetchpriority="high">
+  - point: 'Jedes Bild braucht `width` und `height`, sonst **springt der Text**.'
+    explain: 'Ohne Maße kennt der Browser die Höhe vorher nicht. Lädt das Bild, rutscht der Text nach unten. Das ist ein Layout Shift und verschlechtert CLS. Mit `width` und `height` im HTML kennt der Browser das Seitenverhältnis schon vor dem Laden. Im CSS reicht `height: auto`.'
+    code:
+      lang: css
+      code: |
+        /* <img src="team.avif" alt="…" width="800" height="450"> */
+        img { max-width: 100%; height: auto; }
+  - point: '**Zu große Dateien**: Ein Bild kostet dekodiert etwa Breite × Höhe × 4 Bytes.'
+    explain: 'Ein Kamera-Foto mit 4000 × 2667 Pixeln braucht im Speicher rund 42,7 MB, obwohl es nur in 360 Pixeln Breite angezeigt wird. Biete mehrere Größen mit `srcset` an. Bei Schriften reicht WOFF2, und eine deutsche Seite braucht nur die lateinischen Zeichen.'
+    code:
+      lang: html
+      code: |
+        <img src="foto-720.avif" alt="…" width="720" height="480"
+             srcset="foto-360.avif 360w, foto-720.avif 720w, foto-1440.avif 1440w"
+             sizes="(min-width: 800px) 360px, 100vw">
+  - point: 'Lange Schleifen nach etwa **50 ms** unterbrechen, mit einer echten neuen Task.'
+    explain: '`await Promise.resolve()` sieht aus wie eine Pause, ist aber ein Microtask in derselben Task. Der Browser kommt nicht dazwischen. Für eine echte Pause brauchst du `setTimeout` oder `scheduler.yield()` mit Rückfall. Nach jedem Element zu yielden kostet mehr, als es bringt.'
+    code:
+      lang: js
+      code: |
+        let last = performance.now();
+        for (const item of items) {
+          processItem(item);
+          if (performance.now() - last > 50) {
+            await yieldToMain(); // setTimeout oder scheduler.yield()
+            last = performance.now();
+          }
+        }
+  - point: 'Fremde Skripte nie ohne **`async` oder `defer`** in den `head`.'
+    explain: 'Ein normales Skript hält das Parsen an. Ist der fremde Server langsam, ist deine Seite langsam. Fällt er aus, wartet die Seite laut web.dev bis zum Timeout. Noch besser für einen Chat ist eine Fassade, die das Skript erst beim Klick lädt.'
+    code:
+      lang: html
+      code: |
+        <head>
+          <script src="https://chat.example/widget.js" defer></script>
+        </head>
+  - point: 'Jede Anmeldung braucht ein **Gegenstück**: Listener, Timer, Abos und Observer wieder abmelden.'
+    explain: 'Ein vergessener Listener hält die alte Komponente fest. Der Garbage Collector räumt nur auf, was niemand mehr erreicht. Nach zehnmal Öffnen und Schließen liegen so zehn alte Komponenten im Speicher. Die Cleanup-Funktion im Effect meldet beim Aushängen wieder ab.'
+    code:
+      lang: jsx
+      code: |
+        useEffect(() => {
+          const onResize = () => setW(innerWidth);
+          window.addEventListener('resize', onResize);
+          return () => window.removeEventListener('resize', onResize);
+        }, []);
+  - point: "`'use client'` nur an die interaktiven Blätter, nicht oben in die Seite."
+    explain: 'Oben in der Seite macht es die Datei und alles, was sie importiert, zu Client-Code. Der ganze Code muss in den Browser und dort hydriert werden. Lege nur den Button in eine eigene Client Component. Dem Button gibst du nur, was er braucht.'
+    code:
+      lang: jsx
+      code: |
+        // CartButton.jsx beginnt mit 'use client'
+        export default function ProductPage({ product }) {
+          return <main>… <CartButton id={product.id} /></main>;
+        }
+  - point: '**Filtern und Seiten gehören auf den Server**, und alte Antworten müssen abgebrochen werden.'
+    explain: 'Alle 50.000 Bestellungen zu laden, um 20 zu zeigen, kostet Netz, Speicher und Rechenzeit. Der Server filtert und liefert eine Seite. Bei schnellem Tippen kann eine langsame alte Antwort die neue überschreiben (Race Condition). Darum bricht eine neue Suche die alte mit `AbortController` ab.'
+    code:
+      lang: js
+      code: |
+        let ctrl;
+        input.oninput = async () => {
+          ctrl?.abort();
+          ctrl = new AbortController();
+          render(await search(input.value, { signal: ctrl.signal }));
+        };
+terms:
+  - { term: 'Antipattern', definition: 'Eine Lösung, die naheliegend wirkt und oft benutzt wird, aber mehr schadet als nützt. Hier: eine Gewohnheit, die Seiten langsam macht.' }
+  - { term: 'Self Time', definition: 'Die Zeit, die eine Funktion selbst arbeitet, ohne die Funktionen, die sie aufruft. Total Time zählt die mit.' }
+  - { term: '75. Perzentil (p75)', definition: 'Der Wert, unter dem drei von vier Messungen liegen. Die Core Web Vitals bewerten diesen Wert, nicht den Durchschnitt.' }
+  - { term: 'Request-Kette', definition: 'Requests, die nacheinander laufen, weil jeder auf den vorigen wartet. Jede Stufe kostet mindestens eine Rundreise.' }
+  - { term: 'Content Hash', definition: 'Ein Prüfwert des Dateiinhalts im Dateinamen, z.B. `app.4f2a9c.js`. Neuer Inhalt, neuer Name. So kann die Datei lange im Cache bleiben.' }
+  - { term: 'Yielden', definition: 'Eine lange Arbeit unterbrechen und den Rest in einer neuen Task fortsetzen. Dazwischen kann der Browser Klicks verarbeiten und zeichnen.' }
+  - { term: 'Race Condition', definition: 'Zwei Abläufe laufen gleichzeitig, und das Ergebnis hängt davon ab, wer zuerst fertig ist. Bei Requests: Eine alte Antwort überschreibt eine neue.' }
+related:
+  - performance/lighthouse-crux
+  - performance/metriken-lab-feld
+  - performance/waterfalls-prioritaeten
+  - performance/http-caching
+  - performance/lcp-bild-layout-shifts
+  - performance/inp-verbessern
+  - performance/bundle-groesse
+  - performance/requests-planen
+  - performance/performance-audit
+  - performance/performance-interviewfragen
+interview:
+  - question: Nenne drei häufige Performance-Antipatterns und wie du sie behebst.
+    level: leicht
+    kind: Definition
+    short: |
+      Erstens `loading="lazy"` am LCP-Bild: Lazy weg, Bild ins HTML, `fetchpriority="high"`. Zweitens `await` in einer Schleife über unabhängige Requests: alle starten, dann mit `Promise.all` warten. Drittens lange `max-age` für Dateien ohne Hash im Namen: Content Hash in den Dateinamen, HTML mit `no-cache`.
+    detail: |
+      Gute Antworten nennen zu jedem Fehler auch den Grund:
+
+      - **Lazy am LCP-Bild:** Der Browser lädt es erst, wenn das Layout zeigt, dass es sichtbar ist. Die Ladeverzögerung wächst.
+      - **await in der Schleife:** Jede Stufe kostet mindestens eine Rundreise. Vier Stufen bei 300 ms sind mindestens 1,2 s.
+      - **Cache ohne Hash:** Unter derselben URL liegt nach dem Deploy neuer Inhalt. Der Browser nutzt bis zum Ablauf die alte Datei.
+
+      Wichtig für das Gespräch: Erst messen, dann ändern. Welcher Fehler zählt, zeigen die Daten.
+    pitfalls:
+      - 'Nur Regeln aufzählen, ohne Grund. Im Interview zählt das Warum.'
+  - question: 'Lighthouse zeigt 100, aber in CrUX ist INP schlecht. Wie passt das zusammen?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Lighthouse lädt die Seite einmal im Labor und klickt nichts an. INP gibt es nur im Feld, mit echten Klicks auf echten Geräten. Der Score sagt also nichts über die Reaktion auf Klicks. Die Felddaten zählen.
+    detail: |
+      Lighthouse ersetzt INP im Labor durch TBT. Eine gute TBT garantiert aber keinen guten INP: TBT endet beim Laden, langsame Klicks kommen oft später (Filter, Dialoge, große Renders).
+
+      Vorgehen: In CrUX oder eigenem RUM die langsamen Interaktionen finden, sie im Performance-Panel mit gedrosselter CPU nachstellen und die Phase suchen (Eingabeverzögerung, Verarbeitung, Darstellung).
+    pitfalls:
+      - 'Den Felddaten misstrauen, weil das Labor besser aussieht. Bei Widerspruch zählt das Feld.'
+  - question: Was ist an diesem Code langsam, und wie machst du ihn schneller?
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        const user = await getUser(id);
+        const posts = [];
+        for (const p of user.postIds) {
+          posts.push(await getPost(p));
+        }
+    short: |
+      Die Beiträge laden nacheinander, obwohl sie unabhängig sind. Jeder `await` in der Schleife wartet auf den vorigen. Besser: alle `getPost` starten und dann gemeinsam warten.
+    detail: |
+      Der erste `await` ist richtig: Die Beiträge hängen vom Nutzer ab. Danach aber gilt:
+
+      - Ein Request startet beim Aufruf von `fetch()`, nicht beim `await`.
+      - Mit `user.postIds.map(getPost)` starten alle sofort, `Promise.all` wartet auf alle.
+      - Soll ein Fehler nicht alles abbrechen, nimm `Promise.allSettled`.
+    example:
+      lang: js
+      code: |
+        const user = await getUser(id);
+        const posts = await Promise.all(user.postIds.map((p) => getPost(p)));
+    pitfalls:
+      - 'Hunderte Requests auf einmal starten. Bei sehr vielen IDs lieber einen Sammel-Endpunkt anbieten.'
+  - question: 'Nach einem Deploy sehen manche Nutzer einen Tag lang das alte Design. Woran liegt das?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Wahrscheinlich hat das CSS eine feste URL ohne Hash und eine lange `max-age`. Solange die gespeicherte Antwort frisch ist, fragt der Browser gar nicht nach. Lösung: Content Hash im Dateinamen, lange Cache-Zeit nur dafür, HTML mit `no-cache`.
+    detail: |
+      Mit Hash bekommt jede neue Version eine neue URL. Das HTML wird immer nachgefragt und zeigt auf die neue Datei. Die alte bleibt im Cache liegen, stört aber nicht.
+
+      Prüfen: Im Network-Panel die Spalte Size ansehen. „(disk cache)“ oder „(memory cache)“ heißt: kein Request ans Netz.
+    pitfalls:
+      - '`?v=3` statt Hash im Namen. Manche CDNs entfernen Query-Parameter aus dem Cache-Schlüssel.'
+  - question: 'Ein Kollege sagt: „SSR macht jede Seite schneller.“ Was antwortest du?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Kommt drauf an. Mit SSR steht der Inhalt früh im HTML, FCP und LCP kommen früh. Dafür steckt die Serverzeit in der TTFB, und bis zur Hydration reagiert die Seite nicht. Für eine statische Seite ist SSG oft besser.
+    detail: |
+      - **SSR:** HTML bei jedem Request. Gut für persönliche, oft wechselnde Inhalte.
+      - **SSG:** HTML einmal beim Build. Gleichbleibend schnelle TTFB, ideal für ein CDN.
+      - **Hydration:** Sichtbar heißt nicht bedienbar. Laut web.dev kann Hydration TBT und INP deutlich verschlechtern.
+
+      Die Wahl pro Route treffen, nicht für die ganze App.
+  - question: 'Dein Team will „alle Bilder lazy laden und alles ein Jahr cachen“. Was sagst du?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Beides stimmt nur für einen Teil. Lazy für Bilder unter dem sichtbaren Bereich, aber nie für das LCP-Bild. Ein Jahr Cache nur für Dateien mit Hash im Namen, HTML und persönliche Antworten anders. Und vorher wie nachher messen.
+    detail: |
+      Ein Vorschlag für die Regeln im Team:
+
+      - **Bilder:** Das Hero-Bild eager mit `fetchpriority="high"`. Alles darunter `loading="lazy"`. Jedes Bild mit `width` und `height`.
+      - **Frameworks:** `next/image` ist standardmäßig lazy. Ab Next.js 16 für das Hero-Bild `loading="eager"` plus `fetchPriority="high"` (oder `preload`), `priority` ist veraltet. In Angular `NgOptimizedImage` mit `priority`.
+      - **Cache:** gehashte Assets `max-age=31536000, immutable`. HTML `no-cache`. Persönliches `private, no-cache`. Sensibles `no-store`.
+      - **Prüfen:** LCP-Teilzeiten vorher und nachher, Cache-Treffer im Network-Panel.
+    pitfalls:
+      - 'Eine Regel ohne Ausnahme festschreiben. Wenn alles „wichtig“ ist, ist nichts wichtig, und wenn alles lazy ist, wartet auch das Wichtigste.'
+exercises:
+  - title: Drei Fehler im Seitenkopf
+    task: |
+      Der Kopf und der Anfang einer Shop-Seite haben drei Antipatterns. Finde sie und schreib eine bessere Version. Das Hero-Bild ist das größte Element oben. Der Chat ist nicht wichtig für den ersten Blick.
+    start:
+      lang: html
+      code: |
+        <head>
+          <script src="https://chat.example/widget.js"></script>
+          <link rel="stylesheet" href="/styles.css"> <!-- Cache-Control: max-age=31536000 -->
+        </head>
+        <body>
+          <img src="hero.avif" alt="Neue Kollektion" loading="lazy">
+        </body>
+    goal: |
+      Das fremde Skript hält das Parsen nicht mehr auf. Das CSS hat einen Hash im Namen. Das Hero-Bild lädt früh und hat Maße.
+    hint: |
+      Schau dir an: Wer blockiert den Parser? Was passiert mit einer festen URL nach dem nächsten Deploy? Was macht lazy mit dem größten Bild oben?
+    solution:
+      lang: html
+      code: |
+        <head>
+          <link rel="stylesheet" href="/styles.8c1e2a.css"> <!-- max-age=31536000, immutable -->
+          <script src="https://chat.example/widget.js" defer></script>
+        </head>
+        <body>
+          <img src="hero.avif" alt="Neue Kollektion"
+               width="1600" height="900" fetchpriority="high">
+        </body>
+    explanation: |
+      **Skript:** Ohne `async` oder `defer` hält es den Parser an. Fällt der fremde Server aus, wartet die Seite laut web.dev bis zum Timeout. Noch besser für einen Chat ist eine Fassade: ein Button, der das Skript erst beim Klick lädt.
+
+      **CSS:** Mit Hash im Namen bekommt jede Version eine neue URL. Erst dann passt ein Jahr Cache.
+
+      **Hero-Bild:** Ohne lazy findet der Preload Scanner es sofort. `fetchpriority="high"` lässt es nicht mit niedriger Priorität starten. `width` und `height` halten den Platz frei.
+  - title: Die alte Suche gewinnt
+    task: |
+      Bei schnellem Tippen zeigt die Liste manchmal Ergebnisse für einen alten Suchbegriff. Bau den Code so um, dass eine neue Suche die alte abbricht.
+    start:
+      lang: js
+      code: |
+        input.addEventListener('input', async () => {
+          const res = await fetch(`/api/search?q=${encodeURIComponent(input.value)}`);
+          renderList(await res.json());
+        });
+    goal: |
+      Nur die Antwort der neuesten Suche wird gerendert. Ältere Requests werden abgebrochen. Ein Abbruch erscheint nicht als Fehler.
+    hint: |
+      Pro Request ein neuer `AbortController`. Den alten vor dem neuen Request mit `abort()` stoppen. Ein Abbruch wirft einen Fehler mit dem Namen `AbortError`.
+    solution:
+      lang: js
+      code: |
+        let ctrl;
+        input.addEventListener('input', async () => {
+          ctrl?.abort();                 // alte Suche stoppen
+          ctrl = new AbortController();  // neuer Controller pro Request
+          try {
+            const res = await fetch(`/api/search?q=${encodeURIComponent(input.value)}`, { signal: ctrl.signal });
+            renderList(await res.json());
+          } catch (err) {
+            if (err.name !== 'AbortError') throw err; // Abbruch ist kein Fehler
+          }
+        });
+    explanation: |
+      Antworten kommen nicht in der Reihenfolge der Requests. Ohne Abbruch kann die langsame Antwort für „a“ nach der schnellen für „ab“ ankommen und sie überschreiben. Mit `abort()` lehnt der alte `fetch` mit `AbortError` ab, sein Ergebnis wird nie gerendert. Ein Debounce spart zusätzlich Requests, ersetzt den Abbruch aber nicht.
+  - title: Durchschnitt oder p75?
+    task: |
+      Acht Besuche haben diese LCP-Werte in Sekunden: 0,4 · 0,5 · 0,6 · 2,6 · 2,8 · 3,0 · 3,2 · 3,4. Rechne den Durchschnitt und das 75. Perzentil aus. Was sagt jeder Wert über die Grenze „gut bis 2,5 s“?
+    start:
+      lang: js
+      code: |
+        const lcp = [0.4, 0.5, 0.6, 2.6, 2.8, 3.0, 3.2, 3.4];
+        // Durchschnitt und p75 ausrechnen
+    goal: |
+      Du hast beide Zahlen und erklärst, warum der Durchschnitt hier ein falsches Bild gibt.
+    solution:
+      lang: js
+      code: |
+        const lcp = [0.4, 0.5, 0.6, 2.6, 2.8, 3.0, 3.2, 3.4];
+        const avg = lcp.reduce((a, b) => a + b, 0) / lcp.length;  // 2,0625
+        const sorted = [...lcp].sort((a, b) => a - b);
+        const p75 = sorted[Math.ceil(sorted.length * 0.75) - 1];  // sorted[5] = 3,0
+    explanation: |
+      Der Durchschnitt (rund 2,06 s) liegt unter 2,5 s und sieht gut aus. Das liegt an drei sehr schnellen Besuchen. Das 75. Perzentil (3,0 s) zeigt: Nur drei von acht Besuchen sind gut. Für die Core Web Vitals müssten drei von vier gut sein. Die Werte sind ein erfundenes Beispiel.
+quiz:
+  - question: 'Vier unabhängige Requests mit je 300 ms Rundreise laufen in einer Schleife mit `await`. Wie lange dauert das mindestens?'
+    kind: Vorhersage
+    options:
+      - '0,3 s'
+      - '0,6 s'
+      - '1,2 s'
+      - '2,4 s'
+    answer: 2
+    explanation: |
+      Jeder Request wartet auf den vorigen. Vier Stufen mal mindestens eine Rundreise sind 1,2 s. Parallel gestartet wären es ungefähr 0,3 s, weil alle gleichzeitig unterwegs sind.
+  - question: 'Richtig oder falsch: Mit HTTP/2 kostet ein zusätzlicher Chunk nichts mehr.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. HTTP/2 schickt viele Requests über eine Verbindung und macht sie billiger. Laut webpack-Doku kostet aber jeder Chunk weiter Planung, Header, Cache-Abfrage, Parsen und Ausführen.
+  - question: 'Eine Seite hat ein Hero-Bild oben, ein Logo im Kopf und eine Karte im Footer. Welches Bild bekommt `loading="lazy"`?'
+    options:
+      - 'Das Hero-Bild, weil es am größten ist'
+      - 'Das Logo, weil es klein ist'
+      - 'Die Karte im Footer'
+      - 'Alle drei, das spart immer'
+    answer: 2
+    explanation: |
+      Lazy spart nur bei Bildern, die anfangs nicht sichtbar sind. Das Hero-Bild ist wahrscheinlich das LCP-Element. Lazy würde es verzögern, bis das Layout zeigt, dass es sichtbar ist.
+  - question: 'Die Schleife soll den Hauptthread freigeben, bleibt aber ein einziger Long Task. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        for (const item of items) {
+          processItem(item);
+          await Promise.resolve();
+        }
+    options:
+      - 'Weil `processItem` zu langsam ist'
+      - 'Weil ein Microtask in derselben Task bleibt. Der Browser kommt nicht dazwischen.'
+      - 'Weil `await` in Schleifen verboten ist'
+    answer: 1
+    explanation: |
+      Microtasks laufen direkt im Anschluss, noch in derselben Task. Für eine echte Pause brauchst du eine neue Task, z.B. `setTimeout` oder `scheduler.yield()` mit Rückfall. Und nur etwa alle 50 ms, nicht nach jedem Element.
+  - question: 'Welche Aussagen sind Mythen? (Mehrere richtig)'
+    options:
+      - 'Lighthouse 100 heißt: Die Seite ist für alle Nutzer schnell.'
+      - 'async und defer laden beide parallel zum Parsen.'
+      - 'Der Durchschnitt reicht als Metrik.'
+      - 'Ein Virtual DOM ist immer schneller als eine gezielte DOM-Änderung.'
+    answer: [0, 2, 3]
+    explanation: |
+      Die zweite Aussage stimmt: Beide laden parallel. Der Unterschied liegt beim Ausführen (`defer` nach dem Parsen in Reihenfolge, `async` sofort). Lighthouse ist ein Laborlauf, bewertet wird das 75. Perzentil, und der Vergleich im Virtual DOM ist selbst Arbeit.
+  - question: 'LCP von acht Besuchen: 0,4 · 0,5 · 0,6 · 2,6 · 2,8 · 3,0 · 3,2 · 3,4 s. Welche Zahl liegt unter der Grenze „gut bis 2,5 s“?'
+    kind: Vorhersage
+    options:
+      - 'Der Durchschnitt'
+      - 'Das 75. Perzentil'
+      - 'Beide'
+      - 'Keine'
+    answer: 0
+    explanation: |
+      Der Durchschnitt ist rund 2,06 s, also scheinbar gut. Das 75. Perzentil ist 3,0 s. Nur das p75 zeigt, dass viele Besuche zu langsam sind.
+  - question: 'In einer Next.js-Seite steht `''use client''` ganz oben, weil ein Warenkorb-Button interaktiv ist. Was ist die Folge?'
+    options:
+      - 'Nur der Button wird Client-Code.'
+      - 'Die Datei und alles, was sie importiert, kommt ins Client-Bundle.'
+      - 'Die Seite wird nicht mehr auf dem Server gerendert.'
+    answer: 1
+    explanation: |
+      Laut react.dev markiert `'use client'` die Datei und alle ihre Importe als Client-Code. Client Components werden trotzdem vorgerendert, aber ihr Code muss in den Browser und hydriert werden. Besser: nur den Button in eine eigene Client Component legen.
+sources:
+  - { title: 'Chrome DevTools: Analyze runtime performance', url: 'https://developer.chrome.com/docs/devtools/performance' }
+  - { title: 'Chrome DevTools: Performance features reference', url: 'https://developer.chrome.com/docs/devtools/performance/reference' }
+  - { title: 'Chrome for Developers: Lighthouse performance scoring', url: 'https://developer.chrome.com/docs/lighthouse/performance/performance-scoring' }
+  - { title: 'Lighthouse: Score Variability', url: 'https://github.com/GoogleChrome/lighthouse/blob/main/docs/variability.md' }
+  - { title: 'web.dev: Web Vitals', url: 'https://web.dev/articles/vitals' }
+  - { title: 'web.dev: Why lab and field data can be different', url: 'https://web.dev/articles/lab-and-field-data-differences' }
+  - { title: 'web.dev: Prevent unnecessary network requests with the HTTP Cache', url: 'https://web.dev/articles/http-cache' }
+  - { title: 'RFC 9111: HTTP Caching', url: 'https://www.rfc-editor.org/rfc/rfc9111' }
+  - { title: 'web.dev: Optimize Largest Contentful Paint', url: 'https://web.dev/articles/optimize-lcp' }
+  - { title: 'web.dev: The performance effects of too much lazy loading', url: 'https://web.dev/articles/lcp-lazy-loading' }
+  - { title: 'web.dev: Optimize Cumulative Layout Shift', url: 'https://web.dev/articles/optimize-cls' }
+  - { title: 'web.dev: Choose the right image format', url: 'https://web.dev/articles/choose-the-right-image-format' }
+  - { title: 'Next.js: Image Component (Version 16)', url: 'https://nextjs.org/docs/app/api-reference/components/image' }
+  - { title: 'Angular: Getting started with NgOptimizedImage', url: 'https://angular.dev/guide/image-optimization' }
+  - { title: 'web.dev: Optimize long tasks', url: 'https://web.dev/articles/optimize-long-tasks' }
+  - { title: 'web.dev: Efficiently load third-party JavaScript', url: 'https://web.dev/articles/optimizing-content-efficiency-loading-third-party-javascript' }
+  - { title: 'WHATWG HTML: The script element', url: 'https://html.spec.whatwg.org/multipage/scripting.html#the-script-element' }
+  - { title: 'React: useEffect', url: 'https://react.dev/reference/react/useEffect' }
+  - { title: 'webpack: Tree Shaking', url: 'https://webpack.js.org/guides/tree-shaking/' }
+  - { title: 'webpack: SplitChunksPlugin', url: 'https://webpack.js.org/plugins/split-chunks-plugin/' }
+  - { title: 'react.dev: ''use client''', url: 'https://react.dev/reference/rsc/use-client' }
+  - { title: 'web.dev: Rendering on the Web', url: 'https://web.dev/articles/rendering-on-the-web' }
+  - { title: 'web.dev: How large DOM sizes affect interactivity', url: 'https://web.dev/articles/dom-size-and-interactivity' }
+  - { title: 'MDN: AbortController', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortController' }
+  - { title: 'react.dev: Render and Commit', url: 'https://react.dev/learn/render-and-commit' }
+  - { title: 'Svelte Blog: Virtual DOM is pure overhead (Rich Harris, 2018)', url: 'https://svelte.dev/blog/virtual-dom-is-pure-overhead' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import {
+  MythCardPlayground,
+  SpotAntipatternPlayground,
+} from '@/components/react/demos/performance/PerformanceAntipatternsPlaygrounds';
+
+## Kurz gesagt
+
+Die meisten langsamen Seiten haben keine exotischen Probleme. Sie haben dieselben paar Fehler, immer wieder. Diese Lektion sammelt sie aus dem ganzen Kurs. Jeder Fehler hat einen Link zu der Lektion, die ihn genau erklärt.
+
+Ein Klassiker als Beispiel. Eine einzige Zeile, und das wichtigste Bild der Seite kommt zuletzt:
+
+```html
+<!-- Das größte Bild oben, aber lazy: Es wartet aufs Layout -->
+<img src="hero.avif" alt="Neue Kollektion" loading="lazy">
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 214" role="img" aria-labelledby="pap-map-title">
+    <title id="pap-map-title">Übersicht der Lektion: 14 Antipatterns in sechs Gruppen. Messen 2, Netzwerk und Caching 2, Bilder und Schriften 3, JavaScript 3, Bundle und Rendering 2, Daten 2. Dazu 8 Mythen.</title>
+    <g fill="#f3e8f7" stroke="#c21366" strokeWidth="1.2">
+      <rect x="6" y="6" width="170" height="44" rx="6" />
+      <rect x="184" y="6" width="170" height="44" rx="6" />
+      <rect x="6" y="58" width="170" height="44" rx="6" />
+      <rect x="184" y="58" width="170" height="44" rx="6" />
+      <rect x="6" y="110" width="170" height="44" rx="6" />
+      <rect x="184" y="110" width="170" height="44" rx="6" />
+    </g>
+    <rect x="6" y="166" width="348" height="42" rx="6" fill="#1e1226" />
+    <g fontFamily="system-ui, sans-serif" fontSize="14" fontWeight="700" fill="#1e1226">
+      <text x="16" y="26">Messen</text>
+      <text x="194" y="26">Netzwerk, Caching</text>
+      <text x="16" y="78">Bilder, Schriften</text>
+      <text x="194" y="78">JavaScript</text>
+      <text x="16" y="130">Bundle, Rendering</text>
+      <text x="194" y="130">Daten</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12.5" fill="#4a3a55">
+      <text x="16" y="43">2 Antipatterns</text>
+      <text x="194" y="43">2 Antipatterns</text>
+      <text x="16" y="95">3 Antipatterns</text>
+      <text x="194" y="95">3 Antipatterns</text>
+      <text x="16" y="147">2 Antipatterns</text>
+      <text x="194" y="147">2 Antipatterns</text>
+    </g>
+    <text x="180" y="192" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="14" fontWeight="700" fill="#ffffff">Dazu 8 Mythen, jeweils mit Urteil</text>
+  </svg>
+  <figcaption>So ist die Lektion aufgebaut.</figcaption>
+</figure>
+
+Zu jedem Antipattern siehst du drei Dinge: was Leute tun, warum es bremst, und wie es besser geht. Ein **Antipattern** ist eine Lösung, die naheliegt und oft benutzt wird, aber mehr schadet als nützt. Fast jedes hier ist manchmal in Ordnung. Zum Problem wird es, wenn es die Regel ist.
+
+## Beim Messen
+
+### Am schnellen Rechner messen, und nur einmal
+
+Du klickst auf deinem Laptop, alles fühlt sich schnell an. Auf einem Mittelklasse-Handy rechnet dieselbe Seite aber deutlich länger. Ein Task, der bei dir harmlos ist, wird dort ein **Long Task** (länger als 50 ms, die Seite reagiert so lange nicht).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 140" role="img" aria-labelledby="pap-cpu-title">
+    <title id="pap-cpu-title">Beispiel: Dieselbe Aufgabe dauert auf dem Laptop 30 Millisekunden, unter der 50-Millisekunden-Grenze. Mit vierfacher CPU-Drosselung dauert sie 120 Millisekunden und ist ein Long Task.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="6" y="40">Laptop</text>
+      <text x="6" y="86">4x gedrosselt</text>
+    </g>
+    <rect x="100" y="26" width="60" height="20" rx="3" fill="#8c7799" />
+    <rect x="100" y="72" width="240" height="20" rx="3" fill="#c21366" />
+    <g fontFamily="ui-monospace, monospace" fontSize="12">
+      <text x="166" y="41" fill="#1e1226">30 ms</text>
+      <text x="334" y="87" textAnchor="end" fill="#ffffff">120 ms</text>
+    </g>
+    <path d="M200 14 V104" stroke="#c62828" strokeWidth="2" strokeDasharray="4 3" />
+    <text x="200" y="120" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="12" fontWeight="700" fill="#c62828">50 ms: ab hier Long Task</text>
+    <text x="6" y="136" fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#4a3a55">Beispielwerte, gerechnet</text>
+  </svg>
+  <figcaption>Schema. Die Chrome-Doku nimmt 4x CPU-Drosselung als Annäherung an ein Mobilgerät.</figcaption>
+</figure>
+
+Dazu schwanken Zeiten von Lauf zu Lauf. Ein einzelner Lauf kann Zufall sein. Also: drosseln, mehrmals messen, vorher und nachher vergleichen.
+
+```js
+// Erst messen, dann ändern, dann wieder messen
+performance.mark('filter-start');
+applyFilter();
+performance.measure('filter', 'filter-start'); // erscheint im Timings-Track
+```
+
+Mehr in [Das Performance-Panel lesen](/performance/devtools-performance/) und [Laden, Laufzeit, Rendering](/performance/performance-arten/).
+
+### Den breitesten Balken jagen
+
+Im **Flame Chart** des Performance-Panels läuft die Zeit nach rechts, der Aufrufstapel nach unten. Der breiteste Balken ist oft nur der Aufrufer ganz oben. Er arbeitet selbst kaum. Gesucht ist die Funktion mit der größten **Self Time**: der Zeit, die sie selbst arbeitet, ohne ihre Kinder.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="pap-flame-title">
+    <title id="pap-flame-title">Kleiner Flame Chart. Oben onClick, 120 Millisekunden breit, aber nur 2 Millisekunden Self Time. Darunter filterRows mit 100 Millisekunden, davon 95 selbst, und render mit 18 Millisekunden. Unter filterRows ein kurzer Aufruf compare mit 5 Millisekunden. Die größte Self Time hat filterRows.</title>
+    <rect x="20" y="20" width="300" height="24" rx="3" fill="#f3e8f7" stroke="#8c7799" />
+    <rect x="25" y="48" width="250" height="24" rx="3" fill="#c21366" />
+    <rect x="275" y="48" width="45" height="24" rx="3" fill="#f3e8f7" stroke="#8c7799" />
+    <rect x="25" y="76" width="13" height="24" rx="3" fill="#f3e8f7" stroke="#8c7799" />
+    <g fontFamily="ui-monospace, monospace" fontSize="12">
+      <text x="28" y="36" fill="#1e1226">onClick · Total 120 · Self 2</text>
+      <text x="44" y="64" fill="#ffffff">filterRows · Self 95</text>
+      <text x="279" y="64" fill="#1e1226">render</text>
+      <text x="44" y="92" fill="#1e1226">compare 5</text>
+    </g>
+    <path d="M150 104 V118" stroke="#c21366" strokeWidth="2" />
+    <text x="150" y="132" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="12.5" fontWeight="700" fill="#c21366">hier suchen: größte Self Time</text>
+    <text x="6" y="148" fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#4a3a55">Beispielwerte in ms</text>
+  </svg>
+  <figcaption>Schema. Breit heißt „hat lange gedauert, samt allem darunter“, nicht „ist selbst langsam“.</figcaption>
+</figure>
+
+```js
+function onClick() {           // Total 120 ms, Self 2 ms
+  const rows = filterRows();   // Total 100 ms, Self 95 ms ← hier ansetzen
+  render(rows);                // Total 18 ms
+}
+```
+
+Im Tab **Bottom-Up** sortiert DevTools nach Self Time. Markier aber vorher den Long Task, sonst mischt sich die ganze Aufnahme. Mehr in [Das Performance-Panel lesen](/performance/devtools-performance/).
+
+<Deeper>
+- Self Time = Total Time minus die Total Times der direkten Kinder. Im Beispiel: 100 − 5 = 95 ms für `filterRows`.
+- **Call Tree** folgt dem Aufrufweg von oben, **Bottom-Up** fasst gleiche Funktionen zusammen, **Event Log** zeigt alles der Reihe nach.
+- Im Feld sagt dir ein Long Task nicht, welches Skript schuld ist. Dafür gibt es Long Animation Frames mit `scripts`, siehe [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+</Deeper>
+
+## Netzwerk und Caching
+
+### await in einer Schleife
+
+Du brauchst vier Artikel. Die Schleife holt einen, wartet, holt den nächsten, wartet. Jeder Request wartet auf den vorigen, obwohl keiner den anderen braucht. Das ist eine **Request-Kette**. Jede Stufe kostet mindestens eine **Rundreise** (die Zeit hin zum Server und zurück).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 212" role="img" aria-labelledby="pap-chain-title">
+    <title id="pap-chain-title">Beispiel mit 300 Millisekunden pro Rundreise. Oben eine Treppe: vier Requests nacheinander, zusammen 1,2 Sekunden. Unten vier Requests gleichzeitig, zusammen etwa 0,3 Sekunden.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="6" y="16">Kette: 4 × 300 ms = 1,2 s</text>
+      <text x="6" y="136">Parallel: etwa 0,3 s</text>
+    </g>
+    <g fill="#c21366">
+      <rect x="20" y="26" width="72" height="14" rx="2" />
+      <rect x="92" y="44" width="72" height="14" rx="2" />
+      <rect x="164" y="62" width="72" height="14" rx="2" />
+      <rect x="236" y="80" width="72" height="14" rx="2" />
+    </g>
+    <g fill="#2e7d32">
+      <rect x="20" y="144" width="72" height="12" rx="2" />
+      <rect x="20" y="160" width="72" height="12" rx="2" />
+      <rect x="20" y="176" width="72" height="12" rx="2" />
+      <rect x="20" y="192" width="72" height="12" rx="2" />
+    </g>
+    <path d="M20 102 H308" stroke="#8c7799" strokeWidth="1" />
+    <g fontFamily="ui-monospace, monospace" fontSize="11" fill="#4a3a55">
+      <text x="20" y="114">0</text>
+      <text x="300" y="114">1,2 s</text>
+      <text x="100" y="180">fertig</text>
+    </g>
+  </svg>
+  <figcaption>Schema mit Beispielwerten. Wie lang eine Datei lädt, kommt noch dazu.</figcaption>
+</figure>
+
+<CodeCompare
+  lang="js"
+  badNote="Jeder Durchlauf wartet auf den vorigen: vier Stufen."
+  goodNote="Alle fetch() starten sofort, dann wird einmal gewartet."
+  bad={`const items = [];
+for (const id of ids) {
+  items.push(await getJson(\`/api/items/\${id}\`));
+}`}
+  good={`const items = await Promise.all(
+  ids.map((id) => getJson(\`/api/items/\${id}\`)),
+);`}
+/>
+
+Ein Request startet beim Aufruf von `fetch()`, nicht beim `await`. Darum reicht es, alle zuerst zu starten. Mehr in [Request-Waterfalls](/performance/waterfalls-prioritaeten/) und [Requests planen](/performance/requests-planen/).
+
+### Lange Cache-Zeit ohne Hash im Namen
+
+Du setzt für `styles.css` einen Tag Cache, damit es schneller geht. Dann änderst du das Design. Wer die Datei schon hat, bekommt das neue CSS erst, wenn der Tag vorbei ist. Denn solange eine gespeicherte Antwort **frisch** ist, fragt der Browser gar nicht nach.
+
+<CodeCompare
+  lang="text"
+  badNote="Feste URL, ein Tag Cache: Nach dem Deploy sehen Nutzer bis zu 24 Stunden das alte CSS."
+  goodNote="Neue Version, neue URL. Das HTML wird immer nachgefragt und zeigt auf die neue Datei."
+  bad={`/styles.css
+Cache-Control: max-age=86400`}
+  good={`/index.html
+Cache-Control: no-cache
+/styles.8c1e2a.css
+Cache-Control: max-age=31536000, immutable`}
+/>
+
+Der Hash im Namen (`8c1e2a`) kommt aus dem Inhalt. Ändert sich ein Zeichen, ändert sich der Name. Das können Vite, webpack, die Angular CLI und Next.js beim Build erledigen. Mehr in [HTTP-Caching](/performance/http-caching/) und [Cache Busting](/performance/cache-busting/).
+
+<Deeper>
+- `no-cache` heißt nicht „nicht speichern“, sondern „vor jeder Nutzung nachfragen“. „Nicht speichern“ ist `no-store`.
+- Fehlt `Cache-Control` ganz, schätzt der Cache selbst eine Lebensdauer. Setz den Header deshalb immer bewusst.
+- Ein `304 Not Modified` spart den Body, aber nicht die Rundreise. Nur eine frische Antwort kostet gar nichts.
+- Persönliche Antworten ohne `private` kann ein CDN anderen Nutzern zeigen.
+</Deeper>
+
+## Bilder und Schriften
+
+### Lazy Loading am LCP-Bild
+
+Das **LCP-Bild** ist das größte Bild oben auf der Seite. Wann es gezeichnet ist, bestimmt den LCP-Wert. Mit `loading="lazy"` lädt der Browser es erst, wenn das Layout zeigt, dass es im sichtbaren Bereich liegt. Er wartet also auf CSS und Layout, bevor er überhaupt anfängt.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 160" role="img" aria-labelledby="pap-lazy-title">
+    <title id="pap-lazy-title">Zwei Zeitleisten. Ohne lazy beginnt das Bild zu laden, während das HTML noch ankommt, und ist früh gezeichnet. Mit lazy warten das Bild erst auf CSS und Layout und ist deutlich später gezeichnet.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="6" y="16">ohne lazy</text>
+      <text x="6" y="86">mit lazy</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="6" y="24" width="80" height="16" rx="2" fill="#8c7799" />
+      <text x="12" y="36" fill="#ffffff">HTML</text>
+      <rect x="60" y="44" width="120" height="16" rx="2" fill="#2e7d32" />
+      <text x="66" y="56" fill="#ffffff">Bild lädt</text>
+      <rect x="6" y="94" width="80" height="16" rx="2" fill="#8c7799" />
+      <text x="12" y="106" fill="#ffffff">HTML</text>
+      <rect x="86" y="94" width="70" height="16" rx="2" fill="#f3e8f7" stroke="#8c7799" />
+      <text x="92" y="106" fill="#1e1226">CSS</text>
+      <rect x="156" y="94" width="44" height="16" rx="2" fill="#f3e8f7" stroke="#8c7799" />
+      <text x="160" y="106" fill="#1e1226">Layout</text>
+      <rect x="200" y="114" width="120" height="16" rx="2" fill="#c21366" />
+      <text x="206" y="126" fill="#ffffff">Bild lädt</text>
+    </g>
+    <g stroke="#1e1226" strokeWidth="2">
+      <path d="M186 40 V66" />
+      <path d="M326 110 V136" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fontWeight="700" fill="#1e1226">
+      <text x="192" y="56">LCP</text>
+      <text x="320" y="152" textAnchor="end">LCP, viel später</text>
+    </g>
+  </svg>
+  <figcaption>Schema, keine Messung. Ohne lazy findet ein Vorab-Parser (Preload Scanner) das Bild schon im HTML.</figcaption>
+</figure>
+
+<CodeCompare
+  badNote="Das LCP-Bild wartet aufs Layout und hat keine Maße."
+  goodNote="Eager, hohe Priorität, Platz reserviert."
+  bad={`<img src="hero.avif" alt="…" loading="lazy">`}
+  good={`<img src="hero.avif" alt="…" width="1600" height="900"
+     fetchpriority="high">`}
+/>
+
+Vorsicht mit Frameworks: `next/image` und `NgOptimizedImage` laden standardmäßig lazy. In Next.js 16 bekommt das Hero-Bild `loading="eager"` und `fetchPriority="high"` (die Eigenschaft `priority` ist dort veraltet). In Angular setzt du `priority`. Mehr in [Das LCP-Bild und Layout Shifts](/performance/lcp-bild-layout-shifts/).
+
+### Bilder ohne width und height
+
+Der Text steht schon da, du fängst an zu lesen. Dann lädt das Bild darüber, und der Text springt nach unten. Das ist ein **Layout Shift** und verschlechtert CLS. Der Browser kennt die Höhe des Bildes vorher nicht.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="pap-shift-title">
+    <title id="pap-shift-title">Drei kleine Bildschirme. Links: Ohne Maße steht der Text zuerst oben. Mitte: Das Bild lädt und schiebt den Text nach unten. Rechts: Mit width und height ist der Platz für das Bild von Anfang an frei, der Text bleibt stehen.</title>
+    <g fill="none" stroke="#1e1226" strokeWidth="1.5">
+      <rect x="6" y="20" width="104" height="130" rx="8" />
+      <rect x="128" y="20" width="104" height="130" rx="8" />
+      <rect x="250" y="20" width="104" height="130" rx="8" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fontWeight="700" fill="#1e1226">
+      <text x="58" y="14" textAnchor="middle">ohne Maße</text>
+      <text x="180" y="14" textAnchor="middle">Bild geladen</text>
+      <text x="302" y="14" textAnchor="middle">mit Maßen</text>
+    </g>
+    <g fill="#8c7799">
+      <rect x="16" y="32" width="84" height="8" rx="2" />
+      <rect x="16" y="46" width="70" height="8" rx="2" />
+      <rect x="138" y="96" width="84" height="8" rx="2" />
+      <rect x="138" y="110" width="70" height="8" rx="2" />
+      <rect x="260" y="96" width="84" height="8" rx="2" />
+      <rect x="260" y="110" width="70" height="8" rx="2" />
+    </g>
+    <rect x="138" y="32" width="84" height="54" rx="3" fill="#c21366" />
+    <rect x="260" y="32" width="84" height="54" rx="3" fill="#f3e8f7" stroke="#c21366" strokeDasharray="4 3" />
+    <path d="M118 50 L118 100" stroke="#c62828" strokeWidth="2" markerEnd="url(#pap-arrow)" />
+    <defs>
+      <marker id="pap-arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#c62828" />
+      </marker>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#4a3a55">
+      <text x="180" y="138" textAnchor="middle" fill="#c62828" fontWeight="700">Text springt</text>
+      <text x="302" y="138" textAnchor="middle">Platz frei</text>
+    </g>
+  </svg>
+  <figcaption>Schema. Mit width und height kennt der Browser das Seitenverhältnis, bevor das Bild da ist.</figcaption>
+</figure>
+
+<CodeCompare
+  lang="css"
+  badNote="Keine Maße: Höhe 0, bis das Bild da ist."
+  goodNote="Im HTML: width und height. Im CSS nur height: auto, damit das Bild schmaler werden darf."
+  bad={`/* <img src="team.avif" alt="…"> */
+img { max-width: 100%; }`}
+  good={`/* <img src="team.avif" alt="…" width="800" height="450"> */
+img { max-width: 100%; height: auto; }`}
+/>
+
+Dasselbe gilt für Werbung, Embeds und Banner, die später kommen: Platz vorher reservieren oder sie über den Inhalt legen. Mehr in [Das LCP-Bild und Layout Shifts](/performance/lcp-bild-layout-shifts/).
+
+### Zu große Dateien: Kamera-Original und ganze Schrift
+
+Ein Foto direkt aus der Kamera hat 4000 Pixel Breite. Angezeigt wird es in einer Karte mit 360 Pixeln. Der Browser lädt die große Datei trotzdem und **dekodiert** sie: Er entpackt sie in ein Pixelbild im Speicher. Das kostet etwa Breite × Höhe × 4 Bytes.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="pap-bytes-title">
+    <title id="pap-bytes-title">Zwei Vergleiche. Bild im Speicher: 4000 mal 2667 Pixel sind rund 42,7 Megabyte, 720 mal 480 Pixel rund 1,4 Megabyte. Schrift Montserrat latin: unkomprimiert im SFNT-Format (wie TTF) 97.924 Bytes, als WOFF2 37.956 Bytes.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="6" y="16">Bild im Speicher (dekodiert)</text>
+      <text x="6" y="100">Schrift, nur latin</text>
+    </g>
+    <rect x="6" y="24" width="340" height="18" rx="3" fill="#c21366" />
+    <rect x="6" y="48" width="11" height="18" rx="3" fill="#2e7d32" />
+    <rect x="6" y="108" width="300" height="18" rx="3" fill="#c21366" />
+    <rect x="6" y="132" width="116" height="18" rx="3" fill="#2e7d32" />
+    <g fontFamily="ui-monospace, monospace" fontSize="11.5">
+      <text x="12" y="37" fill="#ffffff">4000 × 2667 ≈ 42,7 MB</text>
+      <text x="22" y="61" fill="#1e1226">720 × 480 ≈ 1,4 MB</text>
+      <text x="12" y="121" fill="#ffffff">unkomprimiert (SFNT): 97.924 B</text>
+      <text x="128" y="145" fill="#1e1226">WOFF2: 37.956 B</text>
+    </g>
+    <text x="6" y="166" fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#4a3a55">Bild gerechnet, Schrift in der Schrift-Lektion gemessen</text>
+  </svg>
+  <figcaption>Schema. 720 × 480 reichen für 360 CSS-Pixel auf einem Bildschirm mit doppelter Pixeldichte.</figcaption>
+</figure>
+
+<CodeCompare
+  badNote="Ein Original für alle Größen."
+  goodNote="Der Browser wählt die passende Breite."
+  bad={`<img src="foto-original.jpg" alt="…">`}
+  good={`<img src="foto-720.avif" alt="…" width="720" height="480"
+     srcset="foto-360.avif 360w, foto-720.avif 720w, foto-1440.avif 1440w"
+     sizes="(min-width: 800px) 360px, 100vw">`}
+/>
+
+Bei Schriften ist es ähnlich. WOFF2 reicht, WOFF, TTF und EOT brauchst du nicht mehr. Und eine deutsche Seite braucht nur die lateinischen Zeichen:
+
+```css
+@font-face {
+  font-family: "Montserrat";
+  src: url("/fonts/montserrat-latin.woff2") format("woff2"); /* nur WOFF2 */
+  unicode-range: U+0000-00FF; /* lädt nur, wenn solche Zeichen vorkommen */
+}
+```
+
+Mehr in [Bildformate und Kompression](/performance/bildformate/), [Responsive Bilder](/html/responsive-bilder/) und [Schriften schnell laden](/performance/schrift-performance/).
+
+<Deeper>
+- Der `unicode-range` oben ist gekürzt. Typische latin-Teildateien nennen noch einige Zeichen mehr, etwa Anführungszeichen und das Euro-Zeichen. Nimm den Bereich, den dein Werkzeug fürs Subsetting ausgibt.
+- Ein zu kleines Subset ist auch ein Fehler: Fehlende Zeichen erscheinen in der Ersatzschrift. Für Namen in Nutzereingaben weitere Teildateien per `unicode-range` anbieten.
+- Animierte GIFs sind ein weiterer Klassiker. Ein `<video autoplay muted loop playsinline>` ist viel kleiner.
+</Deeper>
+
+## JavaScript
+
+### Lange Schleifen ohne echte Pause
+
+Ein Klick startet eine Schleife über 5.000 Einträge. Sie läuft am Stück, 400 ms lang. Während dieser Zeit kann der Browser nichts anderes tun: kein weiterer Klick, kein neues Bild. Das ist ein Long Task. Die Lösung heißt **Yielden**: die Arbeit unterbrechen und in einer neuen Task fortsetzen.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="pap-yield-title">
+    <title id="pap-yield-title">Beispiel. Oben ein Block von 400 Millisekunden. Ein Klick nach 100 Millisekunden muss bis zum Ende warten. Unten dieselbe Arbeit in Stücken von 50 Millisekunden mit kleinen Lücken. Der Klick kommt in der nächsten Lücke dran.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="6" y="16">ein Stück, 400 ms</text>
+      <text x="6" y="86">Stücke von 50 ms</text>
+    </g>
+    <rect x="6" y="24" width="320" height="22" rx="3" fill="#c21366" />
+    <g fill="#2e7d32">
+      <rect x="6" y="94" width="40" height="22" rx="3" />
+      <rect x="50" y="94" width="40" height="22" rx="3" />
+      <rect x="94" y="94" width="40" height="22" rx="3" />
+      <rect x="148" y="94" width="40" height="22" rx="3" />
+      <rect x="192" y="94" width="40" height="22" rx="3" />
+      <rect x="236" y="94" width="40" height="22" rx="3" />
+      <rect x="280" y="94" width="40" height="22" rx="3" />
+      <rect x="324" y="94" width="30" height="22" rx="3" />
+    </g>
+    <rect x="134" y="94" width="14" height="22" fill="#1e1226" />
+    <g stroke="#1e1226" strokeWidth="2">
+      <path d="M86 50 V64" />
+      <path d="M86 120 V132" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">
+      <text x="92" y="62">Klick wartet bis zum Ende</text>
+      <text x="92" y="144">Klick kommt in der Lücke dran</text>
+    </g>
+  </svg>
+  <figcaption>Schema mit Beispielwerten. Die Lücken sind klein, die Arbeit dauert insgesamt fast gleich lang.</figcaption>
+</figure>
+
+Die Falle: `await Promise.resolve()` sieht aus wie eine Pause. Es ist aber ein **Microtask** und läuft noch in derselben Task. Der Browser kommt nicht dazwischen.
+
+<CodeCompare
+  lang="js"
+  badNote="Kein echter Yield: Die Schleife bleibt ein einziger Long Task."
+  goodNote="Nach etwa 50 ms eine neue Task. Ein Klick kommt dazwischen dran."
+  bad={`for (const item of items) {
+  processItem(item);
+  await Promise.resolve();
+}`}
+  good={`let last = performance.now();
+for (const item of items) {
+  processItem(item);
+  if (performance.now() - last > 50) {
+    await yieldToMain(); // setTimeout oder scheduler.yield()
+    last = performance.now();
+  }
+}`}
+/>
+
+Mehr in [INP verbessern](/performance/inp-verbessern/) und [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/). Wie Tasks und Microtasks genau laufen, behandelt das Thema JavaScript.
+
+<Deeper>
+- `scheduler.yield()` stellt die Fortsetzung vor andere wartende Tasks. Safari kennt es laut MDN-Daten nicht (geprüft Dezember 2026), darum mit Rückfall auf `setTimeout`.
+- Nach jedem Element zu yielden kostet mehr, als es bringt. Ein Zeitbudget von etwa 50 ms ist ein guter Startwert.
+- Reicht Yielden nicht, kann reine Rechenarbeit in einen Web Worker. Der hat aber kein DOM.
+- Ähnliche Falle: `async` an einer Funktion macht sie nicht nebenläufig. `JSON.parse` oder eine Schleife nach dem `await` laufen am Stück.
+</Deeper>
+
+### Fremdes Skript ohne async oder defer im head
+
+Ein Chat-Widget steht als normales `<script>` im `head`. Der Browser hält beim Parsen an, holt die Datei vom fremden Server und führt sie aus. Erst dann geht es weiter. Ist der fremde Server langsam, ist deine Seite langsam. Fällt er aus, wartet die Seite laut web.dev bis zum Timeout.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 140" role="img" aria-labelledby="pap-head-title">
+    <title id="pap-head-title">Zwei Zeitleisten. Ohne Attribut: Das Parsen hält an und wartet auf den fremden Server, erst danach geht es weiter. Mit defer: Das Parsen läuft durch, das Skript lädt parallel und läuft nach dem Parsen.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="6" y="16">ohne Attribut</text>
+      <text x="6" y="80">mit defer</text>
+    </g>
+    <defs>
+      <pattern id="pap-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="3" height="6" fill="#c62828" />
+      </pattern>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="6" y="24" width="60" height="18" rx="2" fill="#8c7799" />
+      <rect x="66" y="24" width="170" height="18" fill="url(#pap-hatch)" opacity="0.5" />
+      <rect x="236" y="24" width="100" height="18" rx="2" fill="#8c7799" />
+      <text x="12" y="37" fill="#ffffff">parsen</text>
+      <text x="74" y="37" fill="#1e1226" fontWeight="700">wartet auf fremden Server</text>
+      <text x="242" y="37" fill="#ffffff">parsen</text>
+      <rect x="6" y="88" width="160" height="18" rx="2" fill="#8c7799" />
+      <text x="12" y="101" fill="#ffffff">parsen, ohne Pause</text>
+      <rect x="66" y="110" width="170" height="14" rx="2" fill="#f3e8f7" stroke="#8c7799" />
+      <text x="72" y="121" fill="#1e1226">Skript lädt parallel</text>
+      <rect x="236" y="88" width="30" height="18" rx="2" fill="#2e7d32" />
+      <text x="272" y="101" fill="#1e1226">läuft danach</text>
+    </g>
+  </svg>
+  <figcaption>Schema, keine Messung.</figcaption>
+</figure>
+
+<CodeCompare
+  badNote="Blockiert das Parsen und das erste Rendern."
+  goodNote="Lädt parallel. Für einen Chat noch besser: eine Fassade, die das Skript erst beim Klick lädt."
+  bad={`<head>
+  <script src="https://chat.example/widget.js"></script>
+</head>`}
+  good={`<head>
+  <script src="https://chat.example/widget.js" defer></script>
+</head>`}
+/>
+
+Auch mit `async` läuft der fremde Code auf deinem Hauptthread, oft genau während deines LCP oder ersten Klicks. Darum: nur laden, was du brauchst, und so spät wie möglich. Mehr in [Skripte von Drittanbietern](/performance/third-party-skripte/) und [script, async, defer](/html/script-laden/).
+
+### Listener und Timer ohne Aufräumen
+
+Eine Komponente meldet beim Einhängen einen Listener an `window` an. Beim Aushängen vergisst sie, ihn abzumelden. Der Listener hält die alte Komponente fest. Der **Garbage Collector** (die automatische Speicherbereinigung) räumt nur auf, was niemand mehr erreicht. Nach zehnmal Öffnen und Schließen liegen zehn alte Komponenten im Speicher.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 140" role="img" aria-labelledby="pap-leak-title">
+    <title id="pap-leak-title">Speicher über die Zeit bei mehrmaligem Öffnen und Schließen. Ohne Aufräumen steigt die Linie treppenförmig an. Mit Aufräumen geht sie nach jedem Schließen wieder auf dieselbe Höhe zurück.</title>
+    <path d="M30 14 V116 H350" fill="none" stroke="#1e1226" strokeWidth="1.5" />
+    <polyline points="30,104 60,84 75,92 105,72 120,80 150,60 165,68 195,48 210,56 240,36 255,44 290,24" fill="none" stroke="#c62828" strokeWidth="2.5" />
+    <polyline points="30,108 60,92 75,108 105,92 120,108 150,92 165,108 195,92 210,108 240,92 255,108 290,92 305,108" fill="none" stroke="#2e7d32" strokeWidth="2.5" />
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fontWeight="700">
+      <text x="296" y="28" fill="#c62828">ohne</text>
+      <text x="296" y="45" fill="#c62828">Aufräumen</text>
+      <text x="312" y="96" fill="#2e7d32">mit</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#4a3a55">
+      <text x="24" y="70" textAnchor="middle" transform="rotate(-90 24 70)">Speicher</text>
+      <text x="190" y="134" textAnchor="middle">öffnen, schließen, öffnen, schließen …</text>
+    </g>
+  </svg>
+  <figcaption>Schema, keine Messung.</figcaption>
+</figure>
+
+<CodeCompare
+  lang="jsx"
+  badNote="Angemeldet, aber nie abgemeldet."
+  goodNote="Die Cleanup-Funktion läuft beim Aushängen."
+  bad={`useEffect(() => {
+  const onResize = () => setW(innerWidth);
+  window.addEventListener('resize', onResize);
+}, []);`}
+  good={`useEffect(() => {
+  const onResize = () => setW(innerWidth);
+  window.addEventListener('resize', onResize);
+  return () => window.removeEventListener('resize', onResize);
+}, []);`}
+/>
+
+Die Regel: Jede Anmeldung braucht ein Gegenstück. Das gilt für Listener, `setInterval`, Abos auf Stores und Observer. In Angular hilft `takeUntilDestroyed` oder `DestroyRef.onDestroy`. Mehr in [Speicher und Memory Leaks](/performance/speicher-memory-leaks/).
+
+## Bundle und Rendering
+
+### Dynamischer Zugriff auf eine ganze Bibliothek
+
+Eine Icon-Komponente sucht das Icon per Name: `Icons[name]`. Welcher Name kommt, steht erst zur Laufzeit fest. Der Bundler kann also nicht wissen, welche Icons gebraucht werden. Er behält alle. **Tree Shaking** (ungenutzten Code beim Build entfernen) greift nicht.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 120" role="img" aria-labelledby="pap-icons-title">
+    <title id="pap-icons-title">Oben: Bei Icons in eckigen Klammern mit name landen alle zwölf Icons der Bibliothek im Bundle. Unten: Mit benannten Importen landen nur die zwei genutzten Icons im Bundle.</title>
+    <g fontFamily="ui-monospace, monospace" fontSize="12.5" fill="#1e1226">
+      <text x="6" y="16">Icons[name]</text>
+      <text x="6" y="76">{'{ Cart, User }'}</text>
+    </g>
+    <g fill="#c21366">
+      <rect x="130" y="6" width="14" height="14" rx="2" /><rect x="148" y="6" width="14" height="14" rx="2" />
+      <rect x="166" y="6" width="14" height="14" rx="2" /><rect x="184" y="6" width="14" height="14" rx="2" />
+      <rect x="202" y="6" width="14" height="14" rx="2" /><rect x="220" y="6" width="14" height="14" rx="2" />
+      <rect x="130" y="24" width="14" height="14" rx="2" /><rect x="148" y="24" width="14" height="14" rx="2" />
+      <rect x="166" y="24" width="14" height="14" rx="2" /><rect x="184" y="24" width="14" height="14" rx="2" />
+      <rect x="202" y="24" width="14" height="14" rx="2" /><rect x="220" y="24" width="14" height="14" rx="2" />
+      <rect x="130" y="66" width="14" height="14" rx="2" /><rect x="148" y="66" width="14" height="14" rx="2" />
+    </g>
+    <g fill="none" stroke="#8c7799" strokeDasharray="3 2">
+      <rect x="166" y="66" width="14" height="14" rx="2" /><rect x="184" y="66" width="14" height="14" rx="2" />
+      <rect x="202" y="66" width="14" height="14" rx="2" /><rect x="220" y="66" width="14" height="14" rx="2" />
+      <rect x="130" y="84" width="14" height="14" rx="2" /><rect x="148" y="84" width="14" height="14" rx="2" />
+      <rect x="166" y="84" width="14" height="14" rx="2" /><rect x="184" y="84" width="14" height="14" rx="2" />
+      <rect x="202" y="84" width="14" height="14" rx="2" /><rect x="220" y="84" width="14" height="14" rx="2" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">
+      <text x="244" y="26">alle 12 im Bundle</text>
+      <text x="244" y="86">nur 2 im Bundle</text>
+    </g>
+    <text x="6" y="116" fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#4a3a55">gefüllt: im Bundle · gestrichelt: entfernt</text>
+  </svg>
+  <figcaption>Schema mit 12 Beispiel-Icons.</figcaption>
+</figure>
+
+<CodeCompare
+  lang="js"
+  badNote="Der Name kommt erst zur Laufzeit: Alle Icons bleiben im Bundle."
+  goodNote="Feste Importe, eine kleine eigene Tabelle."
+  bad={`import * as Icons from 'icon-library';
+const Svg = Icons[name];`}
+  good={`import { Cart, User } from 'icon-library';
+const ICONS = { cart: Cart, user: User };
+const Svg = ICONS[name];`}
+/>
+
+Verwandte Klassiker: ganze CommonJS-Bibliotheken wie `lodash` statt `lodash-es`, und den Entwicklungs-Build messen statt des Produktions-Builds. Mehr in [Bundle-Größe](/performance/bundle-groesse/) und [Code Splitting](/performance/code-splitting/).
+
+### 'use client' ganz oben in der Seite
+
+Eine Produktseite in Next.js hat einen interaktiven Warenkorb-Button. Also schreibt jemand `'use client'` oben in die Seite. Damit werden die Datei **und alles, was sie importiert**, Client-Code. Der ganze Code muss in den Browser und dort **hydriert** werden: Das Framework führt ihn noch einmal aus und hängt die Listener an.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="pap-client-title">
+    <title id="pap-client-title">Zwei Komponentenbäume. Links ist die ganze Seite Client-Code: Seite, Kopf, Text, Galerie und Button sind gefüllt. Rechts ist nur der Warenkorb-Button Client-Code, der Rest bleibt auf dem Server.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="88" y="14" textAnchor="middle">use client oben</text>
+      <text x="272" y="14" textAnchor="middle">nur am Button</text>
+    </g>
+    <g stroke="#8c7799" strokeWidth="1.2">
+      <path d="M88 44 V56 M30 56 H146 M30 56 V66 M69 56 V66 M108 56 V66 M146 56 V66" fill="none" />
+      <path d="M272 44 V56 M214 56 H330 M214 56 V66 M253 56 V66 M292 56 V66 M330 56 V66" fill="none" />
+    </g>
+    <g fill="#c21366">
+      <rect x="56" y="22" width="64" height="22" rx="4" />
+      <rect x="12" y="66" width="36" height="22" rx="4" />
+      <rect x="51" y="66" width="36" height="22" rx="4" />
+      <rect x="90" y="66" width="36" height="22" rx="4" />
+      <rect x="128" y="66" width="36" height="22" rx="4" />
+      <rect x="312" y="66" width="36" height="22" rx="4" />
+    </g>
+    <g fill="#f3e8f7" stroke="#8c7799">
+      <rect x="240" y="22" width="64" height="22" rx="4" />
+      <rect x="196" y="66" width="36" height="22" rx="4" />
+      <rect x="235" y="66" width="36" height="22" rx="4" />
+      <rect x="274" y="66" width="36" height="22" rx="4" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="10.5" textAnchor="middle">
+      <text x="88" y="37" fill="#ffffff">Seite</text>
+      <text x="30" y="81" fill="#ffffff">Kopf</text>
+      <text x="69" y="81" fill="#ffffff">Text</text>
+      <text x="108" y="81" fill="#ffffff">Galerie</text>
+      <text x="146" y="81" fill="#ffffff">Button</text>
+      <text x="272" y="37" fill="#1e1226">Seite</text>
+      <text x="214" y="81" fill="#1e1226">Kopf</text>
+      <text x="253" y="81" fill="#1e1226">Text</text>
+      <text x="292" y="81" fill="#1e1226">Galerie</text>
+      <text x="330" y="81" fill="#ffffff">Button</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#4a3a55">
+      <text x="88" y="110" textAnchor="middle">alles ins Client-Bundle</text>
+      <text x="272" y="110" textAnchor="middle">nur der Button</text>
+      <text x="6" y="140">gefüllt: Client-Code · hell: bleibt auf dem Server</text>
+    </g>
+  </svg>
+  <figcaption>Schema. Client Components werden trotzdem auf dem Server vorgerendert, ihr Code muss aber zusätzlich in den Browser.</figcaption>
+</figure>
+
+<CodeCompare
+  lang="jsx"
+  badNote="Die ganze Seite wird Client-Code."
+  goodNote="Die Seite bleibt Server Component, nur der Button ist Client-Code."
+  bad={`'use client';
+export default function ProductPage({ product }) {
+  return <main>… <CartButton id={product.id} /></main>;
+}`}
+  good={`// CartButton.jsx beginnt mit 'use client'
+export default function ProductPage({ product }) {
+  return <main>… <CartButton id={product.id} /></main>;
+}`}
+/>
+
+Die Next.js-Doku rät, `'use client'` an die interaktiven Blätter zu setzen. Gib dem Button nur, was er braucht (hier die ID), denn Props über die Grenze landen im HTML. Mehr in [Hydration, Streaming und Server Components](/performance/hydration-streaming/).
+
+## Daten
+
+### Alles laden, alles rendern
+
+Die Admin-Seite holt alle 50.000 Bestellungen und filtert im Browser. Angezeigt werden 20. Das kostet Netz, Speicher und Rechenzeit. Rendert die Seite dann auch noch alle Zeilen, wird der **DOM** (der Baum aller Elemente) riesig, und jeder Klick dauert länger.
+
+<CodeCompare
+  lang="js"
+  badNote="50.000 Zeilen über die Leitung, um 20 zu zeigen."
+  goodNote="Der Server filtert, sortiert und liefert eine Seite."
+  bad={`const all = await getJson('/api/orders');
+const shown = all.filter((o) => o.status === 'open').slice(0, 20);`}
+  good={`const page = await getJson(
+  '/api/orders?status=open&limit=20&after=' + lastId,
+);`}
+/>
+
+Brauchst du wirklich viele Zeilen im Browser, rendere nur die sichtbaren (**Virtualisierung**). Mehr in [Große Listen](/performance/grosse-datenmengen/).
+
+### Die alte Antwort gewinnt
+
+Du tippst „a“, dann „ab“. Zwei Suchen laufen. Die für „ab“ ist schneller fertig und wird angezeigt. Dann kommt die langsame Antwort für „a“ und überschreibt sie. Das ist eine **Race Condition**: Das Ergebnis hängt davon ab, wer zuerst fertig ist.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 130" role="img" aria-labelledby="pap-race-title">
+    <title id="pap-race-title">Zeitleiste. Die Suche nach a startet zuerst und dauert lange. Die Suche nach ab startet später und ist früher fertig. Die Liste zeigt erst ab, dann überschreibt die späte Antwort für a das richtige Ergebnis.</title>
+    <g fontFamily="ui-monospace, monospace" fontSize="12.5" fill="#1e1226">
+      <text x="6" y="30">„a“</text>
+      <text x="6" y="60">„ab“</text>
+    </g>
+    <rect x="40" y="18" width="270" height="16" rx="2" fill="#c62828" />
+    <rect x="110" y="48" width="110" height="16" rx="2" fill="#2e7d32" />
+    <g stroke="#1e1226" strokeWidth="2">
+      <path d="M220 68 V86" />
+      <path d="M310 38 V86" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12">
+      <text x="214" y="100" textAnchor="end" fill="#2e7d32" fontWeight="700">zeigt „ab“</text>
+      <text x="316" y="100" textAnchor="end" fill="#c62828" fontWeight="700">„a“ überschreibt</text>
+      <text x="6" y="124" fill="#4a3a55">nach rechts: Zeit · Schema, keine Messung</text>
+    </g>
+  </svg>
+  <figcaption>Antworten kommen nicht in der Reihenfolge der Requests.</figcaption>
+</figure>
+
+<CodeCompare
+  lang="js"
+  badNote="Jede Antwort schreibt, auch eine veraltete."
+  goodNote="Die neue Suche bricht die alte ab."
+  bad={`input.oninput = async () => {
+  render(await search(input.value));
+};`}
+  good={`let ctrl;
+input.oninput = async () => {
+  ctrl?.abort();
+  ctrl = new AbortController();
+  render(await search(input.value, { signal: ctrl.signal }));
+};`}
+/>
+
+`abort()` lässt den alten `fetch` mit `AbortError` scheitern, also fang den Fehler ab. In React gibt es dafür das `ignore`-Flag im Cleanup des Effects, in Angular bricht `switchMap` die alte Suche ab. Ein Debounce spart Requests, ersetzt den Abbruch aber nicht. Mehr in [Requests planen](/performance/requests-planen/).
+
+## Mythen
+
+Manche Sätze hört man in jedem Team. Einige stimmen, viele nur halb. Tipp erst selbst:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <MythCardPlayground />
+</div>
+
+Ein Mythos betrifft fast jede Seite: „async und defer sind dasselbe“. Beide laden parallel zum Parsen. Der Unterschied liegt beim Ausführen:
+
+```html
+<script src="/analytics.js" async></script> <!-- läuft, sobald es da ist -->
+<script src="/app.js" defer></script>       <!-- läuft nach dem Parsen, in Reihenfolge -->
+```
+
+Und so sieht der Mythos „Der Durchschnitt reicht“ an einem Beispiel aus:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 120" role="img" aria-labelledby="pap-p75-title">
+    <title id="pap-p75-title">Acht Besuche mit LCP 0,4, 0,5, 0,6, 2,6, 2,8, 3,0, 3,2 und 3,4 Sekunden auf einer Achse von 0 bis 4 Sekunden. Die Grenze für gut liegt bei 2,5 Sekunden. Der Durchschnitt von etwa 2,06 Sekunden liegt links davon und sieht gut aus. Das 75. Perzentil von 3,0 Sekunden liegt rechts davon.</title>
+    <rect x="20" y="40" width="200" height="28" fill="#e8f5e9" />
+    <path d="M20 68 H340" stroke="#1e1226" strokeWidth="1.5" />
+    <path d="M220 30 V76" stroke="#2e7d32" strokeWidth="2" strokeDasharray="4 3" />
+    <g fill="#8c7799">
+      <circle cx="52" cy="58" r="5" />
+      <circle cx="60" cy="58" r="5" />
+      <circle cx="68" cy="58" r="5" />
+      <circle cx="228" cy="58" r="5" />
+      <circle cx="244" cy="58" r="5" />
+      <circle cx="292" cy="58" r="5" />
+      <circle cx="276" cy="58" r="5" />
+    </g>
+    <circle cx="260" cy="58" r="6" fill="#c62828" />
+    <path d="M185 46 L185 70" stroke="#c21366" strokeWidth="3" />
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fontWeight="700">
+      <text x="185" y="26" textAnchor="middle" fill="#c21366">Ø 2,06 s</text>
+      <text x="260" y="26" textAnchor="middle" fill="#c62828">p75 3,0 s</text>
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="11" fill="#4a3a55">
+      <text x="20" y="84" textAnchor="middle">0</text>
+      <text x="220" y="84" textAnchor="middle">2,5 s</text>
+      <text x="340" y="84" textAnchor="end">4 s</text>
+    </g>
+    <text x="6" y="110" fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#4a3a55">grün: gut bis 2,5 s · 8 erfundene Besuche, LCP</text>
+  </svg>
+  <figcaption>Schema mit Beispielwerten. Der Durchschnitt sieht gut aus, weil drei Besuche sehr schnell sind. Das p75 zeigt das Problem.</figcaption>
+</figure>
+
+Alle acht Mythen zum Nachlesen:
+
+- **„Lighthouse 100 heißt: Die Seite ist schnell.“** Stimmt nicht. Lighthouse ist ein Laborlauf ohne echte Klicks. Bewertet werden Felddaten am 75. Perzentil. [Lighthouse und CrUX](/performance/lighthouse-crux/)
+- **„Mit HTTP/2 brauche ich kein Bundling mehr.“** Stimmt nicht. Requests werden billiger, nicht kostenlos. Jeder Chunk kostet Planung, Header, Parsen und Ausführen. [Code Splitting](/performance/code-splitting/)
+- **„async und defer sind dasselbe.“** Stimmt nicht. Siehe oben. [script, async, defer](/html/script-laden/)
+- **„Lazy Loading für alle Bilder spart immer Zeit.“** Stimmt nicht. Das LCP-Bild wird dadurch später. [Das LCP-Bild](/performance/lcp-bild-layout-shifts/)
+- **„Mehr Caching ist immer besser.“** Kommt drauf an. Ja für Dateien mit Hash, nein für HTML ohne Hash und für Persönliches im CDN. [HTTP-Caching](/performance/http-caching/)
+- **„Der Durchschnitt reicht als Metrik.“** Stimmt nicht. Schnelle Besuche verdecken langsame, bewertet wird p75. [Labor- und Felddaten](/performance/metriken-lab-feld/)
+- **„Ein Virtual DOM ist immer schneller als das echte DOM.“** Stimmt nicht. Der Vergleich von altem und neuem Stand ist selbst Arbeit. Große Renders sind eine typische Quelle für Long Tasks. [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/)
+- **„SSR macht jede Seite schneller.“** Kommt drauf an. Früher Inhalt ja, aber Serverzeit in der TTFB und keine Reaktion bis zur Hydration. [CSR, SSR, SSG](/performance/csr-ssr-ssg/)
+
+<Deeper>
+- **Virtual DOM:** Laut react.dev ändert React nur die DOM-Knoten, die sich zwischen zwei Renders unterscheiden. Den Unterschied muss React aber erst berechnen. Rich Harris (Svelte) nennt den Virtual DOM 2018 ein Programmiermodell, das „usually fast enough“ ist, keinen Geschwindigkeitsvorteil. Gegen eine gezielte direkte Änderung kann ein Vergleich plus dieselbe Änderung nicht gewinnen.
+- **Lighthouse:** Der Score schwankt auch ohne Codeänderung. Laut Lighthouse-Doku ist der Median aus 5 Läufen doppelt so stabil wie ein Lauf. Eine 100 ist laut Doku „extrem schwer“ und nicht erwartet.
+- **HTTP/2:** webpack begrenzt in production die parallelen Requests standardmäßig auf 30 und teilt erst ab 20 kB, genau wegen der Kosten pro Chunk.
+- **„Stimmt“** gibt es in dieser Liste nicht. Viele Mythen sind eine richtige Regel, die zu weit verallgemeinert wurde.
+</Deeper>
+
+## Im Code-Review erkennen
+
+Viele dieser Fehler sieht man schon im Code, ohne zu messen. Ein paar Suchmuster als Startpunkt. Ein Treffer ist ein Hinweis, kein Beweis:
+
+```bash
+# Beispiele für eine schnelle Suche mit ripgrep
+rg -A2 'for \(' src/ | rg 'await'                # await in einer Schleife?
+rg 'loading="lazy"'                                 # auch am Hero-Bild?
+rg "^'use client'" app/                             # ganz oben in Seiten?
+rg 'addEventListener' src/                          # gibt es das Gegenstück?
+```
+
+Übe das Erkennen hier. Jede Zeile hat eine kurze Erklärung:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <SpotAntipatternPlayground />
+</div>
+
+## Typische Fehler beim Optimieren
+
+Auch beim Beheben gibt es Antipatterns:
+
+- **Alles auf einmal ändern.** Dann weißt du nicht, was gewirkt hat. Eine Änderung, eine Messung.
+- **Regeln ohne Ausnahme.** „Alles lazy“, „alles `fetchpriority="high"`“, „alles ein Jahr cachen“. Wenn alles wichtig ist, ist nichts wichtig.
+- **Die falsche Teilzeit verbessern.** Steckt die LCP-Zeit in der TTFB, hilft ein kleineres Bild wenig.
+- **Nach einem Fix sofort CrUX prüfen.** Die 28 Tage enthalten noch alte Besuche.
+- **Labor gegen Feld ausspielen.** Bei Widerspruch zählt das Feld. Das Labor hilft, die Ursache zu finden.
+
+<CodeCompare
+  badNote="Fünf Bilder mit hoher Priorität: Keines ist mehr bevorzugt."
+  goodNote="Nur das LCP-Bild hoch, versteckte Karussell-Folien niedrig."
+  bad={`<img src="slide-1.avif" alt="…" fetchpriority="high">
+<img src="slide-2.avif" alt="…" fetchpriority="high">
+<img src="slide-3.avif" alt="…" fetchpriority="high">`}
+  good={`<img src="slide-1.avif" alt="…" fetchpriority="high">
+<img src="slide-2.avif" alt="…" fetchpriority="low">
+<img src="slide-3.avif" alt="…" fetchpriority="low">`}
+/>
+
+Wie du eine ganze Seite Schritt für Schritt prüfst, zeigt [Eine Seite prüfen und verbessern](/performance/performance-audit/).

@@ -1,0 +1,994 @@
+---
+title: Eine Seite prüfen und verbessern, auch auf schwachen Geräten
+navTitle: Performance-Audit
+topic: performance
+group: praxis
+summary: 'Ein Audit in sieben Schritten: Ziel wählen, Felddaten ansehen, im Labor nachstellen, Ursache finden, genau eine Sache ändern, neu messen und im Feld bestätigen. Dazu, warum dein Laptop zu schnell ist, wie du die CPU drosselst und kalibrierst und wie du ein echtes Android-Handy anschließt. Ein durchgerechnetes Beispiel (eine Produktseite), Performance-Budgets und eine Checkliste zum Kopieren.'
+level: Fortgeschritten
+tags: [Performance-Audit, CPU-Drosselung, Remote Debugging, Performance-Budget, Felddaten, Labordaten]
+cheatsheet:
+  - 'Die Audit-Schleife: **1** Ziel wählen, **2** Felddaten ansehen, **3** im Labor nachstellen, **4** Ursache finden, **5** eine Änderung, **6** neu messen, **7** im Feld bestätigen.'
+  - '**Ziel** heißt: eine Seite, eine Nutzergruppe (meist Handy), eine Kennzahl. Zum Beispiel „Produktseite, Handy, LCP am 75. Perzentil bis 2,5 s“.'
+  - '**Felddaten zuerst.** Sie sagen, ob es ein Problem gibt und welche Kennzahl. Das Labor sagt danach, warum.'
+  - 'Pro Runde **eine** Änderung. Sonst weißt du nicht, was gewirkt hat. Nach der Änderung **mehrmals** messen und den Median nehmen.'
+  - 'Dein Laptop ist viel schneller als die Handys deiner Nutzer. Im Performance-Panel bremst du die **CPU**: 4x gilt laut Chrome-Doku als Annäherung an ein Handy, 20x für schwache Geräte.'
+  - '**Calibrate** (seit Chrome 134) misst deinen Rechner und legt die Stufen **low-tier mobile** und **mid-tier mobile** an. Chrome empfiehlt meist mid-tier als typisches Handy.'
+  - 'Drosselung ist nur eine Annäherung: Die GPU wird nicht gebremst, langsamer Speicher und Hitze am Handy fehlen. Deshalb auch auf einem **echten Gerät** testen: `chrome://inspect`, USB-Debugging, **Port forwarding** für den Dev-Server.'
+  - 'Ein **Performance-Budget** ist eine Obergrenze für eine Kennzahl, z.B. LCP, Bundle-Größe oder Score. Wird es überschritten: optimieren, etwas entfernen oder das Neue nicht einbauen.'
+  - 'Budget-Rechnung für schwache Geräte: Soll ein Task bei 4x unter 50 ms bleiben, darf er auf dem Laptop höchstens 12,5 ms dauern.'
+notes:
+  - point: 'Ein **Performance-Audit** ist eine Prüfung mit festem Ablauf: sieben Schritte, dann beginnt die nächste Runde.'
+    explain: 'Du startest nicht beim ersten Tipp aus dem Internet. Erst das Ziel, dann Felddaten, Labor, Ursache, eine Änderung, neu messen und im Feld bestätigen. Wie beim Arzt: erst Beschwerden und Messwerte, dann eine Behandlung, später die Kontrolle.'
+    preview:
+      html: '<ol><li><b>Ziel</b> Seite, Kennzahl</li><li class="f"><b>Feld</b> CrUX oder RUM</li><li class="l"><b>Labor</b> nachstellen</li><li class="l"><b>Ursache</b> Panel, Waterfall</li><li><b>Ändern</b> nur eine Sache</li><li class="l"><b>Messen</b> Labor, mehrmals</li><li class="f"><b>Bestätigen</b> im Feld</li></ol><p>Blau: echte Nutzer. Rosa: dein Test.</p>'
+      css: |
+        body { font-size: 12px; color: #1e1226; margin: 0; }
+        ol { margin: 0; padding-left: 22px; }
+        li { padding: 3px 8px; margin-bottom: 4px; border: 1px solid #8c7799; border-radius: 6px; background: #fff; }
+        li.f { background: #e3effa; border-color: #1f6fb8; }
+        li.l { background: #fbe6ef; border-color: #c21366; }
+        p { margin: 6px 0 0; color: #4a3a55; }
+  - point: 'Das **Ziel** besteht aus drei Dingen: **eine Seite**, **eine Nutzergruppe**, **eine Kennzahl**.'
+    explain: 'Prüf nicht „die Website“. Nimm eine Seite mit vielen Besuchen oder mit Umsatz. Die Gruppe ist meist „Handy“, denn dort sind die Werte fast immer schlechter. Das Ziel schreibst du als Zahl am 75. Perzentil auf.'
+    code:
+      lang: js
+      code: |
+        const audit = {
+          page: '/produkt/wanderschuh-alpin', // eine Seite
+          users: 'Handy',                     // eine Gruppe
+          metric: 'LCP',                      // eine Kennzahl
+          target: 2500,                       // ms am 75. Perzentil, Grenze für „gut“
+        };
+  - point: '**Felddaten zuerst**, danach das Labor.'
+    explain: 'Felddaten sind Werte echter Besuche. Sie sagen dir, ob es überhaupt ein Problem gibt und bei wem. Das Labor zeigt danach, warum. Mit einem schlechten Lighthouse-Score anzufangen ist ein typischer Fehler: Er heißt nicht, dass echte Nutzer ein Problem haben.'
+    code:
+      lang: js
+      code: |
+        import { onLCP, onINP, onCLS } from 'web-vitals/attribution';
+
+        onLCP((m) => console.log('LCP', m.value, m.attribution.target));
+        onINP((m) => console.log('INP', m.value, m.attribution.interactionTarget));
+        onCLS((m) => console.log('CLS', m.value, m.attribution.largestShiftTarget));
+  - point: 'Im **Labor** stellst du das Problem unter gleichen Bedingungen nach: Produktions-Build, CPU und Netz gedrosselt, leerer Cache.'
+    explain: 'Den Dev-Server zu messen bringt nichts, Entwicklungs-Builds sind größer und langsamer als die Produktion. Für einen schnellen Überblick reicht Lighthouse. Die genaue Ursache zeigt das Performance-Panel der DevTools.'
+    code:
+      lang: bash
+      code: |
+        # Ein Laborlauf, nur Performance, Bericht im Browser öffnen
+        npx lighthouse https://shop.example/produkt/42 --only-categories=performance --view
+  - point: 'Dein Laptop ist viel schneller als die Handys deiner Nutzer. Darum bremst du die **CPU**.'
+    explain: 'Was bei dir flüssig wirkt, kann am Handy ein Long Task sein (über 50 ms). Im Performance-Panel wählst du bei CPU eine Stufe: 4x gilt laut Chrome-Doku als Annäherung an ein Handy, 20x an schwache Geräte. Die Rechnung ist einfach: Dauer mal Faktor.'
+    code:
+      lang: js
+      code: |
+        // Wie lange darf ein Task ungedrosselt auf dem Laptop dauern?
+        const laptopBudget = (targetMs, factor) => targetMs / factor;
+        laptopBudget(50, 4); // 12.5 ms
+  - point: '**Calibrate** misst deinen Rechner und legt die Stufen **low-tier mobile** und **mid-tier mobile** an.'
+    explain: 'Ein fester Faktor ist relativ zu deinem Rechner: 4x auf einem sehr schnellen Laptop ist schneller als 4x auf einem alten. Calibrate gibt es seit Chrome 134. Chrome empfiehlt meist mid-tier als typisches Handy. Du findest es unter Settings > Throttling > CPU throttling presets.'
+    code:
+      lang: bash
+      code: |
+        # Beispiel: kalibrierter Faktor 3,7 statt des Standards
+        npx lighthouse https://shop.example/produkt/42 --throttling.cpuSlowdownMultiplier=3.7
+  - point: 'Drosselung ist nur eine Annäherung. Teste auch auf einem **echten Android-Handy**.'
+    explain: 'Die GPU wird nicht gebremst, langsamer Speicher und Hitze am Handy fehlen. Mit Remote Debugging läuft die Seite auf dem Handy und die DevTools laufen am Rechner. Port forwarding öffnet deinen lokalen Dev-Server auf dem Handy.'
+    code:
+      lang: text
+      code: |
+        1. Handy: Entwickleroptionen → „USB-Debugging“ einschalten
+        2. Rechner: in Chrome chrome://inspect#devices öffnen
+        3. „Discover USB devices“ anhaken, Handy per USB anschließen
+        4. Am Handy das Debugging erlauben
+        5. Für den Dev-Server: „Port forwarding“ → 3000 → localhost:3000
+        6. Am Handy localhost:3000 öffnen, am Rechner auf „Inspect“ klicken
+  - point: 'Pro Runde **eine Änderung**.'
+    explain: 'Änderst du drei Dinge auf einmal und eine Kennzahl wird schlechter, weißt du nicht, welche Änderung schuld ist. Kleine Änderungen lassen sich außerdem leicht zurücknehmen. Hast du drei Ideen, kommen die anderen in Runde 2 und 3.'
+    code:
+      lang: html
+      code: |
+        <!-- Runde 1: nur das. Filter und Banner kommen in Runde 2 und 3. -->
+        <img src="schuh.avif" alt="Wanderschuh Alpin" width="800" height="800" fetchpriority="high">
+  - point: 'Nach der Änderung **mehrmals** messen und den **Median** vergleichen. Danach im Feld bestätigen.'
+    explain: 'Ein einzelner Laborlauf schwankt, ein Unterschied von ein paar hundert Millisekunden kann Zufall sein. Miss vorher und nachher mehrmals mit denselben Einstellungen. Ob der Fix bei echten Nutzern wirkt, zeigen erst die Felddaten. CrUX fasst 28 Tage zusammen. Eigenes RUM ist schneller, wenn jeder Messwert die Version mitbringt.'
+    code:
+      lang: bash
+      code: |
+        # Fünf Läufe, jeder als JSON gespeichert
+        for i in 1 2 3 4 5; do
+          npx lighthouse http://localhost:3000/produkt/42 --only-categories=performance \
+            --output=json --output-path=./lauf-$i.json
+        done
+  - point: 'Ein **Performance-Budget** ist eine Obergrenze für eine Kennzahl, die das Team nicht überschreiten will.'
+    explain: 'web.dev nennt drei Arten: Mengen (Größe, Requests), Zeiten (LCP, INP) und Regeln (Scores). Wird das Budget überschritten, gibt es drei Wege: etwas optimieren, etwas entfernen oder das Neue nicht einbauen. Das Budget einfach anzuheben gehört nicht dazu.'
+    code:
+      lang: json
+      code: |
+        "assertions": {
+          "largest-contentful-paint": ["error", { "maxNumericValue": 2500, "aggregationMethod": "median" }]
+        }
+  - point: 'Die **Checkliste**: Ziel, Feld, Labor, Ursache, Ändern und messen, Bestätigen und halten.'
+    explain: 'Kopier dir den Block und hak ihn bei jedem Audit ab. Er fasst die sieben Schritte und das Budget zusammen.'
+    code:
+      lang: text
+      code: |
+        Ziel
+        [ ] Eine Seite, eine Nutzergruppe (meist Handy), eine Kennzahl
+        Feld
+        [ ] PageSpeed Insights / CrUX, RUM mit web-vitals/attribution
+        Labor
+        [ ] Produktions-Build, CPU gedrosselt (mid-tier), leerer Cache
+        Ursache
+        [ ] LCP: Teilzeiten, INP: Long Task, CLS: Layout shifts
+        Ändern und messen
+        [ ] Genau eine Änderung, mehrmals messen, Median vergleichen
+        [ ] Einmal auf einem echten, günstigen Handy prüfen
+        Bestätigen und halten
+        [ ] Felddaten nach dem Release, Budget im Build
+terms:
+  - { term: 'Performance-Audit', definition: 'Eine geplante Prüfung einer Seite: messen, Ursache finden, verbessern und das Ergebnis bestätigen.' }
+  - { term: 'Felddaten', definition: 'Messwerte echter Besuche, z.B. aus CrUX oder eigenem RUM. Sie zeigen, wie es wirklich ist.' }
+  - { term: 'Labordaten', definition: 'Messwerte aus einem Test unter festen Bedingungen, z.B. Lighthouse oder Performance-Panel. Gut, um Ursachen zu finden.' }
+  - { term: 'CPU-Drosselung (CPU throttling)', definition: 'Die DevTools bremsen die CPU deines Rechners künstlich, damit Probleme langsamer Geräte sichtbar werden.' }
+  - { term: 'Kalibrierung (Calibrate)', definition: 'DevTools misst kurz deinen Rechner und berechnet daraus Drosselstufen, die einem schwachen und einem mittleren Handy nahekommen.' }
+  - { term: 'Remote Debugging', definition: 'DevTools am Rechner untersuchen eine Seite, die in Chrome auf einem angeschlossenen Android-Handy läuft.' }
+  - { term: 'Port forwarding', definition: 'Ein Port auf dem Handy wird zum Rechner weitergeleitet. So öffnet das Handy deinen lokalen Dev-Server unter localhost.' }
+  - { term: 'Performance-Budget', definition: 'Eine Obergrenze für eine Kennzahl, die das Team nicht überschreiten will, z.B. LCP 2,5 s oder 300 kB JavaScript.' }
+related:
+  - performance/core-web-vitals
+  - performance/metriken-lab-feld
+  - performance/devtools-performance
+  - performance/lighthouse-crux
+  - performance/performance-apis
+  - performance/lcp-bild-layout-shifts
+  - performance/inp-verbessern
+  - performance/bundle-groesse
+  - performance/performance-antipatterns
+interview:
+  - question: Eine Seite gilt als langsam. Wie gehst du vor?
+    level: mittel
+    kind: Architektur
+    short: |
+      In einer Schleife: Ziel festlegen (Seite, Nutzergruppe, Kennzahl), Felddaten ansehen, das Problem im Labor mit gedrosselter CPU nachstellen, die Ursache im Performance-Panel suchen, genau eine Sache ändern, mehrmals neu messen und das Ergebnis später in den Felddaten bestätigen.
+    detail: |
+      - **Felddaten zuerst** (PageSpeed Insights, CrUX oder eigenes RUM): Welche Kennzahl ist am 75. Perzentil schlecht, auf welchem Gerät?
+      - **Labor**: Performance-Panel oder Lighthouse, CPU und Netz gedrosselt, Produktions-Build.
+      - **Ursache**: LCP-Teilzeiten, Long Tasks, Layout-Shift-Spur, Waterfall im Network-Panel.
+      - **Eine Änderung pro Runde**, dann mehrmals messen (Median).
+      - **Im Feld bestätigen**: CrUX fasst 28 Tage zusammen, eigenes RUM zeigt es schneller.
+    pitfalls:
+      - 'Mit dem Lighthouse-Score anfangen statt mit den Felddaten.'
+      - 'Fünf Dinge auf einmal ändern. Dann weißt du nicht, was gewirkt hat.'
+  - question: Warum reicht es nicht, auf deinem Entwickler-Laptop zu messen?
+    level: leicht
+    kind: Zusammenhang
+    short: |
+      Dein Laptop ist viel schneller als die meisten Handys deiner Nutzer. Ein Task, der bei dir 30 ms dauert, ist auf einem langsamen Handy schnell ein Long Task. Darum drosselst du die CPU und testest auch auf einem echten Gerät.
+    detail: |
+      Laut Chrome-Blog sind am Handy außerdem der Speicher langsamer, die Speicherbandbreite kleiner, und das Gerät bremst sich bei Hitze selbst. Die CPU-Drosselung der DevTools bildet das nicht ab, auch die GPU wird nicht gebremst. Dazu kommen Netz und leerer Cache: Du hast die Seite meist schon im Cache, neue Besucher nicht.
+  - question: Was macht „Calibrate“ bei der CPU-Drosselung in Chrome DevTools?
+    level: mittel
+    kind: Definition
+    short: |
+      DevTools misst kurz die Geschwindigkeit deines Rechners und legt daraus zwei Stufen an: low-tier mobile und mid-tier mobile. Die Faktoren passen dann zu deinem Rechner, statt fest 4x oder 20x zu nehmen.
+    detail: |
+      Ein fester Faktor bremst einen schnellen und einen langsamen Rechner gleich stark, das Ergebnis ist also verschieden. Die Kalibrierung gibt es laut Chrome-Blog seit Chrome 134. Du startest sie unter Settings > Throttling > CPU throttling presets mit **Calibrate** und **Continue**. DevTools verlässt dabei kurz die Seite. Chrome empfiehlt meist **mid-tier** als typisches Handy. **low-tier** zeigt die langsamsten Geräte. Im Beispiel des Blogs ergab mid-tier auf dem Rechner des Autors 3,7x.
+    pitfalls:
+      - 'Glauben, die Drosselung bilde ein Handy genau nach. Laut Chrome-Doku kann sie das nicht, die CPU-Architektur ist anders.'
+  - question: 'Du hast drei Fixes auf einmal deployt. LCP wurde besser, INP schlechter. Was lief im Vorgehen falsch?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Es waren mehrere Änderungen in einer Runde. Jetzt weißt du nicht, welche INP verschlechtert hat. Besser: eine Änderung, neu messen, dann die nächste.
+    detail: |
+      Zum Eingrenzen: die Änderungen einzeln zurücknehmen oder einzeln im Labor messen, gedrosselt und mehrmals. Mit eigenem RUM und der Version in jedem Messwert siehst du, ab welchem Release sich INP änderte. Mit `web-vitals/attribution` siehst du außerdem, welches Element bei der langsamen Interaktion beteiligt war.
+  - question: Was ist ein Performance-Budget, und wie legst du die Grenzen fest?
+    level: mittel
+    kind: Architektur
+    short: |
+      Eine Obergrenze für Kennzahlen, die die Performance beeinflussen, z.B. LCP bis 2,5 s, höchstens 300 kB JavaScript beim Start oder ein Mindest-Score. Der Build prüft sie, damit die Seite nicht unbemerkt langsamer wird.
+    detail: |
+      web.dev nennt drei Arten: **Mengen** (Dateigrößen, Anzahl Requests), **Zeiten** (Kennzahlen wie LCP) und **Regeln** (Scores aus Lighthouse oder WebPageTest). Startpunkte: die Grenzen für „gut“ bei den Core Web Vitals, der heutige Stand der Seite (nicht schlechter werden) und die Mitbewerber. Wird ein Budget überschritten, gibt es laut web.dev drei Wege: etwas optimieren, etwas entfernen oder das Neue nicht einbauen.
+    pitfalls:
+      - 'Das Budget anheben, damit der Build wieder grün wird.'
+  - question: 'Ein Klick-Handler braucht auf deinem Laptop 30 ms. Was erwartest du auf einem Handy, das etwa viermal langsamer ist?'
+    level: schwer
+    kind: Vorhersage
+    short: |
+      Grob 120 ms. Das ist ein Long Task (über 50 ms). Für INP kommen noch Wartezeit vorher und Darstellung danach dazu, die Interaktion nähert sich also der Grenze von 200 ms.
+    detail: |
+      Das ist ein Modell: Dauer mal Faktor. In echt hängt es davon ab, was der Code tut. Speicherzugriffe und GPU-Arbeit bremsen anders. Fürs Budget heißt das: Soll der Handler bei 4x unter 50 ms bleiben, darf er auf dem Laptop höchstens 12,5 ms dauern. Prüf es mit CPU-Drosselung im Performance-Panel und auf einem echten Gerät.
+exercises:
+  - title: Einen Audit-Plan schreiben
+    task: |
+      Kundinnen schreiben: „Auf dem Handy reagiert der Größen-Filter im Shop ewig nicht.“ Füll den Plan für die erste Runde aus: welche Seite, welche Nutzer, welche Kennzahl, woher die Felddaten kommen, wie du im Labor nachstellst und was deine erste Vermutung ist.
+    start:
+      lang: js
+      code: |
+        const audit = {
+          page: '',
+          users: '',
+          metric: '',
+          field: '',
+          lab: '',
+          guess: '',
+        };
+    goal: |
+      Jeder Eintrag ist konkret. Die Kennzahl passt zum Symptom. Das Labor bildet die Nutzer nach.
+    hint: |
+      „Reagiert nicht“ ist ein Problem der Reaktionszeit. Welche Core Web Vital misst das? Und wie bremst du deinen Laptop auf Handy-Niveau?
+    solution:
+      lang: js
+      code: |
+        const audit = {
+          page: '/kategorie/schuhe',                    // dort ist der Filter
+          users: 'Handy (Android), 75. Perzentil',
+          metric: 'INP, Ziel: bis 200 ms',
+          field: 'CrUX für die URL + RUM mit web-vitals/attribution',
+          lab: 'Performance-Panel, CPU mid-tier (kalibriert), Record, Filter klicken',
+          guess: 'Filter-Handler rechnet und rendert alle Produkte auf einmal',
+        };
+    explanation: |
+      Ein träger Klick ist INP. Die Felddaten zeigen, ob das Problem wirklich am Handy auftritt. RUM mit Attribution nennt das Element, z.B. den Filter-Button, und die Phase (Wartezeit, Verarbeitung, Darstellung). Im Labor drosselst du die CPU, nimmst den Klick auf und suchst den Long Task. Die Vermutung prüfst du dort, bevor du etwas änderst.
+  - title: Budget für den Laptop umrechnen
+    task: |
+      Dein Team will, dass kein Task auf einem typischen Handy länger als 50 ms dauert. Nach der Kalibrierung ist mid-tier auf deinem Rechner 4x. Schreib eine Funktion, die das Budget für deinen Laptop ausrechnet, und prüf damit die gemessenen Tasks.
+    start:
+      lang: js
+      code: |
+        const tasks = { filter: 18, sort: 9, render: 31 }; // ms auf dem Laptop, ungedrosselt
+
+        function laptopBudget(targetMs, factor) {
+          // dein Code
+        }
+    goal: |
+      `laptopBudget(50, 4)` ergibt 12,5. Die Prüfung nennt `filter` und `render` als zu langsam.
+    solution:
+      lang: js
+      code: |
+        function laptopBudget(targetMs, factor) {
+          return targetMs / factor; // so lange darf es ungedrosselt dauern
+        }
+
+        const budget = laptopBudget(50, 4); // 12.5
+        const tooSlow = Object.entries(tasks)
+          .filter(([, ms]) => ms > budget)
+          .map(([name]) => name);
+        console.log(tooSlow); // ['filter', 'render']
+    explanation: |
+      Ein vereinfachtes Modell: Gedrosselt dauert alles etwa Faktor-mal so lange. `filter` wäre am Handy etwa 72 ms, `render` etwa 124 ms, beides Long Tasks. `sort` mit 9 ms bleibt bei etwa 36 ms. Das Modell ersetzt keine Messung mit Drosselung, aber es zeigt früh, wo du hinschauen musst.
+  - title: Den Dev-Server auf dem Handy öffnen
+    task: |
+      Dein Dev-Server läuft am Rechner unter `localhost:3000`. Du willst die Seite auf deinem Android-Handy öffnen und mit DevTools am Rechner aufnehmen. Schreib die Schritte auf.
+    start:
+      lang: text
+      code: |
+        1. ...
+        2. ...
+    goal: |
+      Die Schritte reichen vom Einschalten am Handy bis zum DevTools-Fenster am Rechner. Das Handy öffnet `localhost:3000`.
+    hint: |
+      Am Handy brauchst du die Entwickleroptionen. Am Rechner hilft eine besondere Chrome-Seite, und dort gibt es einen Knopf für Port forwarding.
+    solution:
+      lang: text
+      code: |
+        1. Handy: Entwickleroptionen, „USB-Debugging“ einschalten
+        2. Rechner: Chrome öffnen, chrome://inspect#devices
+        3. „Discover USB devices“ ist angehakt
+        4. Handy per USB anschließen, Debugging am Handy erlauben
+        5. „Port forwarding“: Port 3000 → localhost:3000
+           „Enable port forwarding“ anhaken, Done
+        6. Handy: Chrome öffnen, localhost:3000
+        7. Rechner: bei der Seite auf „Inspect“ klicken
+    explanation: |
+      So beschreibt es die Chrome-Doku. Beim ersten Anschließen steht das Gerät auf „Offline“, bis du die Frage am Handy bestätigst. Findet Chrome das Handy nicht, hilft laut Doku ein direktes Kabel ohne USB-Hub, unter Windows eventuell ein USB-Treiber des Herstellers. Für Messungen beim Scrollen die Bildschirmübertragung (Screencast) ausschalten, sie senkt die Bildrate.
+quiz:
+  - question: 'Ein Klick-Handler braucht auf deinem Laptop 60 ms. Du drosselst die CPU auf 6x. Was zeigt das Modell „Dauer mal Faktor“?'
+    kind: Vorhersage
+    options:
+      - '60 ms, die Drosselung ändert nur das Netz'
+      - '360 ms: ein Long Task, und INP ist mindestens verbesserungswürdig'
+      - '10 ms, weil die Arbeit verteilt wird'
+      - '600 ms: INP ist sicher schlecht'
+    answer: 1
+    explanation: |
+      60 × 6 = 360 ms. Das ist weit über 50 ms, also ein Long Task. Für INP kommen noch Wartezeit und Darstellung dazu: Die Interaktion liegt mindestens im Bereich „verbesserungswürdig“ (über 200 ms). Probier es im Playground „Langsamere CPU“.
+  - question: 'Du hast die Ursache gefunden. Was ist der nächste Schritt in der Audit-Schleife?'
+    options:
+      - 'Alle gefundenen Probleme in einem Release beheben'
+      - 'Genau eine Änderung machen und danach neu messen'
+      - 'Direkt die Felddaten prüfen'
+      - 'Den Lighthouse-Score ins Budget schreiben'
+    answer: 1
+    explanation: |
+      Eine Änderung pro Runde, dann mehrmals im Labor messen. Nur so weißt du, was gewirkt hat. Die Felddaten bestätigen es erst später.
+  - question: 'Richtig oder falsch: Die CPU-Drosselung der DevTools bremst auch die GPU, deshalb sind Blur-Filter gedrosselt genauso langsam wie am Handy.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Laut Chrome-Blog lässt die Drosselung den GPU-Prozess in Ruhe. Arbeit auf der GPU, z.B. aufwendiges Malen oder Blur-Filter, ist gedrosselt also nicht so langsam wie auf einem echten Handy. Darum auch auf einem echten Gerät testen.
+  - question: 'Was legt „Calibrate“ in den Chrome DevTools an?'
+    options:
+      - 'Ein Netzprofil für langsames 3G'
+      - 'Zwei CPU-Stufen, low-tier mobile und mid-tier mobile, passend zu deinem Rechner'
+      - 'Eine Kopie der Felddaten aus CrUX'
+      - 'Ein Performance-Budget für Lighthouse CI'
+    answer: 1
+    explanation: |
+      Die Kalibrierung misst kurz deinen Rechner und berechnet daraus die Faktoren. Auf einem schnellen Rechner wird stärker gebremst als auf einem langsamen. Für Netzprofile gibt es eigene Einstellungen.
+  - question: 'Ein Pull Request überschreitet das JavaScript-Budget. Was empfiehlt web.dev? (Mehrere richtig)'
+    options:
+      - 'Bestehenden Code oder Dateien optimieren'
+      - 'Etwas Bestehendes entfernen'
+      - 'Das neue Feature nicht einbauen'
+      - 'Das Budget anheben, bis der Build grün ist'
+    answer: [0, 1, 2]
+    explanation: |
+      Diese drei Wege nennt web.dev. Ein Budget, das bei jedem Überschreiten wächst, schützt nichts mehr.
+  - question: 'Was ist an diesem Vorher-nachher-Vergleich falsch?'
+    kind: Fehlersuche
+    code:
+      lang: bash
+      code: |
+        # vorher
+        npx lighthouse https://shop.example/produkt/42 --only-categories=performance
+        # Fix deployen, dann nachher
+        npx lighthouse https://shop.example/produkt/42 --only-categories=performance
+        # LCP: 3,1 s → 2,8 s, also hat der Fix gewirkt
+    options:
+      - 'Lighthouse kann LCP nicht messen.'
+      - 'Je ein Lauf ist zu wenig. Lighthouse schwankt, also mehrmals messen und den Median vergleichen.'
+      - '--only-categories macht die Messung ungenau.'
+    answer: 1
+    explanation: |
+      Ein einzelner Lauf kann zufällig gut oder schlecht sein. 0,3 s Unterschied können reines Rauschen sein. Mehrere Läufe vorher und nachher, dann den Median vergleichen. Warum der Score schwankt, steht in [Lighthouse und CrUX](/performance/lighthouse-crux/).
+  - question: 'Dein Fix ist seit gestern live. PageSpeed Insights zeigt in den Felddaten noch fast den alten LCP. Warum?'
+    options:
+      - 'PageSpeed Insights misst nur Desktop.'
+      - 'CrUX fasst die letzten 28 Tage zusammen. Die neuen Besuche sind erst ein kleiner Teil davon.'
+      - 'Der Fix wirkt im Feld nie.'
+    answer: 1
+    explanation: |
+      Die CrUX-Werte in PSI werden täglich aktualisiert, decken aber 28 Tage ab. Bis der alte Stand ganz herausfällt, dauert es also bis zu vier Wochen. Eigenes RUM mit der Version im Messwert zeigt die Wirkung schneller.
+sources:
+  - { title: 'Chrome DevTools: Performance features reference (CPU throttling, Calibrate)', url: 'https://developer.chrome.com/docs/devtools/performance/reference' }
+  - { title: 'Chrome DevTools: Throttling settings', url: 'https://developer.chrome.com/docs/devtools/settings/throttling' }
+  - { title: 'Chrome Blog: More accurate DevTools performance debugging using real-world data (April 2025)', url: 'https://developer.chrome.com/blog/devtools-grounded-real-world' }
+  - { title: 'Chrome DevTools: Simulate mobile devices with device mode', url: 'https://developer.chrome.com/docs/devtools/device-mode' }
+  - { title: 'Chrome DevTools: Remote debug Android devices', url: 'https://developer.chrome.com/docs/devtools/remote-debugging' }
+  - { title: 'Chrome DevTools: Access local servers and Chrome instances with port forwarding', url: 'https://developer.chrome.com/docs/devtools/remote-debugging/local-server' }
+  - { title: 'Lighthouse: README (CLI options)', url: 'https://github.com/GoogleChrome/lighthouse/blob/main/readme.md' }
+  - { title: 'GitHub: web-vitals README (attribution build)', url: 'https://github.com/GoogleChrome/web-vitals' }
+  - { title: 'web.dev: Performance budgets 101', url: 'https://web.dev/articles/performance-budgets-101' }
+  - { title: 'MDN: Navigator.deviceMemory', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Navigator/deviceMemory' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Analogy from '@/components/site/Analogy';
+import {
+  AuditRoutePlayground,
+  CpuSlowdownPlayground,
+  BeforeAfterPlayground,
+} from '@/components/react/demos/performance/PerformanceAuditPlaygrounds';
+
+## Kurz gesagt
+
+Die Produktseite deines Shops fühlt sich auf dem Handy langsam an. Wo fängst du an? Nicht beim ersten Tipp aus dem Internet, sondern mit einem festen Ablauf. Diese Lektion fügt die Werkzeuge aus dem Kurs zu so einem Ablauf zusammen: dem **Audit** (die Prüfung einer Seite).
+
+<Analogy title="Stell dir vor: beim Arzt">
+Erst die Beschwerden, dann die Messwerte, dann eine Diagnose. Danach eine Behandlung, nicht fünf auf einmal. Und beim nächsten Termin wird kontrolliert, ob sie gewirkt hat.
+</Analogy>
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 292" role="img" aria-labelledby="pau-loop-title">
+    <title id="pau-loop-title">Die Audit-Schleife in sieben Schritten. 1 Ziel: Seite und Kennzahl wählen. 2 Feld: Felddaten aus CrUX oder RUM ansehen. 3 Labor: das Problem nachstellen. 4 Ursache: im Performance-Panel und im Waterfall suchen. 5 Ändern: nur eine Sache. 6 Messen: im Labor, mehrmals. 7 Bestätigen: im Feld. Danach beginnt die nächste Runde. In der Mitte steht: eine Änderung pro Runde.</title>
+    <defs>
+      <marker id="pau-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.6">
+      <rect x="4" y="4" width="104" height="50" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <rect x="128" y="4" width="104" height="50" rx="8" fill="#e3effa" stroke="#1f6fb8" />
+      <rect x="252" y="4" width="104" height="50" rx="8" fill="#fbe6ef" stroke="#c21366" />
+      <rect x="252" y="110" width="104" height="50" rx="8" fill="#fbe6ef" stroke="#c21366" />
+      <rect x="252" y="216" width="104" height="50" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <rect x="128" y="216" width="104" height="50" rx="8" fill="#fbe6ef" stroke="#c21366" />
+      <rect x="4" y="216" width="104" height="50" rx="8" fill="#e3effa" stroke="#1f6fb8" />
+      <rect x="128" y="110" width="104" height="50" rx="8" fill="none" stroke="#8c7799" strokeDasharray="4 3" />
+    </g>
+    <g stroke="#1e1226" strokeWidth="1.6" fill="none" markerEnd="url(#pau-ah)">
+      <line x1="108" y1="29" x2="126" y2="29" />
+      <line x1="232" y1="29" x2="250" y2="29" />
+      <line x1="304" y1="54" x2="304" y2="108" />
+      <line x1="304" y1="160" x2="304" y2="214" />
+      <line x1="252" y1="241" x2="234" y2="241" />
+      <line x1="128" y1="241" x2="110" y2="241" />
+      <line x1="56" y1="216" x2="56" y2="56" strokeDasharray="5 4" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" textAnchor="middle">
+      <g fontSize="13" fontWeight="700">
+        <text x="56" y="25">1 Ziel</text>
+        <text x="180" y="25">2 Feld</text>
+        <text x="304" y="25">3 Labor</text>
+        <text x="304" y="131">4 Ursache</text>
+        <text x="304" y="237">5 Ändern</text>
+        <text x="180" y="237">6 Messen</text>
+        <text x="56" y="237">7 Bestätigen</text>
+      </g>
+      <g fontSize="12" fill="#4a3a55">
+        <text x="56" y="43">Seite, Kennzahl</text>
+        <text x="180" y="43">CrUX oder RUM</text>
+        <text x="304" y="43">nachstellen</text>
+        <text x="304" y="149">Panel, Waterfall</text>
+        <text x="304" y="255">nur eine Sache</text>
+        <text x="180" y="255">Labor, mehrmals</text>
+        <text x="56" y="255">im Feld</text>
+      </g>
+      <text x="180" y="131" fontSize="12.5" fontWeight="700">eine Änderung</text>
+      <text x="180" y="148" fontSize="12.5" fontWeight="700">pro Runde</text>
+      <text x="56" y="132" fontSize="12" fill="#4a3a55" transform="rotate(-90 56 132)" dy="-6">nächste Runde</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#4a3a55">
+      <rect x="4" y="279" width="12" height="10" rx="2" fill="#e3effa" stroke="#1f6fb8" />
+      <text x="21" y="288">Felddaten</text>
+      <rect x="100" y="279" width="12" height="10" rx="2" fill="#fbe6ef" stroke="#c21366" />
+      <text x="117" y="288">Labor</text>
+    </g>
+  </svg>
+  <figcaption>Die Audit-Schleife. Blau: echte Nutzer. Rosa: dein Test.</figcaption>
+</figure>
+
+Jeder Schritt hat eine eigene Lektion. Hier steht nur, **wann** du welches Werkzeug nimmst. Ein Audit beginnt mit einem Satz wie diesem:
+
+```js
+// Beispiel: das Ziel eines Audits, in einem Satz
+const goal = 'Produktseite, Handy: LCP am 75. Perzentil bis 2,5 s';
+```
+
+## Ziel und Felddaten
+
+### 1. Ziel wählen
+
+Prüf nicht „die Website“. Nimm **eine Seite**, **eine Nutzergruppe** und **eine Kennzahl**. Gute Kandidaten sind Seiten mit vielen Besuchen oder mit Umsatz, zum Beispiel die Produktseite. Die Nutzergruppe ist meist „Handy“, denn dort sind die Werte fast immer schlechter.
+
+```js
+const audit = {
+  page: '/produkt/wanderschuh-alpin', // eine Seite
+  users: 'Handy',                     // eine Gruppe
+  metric: 'LCP',                      // eine Kennzahl
+  target: 2500,                       // ms am 75. Perzentil, Grenze für „gut“
+};
+```
+
+Welche Kennzahl? Das hängt davon ab, was den Leuten auffällt. Wähl ein Symptom:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AuditRoutePlayground />
+</div>
+
+Die Grenzen für „gut“ (LCP 2,5 s, INP 200 ms, CLS 0,1) und das 75. Perzentil erklärt [Core Web Vitals](/performance/core-web-vitals/).
+
+### 2. Felddaten ansehen
+
+**Felddaten** sind Werte echter Besuche. Sie beantworten die erste Frage: Gibt es überhaupt ein Problem, und bei wem? Am schnellsten geht das mit **PageSpeed Insights**: Oben stehen CrUX-Daten der letzten 28 Tage, getrennt nach Handy und Desktop.
+
+Mit eigenem **RUM** (Real User Monitoring, du misst bei deinen Nutzern) erfährst du mehr: welches Element betroffen ist und welche Phase zu lang ist. Dafür gibt es den Attribution-Build der Bibliothek `web-vitals`:
+
+```js
+import { onLCP, onINP, onCLS } from 'web-vitals/attribution';
+
+onLCP((m) => console.log('LCP', m.value, m.attribution.target));           // welches Element?
+onINP((m) => console.log('INP', m.value, m.attribution.interactionTarget)); // was wurde geklickt?
+onCLS((m) => console.log('CLS', m.value, m.attribution.largestShiftTarget)); // was ist gesprungen?
+```
+
+<Deeper>
+- PSI, CrUX API und CrUX Vis im Detail: [Lighthouse, PSI, CrUX](/performance/lighthouse-crux/). Hat die URL zu wenig Besuche, zeigt PSI den ganzen Ursprung (Origin).
+- Wie du RUM-Werte sammelst, sendest und als Perzentil auswertest: [Performance-APIs und RUM](/performance/performance-apis/).
+- Die Attribution liefert noch mehr, z.B. bei LCP die vier Teilzeiten (`timeToFirstByte`, `resourceLoadDelay`, `resourceLoadDuration`, `elementRenderDelay`) und bei INP die drei Phasen (`inputDelay`, `processingDuration`, `presentationDelay`).
+- **Next.js** hat dafür `useReportWebVitals` aus `next/web-vitals`. In **React** und **Angular** rufst du `onLCP` und Co. einmal beim Start auf, z.B. in `main.tsx` oder `main.ts` (siehe [Core Web Vitals](/performance/core-web-vitals/)).
+</Deeper>
+
+## Nachstellen und Ursache finden
+
+### 3. Im Labor nachstellen
+
+Jetzt holst du das Problem auf deinen Rechner. Das ist das **Labor**: gleiche Bedingungen bei jedem Lauf. Damit es den Nutzern ähnelt:
+
+- **Produktions-Build** messen, nicht den Dev-Server. Im Dev-Modus fehlen Minifizierung und Tree Shaking ([Bundle-Größe](/performance/bundle-groesse/)).
+- **CPU und Netz drosseln**, wie unten bei den schwachen Geräten beschrieben.
+- **Leerer Cache** für den ersten Besuch: im Network-Panel „Disable cache“ anhaken.
+
+Für einen schnellen Überblick reicht Lighthouse. Für Mobil bremst es laut Lighthouse-Doku standardmäßig CPU und Netz:
+
+```bash
+# Ein Laborlauf, nur Performance, Bericht im Browser öffnen
+npx lighthouse https://shop.example/produkt/42 --only-categories=performance --view
+```
+
+### 4. Ursache finden
+
+Lighthouse sagt grob, wo es hakt. Die genaue Ursache zeigt das **Performance-Panel** der DevTools. Was du dort suchst, hängt von der Kennzahl ab:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 176" role="img" aria-labelledby="pau-where-title">
+    <title id="pau-where-title">Wo du nach der Ursache suchst. LCP: Record and reload, dann die vier Teilzeiten des LCP und den Waterfall im Network-Panel. INP: Record, klicken, dann den Long Task im Main-Track und die Funktion darin. CLS: die Spur Layout shifts und das Element, das sich bewegt.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <g fontSize="13" fontWeight="700" textAnchor="middle" fill="#ffffff">
+        <rect x="4" y="8" width="60" height="44" rx="8" fill="#c21366" />
+        <text x="34" y="35">LCP</text>
+        <rect x="4" y="66" width="60" height="44" rx="8" fill="#c21366" />
+        <text x="34" y="93">INP</text>
+        <rect x="4" y="124" width="60" height="44" rx="8" fill="#c21366" />
+        <text x="34" y="151">CLS</text>
+      </g>
+      <g stroke="#1e1226" strokeWidth="1.6" markerEnd="url(#pau-ah)">
+        <line x1="64" y1="30" x2="84" y2="30" />
+        <line x1="64" y1="88" x2="84" y2="88" />
+        <line x1="64" y1="146" x2="84" y2="146" />
+      </g>
+      <g fill="#ffffff" stroke="#8c7799" strokeWidth="1.4">
+        <rect x="88" y="8" width="268" height="44" rx="8" />
+        <rect x="88" y="66" width="268" height="44" rx="8" />
+        <rect x="88" y="124" width="268" height="44" rx="8" />
+      </g>
+      <g fontSize="13">
+        <text x="98" y="26" fontWeight="700">Record and reload</text>
+        <text x="98" y="44">LCP-Teilzeiten, Waterfall im Network</text>
+        <text x="98" y="84" fontWeight="700">Record, klicken, stoppen</text>
+        <text x="98" y="102">Long Task im Main-Track, Funktion</text>
+        <text x="98" y="142" fontWeight="700">Spur „Layout shifts“</text>
+        <text x="98" y="160">welches Element hat sich bewegt?</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Kurzfassung. Ausführlich in den verlinkten Lektionen.</figcaption>
+</figure>
+
+Hast du einen Verdacht, markier die Stelle im Code. Die Marke erscheint im Panel in der Spur „Timings“:
+
+```js
+performance.mark('filter-start');
+applyFilter(products, size);                         // der Verdacht
+performance.measure('Filter', 'filter-start');       // Dauer bis jetzt
+```
+
+Wie du das Panel liest, steht in [Das Performance-Panel lesen](/performance/devtools-performance/). Den Waterfall erklärt [Waterfalls und Priorität](/performance/waterfalls-prioritaeten/).
+
+## Ändern, messen, bestätigen
+
+### 5. Eine Änderung pro Runde
+
+Du hast drei Ideen? Bau **eine** ein. Änderst du drei Dinge auf einmal und eine Kennzahl wird schlechter, weißt du nicht, welche Änderung schuld ist. Kleine Änderungen lassen sich außerdem leicht zurücknehmen.
+
+```html
+<!-- Runde 1: nur das. Filter und Banner kommen in Runde 2 und 3. -->
+<img src="schuh.avif" alt="Wanderschuh Alpin" width="800" height="800" fetchpriority="high">
+```
+
+### 6. Erneut messen
+
+Ein einzelner Laborlauf schwankt. Ein Unterschied von ein paar hundert Millisekunden kann Zufall sein. Miss deshalb vorher und nachher **mehrmals** mit denselben Einstellungen und vergleich den **Median** (den mittleren Wert).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 156" role="img" aria-labelledby="pau-runs-title">
+    <title id="pau-runs-title">Beispiel: fünf Laborläufe vorher und fünf nachher. Vorher liegt LCP zwischen 3,6 und 4,4 Sekunden, Median 3,9. Nachher zwischen 2,1 und 2,6 Sekunden, Median 2,3. Einzelne Läufe streuen, der Median ist stabiler.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="4" y="44" fontWeight="700">vorher</text>
+      <text x="4" y="88" fontWeight="700">nachher</text>
+    </g>
+    <line x1="70" y1="124" x2="356" y2="124" stroke="#1e1226" strokeWidth="1.5" />
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#4a3a55" textAnchor="middle">
+      <text x="70" y="140">1 s</text>
+      <text x="141" y="140">2 s</text>
+      <text x="213" y="140">3 s</text>
+      <text x="284" y="140">4 s</text>
+      <text x="356" y="140" textAnchor="end">5 s</text>
+    </g>
+    <line x1="177" y1="16" x2="177" y2="124" stroke="#2e7d32" strokeWidth="1.5" strokeDasharray="4 3" />
+    <text x="181" y="14" fontFamily="system-ui, sans-serif" fontSize="12" fill="#2e7d32">2,5 s</text>
+    <g fill="#c21366" fillOpacity="0.55">
+      <circle cx="256" cy="40" r="6" />
+      <circle cx="270" cy="40" r="6" />
+      <circle cx="277" cy="40" r="6" />
+      <circle cx="291" cy="40" r="6" />
+      <circle cx="313" cy="40" r="6" />
+      <circle cx="149" cy="84" r="6" />
+      <circle cx="160" cy="84" r="6" />
+      <circle cx="163" cy="84" r="6" />
+      <circle cx="170" cy="84" r="6" />
+      <circle cx="184" cy="84" r="6" />
+    </g>
+    <g stroke="#1e1226" strokeWidth="3">
+      <line x1="277" y1="26" x2="277" y2="54" />
+      <line x1="163" y1="70" x2="163" y2="98" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">
+      <text x="277" y="66" textAnchor="middle">Median 3,9 s</text>
+      <text x="163" y="112" textAnchor="middle">Median 2,3 s</text>
+    </g>
+  </svg>
+  <figcaption>Erfundene Beispielwerte. Ein Punkt ist ein Lauf, der Strich ist der Median.</figcaption>
+</figure>
+
+```bash
+# Fünf Läufe, jeder als JSON gespeichert
+for i in 1 2 3 4 5; do
+  npx lighthouse http://localhost:3000/produkt/42 --only-categories=performance \
+    --output=json --output-path=./lauf-$i.json
+done
+```
+
+Lighthouse CI erledigt das im Build und nimmt auf Wunsch den Median. Mehr dazu und warum der Score schwankt: [Lighthouse, PSI, CrUX](/performance/lighthouse-crux/).
+
+### 7. Im Feld bestätigen
+
+Das Labor sagt: Der Fix wirkt auf deinem Rechner. Ob er bei echten Nutzern wirkt, zeigen erst die Felddaten. CrUX fasst 28 Tage zusammen, der neue Stand setzt sich also langsam durch. Eigenes RUM ist schneller, wenn jeder Messwert die **Version** mitbringt:
+
+```js
+onLCP((m) => {
+  const body = JSON.stringify({ name: m.name, value: m.value, release: '2026-12-11' });
+  navigator.sendBeacon('/rum', body); // später: p75 je Release vergleichen
+});
+```
+
+Sind die Werte gut, beginnt die nächste Runde mit der nächsten Kennzahl. Sind sie es nicht, zurück zu Schritt 3.
+
+## Schwache Geräte
+
+### Warum dein Laptop lügt
+
+Dein Laptop hat eine schnelle CPU, viel Speicher und gute Kühlung. Die Handys vieler Nutzer haben das nicht. Dieselbe JavaScript-Aufgabe dauert dort ein Vielfaches. Was bei dir flüssig wirkt, kann dort ein **Long Task** sein (eine Aufgabe über 50 ms, die den Hauptthread blockiert).
+
+| Was | dein Laptop | viele Handys | bildet die CPU-Drosselung das nach? |
+| --- | --- | --- | --- |
+| CPU | schnell | langsamer | ja, ungefähr |
+| GPU (Malen, Filter) | schnell | langsamer | nein |
+| Speicherbandbreite, Flash-Speicher | groß, schnell | kleiner, langsamer | nein |
+| Hitze | gut gekühlt | bremst sich selbst | nein |
+| Netz | meist WLAN oder Kabel | oft mobil | eigene Netz-Drosselung |
+
+Wie groß der Unterschied wird, zeigt das Modell. Es multipliziert nur:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <CpuSlowdownPlayground />
+</div>
+
+Daraus folgt eine einfache **Budget-Rechnung**: Soll ein Task auf dem Handy unter 50 ms bleiben, teil die Grenze durch den Faktor.
+
+```js
+// Wie lange darf ein Task ungedrosselt auf dem Laptop dauern?
+const laptopBudget = (targetMs, factor) => targetMs / factor;
+laptopBudget(50, 4); // 12.5 ms
+```
+
+<Deeper>
+- Die Grenzen am Handy nennt der Chrome-Blog: langsamerer Speicher, kleinere Speicherbandbreite, Hitze-Drosselung jederzeit. Die DevTools-Drosselung lässt außerdem den GPU-Prozess in Ruhe.
+- Laut Chrome-Doku kann DevTools die CPU eines Handys nicht wirklich nachbilden, weil die Architektur anders ist. Die Drosselung ist eine Annäherung.
+- In deinem RUM kannst du die Werte nach Gerät aufteilen. `navigator.deviceMemory` liefert den Arbeitsspeicher grob gerundet in GB. Laut MDN ist es nicht standardisiert, nur in sicheren Kontexten verfügbar und nicht in allen großen Browsern vorhanden.
+- Warum JavaScript auf Handys so teuer ist: [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/). Wie du lange Tasks aufteilst: [INP verbessern](/performance/inp-verbessern/).
+</Deeper>
+
+### CPU drosseln und kalibrieren
+
+Im Performance-Panel öffnest du **Capture settings** und wählst bei **CPU** eine Stufe. Die Chrome-Doku nennt **4x slowdown**, **6x slowdown** und **20x slowdown**. 4x gilt dort als Annäherung an ein Handy, 20x an schwache Geräte.
+
+Ein fester Faktor hat einen Haken: Die Drosselung ist relativ zu deinem Rechner. 4x auf einem sehr schnellen Laptop ist schneller als 4x auf einem alten. Deshalb gibt es seit Chrome 134 **Calibrate**:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="pau-cal-title">
+    <title id="pau-cal-title">Kalibrierung in drei Schritten. Erstens: Calibrate klicken. Zweitens: DevTools misst etwa fünf Sekunden lang die Geschwindigkeit deines Rechners. Drittens: Zwei neue CPU-Stufen erscheinen, mid-tier mobile für ein typisches Handy und low-tier mobile für die langsamsten Geräte. Im Beispiel des Chrome-Blogs war mid-tier auf dem Rechner des Autors 3,7x.</title>
+    <defs>
+      <marker id="pau-ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+    <g fill="#ffffff" stroke="#8c7799" strokeWidth="1.5">
+      <rect x="4" y="10" width="96" height="62" rx="8" />
+      <rect x="122" y="10" width="96" height="62" rx="8" />
+    </g>
+    <rect x="240" y="10" width="116" height="28" rx="6" fill="#fbe6ef" stroke="#c21366" strokeWidth="1.5" />
+    <rect x="240" y="44" width="116" height="28" rx="6" fill="#fbe6ef" stroke="#c21366" strokeWidth="1.5" />
+    <g stroke="#1e1226" strokeWidth="1.6" markerEnd="url(#pau-ah2)">
+      <line x1="100" y1="41" x2="120" y2="41" />
+      <line x1="218" y1="41" x2="238" y2="41" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" textAnchor="middle">
+      <text x="52" y="36" fontSize="13" fontWeight="700">Calibrate</text>
+      <text x="52" y="55" fontSize="12" fill="#4a3a55">klicken</text>
+      <text x="170" y="36" fontSize="13" fontWeight="700">Rechner</text>
+      <text x="170" y="55" fontSize="12" fill="#4a3a55">messen, ca. 5 s</text>
+      <text x="298" y="29" fontSize="12.5" fontWeight="700">mid-tier mobile</text>
+      <text x="298" y="63" fontSize="12.5" fontWeight="700">low-tier mobile</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#4a3a55">
+      <text x="4" y="100">mid-tier: typisches Handy, meist die richtige Wahl</text>
+      <text x="4" y="118">low-tier: die langsamsten Geräte deiner Nutzer</text>
+      <text x="4" y="140">Beispiel Chrome-Blog: mid-tier = 3,7x auf dem Rechner des Autors</text>
+    </g>
+  </svg>
+  <figcaption>Ablauf laut Chrome-Doku. Die Faktoren gelten nur für deinen Rechner.</figcaption>
+</figure>
+
+Du findest die Kalibrierung unter **Settings > Throttling > CPU throttling presets**. Danach stehen die neuen Stufen im Performance-Panel zur Auswahl. Den Faktor kannst du auch an Lighthouse geben:
+
+```bash
+# Beispiel: kalibrierter Faktor 3,7 statt des Standards
+npx lighthouse https://shop.example/produkt/42 --throttling.cpuSlowdownMultiplier=3.7
+```
+
+<Deeper>
+- Mit Felddaten im Panel schlägt DevTools laut Chrome-Doku auch eine Drosselung vor, die der Erfahrung deiner Nutzer am 75. Perzentil nahekommt.
+- Für das Netz gibt es eigene Stufen und eigene Profile mit Download, Upload, Latenz und Paketverlust (Settings > Throttling).
+- Die Geräteleiste (Device toolbar) nennt die Chrome-Doku eine erste Annäherung an ein Handy. Die andere CPU-Architektur eines Handys bildet sie nicht nach.
+- Drosseln und Aufnehmen im Detail: [Das Performance-Panel lesen](/performance/devtools-performance/). Warum ein einzelner Lauf am schnellen Rechner trügt: [Antipatterns und Mythen](/performance/performance-antipatterns/).
+</Deeper>
+
+### Ein echtes Android-Handy anschließen
+
+Die Drosselung bleibt eine Annäherung. Der Chrome-Blog rät: irgendwann **immer** auf einem echten Handy testen. Am besten auf einem günstigen Modell, wie es viele deiner Nutzer haben. Das geht mit **Remote Debugging**: Die Seite läuft auf dem Handy, die DevTools laufen am Rechner.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 196" role="img" aria-labelledby="pau-remote-title">
+    <title id="pau-remote-title">Remote Debugging. Links ein Android-Handy mit Chrome, das localhost:3000 öffnet. Ein USB-Kabel verbindet es mit dem Laptop rechts. Am Laptop zeigt chrome://inspect das Gerät, Inspect öffnet DevTools. Port forwarding leitet Port 3000 am Handy zum Dev-Server localhost:3000 am Laptop.</title>
+    <defs>
+      <marker id="pau-ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+    <rect x="10" y="10" width="86" height="150" rx="14" fill="#ffffff" stroke="#1e1226" strokeWidth="2" />
+    <rect x="18" y="26" width="70" height="112" rx="4" fill="#e3effa" stroke="#1f6fb8" strokeWidth="1.2" />
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" textAnchor="middle">
+      <text x="53" y="50" fontSize="12" fontWeight="700">Chrome</text>
+      <text x="53" y="72" fontSize="11">localhost</text>
+      <text x="53" y="86" fontSize="11">:3000</text>
+      <text x="53" y="180" fontSize="12.5" fontWeight="700">Android-Handy</text>
+    </g>
+    <rect x="186" y="14" width="168" height="108" rx="6" fill="#ffffff" stroke="#1e1226" strokeWidth="2" />
+    <path d="M176 122 H364 L356 134 H184 Z" fill="#ffffff" stroke="#1e1226" strokeWidth="2" />
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="196" y="36" fontSize="12.5" fontWeight="700">chrome://inspect</text>
+      <text x="196" y="56" fontSize="12">Gerät gefunden</text>
+      <text x="196" y="74" fontSize="12">„Inspect“ → DevTools</text>
+      <text x="196" y="96" fontSize="12" fontWeight="700" fill="#c21366">Port 3000 →</text>
+      <text x="196" y="112" fontSize="12" fontWeight="700" fill="#c21366">localhost:3000</text>
+      <text x="270" y="156" fontSize="12.5" fontWeight="700" textAnchor="middle">Laptop</text>
+    </g>
+    <path d="M96 128 C150 128, 190 162, 236 134" fill="none" stroke="#4a3a55" strokeWidth="3" />
+    <text x="170" y="172" fontFamily="system-ui, sans-serif" fontSize="12" fill="#4a3a55" textAnchor="middle">USB-Kabel</text>
+    <g stroke="#c21366" strokeWidth="1.6" fill="none">
+      <line x1="184" y1="58" x2="100" y2="58" markerEnd="url(#pau-ah3)" />
+    </g>
+    <text x="142" y="50" fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#c21366" textAnchor="middle">steuert</text>
+  </svg>
+  <figcaption>Schema. Die Seite läuft im Chrome des Handys, du misst am Rechner.</figcaption>
+</figure>
+
+Die Schritte laut Chrome-Doku:
+
+```text
+1. Handy: Entwickleroptionen → „USB-Debugging“ einschalten
+2. Rechner: in Chrome chrome://inspect#devices öffnen
+3. „Discover USB devices“ anhaken, Handy per USB anschließen
+4. Am Handy das Debugging erlauben
+5. Für den Dev-Server: „Port forwarding“ → 3000 → localhost:3000
+6. Am Handy localhost:3000 öffnen, am Rechner auf „Inspect“ klicken
+```
+
+<Deeper>
+- Beim ersten Anschließen steht das Gerät auf „Offline“, bis du die Frage am Handy bestätigst. Beide Bildschirme sollten dabei entsperrt sein.
+- Findet Chrome das Handy nicht: direkt anschließen, ohne USB-Hub. Unter Windows braucht es eventuell einen USB-Treiber des Herstellers.
+- Die DevTools passen zur Chrome-Version auf dem Handy. Bei einer alten Version sehen sie anders aus.
+- Die Bildschirmübertragung (Screencast) senkt laut Doku die Bildrate. Für Messungen beim Scrollen oder bei Animationen schaltest du sie aus.
+</Deeper>
+
+## Beispiel: eine Produktseite
+
+Jetzt die Schleife einmal ganz durch. Ein ausgedachter Shop hat eine Produktseite für einen Wanderschuh. Die Felddaten am Handy (Beispielwerte, 75. Perzentil): **LCP 4,1 s**, **INP 380 ms**, **CLS 0,24**. Alle drei sind nicht „gut“.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 262" role="img" aria-labelledby="pau-shop-title">
+    <title id="pau-shop-title">Die Beispiel-Produktseite am Handy mit drei Problemen. Oben schiebt ein Gutschein-Banner, der spät kommt, alles nach unten: CLS 0,24. Darunter das große Produktfoto, das spät lädt: LCP 4,1 Sekunden. Unten die Filter-Knöpfe für die Schuhgröße, die träge reagieren: INP 380 Millisekunden.</title>
+    <rect x="8" y="6" width="150" height="250" rx="16" fill="#ffffff" stroke="#1e1226" strokeWidth="2" />
+    <rect x="18" y="22" width="130" height="24" rx="4" fill="#fde8ec" stroke="#c62828" strokeWidth="1.5" strokeDasharray="4 3" />
+    <text x="83" y="38" fontFamily="system-ui, sans-serif" fontSize="11" fill="#c62828" textAnchor="middle">Gutschein -10 %</text>
+    <rect x="18" y="54" width="130" height="104" rx="6" fill="#f3e8f7" stroke="#c21366" strokeWidth="1.5" />
+    <path d="M40 132 C60 104, 92 100, 128 118 L128 132 Z" fill="#c21366" fillOpacity="0.6" />
+    <rect x="18" y="168" width="96" height="10" rx="3" fill="#8c7799" />
+    <rect x="18" y="184" width="60" height="10" rx="3" fill="#b9a5c4" />
+    <g fill="#ffffff" stroke="#1f6fb8" strokeWidth="1.5">
+      <rect x="18" y="206" width="36" height="24" rx="12" />
+      <rect x="60" y="206" width="36" height="24" rx="12" />
+      <rect x="102" y="206" width="36" height="24" rx="12" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11" fill="#1f6fb8" textAnchor="middle">
+      <text x="36" y="222">40</text>
+      <text x="78" y="222">41</text>
+      <text x="120" y="222">42</text>
+    </g>
+    <g stroke="#1e1226" strokeWidth="1.2" strokeDasharray="3 2">
+      <line x1="150" y1="34" x2="186" y2="34" />
+      <line x1="150" y1="104" x2="186" y2="104" />
+      <line x1="140" y1="218" x2="186" y2="218" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="192" y="30" fontSize="13" fontWeight="700" fill="#c62828">CLS 0,24</text>
+      <text x="192" y="47" fontSize="12">Banner kommt spät</text>
+      <text x="192" y="62" fontSize="12">und schiebt alles</text>
+      <text x="192" y="100" fontSize="13" fontWeight="700" fill="#c21366">LCP 4,1 s</text>
+      <text x="192" y="117" fontSize="12">Produktfoto lädt spät</text>
+      <text x="192" y="214" fontSize="13" fontWeight="700" fill="#1f6fb8">INP 380 ms</text>
+      <text x="192" y="231" fontSize="12">Größen-Filter</text>
+      <text x="192" y="246" fontSize="12">reagiert träge</text>
+    </g>
+  </svg>
+  <figcaption>Erfundenes Beispiel. Drei Probleme, drei Runden.</figcaption>
+</figure>
+
+Pro Problem gibt es eine Runde: Ursache im Labor suchen, eine Änderung, neu messen.
+
+### Runde 1: Das Foto kommt spät (LCP)
+
+**Gefunden:** Mit „Record and reload“ zeigt das Panel im Insight „LCP breakdown“, dass das Produktfoto das LCP-Element ist. Bei den Teilzeiten ist die **Ladeverzögerung** groß: Das Foto startet erst spät, weil es `loading="lazy"` hat.
+
+**Änderung:** Das LCP-Bild nie lazy laden und ihm hohe Priorität geben. Hintergründe in [Das LCP-Bild und Layout Shifts](/performance/lcp-bild-layout-shifts/).
+
+<CodeCompare
+  badNote="Wartet aufs Layout, startet spät."
+  goodNote="Startet sofort, mit hoher Priorität."
+  bad={`<img src="schuh.avif" alt="Wanderschuh Alpin"
+     width="800" height="800" loading="lazy">`}
+  good={`<img src="schuh.avif" alt="Wanderschuh Alpin"
+     width="800" height="800" fetchpriority="high">`}
+/>
+
+### Runde 2: Der Filter reagiert träge (INP)
+
+**Gefunden:** Mit kalibrierter CPU (mid-tier) und „Record“ zeigt das Panel nach dem Klick auf „42“ einen Long Task. Darin filtert der Handler alle 2.000 Produkte und rendert die ganze Liste neu, bevor der Button überhaupt als gewählt erscheint.
+
+**Änderung:** Erst die Auswahl zeigen, dann dem Browser Zeit zum Malen geben, dann rechnen. Mehr Wege in [INP verbessern](/performance/inp-verbessern/) und [Große Listen](/performance/grosse-datenmengen/).
+
+```js
+sizeButton.addEventListener('click', async () => {
+  sizeButton.setAttribute('aria-pressed', 'true'); // sofort sichtbar
+  await yieldToMain();                             // Browser darf jetzt malen
+  renderProducts(filterBySize(products, '42'));    // danach die schwere Arbeit
+});
+```
+
+`yieldToMain()` ist die kleine Hilfsfunktion aus [INP verbessern](/performance/inp-verbessern/): `scheduler.yield()`, wenn es das gibt, sonst `setTimeout`.
+
+### Runde 3: Der Banner schiebt alles (CLS)
+
+**Gefunden:** In der Spur „Layout shifts“ springt der ganze Inhalt, als der Gutschein-Banner oben eingefügt wird. Ein Skript lädt ihn erst nach der Seite.
+
+**Änderung:** Platz für den Banner vorher reservieren. Oder ihn über den Inhalt legen, statt ihn einzuschieben.
+
+```css
+.voucher-banner {
+  min-height: 48px; /* Platz ist da, bevor der Banner kommt */
+}
+```
+
+### Vorher und nachher
+
+Nach jeder Runde wurde im Labor gemessen, nach vier Wochen im Feld bestätigt. So sieht das Protokoll aus:
+
+| Problem | Kennzahl | Ursache | Änderung | Lektion |
+| --- | --- | --- | --- | --- |
+| Foto kommt spät | LCP | `loading="lazy"` am LCP-Bild | ohne lazy, `fetchpriority="high"` | [LCP-Bild](/performance/lcp-bild-layout-shifts/) |
+| Filter träge | INP | Long Task im Klick-Handler | erst zeigen, dann rechnen | [INP verbessern](/performance/inp-verbessern/) |
+| Inhalt springt | CLS | Banner ohne reservierten Platz | `min-height` für den Banner | [Layout Shifts](/performance/lcp-bild-layout-shifts/) |
+
+Schalte die Änderungen einzeln ein und sieh, wie sich jede Kennzahl bewegt:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <BeforeAfterPlayground />
+</div>
+
+```text
+Runde 1  Foto ohne lazy, fetchpriority   LCP  4,1 s  → 2,3 s
+Runde 2  Filter: zeigen, yield, rechnen   INP  380 ms → 160 ms
+Runde 3  min-height für den Banner        CLS  0,24   → 0,02
+(Beispielwerte, 75. Perzentil, Handy)
+```
+
+## Performance-Budgets
+
+Nach dem Audit ist die Seite schnell. Damit sie es bleibt, setzt du ein **Performance-Budget**: eine Obergrenze, die das Team nicht überschreiten will. web.dev nennt drei Arten:
+
+- **Mengen:** Größe von JavaScript oder Bildern, Zahl der Requests.
+- **Zeiten:** Kennzahlen wie LCP oder INP.
+- **Regeln:** Scores, z.B. aus Lighthouse.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 178" role="img" aria-labelledby="pau-budget-title">
+    <title id="pau-budget-title">Beispiel für ein Budget: JavaScript beim Start höchstens 300 Kilobyte. Pull Request A hat 240 Kilobyte, in Ordnung. Pull Request B 270 Kilobyte, in Ordnung. Pull Request C 330 Kilobyte, über dem Budget, der Build wird rot. Pull Request C nach dem Aufräumen 280 Kilobyte, wieder in Ordnung.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="4" y="30">PR A</text>
+      <text x="4" y="64">PR B</text>
+      <text x="4" y="98">PR C</text>
+      <text x="4" y="132">PR C neu</text>
+    </g>
+    <g>
+      <rect x="70" y="16" width="168" height="20" rx="3" fill="#2e7d32" />
+      <rect x="70" y="50" width="189" height="20" rx="3" fill="#2e7d32" />
+      <rect x="70" y="84" width="231" height="20" rx="3" fill="#c62828" />
+      <rect x="70" y="118" width="196" height="20" rx="3" fill="#2e7d32" />
+    </g>
+    <line x1="280" y1="8" x2="280" y2="146" stroke="#1e1226" strokeWidth="2" strokeDasharray="5 3" />
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#ffffff">
+      <text x="76" y="30">240 kB</text>
+      <text x="76" y="64">270 kB</text>
+      <text x="76" y="98">330 kB: Build rot</text>
+      <text x="76" y="132">280 kB</text>
+    </g>
+    <text x="280" y="164" fontFamily="system-ui, sans-serif" fontSize="12" fontWeight="700" fill="#1e1226" textAnchor="middle">Budget 300 kB</text>
+  </svg>
+  <figcaption>Erfundenes Beispiel: JavaScript beim Start.</figcaption>
+</figure>
+
+Gute Startwerte sind die Grenzen für „gut“ der Core Web Vitals und der heutige Stand deiner Seite: Sie soll nicht schlechter werden. Plan dabei für schwache Geräte, nicht für deinen Laptop (siehe Budget-Rechnung oben). Mit Lighthouse CI wird eine Zeit zur Regel im Build:
+
+```json
+"assertions": {
+  "largest-contentful-paint": ["error", { "maxNumericValue": 2500, "aggregationMethod": "median" }]
+}
+```
+
+Wird das Budget überschritten, gibt es laut web.dev drei Wege: etwas **optimieren**, etwas **entfernen** oder das Neue **nicht einbauen**. Das Budget einfach anzuheben gehört nicht dazu.
+
+<Deeper>
+- Lighthouse CI mit Assertions, Median und Next.js-Ausgabe: [Lighthouse in CI](/performance/lighthouse-crux/).
+- **Angular** hat Größen-Budgets in `angular.json` eingebaut (`budgets` mit `maximumWarning` und `maximumError`). Beispiele in [Bundle-Größe](/performance/bundle-groesse/).
+- Ein Budget aus Felddaten (z.B. LCP am 75. Perzentil) prüfst du nicht im Build, sondern im Monitoring. Im Build prüfst du Laborwerte und Größen.
+</Deeper>
+
+## Checkliste zum Kopieren
+
+```text
+AUDIT-CHECKLISTE
+
+Ziel
+[ ] Eine Seite, eine Nutzergruppe (meist Handy), eine Kennzahl
+[ ] Ziel als Zahl am 75. Perzentil (z.B. LCP bis 2,5 s)
+
+Feld
+[ ] PageSpeed Insights / CrUX: Handy, URL oder Ursprung
+[ ] RUM mit web-vitals/attribution: welches Element, welche Phase?
+
+Labor
+[ ] Produktions-Build, nicht der Dev-Server
+[ ] CPU gedrosselt (kalibriert: mid-tier), Netz gedrosselt
+[ ] Leerer Cache für den ersten Besuch
+
+Ursache
+[ ] LCP: Teilzeiten und Waterfall
+[ ] INP: Long Task nach dem Klick, Funktion darin
+[ ] CLS: Spur "Layout shifts", welches Element?
+
+Ändern und messen
+[ ] Genau eine Änderung pro Runde
+[ ] Vorher und nachher mehrmals messen, Median vergleichen
+[ ] Einmal auf einem echten, günstigen Handy prüfen
+
+Bestätigen und halten
+[ ] Felddaten nach dem Release (RUM sofort, CrUX nach bis zu 28 Tagen)
+[ ] Budget im Build (Lighthouse CI, Bundle-Größe)
+```
+
+## Typische Fehler
+
+- **Mit dem Labor anfangen.** Ein schlechter Lighthouse-Score heißt nicht, dass echte Nutzer ein Problem haben. Und umgekehrt. Erst die Felddaten.
+- **Ungedrosselt am schnellen Laptop messen.** Was bei dir 30 ms dauert, ist am Handy schnell ein Long Task.
+- **Dem Drosselfaktor blind vertrauen.** 4x auf deinem Rechner ist nicht 4x auf einem anderen. Kalibrieren, und ab und zu ein echtes Handy nehmen.
+- **Den Dev-Server messen.** Entwicklungs-Builds sind größer und langsamer als die Produktion.
+- **Alles auf einmal ändern.** Dann weißt du nicht, was gewirkt hat, und was geschadet hat.
+- **Nur einmal messen.** Einzelne Läufe schwanken. Mehrmals messen, Median vergleichen.
+- **Nach einem Tag aufgeben.** CrUX fasst 28 Tage zusammen. Der Fix braucht Zeit, bis er dort ganz sichtbar ist.
+- **Budget anheben, damit der Build grün wird.** Dann ist es kein Budget mehr.

@@ -1,0 +1,869 @@
+---
+title: Pagination, Infinite Scrolling und Virtualisierung
+navTitle: Große Listen
+topic: performance
+group: daten
+summary: 'Was tun, wenn eine Liste 10.000 Einträge hat? Du lernst, warum so viele Zeilen im DOM bremsen, und vier Wege dagegen: Seiten (Offset oder Cursor), ein Mehr-laden-Button oder Infinite Scroll mit IntersectionObserver, Virtualisierung (nur die sichtbaren Zeilen rendern) und content-visibility als leichte Variante. Dazu, was jeder Weg für Suche, Tastatur und Screenreader bedeutet.'
+level: Fortgeschritten
+tags: [Pagination, Infinite Scrolling, Virtualisierung, IntersectionObserver, DOM-Größe]
+cheatsheet:
+  - 'Jede Zeile im DOM kostet: Elemente bauen, Style, Layout, Speicher. 10.000 Zeilen mit je 3 Elementen sind 30.000 Elemente. Jede Änderung trifft dann einen großen Baum.'
+  - '**Pagination** zeigt eine Seite nach der anderen. **Offset** (`?offset=40&limit=20`) zählt Plätze. **Cursor** (`?after=123&limit=20`) merkt sich den letzten Eintrag.'
+  - 'Offset rutscht, wenn sich die Liste ändert: Ein neuer Eintrag oben gibt ein Doppel, ein gelöschter einen übersprungenen Eintrag. Große Offsets sind teuer, weil die Datenbank die übersprungenen Zeilen trotzdem berechnet.'
+  - 'Cursor bleibt stabil, kann aber nicht zu „Seite 37“ springen und kennt keine Gesamtzahl. Er braucht eine eindeutige, sortierte Spalte.'
+  - '**Infinite Scroll**: Ein leeres Element (Sentinel) unter der Liste plus `IntersectionObserver` mit `rootMargin`. Der Callback läuft schon beim ersten `observe()`, also `isIntersecting` prüfen.'
+  - 'Infinite Scroll macht den Footer unerreichbar und verliert leicht die Position. Ein **Mehr-laden-Button** ist oft die bessere Wahl.'
+  - '**Virtualisierung** (Windowing): Nur die sichtbaren Zeilen plus etwas Vorrat (Overscan) sind im DOM. Ein Platzhalter in voller Höhe hält die Scrollbar richtig.'
+  - 'Virtualisierung kostet: Strg+F findet nur, was im DOM ist. Der Fokus geht verloren, wenn seine Zeile verschwindet. Screenreader brauchen `aria-setsize` und `aria-posinset`.'
+  - '`content-visibility: auto` plus `contain-intrinsic-size: auto …` überspringt das Rendern ferner Abschnitte, lässt sie aber im DOM. Suche und Screenreader finden sie weiter.'
+notes:
+  - point: 'Jede Zeile im DOM kostet. **10.000 Zeilen mit je 3 Elementen sind 30.000 Elemente.**'
+    explain: 'Mehr Elemente heißt mehr Arbeit beim ersten Rendern und bei jeder Änderung. Der Browser muss Style und Layout neu berechnen, und der nächste Frame kommt später. Das verschlechtert INP.'
+    code:
+      lang: js
+      code: |
+        // Wie viele Elemente hat diese Seite gerade?
+        document.getElementsByTagName('*').length;
+  - point: '**Pagination** zeigt eine Seite nach der anderen. Der Browser hat nie mehr als eine Seite im DOM.'
+    explain: 'Der Server liefert nur 20 statt 10.000 Einträge. Schreib die Seite in die URL (`?page=3`). Dann kann man sie teilen, und Zurück funktioniert.'
+    code:
+      lang: js
+      code: |
+        // Seite 3 mit je 20 Einträgen: 40 überspringen, 20 holen
+        const page = 3;
+        const res = await fetch(`/api/orders?offset=${(page - 1) * 20}&limit=20`);
+  - point: '**Offset** zählt Plätze, **Cursor** merkt sich den letzten Eintrag.'
+    explain: 'Offset sagt: „Überspring 40, gib mir 20.“ Cursor sagt: „Gib mir 20 nach #123.“ Cursor ist wie ein Lesezeichen in der Liste.'
+    code:
+      lang: text
+      code: |
+        GET /api/orders?offset=40&limit=20     ← Plätze 41 bis 60
+        GET /api/orders?after=123&limit=20     ← die 20 Einträge nach #123
+  - point: 'Offset rutscht, wenn sich die Liste ändert. Cursor bleibt stabil.'
+    explain: 'Kommt oben ein Eintrag dazu, rutscht alles um einen Platz. Dann siehst du einen Eintrag doppelt. Wird einer gelöscht, wird einer übersprungen. Dafür kann Cursor nicht zu „Seite 37“ springen und kennt keine Gesamtzahl.'
+    preview:
+      html: '<p><b>Offset</b> (überspring 4)</p><div class="row"><i class="n">11</i><i>10</i><i>9</i><i>8</i><i class="d">7</i><i class="p">6</i><i class="p">5</i><i class="p">4</i></div><p>#7 kommt doppelt</p><p><b>Cursor</b> (nach #7)</p><div class="row"><i class="n">11</i><i>10</i><i>9</i><i>8</i><i>7</i><i class="p">6</i><i class="p">5</i><i class="p">4</i></div><p>kein Doppel</p>'
+      css: |
+        body { font-size: 12px; color: #1e1226; }
+        p { margin: 4px 0; }
+        .row { display: flex; gap: 3px; }
+        i { box-sizing: border-box; width: 28px; padding: 4px 0; font-style: normal; text-align: center; background: #fff; border: 1px solid #8c7799; border-radius: 4px; }
+        .p { background: #f3e8f7; border-color: #c21366; }
+        .d { background: #fde8ec; border: 2px solid #c62828; }
+        .n { border: 1.5px dashed #2e7d32; }
+  - point: '**Infinite Scroll** braucht einen **Sentinel** und einen `IntersectionObserver`.'
+    explain: 'Der Sentinel ist ein leeres Element unter der Liste. Der Observer meldet, wenn es in den Bereich kommt. Mit `rootMargin` meldet er früher. Der Callback läuft schon beim ersten `observe()`, darum musst du `isIntersecting` prüfen.'
+    code:
+      lang: js
+      code: |
+        const io = new IntersectionObserver(([entry]) => {
+          if (entry.isIntersecting) loadNextPage(); // nur, wenn er wirklich im Bereich ist
+        }, { rootMargin: '0px 0px 400px 0px' });    // 400px früher melden
+        io.observe(document.querySelector('#sentinel'));
+  - point: 'Infinite Scroll macht den **Footer unerreichbar**. Oft ist ein **Mehr-laden-Button** besser.'
+    explain: 'Jedes Mal, wenn du unten ankommst, lädt neuer Inhalt. Außerdem geht die Position leicht verloren, und Tastaturnutzer müssen durch die ganze Liste tabben. Der Button zeigt, dass es mehr gibt, und der Footer bleibt erreichbar.'
+    code:
+      lang: html
+      code: |
+        <ul id="list">…</ul>
+        <button type="button" id="more">Mehr laden</button>
+  - point: '**Virtualisierung** rendert nur die sichtbaren Zeilen plus etwas Vorrat (**Overscan**).'
+    explain: 'Ein Platzhalter in voller Höhe hält die Scrollbar richtig. Bei fester Zeilenhöhe ist das eine einfache Rechnung. Im Beispiel sind nur 12 von 10.000 Zeilen im DOM.'
+    code:
+      lang: js
+      code: |
+        // 28px pro Zeile, 168px sichtbar, 3 Zeilen Vorrat
+        const first = Math.floor(scrollTop / 28);
+        const last = Math.ceil((scrollTop + 168) / 28) - 1;
+        const start = Math.max(0, first - 3);
+        const end = Math.min(count - 1, last + 3);
+        // jede Zeile: position: absolute; top: index * 28px
+    preview:
+      html: '<div class="box"><i class="o"></i><i class="o"></i><i class="o"></i><div class="win"><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i><i class="v"></i></div><i class="o"></i><i class="o"></i><i class="o"></i></div><p>12 Zeilen im DOM, der Rest sind nur Daten</p>'
+      css: |
+        body { font-size: 12px; color: #1e1226; }
+        .box { width: 160px; padding: 6px; border: 1.5px dashed #8c7799; border-radius: 4px; }
+        i { display: block; height: 10px; margin: 2px 0; border-radius: 2px; }
+        .o { background: #f3e8f7; border: 1px solid #c21366; }
+        .v { background: #c21366; }
+        .win { margin: 4px -3px; padding: 1px 3px; border: 2.5px solid #1e1226; border-radius: 5px; }
+  - point: 'Virtualisierung kostet: **Strg+F, Fokus und Screenreader** leiden.'
+    explain: 'Was nicht im DOM ist, gibt es für den Browser nicht. Strg+F findet nur gerenderte Zeilen, und der Fokus ist weg, wenn seine Zeile verschwindet. Biete deshalb eine eigene Suche an.'
+  - point: 'Mit `aria-setsize` und `aria-posinset` weiß der Screenreader, wie viele Einträge es gibt.'
+    explain: 'Sonst sagt er „1 von 12“, weil nur 12 im DOM sind. Mit den Attributen sagt er „101 von 10.000“. `-1` bei `aria-setsize` heißt: Gesamtzahl unbekannt.'
+    code:
+      lang: html
+      code: |
+        <ul>
+          <!-- nur 12 von 10.000 sind im DOM -->
+          <li aria-setsize="10000" aria-posinset="101">Zeile 101</li>
+          <li aria-setsize="10000" aria-posinset="102">Zeile 102</li>
+        </ul>
+  - point: '`content-visibility: auto` überspringt das Rendern ferner Abschnitte. Sie bleiben **im DOM**.'
+    explain: 'Der Browser spart Layout und Malen. Strg+F und Screenreader finden die fernen Abschnitte weiter. Ohne `contain-intrinsic-size` wären sie 0px hoch, und die Scrollbar würde springen.'
+    code:
+      lang: css
+      code: |
+        .comment {
+          content-visibility: auto;          /* weit weg: nicht rendern */
+          contain-intrinsic-size: auto 120px; /* Platzhalterhöhe, danach die gemessene */
+        }
+terms:
+  - { term: 'Pagination', definition: 'Daten in Seiten aufteilen und immer nur eine Seite laden und zeigen.' }
+  - { term: 'Offset-Pagination', definition: 'Die Anfrage sagt, wie viele Einträge übersprungen werden, z.B. `offset=40&limit=20`.' }
+  - { term: 'Cursor-Pagination', definition: 'Die Anfrage sagt, nach welchem Eintrag es weitergeht, z.B. `after=123`. Der Server liefert dazu den Cursor für die nächste Seite.' }
+  - { term: 'Infinite Scroll', definition: 'Neue Einträge werden automatisch angehängt, wenn du dich dem Ende der Liste näherst.' }
+  - { term: 'Sentinel', definition: 'Ein leeres Element am Ende der Liste. Wird es sichtbar, lädt die Seite nach.' }
+  - { term: 'Virtualisierung (Windowing)', definition: 'Nur die Zeilen rendern, die gerade im sichtbaren Fenster liegen. Beim Scrollen werden Zeilen ersetzt.' }
+  - { term: 'Overscan', definition: 'Ein paar zusätzliche Zeilen über und unter dem Fenster, damit beim schnellen Scrollen keine leere Fläche aufblitzt.' }
+  - { term: 'aria-setsize, aria-posinset', definition: 'Sagen dem Screenreader, wie viele Einträge es insgesamt gibt und der wievielte dieser ist. Nötig, wenn nicht alle Einträge im DOM sind.' }
+related:
+  - performance/hauptthread-long-tasks
+  - performance/inp-verbessern
+  - performance/speicher-memory-leaks
+  - css/containment
+  - css/rendering-pipeline
+  - performance/lcp-bild-layout-shifts
+  - performance/requests-planen
+  - performance/gefuehlte-performance
+interview:
+  - question: Was ist Virtualisierung einer Liste, und warum hilft sie?
+    level: leicht
+    kind: Definition
+    short: |
+      Virtualisierung (Windowing) rendert nur die Zeilen, die gerade im sichtbaren Bereich liegen, plus ein paar Zeilen Vorrat. Ein Platzhalter in voller Höhe sorgt für die richtige Scrollbar. So bleiben bei 10.000 Einträgen nur ein paar Dutzend Elemente im DOM.
+    detail: |
+      Beim Scrollen rechnet die Liste aus der Scrollposition aus, welche Einträge sichtbar sind, und ersetzt die Zeilen. Der Aufwand hängt dann von der Fenstergröße ab, nicht von der Länge der Liste.
+
+      - weniger Elemente: weniger Style- und Layout-Arbeit, weniger Speicher
+      - schnellere Updates: jede Änderung trifft einen kleinen Baum
+      - Vorrat (Overscan) verhindert leere Flächen beim schnellen Scrollen. Zu viel Vorrat kostet wieder Leistung.
+    pitfalls:
+      - 'Strg+F, Fokus und Screenreader vergessen. Was nicht im DOM ist, kann niemand finden.'
+      - 'Virtualisierung für 50 Einträge einbauen. Das bringt Komplexität ohne Nutzen.'
+  - question: Offset- oder Cursor-Pagination, was ist der Unterschied?
+    level: mittel
+    kind: Vergleich
+    short: |
+      Offset zählt Plätze (`offset=40&limit=20`), Cursor sagt „nach Eintrag X“ (`after=123`). Offset kann zu jeder Seite springen, rutscht aber, wenn sich die Liste ändert, und wird bei großen Offsets langsam. Cursor ist stabil und schnell, kennt aber keine Seitenzahlen.
+    detail: |
+      **Offset:** Kommt oben ein Eintrag dazu, rutscht alles eins nach hinten. Seite 2 beginnt dann mit dem letzten Eintrag von Seite 1: ein Doppel. Wird einer gelöscht, fällt einer durch die Lücke. Laut PostgreSQL-Doku muss der Server die übersprungenen Zeilen trotzdem berechnen, ein großer Offset ist teuer.
+
+      **Cursor:** Die Abfrage filtert auf eine eindeutige, sortierte Spalte (z.B. `id < 123`). Mit Index muss die Datenbank nichts Übersprungenes lesen. Nachteile laut Slack-Engineering: keine Gesamtzahl, kein Sprung zu einer beliebigen Seite.
+    example:
+      lang: text
+      code: |
+        GET /posts?offset=40&limit=20     → Seite 3, egal was davor passiert ist
+        GET /posts?after=123&limit=20     → die 20 Beiträge nach #123
+    pitfalls:
+      - 'Offset ohne eindeutige Sortierung. Dann ist die Reihenfolge nicht festgelegt, und Seiten können sich überschneiden.'
+  - question: Warum macht ein großer DOM Interaktionen langsamer?
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Ein Klick, der etwas am DOM ändert, löst Style-, Layout- und Malarbeit aus. Je mehr Elemente betroffen sind, desto länger dauert das. Das verzögert den nächsten Frame und verschlechtert INP.
+    detail: |
+      web.dev nennt drei Kosten: Das erste Rendern ist teurer, jede Änderung kann viel Style- und Layout-Arbeit auslösen, und Abfragen wie `querySelectorAll` halten viele Referenzen im Speicher. Lighthouse warnt laut Chrome-Doku ab etwa 800 Knoten im `body` und meldet einen Fehler ab etwa 1.400.
+
+      Gegenmittel: weniger rendern (Seiten, Virtualisierung), Rendern überspringen (`content-visibility`), flachere Strukturen.
+  - question: 'Eine Admin-Tabelle soll 50.000 Bestellungen zeigen, mit Suche und Sortierung. Wie gehst du vor?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Suche, Filter und Sortierung gehören auf den Server, dazu Pagination. Der Browser bekommt nur, was er zeigt. Wenn Nutzer wirklich durch tausende geladene Zeilen scrollen sollen, kommt Virtualisierung dazu.
+    detail: |
+      - **Server:** Filtern und sortieren mit Index, Seiten mit Cursor (stabil) oder Offset (wenn Seitenzahlen nötig sind).
+      - **Seite in der URL** (`?page=3` oder `?after=…`), damit Teilen und Zurück funktionieren.
+      - **Virtualisierung** nur, wenn viele Zeilen gleichzeitig im Client liegen. Dann `aria-rowcount` und `aria-rowindex` bzw. `aria-setsize` und `aria-posinset` setzen und an Strg+F denken (eigene Suche anbieten).
+      - **Messen:** DOM-Größe und INP vorher und nachher.
+    pitfalls:
+      - 'Alle 50.000 Zeilen laden und im Client filtern. Das kostet Netz, Speicher und Rechenzeit.'
+  - question: 'In einer virtuellen Liste springt die Scrollbar beim Scrollen, und Zeilen überlappen sich. Woran liegt das?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Wahrscheinlich sind die Zeilen unterschiedlich hoch, aber die Liste rechnet mit einer festen oder zu kleinen geschätzten Höhe. Wird eine Zeile gemessen, ändern sich Positionen und Gesamthöhe, und die Scrollbar springt.
+    detail: |
+      Bei fester Höhe ist die Rechnung einfach: Position = Index × Höhe. Bei variabler Höhe muss jede Zeile gemessen werden. TanStack Virtual misst dafür mit `measureElement` (standardmäßig per `getBoundingClientRect()`) und empfiehlt, mit `estimateSize` die größte mögliche Höhe zu schätzen. Das Angular CDK hat für variable Höhen nur eine experimentelle Strategie.
+    pitfalls:
+      - 'Höhe im CSS ändern (z.B. Zeilenumbruch erlauben), aber die feste Zeilenhöhe im Code lassen.'
+  - question: 'Infinite Scroll oder Mehr-laden-Button: Was empfiehlst du für einen Shop?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Meist den Button. Er lässt den Footer erreichbar, zeigt klar, dass es mehr gibt, und lädt nur auf Wunsch. Infinite Scroll passt eher zu Feeds, in denen man stöbert, statt etwas Bestimmtes zu suchen.
+    detail: |
+      Die Nielsen Norman Group nennt als Probleme von Infinite Scroll: Der Footer ist nicht erreichbar, die Position geht beim Zurückkommen verloren, Tastaturnutzer müssen durch lange Listen tabben, und Screenreader-Nutzer bekommen nur den ersten Teil mit. Für Feeds beschreibt das ARIA Authoring Practices Guide das Muster `role="feed"` mit `aria-busy` beim Nachladen.
+exercises:
+  - title: Nachladen mit Sentinel
+    task: |
+      Die Liste lädt die nächste Seite in einem Scroll-Listener, der bei jedem Scrollen die Position ausrechnet. Bau sie auf einen Sentinel mit `IntersectionObserver` um. Die nächste Seite soll etwa 400px vor dem Ende starten, nie doppelt laden und am Ende aufhören.
+    start:
+      lang: js
+      code: |
+        window.addEventListener('scroll', () => {
+          const rest = document.body.scrollHeight - (scrollY + innerHeight);
+          if (rest < 400) loadNextPage();
+        });
+    goal: |
+      Kein Scroll-Listener mehr. Ein Observer mit `rootMargin` beobachtet ein Element unter der Liste. Während ein Request läuft, startet kein zweiter. Ist nichts mehr da, beobachtet er nicht weiter.
+    hint: |
+      Der Callback läuft schon beim ersten `observe()`. Prüf deshalb `entry.isIntersecting`. Ein Flag `loading` verhindert doppelte Requests.
+    solution:
+      lang: js
+      code: |
+        const sentinel = document.querySelector('#sentinel');
+        let loading = false;
+
+        const io = new IntersectionObserver(async ([entry]) => {
+          if (!entry.isIntersecting || loading) return;
+          loading = true;
+          const hasMore = await loadNextPage(); // true, wenn es weitergeht
+          loading = false;
+          if (!hasMore) io.disconnect();         // Ende erreicht
+        }, { rootMargin: '0px 0px 400px 0px' }); // 400px Vorlauf nach unten
+
+        io.observe(sentinel);
+    explanation: |
+      `rootMargin` vergrößert den Bereich, in dem der Observer „sichtbar“ meldet, nach unten um 400px. So startet der Request, bevor du am Ende bist. Der Observer meldet nur Übergänge, statt bei jedem Scroll-Event zu rechnen. Achtung: Bleibt der Sentinel nach dem Laden im Vorlaufbereich (die neue Seite war zu kurz), kommt kein neuer Übergang. Dann `unobserve` und `observe` erneut aufrufen oder direkt nachladen.
+  - title: Das Fenster ausrechnen
+    task: |
+      Schreib die Funktion `visibleRange` für eine virtuelle Liste mit fester Zeilenhöhe. Sie bekommt die Scrollposition, die Höhe des sichtbaren Bereichs, die Zeilenhöhe, die Anzahl der Einträge und den Vorrat. Sie gibt den ersten und letzten Index zurück, der gerendert werden soll.
+    start:
+      lang: js
+      code: |
+        function visibleRange(scrollTop, viewHeight, rowHeight, count, overscan) {
+          // dein Code
+        }
+        visibleRange(2800, 168, 28, 10000, 3); // erwartet { start: 97, end: 108 }
+    goal: |
+      Das Beispiel ergibt `{ start: 97, end: 108 }`. Am Anfang wird nie ein negativer Index, am Ende nie einer über `count - 1` zurückgegeben.
+    solution:
+      lang: js
+      code: |
+        function visibleRange(scrollTop, viewHeight, rowHeight, count, overscan) {
+          const first = Math.floor(scrollTop / rowHeight);                 // erste sichtbare Zeile
+          const last = Math.ceil((scrollTop + viewHeight) / rowHeight) - 1; // letzte sichtbare
+          return {
+            start: Math.max(0, first - overscan),
+            end: Math.min(count - 1, last + overscan),
+          };
+        }
+    explanation: |
+      2800 / 28 = 100 ist die erste sichtbare Zeile, (2800 + 168) / 28 = 106, also ist 105 die letzte. Mit 3 Zeilen Vorrat je Seite rendert die Liste 97 bis 108, also 12 Zeilen. Der Platzhalter ist 10.000 × 28 = 280.000px hoch, jede Zeile steht bei `top = index * rowHeight`.
+  - title: Von Offset auf Cursor
+    task: |
+      Ein Skript holt alle Nutzer seitenweise per Offset. Die API bietet auch Cursor nach dem Muster von Slack: Parameter `cursor` und `limit`, in der Antwort `response_metadata.next_cursor`. Ist er leer, gibt es nichts mehr. Bau die Schleife um.
+    start:
+      lang: js
+      code: |
+        let offset = 0;
+        while (true) {
+          const res = await getJson(`/api/users?offset=${offset}&limit=200`);
+          if (res.users.length === 0) break;
+          handle(res.users);
+          offset += 200;
+        }
+    goal: |
+      Die Schleife fragt mit dem Cursor der letzten Antwort weiter und hört auf, wenn `next_cursor` leer ist, nicht wenn eine Seite weniger Einträge hat.
+    solution:
+      lang: js
+      code: |
+        let cursor = '';
+        do {
+          const params = new URLSearchParams({ limit: '200' });
+          if (cursor) params.set('cursor', cursor);
+          const res = await getJson(`/api/users?${params}`);
+          handle(res.users);
+          cursor = res.response_metadata?.next_cursor ?? '';
+        } while (cursor);
+    explanation: |
+      Ohne `cursor` liefert die API die erste Seite. Danach geht es immer mit dem Cursor aus der letzten Antwort weiter. Laut Slack-Doku ist ein leerer `next_cursor` das Ende, nicht eine kürzere Seite. `URLSearchParams` kodiert den Cursor gleich mit, Cursor mit `=` am Ende brauchen das.
+quiz:
+  - question: 'Virtuelle Liste: 10.000 Zeilen à 28px, sichtbarer Bereich 168px, Vorrat 3 Zeilen je Seite. Du stehst bei scrollTop 2800. Wie viele Zeilen sind im DOM?'
+    kind: Vorhersage
+    options:
+      - '6'
+      - '9'
+      - '12'
+      - '10.000'
+    answer: 2
+    explanation: |
+      Sichtbar sind die Zeilen mit Index 100 bis 105 (gezählt ab 1: 101 bis 106), also 6. Dazu je 3 Zeilen Vorrat oben und unten: 12. Ganz oben (scrollTop 0) wären es nur 9, weil es über Zeile 0 keinen Vorrat gibt. Probier es im Playground mit „Mitte“.
+  - question: 'Ein Feed zeigt die neuesten Beiträge zuerst, 20 pro Seite. Du hast Seite 1 geladen. Dann kommen 3 neue Beiträge dazu. Was liefert `offset=20&limit=20`?'
+    options:
+      - 'Genau die Beiträge 21 bis 40 von vorher'
+      - 'Die letzten 3 Beiträge von Seite 1 noch einmal, dann 17 neue'
+      - 'Die 3 neuen Beiträge zuerst'
+      - 'Einen Fehler, weil sich die Liste geändert hat'
+    answer: 1
+    explanation: |
+      Alles ist um 3 Plätze nach hinten gerutscht. Platz 21 bis 23 sind jetzt die alten Plätze 18 bis 20, die du schon kennst. Ein Cursor (`after=<letzte id>`) hätte direkt danach weitergemacht.
+  - question: 'Richtig oder falsch: `content-visibility: auto` nimmt ferne Abschnitte aus dem DOM, deshalb findet Strg+F sie nicht.'
+    kind: Richtig oder falsch
+    options:
+      - Richtig
+      - Falsch
+    answer: 1
+    explanation: |
+      Falsch. Die Elemente bleiben im DOM und im Accessibility-Baum. Der Browser überspringt nur Layout und Malen. Laut web.dev bleiben sie für die Seitensuche und die Navigation erreichbar. Bei Virtualisierung ist das anders: Dort fehlen die Zeilen wirklich.
+  - question: 'Welche Nachteile hat Cursor-Pagination? (Mehrere richtig)'
+    options:
+      - 'Kein direkter Sprung zu „Seite 37“'
+      - 'Keine Gesamtzahl der Seiten'
+      - 'Doppelte Einträge, wenn oben einer dazukommt'
+      - 'Je weiter hinten, desto langsamer die Abfrage'
+    answer: [0, 1]
+    explanation: |
+      Ein Cursor weiß nur, wo es weitergeht. Doppel und langsame große Offsets sind Probleme von Offset-Pagination.
+  - question: 'Seite 2 lädt sofort beim Start, obwohl der Sentinel weit unten ist. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        const io = new IntersectionObserver(() => {
+          loadNextPage();
+        });
+        io.observe(document.querySelector('#sentinel'));
+    options:
+      - 'Der Observer braucht eine threshold von 1.'
+      - 'Der Callback läuft schon beim ersten observe(), und der Code prüft isIntersecting nicht.'
+      - 'IntersectionObserver funktioniert nur mit root: document.'
+    answer: 1
+    explanation: |
+      Laut MDN ruft der Observer den Callback auch auf, wenn er ein Element zum ersten Mal beobachtet, egal ob es sichtbar ist. Prüf deshalb `entries[0].isIntersecting`.
+  - question: 'Warum braucht eine virtuelle Liste `aria-setsize` und `aria-posinset`?'
+    options:
+      - 'Damit die Liste schneller rendert'
+      - 'Weil der Browser nur die Einträge zählt, die im DOM sind'
+      - 'Weil Screenreader Listen sonst gar nicht vorlesen'
+    answer: 1
+    explanation: |
+      Bei 12 gerenderten von 10.000 Zeilen würde der Screenreader sonst „1 von 12“ sagen. Mit `aria-setsize="10000"` und `aria-posinset` sagt er „101 von 10.000“. Ist die Gesamtzahl unbekannt, steht `aria-setsize="-1"`.
+  - question: 'Deine Zeilen im Angular CDK sind unterschiedlich hoch. Was sagt die CDK-Doku dazu?'
+    options:
+      - '`itemSize` misst jede Zeile automatisch.'
+      - 'Die feste Strategie braucht gleich hohe Zeilen. Eine Autosize-Strategie gibt es nur experimentell, nicht für Produktion.'
+      - 'Virtual Scrolling funktioniert nur in Tabellen.'
+    answer: 1
+    explanation: |
+      `itemSize` setzt die feste Strategie: Alle Zeilen sind gleich hoch, deshalb muss nichts gemessen werden. Für variable Höhen nennt die Doku eine Autosize-Strategie in `@angular/cdk-experimental`, die noch nicht für den Produktiveinsatz bereit ist. Alternative: TanStack Virtual hat einen Angular-Adapter und misst Zeilen.
+sources:
+  - { title: 'web.dev: Virtualize large lists with react-window', url: 'https://web.dev/articles/virtualize-long-lists-react-window' }
+  - { title: 'web.dev: How large DOM sizes affect interactivity', url: 'https://web.dev/articles/dom-size-and-interactivity' }
+  - { title: 'web.dev: content-visibility (2020, Baseline seit September 2025)', url: 'https://web.dev/articles/content-visibility' }
+  - { title: 'Chrome: Lighthouse, Avoid an excessive DOM size', url: 'https://developer.chrome.com/docs/lighthouse/performance/dom-size' }
+  - { title: 'MDN: Intersection Observer API', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Intersection_Observer_API' }
+  - { title: 'MDN: IntersectionObserver() constructor', url: 'https://developer.mozilla.org/en-US/docs/Web/API/IntersectionObserver/IntersectionObserver' }
+  - { title: 'MDN: aria-setsize', url: 'https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Attributes/aria-setsize' }
+  - { title: 'W3C ARIA Authoring Practices: Feed Pattern', url: 'https://www.w3.org/WAI/ARIA/apg/patterns/feed/' }
+  - { title: 'Nielsen Norman Group: Infinite Scrolling, When to Use It, When to Avoid It (2022)', url: 'https://www.nngroup.com/articles/infinite-scrolling-tips/' }
+  - { title: 'PostgreSQL: LIMIT and OFFSET', url: 'https://www.postgresql.org/docs/current/queries-limit.html' }
+  - { title: 'Slack Engineering: Evolving API Pagination at Slack (2017)', url: 'https://slack.engineering/evolving-api-pagination-at-slack/' }
+  - { title: 'Slack API: Pagination', url: 'https://docs.slack.dev/apis/web-api/pagination' }
+  - { title: 'TanStack Virtual: Introduction', url: 'https://tanstack.com/virtual/latest/docs/introduction' }
+  - { title: 'TanStack Virtual: Virtualizer API', url: 'https://tanstack.com/virtual/latest/docs/api/virtualizer' }
+  - { title: 'Angular CDK: Scrolling (Virtual scrolling)', url: 'https://material.angular.dev/cdk/scrolling/overview' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import {
+  RenderCostPlayground,
+  VirtualWindowPlayground,
+  PaginationModelPlayground,
+} from '@/components/react/demos/performance/GrosseDatenmengenPlaygrounds';
+
+## Kurz gesagt
+
+Deine Admin-Seite zeigt Bestellungen. Am Anfang sind es 50, nach einem Jahr 10.000. Die Seite wird träge: Sie lädt lange, und jeder Klick hakt. Der Grund: Jede Bestellung ist eine echte Zeile im **DOM** (dem Baum aller Elemente der Seite).
+
+```jsx
+// Beispiel: 10.000 Bestellungen, jede wird eine echte Zeile im DOM
+<ul>
+  {orders.map((o) => <li key={o.id}>{o.title}</li>)}
+</ul>
+```
+
+Es gibt vier Wege, weniger zu rendern:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 290" role="img" aria-labelledby="gdm-ways-title">
+    <title id="gdm-ways-title">Vier Wege für große Listen. Pagination: eine Seite mit Seitenzahlen darunter. Mehr laden: Liste mit Button am Ende. Infinite Scroll: Liste, die beim Scrollen von selbst länger wird. Virtualisierung: eine lange Liste, von der nur ein kleines Fenster gerendert wird.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="14" fontWeight="700" fill="#1e1226">
+      <text x="10" y="18">Pagination</text>
+      <text x="190" y="18">Mehr laden</text>
+      <text x="10" y="163">Infinite Scroll</text>
+      <text x="190" y="163">Virtualisierung</text>
+    </g>
+    <g fill="#f3e8f7" stroke="#8c7799" strokeWidth="1.2">
+      <rect x="10" y="28" width="150" height="16" rx="3" />
+      <rect x="10" y="48" width="150" height="16" rx="3" />
+      <rect x="10" y="68" width="150" height="16" rx="3" />
+      <rect x="190" y="28" width="150" height="16" rx="3" />
+      <rect x="190" y="48" width="150" height="16" rx="3" />
+      <rect x="190" y="68" width="150" height="16" rx="3" />
+      <rect x="10" y="173" width="150" height="16" rx="3" />
+      <rect x="10" y="193" width="150" height="16" rx="3" />
+      <rect x="10" y="213" width="150" height="16" rx="3" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="14" y="106">‹ 1</text>
+      <text x="62" y="106">3 4 … 500 ›</text>
+    </g>
+    <rect x="40" y="94" width="18" height="17" rx="3" fill="#c21366" />
+    <text x="49" y="107" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#ffffff">2</text>
+    <rect x="215" y="92" width="100" height="24" rx="12" fill="#c21366" />
+    <text x="265" y="108" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#ffffff">Mehr laden</text>
+    <g fill="none" stroke="#8c7799" strokeWidth="1.2" strokeDasharray="4 3">
+      <rect x="10" y="233" width="150" height="16" rx="3" />
+      <rect x="10" y="253" width="150" height="16" rx="3" />
+    </g>
+    <rect x="190" y="173" width="150" height="96" rx="4" fill="none" stroke="#8c7799" strokeWidth="1.2" strokeDasharray="4 3" />
+    <rect x="196" y="203" width="138" height="34" rx="3" fill="#c21366" />
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#4a3a55">
+      <text x="10" y="134">Seite für Seite</text>
+      <text x="190" y="134">auf Klick anhängen</text>
+      <text x="10" y="284">hängt beim Scrollen an</text>
+      <text x="190" y="284">nur das Fenster im DOM</text>
+    </g>
+    <text x="265" y="224" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="12" fill="#ffffff">sichtbar</text>
+  </svg>
+  <figcaption>Schema. Dazu kommt <code>content-visibility</code>: Alles bleibt im DOM, aber ferne Teile werden nicht gerendert.</figcaption>
+</figure>
+
+**Pagination** und **Mehr laden** holen nur einen Teil der Daten. **Infinite Scroll** lädt beim Scrollen nach. **Virtualisierung** hat alle Daten, rendert aber nur das, was du siehst.
+
+## Warum viele Zeilen bremsen
+
+Eine Zeile ist selten nur ein Element. Im Beispiel unten sind es drei: ein `div` und zwei `span`. Bei 10.000 Zeilen sind das 30.000 Elemente.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="gdm-cost-title">
+    <title id="gdm-cost-title">Balken für die Zahl der Elemente bei 3 Elementen pro Zeile: 100 Zeilen sind 300 Elemente, 1.000 Zeilen 3.000 Elemente, 10.000 Zeilen 30.000 Elemente. Der letzte Balken ist zehnmal so lang wie der mittlere.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="10" y="34">100 Zeilen</text>
+      <text x="10" y="74">1.000 Zeilen</text>
+      <text x="10" y="114">10.000 Zeilen</text>
+    </g>
+    <g fill="#c21366">
+      <rect x="110" y="22" width="2" height="16" />
+      <rect x="110" y="62" width="24" height="16" />
+      <rect x="110" y="102" width="240" height="16" />
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="12" fill="#1e1226">
+      <text x="118" y="35">300</text>
+      <text x="140" y="75">3.000</text>
+    </g>
+    <text x="344" y="115" textAnchor="end" fontFamily="ui-monospace, monospace" fontSize="12" fill="#ffffff">30.000</text>
+    <text x="10" y="142" fontFamily="system-ui, sans-serif" fontSize="12" fill="#4a3a55">Elemente im DOM, 3 pro Zeile</text>
+  </svg>
+  <figcaption>Gerechnet. Jedes Element braucht Speicher, Style und Layout.</figcaption>
+</figure>
+
+Mehr Elemente heißt: mehr Arbeit beim ersten Rendern und bei jeder Änderung. Ändert ein Klick etwas in der Liste, muss der Browser Style und Layout neu berechnen. Bei einem großen Baum dauert das länger, und der nächste Frame kommt später. Das verschlechtert **INP** (wie schnell die Seite auf Eingaben reagiert).
+
+```js
+// Wie viele Elemente hat diese Seite gerade?
+document.getElementsByTagName('*').length;
+```
+
+Probier es aus. Die Zeit ist echt gemessen, auf deinem Gerät:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <RenderCostPlayground />
+</div>
+
+<Deeper>
+- Laut Chrome-Doku warnt Lighthouse ab etwa 800 Knoten im `body` und meldet ab etwa 1.400 einen Fehler. Knoten zählen auch Text und Kommentare, Elemente sind weniger.
+- web.dev nennt drei Kosten eines großen DOM: teureres erstes Rendern, mehr Style- und Layout-Arbeit bei Änderungen und viele Referenzen im Speicher, wenn Abfragen wie `querySelectorAll` große Mengen zurückgeben.
+- Die Messung im Playground endet mit dem Lesen von `scrollHeight`. Das zwingt den Browser, Style und Layout sofort zu berechnen. Malen ist nicht dabei.
+- Mehr zu langen Aufgaben auf dem Hauptthread: [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/). Zur Rendering-Pipeline: [Rendering-Pipeline](/css/rendering-pipeline/).
+</Deeper>
+
+## Pagination: Seite für Seite
+
+Der einfachste Weg: Der Server liefert nicht 10.000 Bestellungen, sondern 20. Darunter stehen Seitenzahlen. Das heißt **Pagination** (Seitenaufteilung). Der Browser hat nie mehr als eine Seite im DOM.
+
+```js
+// Seite 3 mit je 20 Einträgen: 40 überspringen, 20 holen
+const page = 3;
+const res = await fetch(`/api/orders?offset=${(page - 1) * 20}&limit=20`);
+```
+
+Schreib die Seite in die URL (`?page=3`). Dann kann man sie teilen, und der Zurück-Button bringt dich auf dieselbe Seite.
+
+### Offset oder Cursor
+
+Es gibt zwei Arten zu fragen:
+
+- **Offset** (Versatz): „Überspring 40, gib mir 20.“ Der Server zählt Plätze.
+- **Cursor** (Lesezeichen): „Gib mir 20 nach Bestellung #123.“ Der Server merkt sich den letzten Eintrag.
+
+```text
+GET /api/orders?offset=40&limit=20     ← Plätze 41 bis 60
+GET /api/orders?after=123&limit=20     ← die 20 Einträge nach #123
+```
+
+Der Unterschied zeigt sich, wenn sich die Liste ändert, während du blätterst:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 200" role="img" aria-labelledby="gdm-offset-title">
+    <title id="gdm-offset-title">Seite 1 hatte die Beiträge 10, 9, 8 und 7. Dann kommt Beitrag 11 oben dazu. Offset 4 nimmt die Plätze 5 bis 8, das sind jetzt 7, 6, 5 und 4: Beitrag 7 kommt doppelt. Cursor nach 7 nimmt 6, 5, 4 und 3: kein Doppel.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="6" y="18">Offset: „überspring 4“</text>
+      <text x="6" y="118">Cursor: „nach #7“</text>
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="12" textAnchor="middle" fill="#1e1226">
+      <g>
+        <rect x="6" y="30" width="30" height="22" rx="4" fill="none" stroke="#2e7d32" strokeWidth="1.5" strokeDasharray="3 2" />
+        <text x="21" y="45">11</text>
+        <rect x="40" y="30" width="30" height="22" rx="4" fill="#ffffff" stroke="#8c7799" />
+        <text x="55" y="45">10</text>
+        <rect x="74" y="30" width="30" height="22" rx="4" fill="#ffffff" stroke="#8c7799" />
+        <text x="89" y="45">9</text>
+        <rect x="108" y="30" width="30" height="22" rx="4" fill="#ffffff" stroke="#8c7799" />
+        <text x="123" y="45">8</text>
+        <rect x="142" y="30" width="30" height="22" rx="4" fill="#fde8ec" stroke="#c62828" strokeWidth="2" />
+        <text x="157" y="45">7</text>
+        <rect x="176" y="30" width="30" height="22" rx="4" fill="#f3e8f7" stroke="#c21366" />
+        <text x="191" y="45">6</text>
+        <rect x="210" y="30" width="30" height="22" rx="4" fill="#f3e8f7" stroke="#c21366" />
+        <text x="225" y="45">5</text>
+        <rect x="244" y="30" width="30" height="22" rx="4" fill="#f3e8f7" stroke="#c21366" />
+        <text x="259" y="45">4</text>
+        <rect x="278" y="30" width="30" height="22" rx="4" fill="#ffffff" stroke="#8c7799" />
+        <text x="293" y="45">3</text>
+      </g>
+      <g>
+        <rect x="6" y="130" width="30" height="22" rx="4" fill="none" stroke="#2e7d32" strokeWidth="1.5" strokeDasharray="3 2" />
+        <text x="21" y="145">11</text>
+        <rect x="40" y="130" width="30" height="22" rx="4" fill="#ffffff" stroke="#8c7799" />
+        <text x="55" y="145">10</text>
+        <rect x="74" y="130" width="30" height="22" rx="4" fill="#ffffff" stroke="#8c7799" />
+        <text x="89" y="145">9</text>
+        <rect x="108" y="130" width="30" height="22" rx="4" fill="#ffffff" stroke="#8c7799" />
+        <text x="123" y="145">8</text>
+        <rect x="142" y="130" width="30" height="22" rx="4" fill="#ffffff" stroke="#8c7799" />
+        <text x="157" y="145">7</text>
+        <rect x="176" y="130" width="30" height="22" rx="4" fill="#f3e8f7" stroke="#c21366" />
+        <text x="191" y="145">6</text>
+        <rect x="210" y="130" width="30" height="22" rx="4" fill="#f3e8f7" stroke="#c21366" />
+        <text x="225" y="145">5</text>
+        <rect x="244" y="130" width="30" height="22" rx="4" fill="#f3e8f7" stroke="#c21366" />
+        <text x="259" y="145">4</text>
+        <rect x="278" y="130" width="30" height="22" rx="4" fill="#f3e8f7" stroke="#c21366" />
+        <text x="293" y="145">3</text>
+      </g>
+    </g>
+    <g stroke="#1e1226" strokeWidth="1.5" fill="none">
+      <path d="M142 60 V66 H274 V60" />
+      <path d="M176 160 V166 H308 V160" />
+      <path d="M158 160 V176" strokeDasharray="3 2" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#4a3a55">
+      <text x="142" y="82">Seite 2 = Plätze 5 bis 8</text>
+      <text x="142" y="97" fill="#c62828" fontWeight="700">#7 kommt doppelt</text>
+      <text x="176" y="182">Seite 2 = die 4 nach #7</text>
+      <text x="6" y="197">gestrichelt grün: #11 kam nach Seite 1 dazu</text>
+    </g>
+  </svg>
+  <figcaption>Schema. Seite 1 waren #10 bis #7. Mit Offset rutscht alles um einen Platz.</figcaption>
+</figure>
+
+Stell selbst ein, was zwischendurch passiert:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <PaginationModelPlayground />
+</div>
+
+| Frage | Offset | Cursor |
+| --- | --- | --- |
+| Zu „Seite 37“ springen | ja | nein |
+| Gesamtzahl der Seiten | ja | nein |
+| Stabil, wenn sich die Liste ändert | nein | ja |
+| Schnell auch weit hinten | nein | ja (mit Index) |
+
+Faustregel: Seitenzahlen für Tabellen, in denen man springt. Cursor für Feeds und „Mehr laden“.
+
+<Deeper>
+- Laut PostgreSQL-Doku muss der Server die Zeilen, die `OFFSET` überspringt, trotzdem berechnen. Ein großer Offset kann deshalb ineffizient sein.
+- Dieselbe Doku: Ohne `ORDER BY` mit **eindeutiger** Reihenfolge liefern verschiedene `LIMIT`/`OFFSET`-Werte keine stimmigen Seiten. Sortier also nicht nur nach Datum, sondern zusätzlich nach `id`.
+- Slack-Engineering (2017) nennt für Cursor: Die Spalte muss eindeutig und sortierbar sein. Nachteile: keine Gesamtzahl, kein Sprung zu einer beliebigen Seite.
+- In der Slack-API heißen die Parameter `cursor` und `limit`. Die Antwort hat `response_metadata.next_cursor`. Ist er leer, gibt es nichts mehr. Eine kürzere Seite heißt laut Doku nicht, dass es zu Ende ist.
+</Deeper>
+
+## Mehr laden und Infinite Scroll
+
+Statt Seitenzahlen kann die Liste wachsen. Entweder du klickst auf **Mehr laden**, oder die Seite lädt von selbst nach, wenn du dich dem Ende näherst. Das zweite heißt **Infinite Scroll** (endloses Scrollen).
+
+```html
+<ul id="list">…</ul>
+<button type="button" id="more">Mehr laden</button>
+<!-- oder für Infinite Scroll: ein leeres Element als Signal -->
+<div id="sentinel"></div>
+```
+
+Für Infinite Scroll legst du ein leeres Element unter die Liste, den **Sentinel** (Wächter). Ein `IntersectionObserver` meldet, wenn er in die Nähe des sichtbaren Bereichs kommt. Mit `rootMargin` meldet er schon früher.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 230" role="img" aria-labelledby="gdm-sentinel-title">
+    <title id="gdm-sentinel-title">Ein Bildschirm zeigt vier Einträge der Liste. Unter dem Bildschirm folgen zwei weitere Einträge und der Sentinel. Der Bereich des Observers reicht dank rootMargin 400 Pixel unter den Bildschirm. Erreicht der Sentinel diesen Bereich, lädt die nächste Seite.</title>
+    <rect x="20" y="20" width="160" height="110" rx="8" fill="none" stroke="#1e1226" strokeWidth="2" />
+    <rect x="20" y="130" width="160" height="70" fill="#f3e8f7" stroke="#c21366" strokeWidth="1.2" strokeDasharray="4 3" />
+    <g fill="#ffffff" stroke="#8c7799" strokeWidth="1.2">
+      <rect x="30" y="30" width="140" height="18" rx="3" />
+      <rect x="30" y="54" width="140" height="18" rx="3" />
+      <rect x="30" y="78" width="140" height="18" rx="3" />
+      <rect x="30" y="102" width="140" height="18" rx="3" />
+      <rect x="30" y="138" width="140" height="18" rx="3" />
+      <rect x="30" y="162" width="140" height="18" rx="3" />
+    </g>
+    <rect x="30" y="186" width="140" height="8" rx="2" fill="#c21366" />
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="192" y="40" fontWeight="700">Bildschirm</text>
+      <text x="192" y="58">das siehst du</text>
+      <text x="192" y="150" fontWeight="700" fill="#c21366">rootMargin</text>
+      <text x="192" y="168">Vorlauf nach unten</text>
+      <text x="192" y="196" fontWeight="700">Sentinel</text>
+      <text x="192" y="214">erreicht den Bereich:</text>
+      <text x="192" y="228">nächste Seite laden</text>
+    </g>
+  </svg>
+  <figcaption>Schema. Der Observer prüft nicht bei jedem Scroll-Event, er meldet nur, wenn sich etwas ändert.</figcaption>
+</figure>
+
+```js
+const io = new IntersectionObserver(([entry]) => {
+  if (entry.isIntersecting) loadNextPage(); // nur, wenn er wirklich im Bereich ist
+}, { rootMargin: '0px 0px 400px 0px' });    // 400px früher melden
+io.observe(document.querySelector('#sentinel'));
+```
+
+Mehr zu `IntersectionObserver` und Vorlauf steht in [Das LCP-Bild und Lazy Loading](/performance/lcp-bild-layout-shifts/).
+
+<Deeper>
+- Laut MDN läuft der Callback auch, wenn der Observer ein Element **zum ersten Mal** beobachtet, auch wenn es nicht sichtbar ist. Ohne die Prüfung von `isIntersecting` lädt Seite 2 sofort.
+- `rootMargin` vergrößert oder verkleinert den Bereich des Roots, Werte nur in `px` oder `%`. Standard ist `0px`.
+- Der Callback läuft auf dem Hauptthread. Halte ihn kurz und starte dort nur den Request.
+- Ein Flag `loading` verhindert, dass derselbe Request zweimal startet, während der erste noch läuft.
+</Deeper>
+
+### Was Infinite Scroll schwer macht
+
+Infinite Scroll fühlt sich bequem an, hat aber Nachteile. Die Nielsen Norman Group nennt unter anderem:
+
+- **Footer unerreichbar:** Jedes Mal, wenn du unten ankommst, lädt neuer Inhalt. Impressum und Kontakt rutschen weg.
+- **Position weg:** Du öffnest einen Eintrag, gehst zurück und landest wieder oben.
+- **Tastatur und Screenreader:** Mit Tab musst du durch die ganze Liste. Screenreader-Nutzer bekommen oft nur den ersten Teil mit.
+- **Kein Ende in Sicht:** Man weiß nicht, wie viel noch kommt.
+
+Und der DOM wächst immer weiter. Nach 50 Seiten hast du dasselbe Problem wie am Anfang. Dann hilft Virtualisierung (nächster Abschnitt).
+
+Für echte Feeds beschreibt der ARIA-Leitfaden des W3C ein eigenes Muster:
+
+```html
+<div role="feed" aria-label="Neuigkeiten" aria-busy="false">
+  <article aria-posinset="1" aria-setsize="-1" aria-labelledby="p1-title">…</article>
+  <article aria-posinset="2" aria-setsize="-1" aria-labelledby="p2-title">…</article>
+</div>
+<!-- beim Nachladen aria-busy="true", danach wieder "false" -->
+```
+
+<Deeper>
+- `aria-setsize="-1"` heißt: Gesamtzahl unbekannt. `aria-busy="true"` sagt Screenreadern, dass gerade Einträge dazukommen. Laut Leitfaden muss es danach wieder `false` werden.
+- Der Leitfaden schlägt für Feeds Tasten vor: Bild ab/auf springt zum nächsten oder vorigen Artikel, Strg+Ende zum ersten Element nach dem Feed, Strg+Pos1 davor. Eine feste Konvention ist das nicht, deshalb solltest du die Tasten erklären.
+- Die Nielsen Norman Group empfiehlt oft einen **Mehr-laden-Button**: Er zeigt, dass es mehr gibt, und der Footer bleibt erreichbar. Infinite Scroll passt eher zum Stöbern als zum gezielten Suchen.
+</Deeper>
+
+## Virtualisierung: nur rendern, was du siehst
+
+Manchmal brauchst du alle Daten im Browser, zum Beispiel für eine Tabelle mit 10.000 geladenen Zeilen. Du siehst aber immer nur etwa sechs davon. Also renderst du nur diese sechs plus ein paar Zeilen Vorrat. Das heißt **Virtualisierung** oder **Windowing** (Fenster-Technik).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 250" role="img" aria-labelledby="gdm-window-title">
+    <title id="gdm-window-title">Links ein langer, gestrichelter Platzhalter für 10.000 Zeilen. In der Mitte liegt das Fenster: sechs sichtbare Zeilen, darüber und darunter je drei Zeilen Vorrat. Nur diese zwölf Zeilen sind im DOM. Der Rest sind nur Daten.</title>
+    <rect x="40" y="10" width="130" height="230" rx="4" fill="none" stroke="#8c7799" strokeWidth="1.5" strokeDasharray="5 4" />
+    <g fill="#f3e8f7" stroke="#c21366" strokeWidth="1">
+      <rect x="48" y="64" width="114" height="10" rx="2" />
+      <rect x="48" y="76" width="114" height="10" rx="2" />
+      <rect x="48" y="88" width="114" height="10" rx="2" />
+      <rect x="48" y="174" width="114" height="10" rx="2" />
+      <rect x="48" y="186" width="114" height="10" rx="2" />
+      <rect x="48" y="198" width="114" height="10" rx="2" />
+    </g>
+    <g fill="#c21366">
+      <rect x="48" y="102" width="114" height="10" rx="2" />
+      <rect x="48" y="114" width="114" height="10" rx="2" />
+      <rect x="48" y="126" width="114" height="10" rx="2" />
+      <rect x="48" y="138" width="114" height="10" rx="2" />
+      <rect x="48" y="150" width="114" height="10" rx="2" />
+      <rect x="48" y="162" width="114" height="10" rx="2" />
+    </g>
+    <rect x="36" y="99" width="138" height="76" rx="5" fill="none" stroke="#1e1226" strokeWidth="2.5" />
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="186" y="30" fontWeight="700">Platzhalter</text>
+      <text x="186" y="46">10.000 × 28px hoch</text>
+      <text x="186" y="84">Vorrat (Overscan)</text>
+      <text x="186" y="136" fontWeight="700">sichtbar: 6 Zeilen</text>
+      <text x="186" y="152">das Fenster</text>
+      <text x="186" y="196">Vorrat (Overscan)</text>
+      <text x="186" y="232">Rest: nur Daten</text>
+    </g>
+    <g stroke="#4a3a55" strokeWidth="1" strokeDasharray="2 2">
+      <path d="M164 80 H182" />
+      <path d="M176 140 H182" />
+      <path d="M164 192 H182" />
+      <path d="M170 228 H182" />
+    </g>
+    <text x="8" y="140" fontFamily="system-ui, sans-serif" fontSize="12" fill="#4a3a55" transform="rotate(-90 8 140)" textAnchor="middle">Scrollrichtung</text>
+  </svg>
+  <figcaption>Schema. Im DOM sind nur 12 Zeilen. Der Platzhalter sorgt dafür, dass die Scrollbar zur ganzen Liste passt.</figcaption>
+</figure>
+
+Bei fester Zeilenhöhe ist das eine einfache Rechnung:
+
+```js
+// Beispiel: 28px pro Zeile, 168px sichtbar, 3 Zeilen Vorrat
+const first = Math.floor(scrollTop / 28);              // erste sichtbare Zeile
+const last = Math.ceil((scrollTop + 168) / 28) - 1;     // letzte sichtbare Zeile
+const start = Math.max(0, first - 3);
+const end = Math.min(count - 1, last + 3);
+// jede Zeile: position: absolute; top: index * 28px
+```
+
+Scroll selbst und schau, welche Zeilen es gibt:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <VirtualWindowPlayground />
+</div>
+
+Der Vorrat heißt **Overscan**. Ohne ihn blitzt beim schnellen Scrollen leere Fläche auf. Zu viel Vorrat kostet wieder Leistung, warnt auch web.dev.
+
+### Feste und variable Höhen
+
+Bei gleich hohen Zeilen weiß die Liste sofort, wo jede steht. Sind die Zeilen unterschiedlich hoch (Text bricht um, Bilder), muss sie jede gerenderte Zeile messen. Vorher kann sie nur schätzen.
+
+```js
+// TanStack Virtual: schätzen, dann messen
+const virtualizer = useVirtualizer({
+  count: 10000,
+  getScrollElement: () => scrollRef.current,
+  estimateSize: () => 80, // lieber zu groß schätzen
+});
+// an jeder Zeile: ref={virtualizer.measureElement} data-index={item.index}
+```
+
+Liegt die Schätzung daneben, ändert sich beim Messen die Gesamthöhe. Dann springt die Scrollbar, oder Zeilen verrutschen.
+
+<Deeper>
+- TanStack Virtual empfiehlt bei gemessenen Zeilen, die **größte mögliche Höhe** zu schätzen. `measureElement` misst standardmäßig mit `getBoundingClientRect()`. Der Standard-Overscan ist 1.
+- Das Angular CDK unterstützt laut Doku feste Höhen (`itemSize`). Eine Autosize-Strategie für unterschiedliche Höhen liegt in `@angular/cdk-experimental` und ist noch nicht für den Produktiveinsatz gedacht.
+- Bei fester Höhe muss nichts gemessen werden. Das ist laut CDK-Doku schneller. Wenn es geht: Zeilen gleich hoch machen, langen Text abschneiden.
+</Deeper>
+
+### Was dabei verloren geht
+
+Was nicht im DOM ist, gibt es für den Browser nicht:
+
+- **Strg+F** findet nur die gerenderten Zeilen. Biete eine eigene Suche an.
+- **Fokus:** Scrollt die fokussierte Zeile aus dem Fenster und wird entfernt, ist der Fokus weg.
+- **Screenreader** zählen nur, was da ist: „1 von 12“ statt „101 von 10.000“.
+
+Das letzte reparierst du mit zwei Attributen:
+
+```html
+<ul>
+  <!-- nur 12 von 10.000 sind im DOM -->
+  <li aria-setsize="10000" aria-posinset="101">Zeile 101</li>
+  <li aria-setsize="10000" aria-posinset="102">Zeile 102</li>
+</ul>
+```
+
+<Deeper>
+- Laut MDN zählt der Browser nur die Einträge im DOM. Fehlen welche, überschreibt `aria-setsize` die falsche Zahl. `aria-posinset` geht von 1 bis zur Gesamtzahl. `-1` heißt „unbekannt“.
+- Für Tabellen gibt es dasselbe als `aria-rowcount` und `aria-rowindex`.
+- Auch der Speicher profitiert: Weniger Elemente heißt weniger, was der Garbage Collector halten muss. Lecks in langen Listen findest du mit [Speicher und Memory Leaks](/performance/speicher-memory-leaks/).
+</Deeper>
+
+## content-visibility: die leichte Variante
+
+Bei langen Seiten mit Text, etwa Artikeln oder Kommentaren, geht es einfacher. `content-visibility: auto` lässt alle Elemente im DOM. Der Browser überspringt nur Layout und Malen für Abschnitte, die weit weg vom Bildschirm sind.
+
+```css
+.comment {
+  content-visibility: auto;          /* weit weg: nicht rendern */
+  contain-intrinsic-size: auto 120px; /* Platzhalterhöhe, danach die gemessene */
+}
+```
+
+Ohne `contain-intrinsic-size` wären übersprungene Abschnitte 0px hoch, und die Scrollbar würde springen. Weil alles im DOM bleibt, finden Strg+F und Screenreader auch die fernen Abschnitte. Die Details stehen in [Containment und content-visibility](/css/containment/).
+
+| Weg | Elemente im DOM | Strg+F findet alles | Footer erreichbar |
+| --- | --- | --- | --- |
+| Pagination | eine Seite | nur diese Seite | ja |
+| Mehr laden | wächst auf Klick | was geladen ist | ja |
+| Infinite Scroll | wächst immer | was geladen ist | schwer |
+| Virtualisierung | nur das Fenster | nein | ja |
+| content-visibility | alle | ja | ja |
+
+<Deeper>
+- web.dev beschreibt: Ferne Elemente bekommen Layout-, Style- und Paint-Containment. Sind sie nicht relevant (z.B. kein Fokus darin), kommt Size-Containment dazu, und der Inhalt wird nicht gemalt.
+- `content-visibility` ist laut web.dev seit September 2025 Baseline (in allen großen Browsern).
+- Es spart Rendern, aber nicht das Erzeugen der Elemente und nicht den Speicher. Bei 100.000 Zeilen ist Virtualisierung deshalb die stärkere Lösung.
+</Deeper>
+
+## In React und Angular
+
+Die Lighthouse-Doku empfiehlt für viele wiederholte Elemente Windowing-Bibliotheken wie `react-window` in React und Virtual Scrolling aus dem **CDK** in Angular. **TanStack Virtual** rendert kein eigenes Markup und hat Adapter für React, Angular, Vue und weitere.
+
+```tsx
+// React mit TanStack Virtual (gekürzt)
+const v = useVirtualizer({ count: 10000, getScrollElement: () => ref.current, estimateSize: () => 35 });
+<div ref={ref} style={{ height: 400, overflow: 'auto' }}>
+  <div style={{ height: v.getTotalSize(), position: 'relative' }}>
+    {v.getVirtualItems().map((row) => (
+      <div key={row.key} style={{ position: 'absolute', top: row.start, height: row.size }}>Zeile {row.index}</div>
+    ))}
+  </div>
+</div>
+```
+
+```html
+<!-- Angular CDK: feste Zeilenhöhe 28px -->
+<cdk-virtual-scroll-viewport itemSize="28" class="orders">
+  <div *cdkVirtualFor="let order of orders; trackBy: trackById">{{ order.title }}</div>
+</cdk-virtual-scroll-viewport>
+```
+
+<Deeper>
+- `*cdkVirtualFor` ersetzt `*ngFor` und hat dieselbe API. `index` und `count` beziehen sich auf die ganzen Daten, nicht auf den gerenderten Teil.
+- `minBufferPx` und `maxBufferPx` steuern den Vorrat in Pixeln. Fällt der Vorrat unter `minBufferPx`, rendert das CDK nach, bis wieder mindestens `maxBufferPx` da ist.
+- Das CDK verwendet Views wieder, statt sie neu zu bauen (`templateCacheSize`). Die Doku grenzt Virtual Scrolling ausdrücklich von Infinite Scroll ab.
+- Lange Renders beim ersten Anzeigen kannst du zusätzlich aufteilen: [INP verbessern](/performance/inp-verbessern/).
+</Deeper>
+
+## Typische Fehler
+
+- **Alles laden, dann filtern.** 50.000 Zeilen schicken, um 20 zu zeigen. Filter und Seiten gehören auf den Server.
+- **Offset ohne eindeutige Sortierung.** Nur nach Datum sortieren, bei gleichen Zeitstempeln wackelt die Reihenfolge. Zusätzlich nach `id` sortieren.
+- **Sentinel ohne Prüfung.** Kein `isIntersecting`, kein `loading`-Flag: Seite 2 lädt sofort oder doppelt.
+- **Infinite Scroll im Shop.** Der Footer ist unerreichbar, die Position nach dem Zurückgehen weg.
+- **Virtualisierung ohne Barrierefreiheit.** Keine eigene Suche, kein `aria-setsize`, Fokus geht verloren.
+- **Feste Höhe im Code, variable Höhe im CSS.** Zeilen verrutschen, die Scrollbar springt.
+
+<CodeCompare
+  lang="js"
+  badNote="Läuft schon beim ersten observe() und bei jedem Wechsel. Kann doppelt laden."
+  goodNote="Lädt nur im Bereich und nur, wenn gerade nichts lädt."
+  bad={`new IntersectionObserver(() => {
+  loadNextPage();
+}).observe(sentinel);`}
+  good={`let loading = false;
+new IntersectionObserver(async ([e]) => {
+  if (!e.isIntersecting || loading) return;
+  loading = true;
+  await loadNextPage();
+  loading = false;
+}).observe(sentinel);`}
+/>
