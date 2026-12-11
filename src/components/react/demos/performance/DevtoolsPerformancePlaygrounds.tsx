@@ -114,8 +114,8 @@ export function FlameChartPlayground() {
   return (
     <Mini>
       <Playground
-        title="Self Time und Total Time ablesen"
-        task={<p>Tippe einen Balken an: Wie viel Zeit braucht er selbst? Gerechnet aus festen Beispieldaten.</p>}
+        title="Self Time finden"
+        task={<p>Tippe einen Balken an. Rechenmodell.</p>}
         onReset={() => setSel('compare')}
         controls={
           <Select
@@ -163,19 +163,19 @@ export function FlameChartPlayground() {
             </div>
           </div>
         }
-        computed={[
-          { label: 'Total Time', value: `${f.node.dur} ms` },
-          { label: 'Self Time', value: `${f.self} ms`, hint: kids.length ? `${f.node.dur} − ${childSum} ms (Kinder)` : 'keine Kinder' },
-        ]}
         result={
           <p>
+            {/* Gerechnet, nicht gemessen: darum kein „Vom Browser berechnet“-Block */}
+            <strong className="dtp-times">
+              Total {f.node.dur} ms · Self {f.self} ms{kids.length > 0 && ` (${f.node.dur} − ${childSum})`}
+            </strong>{' '}
             {kids.length === 0
-              ? `${label(f)} ruft nichts auf, was darunter liegt. Self Time und Total Time sind gleich.`
-              : `${label(f)} dauert ${f.node.dur} ms. Davon stecken ${childSum} ms in ${kids.map((k) => k.name).join(', ')} darunter. Selbst gearbeitet hat ${f.node.name} nur ${f.self} ms.`}
-            {f.node.id === 'task' && ' Die Task ist 180 ms lang: Das rote Dreieck und die Schraffur ab 50 ms markieren sie als Long Task.'}
+              ? `${label(f)} ruft nichts auf: Self = Total.`
+              : `${label(f)} reicht ${childSum} ms an ${kids.map((k) => k.name).join(', ')} weiter.`}
+            {f.node.id === 'task' && ' Rotes Dreieck und Schraffur ab 50 ms: ein Long Task.'}
           </p>
         }
-        note="Vereinfachtes Modell mit festen Zahlen, keine Aufnahme."
+        note="So liest du das: Breite = Dauer, darunter = aufgerufen, gestrichelte Linie = 50 ms."
       />
     </Mini>
   );
@@ -216,23 +216,21 @@ function rowsFor(view: View): Row[] {
 }
 
 const VIEW_TEXT: Record<View, string> = {
-  tree: 'Call Tree folgt dem Aufrufweg. Unter onClick ist sortItems am größten (94 ms Total). Wo die Zeit selbst verbraucht wird, musst du suchen.',
-  bottom:
-    'Bottom-Up fasst gleiche Funktionen zusammen und sortiert nach Self Time. Oben steht formatPrice mit 24 + 28 = 52 ms aus zwei Aufrufen (compare, render).',
-  log: 'Event Log zeigt die Einträge in der Reihenfolge ihres Starts. Gut zum Nachverfolgen, schlecht, um den größten Kostenpunkt zu finden.',
+  tree: 'Folgt dem Aufrufweg. Wer selbst arbeitet, musst du suchen.',
+  bottom: 'Gleiche Funktionen zusammengezählt. Oben: formatPrice, 24 + 28 = 52 ms.',
+  log: 'Alles in Startreihenfolge. Gut zum Nachverfolgen, schlecht zum Suchen.',
 };
 
 export function CallTreeBottomUpPlayground() {
   const [view, setView] = useState<View>('bottom');
   const rows = rowsFor(view);
   const selfSum = FLAT.reduce((s, f) => s + f.self, 0);
-  const maxSingle = [...FLAT].sort((a, b) => b.self - a.self)[0];
 
   return (
     <Mini>
       <Playground
-        title="Drei Tabs, dieselben Daten"
-        task={<p>Welche Funktion siehst du zuerst an? Vergleiche die Tabs. Gerechnet aus dem Beispiel oben.</p>}
+        title="Drei Tabs"
+        task={<p>Welche Funktion zuerst? Rechenmodell.</p>}
         onReset={() => setView('bottom')}
         controls={
           <Segmented
@@ -274,9 +272,8 @@ export function CallTreeBottomUpPlayground() {
             </tbody>
           </table>
         }
-        computed={[{ label: 'Summe aller Self Times', value: `${selfSum} ms`, hint: `= Task, größte einzeln: ${maxSingle.node.name} ${maxSingle.self} ms` }]}
         result={<p>{VIEW_TEXT[view]}</p>}
-        note="Vereinfachtes Modell. Das echte Panel zeigt mehr Spalten und Filter."
+        note={`So liest du das: Self = selbst gearbeitet, Total = mit allem darunter, in ms. Alle Self Times zusammen: ${selfSum} ms, die ganze Task.`}
       />
     </Mini>
   );
@@ -424,11 +421,9 @@ export function WerBlockiertPlayground() {
 
   const computed: ComputedValue[] = fresh
     ? [
-        { label: 'handleClick gesamt', value: `${fmt(fresh.total)} ms`, hint: fresh.split ? 'mit Pausen' : 'eine Task' },
         {
           label: 'Long Tasks laut PerformanceObserver',
-          value: fresh.longTasks === null ? 'nicht unterstützt' : String(fresh.longTasks),
-          hint: `erwartet: ${expectedLong}`,
+          value: fresh.longTasks === null ? 'nicht unterstützt' : `${fresh.longTasks} (erwartet ${expectedLong})`,
         },
       ]
     : [];
@@ -437,7 +432,7 @@ export function WerBlockiertPlayground() {
     <Mini>
       <Playground
         title="Wer blockiert?"
-        task={<p>Starte die Kette. Jede Funktion misst sich mit performance.mark und measure. Welche blockiert am längsten?</p>}
+        task={<p>Starte die Kette. Jede Funktion stoppt ihre Zeit mit performance.mark und measure.</p>}
         onReset={() => {
           setLen('3');
           setSplit(false);
@@ -447,7 +442,7 @@ export function WerBlockiertPlayground() {
           <>
             <div className="dtp-row">
               <Segmented
-                label="Funktionen in der Kette"
+                label="Funktionen"
                 value={len}
                 options={[
                   { value: '2', label: '2' },
@@ -460,7 +455,7 @@ export function WerBlockiertPlayground() {
                 }}
               />
               <button type="button" className="btn btn-primary dtp-btn" onClick={run} disabled={running}>
-                {running ? 'Läuft …' : `Kette starten (${planned} ms)`}
+                {running ? 'Läuft …' : `Starten (${planned} ms)`}
               </button>
             </div>
             <Toggle
@@ -500,18 +495,18 @@ export function WerBlockiertPlayground() {
             <p>
               {fresh.split
                 ? chain.some((c) => c.ms > LONG)
-                  ? `Aufgeteilt kann der Browser zwischen den Funktionen Klicks verarbeiten. ${longNames.join(' und ')} ${longNames.length > 1 ? 'bleiben' : 'bleibt'} aber für sich über 50 ms. ${longNames.length > 1 ? 'Diese Funktionen musst du' : 'Diese Funktion musst du'} selbst verkleinern oder zerlegen.`
-                  : 'Aufgeteilt bleibt jede Task unter 50 ms. Zwischen den Funktionen kann der Browser Klicks verarbeiten.'
-                : `Alles läuft in einer Task von rund ${fmt(fresh.total)} ms. So lange wartet jeder Klick. Im Performance-Panel wäre das ein Long Task mit rotem Dreieck.`}
+                  ? `${fmt(fresh.total)} ms mit Pausen, dazwischen kommen Klicks dran. ${longNames.join(' und ')} ${longNames.length > 1 ? 'bleiben' : 'bleibt'} über 50 ms.`
+                  : `${fmt(fresh.total)} ms mit Pausen. Jede Task bleibt unter 50 ms, dazwischen kommen Klicks dran.`
+                : `Eine Task, ${fmt(fresh.total)} ms. So lange wartet jeder Klick: ein Long Task.`}
             </p>
           ) : (
-            <p>Noch keine Messung für diese Einstellung. Der Klick blockiert die Seite kurz, höchstens {planned} ms.</p>
+            <p>Noch keine Messung. Der Start blockiert die Seite kurz, höchstens {planned} ms.</p>
           )
         }
         note={
           ltSupported === false
-            ? 'Auf diesem Gerät gemessen. Long Tasks meldet nur Chromium, dein Browser liefert hier keine Zahl.'
-            : 'Auf diesem Gerät gemessen. Im Performance-Panel stehen die Einträge „wer-blockiert:…“ im Timings-Track.'
+            ? 'So liest du das: grau = geplant, farbig = gemessen, rot = über 50 ms. Long Tasks meldet nur Chromium, dein Browser liefert keine Zahl.'
+            : 'So liest du das: grau = geplant, farbig = auf diesem Gerät gemessen, rot = über 50 ms. Im Panel: Timings-Track.'
         }
       />
     </Mini>

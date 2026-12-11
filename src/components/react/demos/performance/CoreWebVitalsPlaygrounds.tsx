@@ -52,9 +52,9 @@ type Rating = 'gut' | 'verbesserungswürdig' | 'schlecht';
 /** Schwellen laut web.dev: bis good gut, über poor schlecht */
 const rate = (v: number, good: number, poor: number): Rating => (v <= good ? 'gut' : v <= poor ? 'verbesserungswürdig' : 'schlecht');
 
-/** Kompakter Rahmen: Titel und Zurücksetzen in einer Zeile */
-function Mini({ children }: { children: ReactNode }) {
-  return <div className="cwv-mini">{children}</div>;
+/** Kompakter Rahmen: Titel und Zurücksetzen in einer Zeile. two: Regler nebeneinander (spart Höhe am Handy) */
+function Mini({ children, two = false }: { children: ReactNode; two?: boolean }) {
+  return <div className={two ? 'cwv-mini cwv-two' : 'cwv-mini'}>{children}</div>;
 }
 
 /** Skala mit den drei Bereichen gut / verbesserungswürdig / schlecht und einer Markierung */
@@ -95,7 +95,7 @@ function describe(el: Element | null): string {
   const tag = el.localName;
   if (tag === 'img') return `img „${(el.getAttribute('alt') ?? '').slice(0, 30)}“`;
   const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
-  return `${tag} „${text.length > 34 ? `${text.slice(0, 34)}…` : text}“`;
+  return `${tag} „${text.length > 16 ? `${text.slice(0, 16)}…` : text}“`;
 }
 
 const stripSlash = (p: string) => p.replace(/\/+$/, '');
@@ -159,25 +159,25 @@ export function LcpPagePlayground() {
     {
       label: 'LCP',
       value: last ? `${sec(last.time)} · ${rate(last.time, 2500, 4000)}` : '–',
-      hint: last ? `renderTime ${ms(last.render)} · loadTime ${last.load ? ms(last.load) : '0 (Text)'}` : 'renderTime · loadTime',
+      hint: last ? `render ${ms(last.render)} · load ${last.load ? ms(last.load) : '0 (Text)'}` : 'renderTime · loadTime',
     },
     { label: 'Element', value: last ? last.label : '–', hint: last ? `Größe ${de(last.size)} px²` : 'Größe' },
     { label: 'Kandidaten', value: last ? String(rows.length) : '–' },
   ];
 
   return (
-    <Mini>
+    <Mini two>
       <Playground
-        title="Was war LCP auf dieser Seite?"
-        task={<p>Gemessen beim Laden dieser Seite. Zeig alle Kandidaten und markier das LCP-Element.</p>}
+        title="LCP dieser Seite"
+        task={<p>Echt gemessen. Wer hat gewonnen?</p>}
         onReset={() => {
           setAll(false);
           setMark(false);
         }}
         controls={
           <>
-            <Toggle label="Alle Kandidaten zeigen" checked={all} onChange={setAll} />
-            <Toggle label="LCP-Element markieren" hint="gestrichelter Rahmen auf der Seite" checked={mark} onChange={setMark} />
+            <Toggle label="Alle Kandidaten" checked={all} onChange={setAll} />
+            <Toggle label="Element markieren" checked={mark} onChange={setMark} />
           </>
         }
         preview={
@@ -205,20 +205,18 @@ export function LcpPagePlayground() {
           <>
             {support && !last && waited ? (
               <p>
-                Noch keine Einträge. Wurde die Seite im Hintergrund-Tab geladen, hat sie vielleicht noch nichts gezeichnet. Solche Ladevorgänge zählen für
-                LCP ohnehin nicht. Lade die Seite im Vordergrund neu.
+                Noch nichts. Im Hintergrund-Tab geladen? Das zählt nicht. Lade im Vordergrund neu.
               </p>
             ) : softFrom ? (
               <p>
-                Du bist per Client-Navigation hergekommen. Die Einträge gehören zur zuerst geladenen Seite <code>{softFrom}</code>. Lade diese Seite neu, um
-                ihre eigenen Werte zu sehen.
+                Die Werte gehören zur zuerst geladenen Seite <code>{softFrom}</code>. Lade neu für eigene Werte.
               </p>
             ) : (
-              <p>Seit deinem ersten Scrollen, Klick oder Tastendruck kommt kein Kandidat mehr dazu.</p>
+              <p>Seit deiner ersten Eingabe: Abpfiff, kein neuer Kandidat.</p>
             )}
           </>
         }
-        note={<>Auf diesem Gerät gemessen, ein Ladevorgang. Bewertet wird das 75. Perzentil vieler Besuche.</>}
+        note={<>So liest du das: Strich = LCP, Farben wie die Grenzen oben. Ein Ladevorgang.</>}
       />
     </Mini>
   );
@@ -362,17 +360,15 @@ export function InpPhasesPlayground() {
   return (
     <Mini>
       <Playground
-        title="Wo steckt die Zeit eines Klicks?"
+        title="Drei Phasen live"
         task={
-          <p>
-            Klick, dann mit rAF. Zum Schluss zweimal schnell: Der zweite Klick wartet.
-          </p>
+          <p>Klick. Dann mit rAF. Dann zweimal schnell.</p>
         }
         onReset={reset}
         controls={
           <>
-            <Segmented label="Blockierende Arbeit in ms" value={work} options={WORKS} onChange={setWork} />
-            <Toggle label="Erst vor dem Paint (rAF)" checked={where === 'frame'} onChange={(v) => setWhere(v ? 'frame' : 'handler')} />
+            <Segmented label="Blockierende Arbeit (ms)" value={work} options={WORKS} onChange={setWork} />
+            <Toggle label="Erst vor dem Bild (rAF)" checked={where === 'frame'} onChange={(v) => setWhere(v ? 'frame' : 'handler')} />
           </>
         }
         preview={
@@ -382,17 +378,20 @@ export function InpPhasesPlayground() {
             </p>
           ) : (
             <div className="cwv-stage">
-              <button ref={btn} type="button" className="cwv-btn" onClick={onClick}>
-                Klick mich <span className="cwv-num">({count})</span>
-              </button>
+              {/* Knopf und Legende nebeneinander: spart am Handy Höhe */}
+              <div className="cwv-row">
+                <button ref={btn} type="button" className="cwv-btn" onClick={onClick}>
+                  Klick mich <span className="cwv-num">({count})</span>
+                </button>
+                <p className="cwv-legend" aria-hidden="true">
+                  <span className="cwv-key cwv-ph-in" /> Verzögerung <span className="cwv-key cwv-ph-proc" /> Verarbeitung <span className="cwv-key cwv-ph-pres" /> Darstellung
+                </p>
+              </div>
               <div className="cwv-phases" role="img" aria-label={p ? `Eingabeverzögerung ${ms(p.input)}, Verarbeitung ${ms(p.processing)}, Darstellungsverzögerung ${ms(p.presentation)}` : 'Noch keine Interaktion gemessen'}>
                 <span className="cwv-ph" style={{ backgroundImage: bar }} />
                 <span className="cwv-tick" style={{ left: w(200) }} />
                 <span className="cwv-tick" style={{ left: w(500) }} />
               </div>
-              <p className="cwv-legend" aria-hidden="true">
-                <span className="cwv-key cwv-ph-in" /> Verzögerung <span className="cwv-key cwv-ph-proc" /> Verarbeitung <span className="cwv-key cwv-ph-pres" /> Darstellung
-              </p>
             </div>
           )
         }
@@ -400,17 +399,17 @@ export function InpPhasesPlayground() {
         result={
           <p role="status">
             {tooShort
-              ? 'Kein event-Eintrag: Die Interaktion war kürzer als 16 ms, die kleinste mögliche durationThreshold.'
+              ? 'Kein Eintrag: Der Klick war kürzer als 16 ms, die kleinste Schwelle.'
               : p
                 ? p.input > 40
-                  ? 'Der Hauptthread war beim Klick noch belegt. Diese Wartezeit ist die Eingabeverzögerung.'
+                  ? 'Der Thread war beim Klick noch belegt: Eingabeverzögerung. Der Kellner bediente noch.'
                   : p.processing >= p.presentation
-                    ? 'Die Zeit steckt im Handler: Verarbeitung.'
-                    : 'Der Handler war schnell, aber vor dem nächsten Bild lief noch Arbeit: Darstellungsverzögerung.'
+                    ? 'Die Zeit steckt in deinem Handler: Verarbeitung.'
+                    : 'Der Handler war schnell, aber vor dem nächsten Bild lief noch Arbeit: Darstellung.'
                 : 'Noch keine Interaktion gemessen.'}
           </p>
         }
-        note={<>Auf diesem Gerät gemessen. Striche: 200 und 500 ms. duration ist auf 8 ms gerundet.</>}
+        note={<>So liest du das: Striche bei 200 und 500 ms.</>}
       />
     </Mini>
   );
@@ -421,10 +420,6 @@ export function InpPhasesPlayground() {
 /* ------------------------------------------------------------------------------------------ */
 
 type When = '0' | '1000';
-const WHENS: { value: When; label: string }[] = [
-  { value: '0', label: 'sofort beim Klick' },
-  { value: '1000', label: 'nach 1 s' },
-];
 
 interface ShiftInfo {
   value: number;
@@ -529,9 +524,10 @@ export function LayoutShiftPlayground() {
     );
   }, [shown]);
 
-  const toggleBanner = () => {
+  const toggleBanner = (w: When = when) => {
     if (loading) return;
-    if (shown || when === '0') {
+    setWhen(w);
+    if (shown || w === '0') {
       changed.current = true;
       setShown(!shown);
       return;
@@ -572,13 +568,12 @@ export function LayoutShiftPlayground() {
   return (
     <Mini>
       <Playground
-        title="Banner von oben: Wie groß ist der Shift?"
-        task={<p>Lade das Banner nach 1 s, dann sofort, dann mit reserviertem Platz.</p>}
+        title="Shift messen"
+        task={<p>Banner laden: in 1 s, sofort, dann mit Platz.</p>}
         onReset={reset}
         controls={
           <>
-            <Segmented label="Banner erscheint" value={when} options={WHENS} onChange={setWhen} />
-            <Toggle label="Platz reservieren (min-height)" checked={reserve} onChange={setReserve} />
+            <Toggle label="Platz reservieren" checked={reserve} onChange={setReserve} />
           </>
         }
         preview={
@@ -588,9 +583,23 @@ export function LayoutShiftPlayground() {
             </p>
           ) : (
             <div className="cwv-stage">
-              <button type="button" className="cwv-btn" onClick={toggleBanner} aria-disabled={loading || undefined}>
-                {loading ? 'Lädt …' : shown ? 'Banner entfernen' : 'Banner laden'}
-              </button>
+              {/* Zwei Knöpfe statt Auswahl: Wann erscheint das Banner? */}
+              <div className="cwv-btns">
+                {shown ? (
+                  <button type="button" className="cwv-btn" onClick={() => toggleBanner()}>
+                    Banner entfernen
+                  </button>
+                ) : (
+                  <>
+                    <button type="button" className="cwv-btn" onClick={() => toggleBanner('1000')} aria-disabled={loading || undefined}>
+                      {loading ? 'Lädt …' : 'Banner in 1 s'}
+                    </button>
+                    <button type="button" className="cwv-btn" onClick={() => toggleBanner('0')} aria-disabled={loading || undefined}>
+                      Banner sofort
+                    </button>
+                  </>
+                )}
+              </div>
               <div ref={box} className="cwv-page">
                 <div className="cwv-slot" data-reserve={reserve ? '' : undefined}>
                   {shown && <div className="cwv-banner">Banner: 20 % Rabatt</div>}
@@ -609,15 +618,15 @@ export function LayoutShiftPlayground() {
             {status === 'waiting'
               ? 'Warte auf den Eintrag …'
               : status === 'none'
-                ? 'Kein Layout Shift: Nichts hat seine Startposition geändert.'
+                ? 'Kein Layout Shift: Nichts ist gerutscht.'
                 : info
                   ? info.recent
-                    ? 'Der Shift kam weniger als 500 ms nach deinem Klick. Er gilt als erwartet und fällt aus CLS heraus.'
-                    : 'Der Shift kam unerwartet, ohne Eingabe davor. Er zählt für CLS.'
+                    ? 'Unter 500 ms nach deinem Klick: erwartet, zählt nicht.'
+                    : 'Ohne Klick kurz davor: unerwartet, zählt für CLS.'
                   : 'Noch kein Banner geladen.'}
           </p>
         }
-        note={<>Auf diesem Gerät gemessen. Der Wert hängt von deinem Viewport ab.</>}
+        note={<>Hier gemessen, hängt von der Fenstergröße ab.</>}
       />
     </Mini>
   );
@@ -670,16 +679,16 @@ export function SessionWindowPlayground() {
   return (
     <Mini>
       <Playground
-        title="Welches Fenster wird CLS?"
-        task={<p>Acht feste Beispiel-Shifts. Verändere die Pause und sieh, wie Fenster entstehen.</p>}
+        title="Welches Fenster?"
+        task={<p>Acht Beispiel-Shifts. Ändere die Pause.</p>}
         onReset={() => {
           setGap(600);
           setInput(false);
         }}
         controls={
           <>
-            <Slider label="Pause zwischen zwei Shifts" value={gap} min={200} max={1400} step={100} unit=" ms" onChange={setGap} />
-            <Toggle label="Shift 5 kam direkt nach einem Klick" hint="hadRecentInput: true" checked={input} onChange={setInput} />
+            <Slider label="Pause zwischen Shifts" value={gap} min={200} max={1400} step={100} unit=" ms" onChange={setGap} />
+            <Toggle label="Shift 5 direkt nach Klick" checked={input} onChange={setInput} />
           </>
         }
         preview={
@@ -733,19 +742,19 @@ export function SessionWindowPlayground() {
         result={
           <>
             <p>
-              <strong>CLS = {de(best.sum, 2)}</strong> ({rate(Math.round(best.sum * 1000) / 1000, 0.1, 0.25)}), das größte von {wins.length}{' '}
-              {wins.length === 1 ? 'Fenster' : 'Fenstern'}. Die Summe aller gezählten Shifts wäre {de(total, 2)}.
+              <strong>CLS = {de(best.sum, 2)}</strong> ({rate(Math.round(best.sum * 1000) / 1000, 0.1, 0.25)}), größtes von {wins.length}{' '}
+              {wins.length === 1 ? 'Fenster' : 'Fenstern'}. Summe aller Shifts: {de(total, 2)}.
             </p>
             <p className="cwv-soft">
               {gap >= 1000
-                ? 'Ab 1 s Pause beginnt jeder Shift ein eigenes Fenster.'
+                ? 'Ab 1 s Pause: jeder Shift ein eigenes Fenster.'
                 : wins.length > 1
-                  ? 'Ein Fenster endet nach höchstens 5 s, auch wenn die Shifts weiterlaufen.'
-                  : 'Alle Shifts liegen weniger als 1 s auseinander und innerhalb von 5 s: ein Fenster.'}
+                  ? 'Ein Fenster endet nach höchstens 5 s.'
+                  : 'Pausen unter 1 s, alles in 5 s: ein Fenster.'}
             </p>
           </>
         }
-        note={<>Berechnet mit festen Beispielwerten, keine Messung. Regeln wie in web.dev und der web-vitals-Bibliothek.</>}
+        note={<>So liest du das: Balken = Shift, Kasten = Fenster, dick umrandet = CLS. Beispielwerte, gerechnet.</>}
       />
     </Mini>
   );

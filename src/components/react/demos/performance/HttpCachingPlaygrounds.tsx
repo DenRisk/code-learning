@@ -14,8 +14,9 @@ import '../../../../styles/demos/http-caching.css';
  * 3. Echte Resource-Timing-Einträge dieses Tabs, eingeteilt nach transferSize.
  */
 
-function Mini({ children }: { children: ReactNode }) {
-  return <div className="hca-mini">{children}</div>;
+/** two: Regler ab dem zweiten nebeneinander (spart Höhe am Handy) */
+function Mini({ children, two = false }: { children: ReactNode; two?: boolean }) {
+  return <div className={two ? 'hca-mini hca-two' : 'hca-mini'}>{children}</div>;
 }
 
 const YEAR = 31536000;
@@ -143,7 +144,7 @@ export function FreshnessPlayground() {
       text = `${f.why} Jede Anfrage lädt die ganze Antwort.`;
       break;
     case 'always':
-      text = 'Jede Nutzung braucht eine bedingte Anfrage. Kommt 304, spart das den Body.';
+      text = 'Vor jeder Nutzung nachfragen. Kommt 304, spart das den Body.';
       break;
     case 'fresh':
       text = f.immutable
@@ -155,16 +156,16 @@ export function FreshnessPlayground() {
       break;
     case 'revalidate':
       text = f.mustRevalidate
-        ? 'Bedingte Anfrage nötig. Ohne Server: Fehler (meist 504), keine alte Antwort.'
-        : 'Bedingte Anfrage nötig (304 oder 200). Nur ohne Verbindung darf der Cache die alte zeigen.';
+        ? 'Erst nachfragen. Ohne Server: Fehler (meist 504), keine alte Antwort.'
+        : 'Erst nachfragen (304 oder 200). Nur ohne Verbindung darf der Cache die alte zeigen.';
       break;
   }
 
   return (
-    <Mini>
+    <Mini two>
       <Playground
         title="Ist es frisch?"
-        task={<p>Darf der Cache sie ohne Anfrage nutzen? Gerechnet nach RFC 9111.</p>}
+        task={<p>Ohne Anfrage nutzbar? Rechenmodell.</p>}
         onReset={() => {
           setPreset('max600');
           setMinutes(5);
@@ -232,7 +233,7 @@ export function FreshnessPlayground() {
             </dl>
           </div>
         }
-        note="Modell ohne Uhrabweichung. Grün frisch, gelb stale-while-revalidate, grau abgelaufen."
+        note="So liest du das: Strich = Alter. Grün frisch, gelb alt, aber sofort, grau abgelaufen."
       />
     </Mini>
   );
@@ -274,10 +275,10 @@ export function RevalidationPlayground() {
 
   let text: string;
   if (useEtag && useLm) {
-    text = `Laut RFC 9110 zählt nur If-None-Match, If-Modified-Since wird ignoriert. ${notModified ? 'Der ETag passt: 304.' : 'Der ETag passt nicht: 200.'}`;
+    text = `Kommen beide, zählt nur If-None-Match. ${notModified ? 'Der ETag passt: 304.' : 'Der ETag passt nicht: 200.'}`;
   } else if (useEtag) {
     text = notModified
-      ? `Der ETag passt${change === 'touch' ? ', der Inhalt ist ja gleich' : ''}. 304 ohne Body, der Browser nutzt seine Kopie.`
+      ? `Der ETag passt${change === 'touch' ? ', der Inhalt ist ja gleich' : ''}: 304 ohne Body, die Kopie bleibt.`
       : 'Neuer Inhalt, neuer ETag: 200 mit neuem Body.';
   } else {
     text = notModified
@@ -290,8 +291,8 @@ export function RevalidationPlayground() {
   return (
     <Mini>
       <Playground
-        title="Nachfragen mit 304"
-        task={<p>Kommt 304 oder 200? „Neu gespeichert“: gleicher Inhalt, neues Datum.</p>}
+        title="Kommt ein 304?"
+        task={<p>Nachfragen beim Server. Rechenmodell.</p>}
         onReset={() => {
           setValidator('etag');
           setChange('same');
@@ -313,8 +314,8 @@ export function RevalidationPlayground() {
               value={change}
               options={[
                 { value: 'same', label: 'gleich' },
-                { value: 'touch', label: 'neu gespeichert' },
-                { value: 'changed', label: 'geändert' },
+                { value: 'touch', label: 'Datum neu' },
+                { value: 'changed', label: 'Inhalt neu' },
               ]}
               onChange={setChange}
             />
@@ -324,7 +325,7 @@ export function RevalidationPlayground() {
           <div className="hca-box">
             <ol className="hca-steps">
               <li>
-                <span className="hca-step-l">1 · Anfrage mit den Werten der Kopie</span>
+                <span className="hca-step-l">1 · Anfrage des Browsers</span>
                 <pre className="hca-headers">{request.join('\n')}</pre>
               </li>
               <li>
@@ -353,7 +354,7 @@ export function RevalidationPlayground() {
             </dl>
           </div>
         }
-        note="Modell, ETag als Hash des Inhalts. transferSize wie in Resource Timing: Body plus 300."
+        note="transferSize wie Resource Timing: Body + 300."
       />
     </Mini>
   );
@@ -435,16 +436,16 @@ export function PageCachePlayground() {
 
   const hostText =
     host === 'local'
-      ? 'Dev-Server: HTML mit no-store, Dateien mit no-cache und ETag. Nach dem Neuladen kommen die meisten als 304.'
+      ? 'Dev-Server: HTML no-store, Dateien no-cache mit ETag. Neu geladen: meist 304.'
       : host === 'pages'
-        ? 'GitHub Pages: max-age=600 für alles. Lädst du binnen 10 Minuten neu, kommen die Dateien aus dem Cache.'
+        ? 'GitHub Pages: max-age=600 für alles. Binnen 10 Minuten neu geladen: aus dem Cache.'
         : 'Lade die Seite neu und vergleiche.';
 
   return (
     <Mini>
       <Playground
-        title="Woher kamen die Dateien?"
-        task={<p>Echte Einträge dieses Tabs nach transferSize. Lade neu und vergleiche.</p>}
+        title="Cache oder Netz?"
+        task={<p>Echte Dateien dieses Tabs. Lade neu!</p>}
         onReset={() => {
           setShow('net');
           read();

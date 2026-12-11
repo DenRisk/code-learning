@@ -14,8 +14,9 @@ import '../../../../styles/demos/request-weg.css';
 
 const fmt = (n: number) => (Math.round(n * 10) / 10 || 0).toLocaleString('de-DE', { maximumFractionDigits: 1 });
 
-function Mini({ children }: { children: ReactNode }) {
-  return <div className="rqw-mini">{children}</div>;
+/** two: die ersten beiden Regler nebeneinander (spart Höhe am Handy) */
+function Mini({ children, two = false }: { children: ReactNode; two?: boolean }) {
+  return <div className={two ? 'rqw-mini rqw-two' : 'rqw-mini'}>{children}</div>;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -31,14 +32,14 @@ interface Step {
 
 const SETUPS: Record<Setup, { label: string; steps: Step[]; text: string }> = {
   tls12: {
-    label: 'TCP + TLS 1.2 (z.B. HTTP/1.1)',
+    label: 'TCP + TLS 1.2 (älter)',
     steps: [
       { kind: 'tcp', short: 'TCP' },
       { kind: 'tls', short: 'TLS' },
       { kind: 'tls', short: 'TLS' },
       { kind: 'req', short: 'GET' },
     ],
-    text: 'TCP 1 Rundreise, TLS 1.2 zwei, dann erst die Anfrage.',
+    text: 'TCP: 1 Rundreise, TLS 1.2: 2, dann die Anfrage.',
   },
   tls13: {
     label: 'TCP + TLS 1.3 (z.B. HTTP/2)',
@@ -47,7 +48,7 @@ const SETUPS: Record<Setup, { label: string; steps: Step[]; text: string }> = {
       { kind: 'tls', short: 'TLS' },
       { kind: 'req', short: 'GET' },
     ],
-    text: 'TLS 1.3 spart eine Rundreise: Der Schlüsselanteil steckt schon im ClientHello.',
+    text: 'TLS 1.3 spart eine Rundreise gegenüber TLS 1.2.',
   },
   quic: {
     label: 'QUIC, neue Verbindung (HTTP/3)',
@@ -55,15 +56,15 @@ const SETUPS: Record<Setup, { label: string; steps: Step[]; text: string }> = {
       { kind: 'quic', short: 'QUIC' },
       { kind: 'req', short: 'GET' },
     ],
-    text: 'QUIC macht Transport- und TLS-Handshake in einer Rundreise.',
+    text: 'QUIC erledigt Hallo und Verschlüsselung in einer Rundreise.',
   },
   quic0: {
     label: 'QUIC mit 0-RTT (Wiederaufnahme)',
     steps: [{ kind: 'req', short: 'GET' }],
-    text: 'Die Anfrage reist im ersten Paket mit. Ein Angreifer kann sie wiederholen (Replay).',
+    text: 'Anfrage im ersten Paket. Ein Angreifer könnte sie wiederholen (Replay).',
   },
   reuse: {
-    label: 'Bestehende Verbindung',
+    label: 'Verbindung schon offen',
     steps: [{ kind: 'req', short: 'GET' }],
     text: 'Kein Handshake: der Normalfall für fast alle Dateien nach dem HTML.',
   },
@@ -83,8 +84,8 @@ export function RoundTripPlayground() {
   return (
     <Mini>
       <Playground
-        title="Bis zum ersten Byte"
-        task={<p>Wähl einen Verbindungsaufbau. Die Werte sind gerechnet, nicht gemessen.</p>}
+        title="Bis zum 1. Byte"
+        task={<p>Wie viele Rundreisen? Gerechnet, nicht gemessen.</p>}
         onReset={() => {
           setRtt(100);
           setSetup('tls13');
@@ -93,8 +94,8 @@ export function RoundTripPlayground() {
         controls={
           <>
             <Select label="Verbindung" value={setup} options={(Object.keys(SETUPS) as Setup[]).map((k) => ({ value: k, label: SETUPS[k].label }))} onChange={setSetup} />
-            <Slider label="RTT" value={rtt} min={10} max={400} step={10} unit=" ms" onChange={setRtt} />
-            <Toggle label="DNS nicht im Cache (+1 RTT)" checked={dns} onChange={setDns} />
+            <Slider label="Rundreise" value={rtt} min={10} max={400} step={10} unit=" ms" onChange={setRtt} />
+            <Toggle label="Name nicht im DNS-Cache (+1)" checked={dns} onChange={setDns} />
           </>
         }
         preview={
@@ -109,17 +110,16 @@ export function RoundTripPlayground() {
             </ol>
             <p className="rqw-sum">
               <b>{steps.length}</b> {steps.length === 1 ? 'Rundreise' : 'Rundreisen'} × {rtt} ms = <b>{fmt(total)} ms</b>
-              <span className="rqw-soft"> bis zum ersten Byte</span>
             </p>
           </div>
         }
         result={
           <p>
             {s.text}
-            {withDns ? ' Davor kommt DNS.' : ''}
+            {withDns ? ' Davor DNS.' : ''}
           </p>
         }
-        note="Modell: kein Verlust, Serverzeit 0, Resolver mit gleicher RTT, ohne Download."
+        note="So liest du das: Kasten = Rundreise. Modell ohne Verlust, Serverzeit und Download."
       />
     </Mini>
   );
@@ -174,10 +174,10 @@ export function HolBlockingPlayground() {
   const m = holModel(transport, lost, step);
 
   return (
-    <Mini>
+    <Mini two>
       <Playground
-        title="Ein Paket geht verloren"
-        task={<p>Ein Paket fehlt. Welche Dateien warten?</p>}
+        title="Paket verloren"
+        task={<p>Welche Dateien warten? Schieb weiter.</p>}
         onReset={() => {
           setTransport('tcp');
           setLost('2');
@@ -186,11 +186,11 @@ export function HolBlockingPlayground() {
         controls={
           <>
             <Segmented
-              label="Transport"
+              label="Version"
               value={transport}
               options={[
-                { value: 'tcp', label: 'HTTP/2 (TCP)' },
-                { value: 'quic', label: 'HTTP/3 (QUIC)' },
+                { value: 'tcp', label: 'HTTP/2' },
+                { value: 'quic', label: 'HTTP/3' },
               ]}
               onChange={setTransport}
             />
@@ -199,8 +199,8 @@ export function HolBlockingPlayground() {
               value={lost}
               options={[
                 { value: 'none', label: 'keins' },
-                { value: '2', label: 'Paket 2' },
-                { value: '5', label: 'Paket 5' },
+                { value: '2', label: '#2' },
+                { value: '5', label: '#5' },
               ]}
               onChange={setLost}
             />
@@ -227,7 +227,7 @@ export function HolBlockingPlayground() {
               ))}
             </div>
             <p className="rqw-sum">
-              Übergeben <b>{m.done}</b>/9 · wartend <b>{m.wait}</b> · blockiert <b>{m.blocked}</b>
+              Fertig <b>{m.done}</b>/9 · wartet <b>{m.wait}</b> · Dateien blockiert <b>{m.blocked}</b>
             </p>
           </div>
         }
@@ -237,14 +237,14 @@ export function HolBlockingPlayground() {
               ? 'Ohne Verlust verhalten sich beide gleich.'
               : m.wait === 0
                 ? step >= RESEND_STEP
-                  ? 'Die Neusendung (Schritt 10) schließt die Lücke.'
-                  : 'Noch wartet nichts. Geh weiter.'
+                  ? 'Das fehlende Paket kommt nochmal (Schritt 10). Die Lücke ist zu.'
+                  : 'Noch wartet nichts. Schieb weiter.'
                 : transport === 'tcp'
-                  ? `TCP übergibt nur in Reihenfolge. Hinter der Lücke ${m.wait === 1 ? 'wartet 1 Paket' : `warten ${m.wait} Pakete`}${m.others ? ', auch von Dateien ohne Verlust' : ''}.`
-                  : `QUIC ordnet nur pro Stream. Nur ${STREAMS[(Number(lost) - 1) % 3]} wartet, der Rest läuft weiter.`}
+                  ? `TCP gibt nur in Nummernfolge weiter: ${m.wait === 1 ? '1 Paket wartet' : `${m.wait} Pakete warten`}${m.others ? ', auch von Dateien ohne Verlust' : ''}.`
+                  : `QUIC ordnet pro Stream: Nur ${STREAMS[(Number(lost) - 1) % 3]} wartet, der Rest läuft weiter.`}
           </p>
         }
-        note="Modell: ein Paket pro Schritt, die Neusendung kommt in Schritt 10."
+        note="So liest du das: grün = übergeben, rot gestrichelt = wartet. Modell: ein Paket pro Schritt, Neusendung in Schritt 10."
       />
     </Mini>
   );
@@ -330,7 +330,7 @@ export function PageProtocolPlayground() {
   const computed: ComputedValue[] = list
     ? [
         { label: 'Einträge', value: String(list.length) },
-        { label: 'Neue Verbindungen', value: String(newConns), hint: `davon mit DNS ${withDns}, mit TLS ${withTls}` },
+        { label: 'Neue Verbindungen', value: String(newConns), hint: `mit DNS ${withDns}, mit TLS ${withTls}` },
       ]
     : [];
 
@@ -338,8 +338,8 @@ export function PageProtocolPlayground() {
   return (
     <Mini>
       <Playground
-        title="Wie kam diese Seite?"
-        task={<p>Echte Einträge dieses Tabs. Wie viele Dateien brauchten eine neue Verbindung?</p>}
+        title="Diese Seite"
+        task={<p>Echte Dateien dieses Tabs. Wie viele brauchten eine neue Verbindung?</p>}
         onReset={() => {
           setBy('proto');
           read();
@@ -388,16 +388,16 @@ export function PageProtocolPlayground() {
           list ? (
             <p>
               {by === 'proto'
-                ? `Protokolle laut ALPN: ${protos.filter((p) => !p.startsWith('(')).join(', ') || 'keins gemeldet'}.${protos.some((p) => p.startsWith('(')) ? ' Leer: fremd ohne Timing-Allow-Origin, in Chrome auch bei Cache und 304.' : ''}${local ? ' Der Dev-Server spricht nur http/1.1.' : ''}`
+                ? `Protokolle: ${protos.filter((p) => !p.startsWith('(')).join(', ') || 'keins gemeldet'}${local ? ' (Dev-Server: nur http/1.1)' : ''}.${protos.some((p) => p.startsWith('(')) ? ' Leer: fremd ohne Timing-Allow-Origin, in Chrome auch Cache und 304.' : ''}`
                 : newConns <= 1
-                  ? 'Fast alles lief über eine offene Verbindung. Dann sind DNS- und Connect-Phase 0.'
-                  : `${newConns} neue Verbindungen, ${count('reused')} Einträge über offene. Dort sind DNS- und Connect-Phase 0.`}
+                  ? 'Fast alles lief über eine offene Verbindung. Dort sind DNS und Connect 0.'
+                  : `${newConns} neue Verbindungen, ${count('reused')} Einträge über offene. Dort sind DNS und Connect 0.`}
             </p>
           ) : null
         }
         note={
           local
-            ? 'Auf diesem Gerät gemessen. Auf localhost ist ein Aufbau oft kürzer als die Zeitauflösung.'
+            ? 'Auf diesem Gerät gemessen. Localhost: Aufbau oft kürzer als die Zeitauflösung.'
             : 'Auf diesem Gerät gemessen.'
         }
       />

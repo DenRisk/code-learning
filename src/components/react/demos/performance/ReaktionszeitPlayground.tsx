@@ -6,7 +6,7 @@ import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/reaktionszeit.css';
 
 // performance/performance-arten: Wie fühlt sich eine Wartezeit an?
-// Der Button wartet die gewählte Zeit (setTimeout), dann ist „gespeichert“.
+// Der Button wartet die gewählte Zeit (setTimeout), dann liegt das Produkt „im Warenkorb“.
 // Mit „Sofort reagieren“ zeigt er schon beim Klick, dass er arbeitet.
 
 type Delay = '50' | '100' | '300' | '1000' | '3000';
@@ -20,7 +20,7 @@ const DELAYS: { value: Delay; label: string }[] = [
 
 // Grenzen nach Nielsen (0,1 s, 1 s, 10 s) und der Tabelle in High Performance Browser Networking
 const feel = (ms: number) =>
-  ms <= 100 ? 'fühlt sich sofort an' : ms <= 300 ? 'kleine, spürbare Verzögerung' : ms < 1000 ? '„der Rechner arbeitet“' : 'Gedanke reißt ab, Feedback nötig';
+  ms <= 100 ? 'wirkt sofort' : ms <= 300 ? 'kleine, spürbare Pause' : ms < 1000 ? '„der Rechner arbeitet“' : 'Gedanke reißt ab, Rückmeldung nötig';
 
 export default function ReaktionszeitPlayground() {
   const [delay, setDelay] = useState<Delay>('300');
@@ -42,16 +42,17 @@ export default function ReaktionszeitPlayground() {
     setState('idle');
   };
 
-  const label = state === 'done' ? 'Gespeichert ✓' : state === 'busy' && feedback ? 'Speichert …' : 'Speichern';
+  const label = state === 'done' ? 'Im Warenkorb ✓' : state === 'busy' && feedback ? 'Legt rein …' : 'In den Warenkorb';
 
   return (
+    <div className="rz-mini">
     <Playground
       title="Wie lang ist kurz?"
-      task={<>Stell eine Wartezeit ein und klick auf Speichern. Ab wann merkst du die Pause? Schalte dann „Sofort reagieren“ ein.</>}
+      task={<>Wähl eine Wartezeit und klick. Merkst du die Pause? Dann schalte „Sofort reagieren“ an.</>}
       controls={
         <>
           <Segmented label="Wartezeit nach dem Klick" value={delay} options={DELAYS} onChange={(v) => { setDelay(v); setState('idle'); }} />
-          <Toggle label="Sofort reagieren" hint="Button zeigt beim Klick, dass er arbeitet" checked={feedback} onChange={(v) => { setFeedback(v); setState('idle'); }} />
+          <Toggle label="Sofort reagieren" checked={feedback} onChange={(v) => { setFeedback(v); setState('idle'); }} />
         </>
       }
       preview={
@@ -64,9 +65,9 @@ export default function ReaktionszeitPlayground() {
           </p>
         </div>
       }
-      computed={[{ label: 'Wirkung', value: feel(Number(delay)) }]}
-      note={<>Gleiche Wartezeit, anderes Gefühl: Mit sofortiger Rückmeldung wirken auch 1 s noch geordnet. Ohne sie fragst du dich, ob der Klick angekommen ist.</>}
+      result={<>Bei {DELAYS.find((d) => d.value === delay)?.label}: <strong>{feel(Number(delay))}</strong>.</>}
       onReset={reset}
     />
+    </div>
   );
 }

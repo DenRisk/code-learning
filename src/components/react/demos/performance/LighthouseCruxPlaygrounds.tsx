@@ -125,8 +125,8 @@ export function ScoreRechnerPlayground() {
   return (
     <Mini>
       <Playground
-        title="Vom Messwert zum Score"
-        task={<p>Gerechnet, nicht gemessen: Welche Metrik kostet die meisten Punkte?</p>}
+        title="Score-Rechner"
+        task={<p>Welche Metrik kostet die meisten Punkte?</p>}
         onReset={() => {
           setLcp(3000);
           setTbt(400);
@@ -165,10 +165,10 @@ export function ScoreRechnerPlayground() {
         result={
           <p>
             {`${worst.label} kostet am meisten: ${de(worst.lost)} von ${worst.weight} Punkten.`}
-            {tbt > 600 ? ' TBT über 600 ms: Metrik-Score unter 0,5.' : cls > 0.25 ? ' CLS über 0,25: Metrik-Score unter 0,5.' : ''}
+            {tbt > 600 ? ' TBT über 600 ms: weniger als die halbe Punktzahl.' : cls > 0.25 ? ' CLS über 0,25: weniger als die halbe Punktzahl.' : ''}
           </p>
         }
-        note={`Lighthouse-Formel, Mobil. Fest: FCP ${de(FIXED.fcp / 1000)} s, Speed Index (SI) ${de(FIXED.si / 1000)} s.`}
+        note={`So liest du das: Länge = Gewicht, gefüllt = erreicht. Mobil gerechnet, fest: FCP ${de(FIXED.fcp / 1000)} s, SI ${de(FIXED.si / 1000)} s.`}
       />
     </Mini>
   );
@@ -208,11 +208,11 @@ export function SchwankungPlayground() {
     <Mini>
       <Playground
         title="Ein Lauf oder fünf?"
-        task={<p>Dieselbe Seite, dreimal gemessen. Wie weit liegen die Ergebnisse auseinander?</p>}
+        task={<p>Dieselbe Seite, gleicher Code, dreimal gemessen. Hilft der Median?</p>}
         onReset={() => setRuns('1')}
         controls={
           <Segmented
-            label="Läufe je Messung (Median)"
+            label="Läufe pro Messung"
             value={runs}
             options={[
               { value: '1', label: '1' },
@@ -249,7 +249,7 @@ export function SchwankungPlayground() {
             <Stats
               items={[
                 { label: n === 1 ? 'Ergebnisse' : 'Mediane', value: medians.join(' · ') },
-                { label: 'Abstand größtes zu kleinstem', value: `${gap} Punkte` },
+                { label: 'Abstand', value: `${gap} Punkte` },
               ]}
             />
           </div>
@@ -257,11 +257,11 @@ export function SchwankungPlayground() {
         result={
           <p>
             {n === 1
-              ? `Mit einem Lauf liegen die drei Messungen ${gap} Punkte auseinander. Eine „Verbesserung“ um 10 Punkte kann reiner Zufall sein.`
-              : `Mit dem Median aus ${n} Läufen schrumpft der Abstand auf ${gap} Punkte. Ausreißer wie 66 oder 88 bestimmen das Ergebnis nicht mehr.`}
+              ? `Ein Lauf: ${gap} Punkte Unterschied ohne jede Änderung. 10 Punkte „besser“ können Zufall sein.`
+              : `Median aus ${n} Läufen: nur noch ${gap} Punkte Unterschied. Ausreißer wie 66 oder 88 zählen nicht mehr.`}
           </p>
         }
-        note="Erfundene Beispielwerte, keine Messung. Punkt: ein Lauf, Strich: Median."
+        note="So liest du das: Punkt = ein Lauf, Strich = Median. Erfundene Beispielwerte."
       />
     </Mini>
   );
@@ -286,37 +286,37 @@ const QUESTIONS: Record<QuestionId, { q: string; tools: ToolId[]; kind: 'Labor' 
     q: 'Wie erleben Nutzer die Seite?',
     tools: ['psi', 'crux'],
     kind: 'Feld',
-    why: 'Die p75-Werte echter Chrome-Nutzer der letzten 28 Tage stehen in CrUX. PSI zeigt sie oben im Bericht.',
+    why: 'CrUX hat die Werte echter Chrome-Nutzer der letzten 28 Tage. PSI zeigt sie oben.',
   },
   blocker: {
     q: 'Welches Skript blockiert?',
     tools: ['lh'],
     kind: 'Labor',
-    why: 'Lighthouse nennt Diagnosen zu einem Lauf, z.B. lange Tasks und blockierende Skripte. Felddaten zeigen nur Werte, keine Ursachen.',
+    why: 'Lighthouse nennt zu einem Lauf die Ursachen, z.B. lange Tasks. Felddaten zeigen nur Zahlen.',
   },
   pr: {
     q: 'Bremst mein Pull Request?',
     tools: ['lh'],
     kind: 'Labor',
-    why: 'Lighthouse CI misst vor dem Merge, mit mehreren Läufen. Felddaten gibt es erst, wenn der Code live ist.',
+    why: 'Lighthouse CI misst vor dem Merge, mehrmals. Felddaten gibt es erst, wenn der Code live ist.',
   },
   film: {
     q: 'Was ist wann sichtbar?',
     tools: ['wpt'],
     kind: 'Labor',
-    why: 'WebPageTest zeigt einen Filmstreifen mit Bildern des Ladevorgangs und den Wasserfall aller Requests.',
+    why: 'WebPageTest zeigt Bilder vom Laden (Filmstreifen) und alle Requests auf einer Zeitachse.',
   },
   trend: {
     q: 'INP-Verlauf über Monate?',
     tools: ['crux'],
     kind: 'Feld',
-    why: 'Die CrUX History API und CrUX Vis zeigen wöchentliche Werte der letzten 40 Wochen.',
+    why: 'CrUX Vis und die CrUX History API zeigen Wochenwerte der letzten 40 Wochen.',
   },
   safari: {
     q: 'Wie schnell in Safari?',
     tools: ['rum'],
     kind: 'Feld',
-    why: 'CrUX enthält nur Chrome auf Desktop und Android. Für Safari brauchst du eigene Messung bei echten Besuchen (RUM).',
+    why: 'CrUX kennt nur Chrome auf Desktop und Android. Für Safari misst du selbst bei echten Besuchen (RUM).',
   },
 };
 const Q_IDS = Object.keys(QUESTIONS) as QuestionId[];
@@ -329,7 +329,7 @@ export function LaborOderFeldPlayground() {
     <Mini>
       <Playground
         title="Labor oder Feld?"
-        task={<p>Wähl eine Frage. Welches Werkzeug beantwortet sie?</p>}
+        task={<p>Wähl eine Frage. Welches Werkzeug passt?</p>}
         onReset={() => setQid('p75')}
         controls={<Select label="Frage" value={qid} options={Q_IDS.map((id) => ({ value: id, label: QUESTIONS[id].q }))} onChange={setQid} />}
         preview={
@@ -347,14 +347,14 @@ export function LaborOderFeldPlayground() {
             </ul>
             <Stats
               items={[
-                { label: 'Datenart', value: q.kind === 'Feld' ? 'Felddaten (echte Nutzer)' : 'Labordaten (Testlauf)' },
+                { label: 'Datenart', value: q.kind === 'Feld' ? 'Feld: Gästebewertungen' : 'Labor: Testessen' },
                 { label: 'Werkzeug', value: q.tools.map((id) => TOOLS.find((t) => t.id === id)!.label).join(' oder ') },
               ]}
             />
           </div>
         }
         result={<p>{q.why}</p>}
-        note="Feste Zuordnung nach der Doku der Werkzeuge, keine Messung."
+        note="Feste Zuordnung nach der Doku der Werkzeuge."
       />
     </Mini>
   );

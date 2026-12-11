@@ -7,8 +7,8 @@ import '../../../../styles/demos/performance-apis.css';
 
 /*
  * Vier kleine Playgrounds für performance/performance-apis.
- * 1. Was liegt im Puffer? Echte Einträge dieses Tabs: getEntriesByType gegen PerformanceObserver mit buffered.
- * 2. Resource-Einträge: echte Einträge dieser Seite, Phasen und Größen.
+ * 1. Nachschauen oder Abo? Echte Einträge dieses Tabs: getEntriesByType gegen PerformanceObserver mit buffered.
+ * 2. Eine Datei verfolgen: echte Einträge dieser Seite, Phasen und Größen.
  * 3. RUM-Nutzlast: echte Werte dieses Besuchs, gesendet wird nichts. Nur ein Protokoll bei visibilitychange.
  * 4. p75 statt Mittelwert: reine Rechnung mit festen Beispielwerten.
  */
@@ -76,17 +76,11 @@ export function EntryBufferPlayground() {
   const shown = list ? list.filter((c) => c.timeline > 0 || c.observer > 0) : [];
   const empty = list ? list.length - shown.length : 0;
 
-  const computed: ComputedValue[] = list
-    ? [
-        { label: 'Einträge / Typen', value: `${total} / ${list.length}` },
-      ]
-    : [];
-
   return (
     <Mini>
       <Playground
-        title="Was liegt im Puffer?"
-        task={<p>Echte Einträge dieses Tabs. Welche Typen sieht nur der Observer?</p>}
+        title="Nachschauen oder Abo?"
+        task={<p>Echte Einträge dieses Tabs. Was findet nur der Observer?</p>}
         onReset={() => {
           setMode('timeline');
           recount();
@@ -129,24 +123,23 @@ export function EntryBufferPlayground() {
                     <span className="papi-key-only" aria-hidden="true" /> nur per Observer.{' '}
                   </>
                 )}
-                {empty > 0 && `${empty} Typen ohne Einträge.`}
+                {total} Einträge{empty > 0 && `, ${empty} Typen leer`}.
               </p>
             </div>
           )
         }
-        computed={computed}
         result={
           list ? (
             <p>
               {mode === 'timeline'
                 ? hidden.length > 0
-                  ? `Laut Registry nicht in der Timeline: ${hidden.map((c) => c.type).join(', ')}.`
-                  : 'Gerade gibt es keinen Typ, den nur der Observer sieht.'
-                : 'Mit buffered: true sieht der Observer auch frühere Einträge, auch diese Typen.'}
+                  ? `${hidden.length} Typen gibt es nur per Observer, sie stehen gestrichelt.`
+                  : 'Gerade findet der Observer keinen Typ zusätzlich.'
+                : 'Mit buffered: true kommen auch alle früheren Einträge.'}
             </p>
           ) : null
         }
-        note="Auf diesem Gerät gezählt."
+        note="Auf diesem Gerät gezählt. Chip = Typ und Anzahl."
       />
     </Mini>
   );
@@ -183,12 +176,12 @@ function sizeText(e: Res, details: boolean) {
   const dec = e.decodedBodySize;
   if (t === 0 && enc === 0 && dec === 0)
     return details
-      ? 'Alle Größen 0: Die Antwort war leer, oder sie kam von einer fremden Herkunft ohne CORS.'
-      : 'Alle Größen 0 und keine Phasen: fremde Herkunft ohne Timing-Allow-Origin bzw. CORS.';
-  if (t === 0) return 'transferSize 0 mit Body: aus dem lokalen Cache, nichts ging übers Netz.';
-  if (t === 300 && enc > 0) return 'transferSize 300: nur revalidiert (304). Die 300 stehen pauschal für die Header, der Body kam aus dem Cache.';
-  const zip = dec > enc * 1.05 ? ` Entpackt ${fmt(dec / enc)}-mal so groß.` : ' Nicht komprimiert.';
-  return `Übers Netz: Body plus ${fmt(t - enc)} Bytes für die Header.${zip}`;
+      ? 'Alle Größen 0: Die Antwort war leer, oder sie kam von fremder Herkunft ohne CORS.'
+      : 'Alles 0, keine Phasen: fremde Herkunft ohne Freigabe (Timing-Allow-Origin, CORS).';
+  if (t === 0) return 'transferSize 0 mit Inhalt: aus dem lokalen Cache, nichts ging übers Netz.';
+  if (t === 300 && enc > 0) return 'transferSize 300: nachgefragt, Antwort 304. Inhalt aus dem Cache, 300 pauschal für die Header.';
+  const zip = dec > enc * 1.05 ? ` Ausgepackt ${fmt(dec / enc)}-mal so groß.` : ' Nicht gepackt.';
+  return `Übers Netz: Inhalt plus ${fmt(t - enc)} Bytes Header.${zip}`;
 }
 
 export function ResourceExplorerPlayground() {
@@ -222,6 +215,7 @@ export function ResourceExplorerPlayground() {
         { label: 'Vor Anfrage', start: e.startTime, end: e.requestStart },
         { label: 'Bis 1. Byte', start: e.requestStart, end: e.responseStart },
         { label: 'Download', start: e.responseStart, end: e.responseEnd },
+        { label: 'Gesamt (duration)', start: e.startTime, end: e.startTime + e.duration },
       ]
     : [];
   const span = e ? Math.max(e.duration, 0.1) : 1;
@@ -236,18 +230,11 @@ export function ResourceExplorerPlayground() {
     : [];
   const maxSize = Math.max(1, ...sizes.map((s) => s.v));
 
-  const computed: ComputedValue[] = e
-    ? [
-        { label: 'duration', value: fmtMs(e.duration) },
-        ...(details && dns + conn > 0 ? [{ label: 'DNS + Verbindung', value: fmtMs(dns + conn) }] : []),
-      ]
-    : [];
-
   return (
     <Mini>
       <Playground
-        title="Ein Resource-Eintrag"
-        task={<p>Echte Einträge dieser Seite. Lade neu und such eine Datei mit transferSize 0.</p>}
+        title="Eine Datei verfolgen"
+        task={<p>Echte Einträge, auf diesem Gerät gemessen. Nach dem Neuladen gibt es auch transferSize 0.</p>}
         onReset={() => setSel('')}
         controls={
           <>
@@ -276,6 +263,7 @@ export function ResourceExplorerPlayground() {
                 {e.renderBlockingStatus && <code>{e.renderBlockingStatus}</code>}
                 {typeof e.responseStatus === 'number' && <code>{e.responseStatus}</code>}
                 {e.deliveryType && <code>{e.deliveryType}</code>}
+                {details && dns + conn > 0 && <code>DNS + Verbindung {fmtMs(dns + conn)}</code>}
               </p>
               {details ? (
                 <div className="papi-tl" role="table" aria-label="Phasen des Eintrags in Millisekunden">
@@ -300,7 +288,7 @@ export function ResourceExplorerPlayground() {
                   })}
                 </div>
               ) : (
-                <p className="papi-wait">Keine Phasen: requestStart und responseStart sind 0.</p>
+                <p className="papi-wait">Keine Phasen (requestStart und responseStart sind 0), nur duration: {fmtMs(e.duration)}.</p>
               )}
               <div className="papi-tl" role="table" aria-label="Größenfelder des Eintrags">
                 {sizes.map((s) => (
@@ -320,9 +308,8 @@ export function ResourceExplorerPlayground() {
             </div>
           )
         }
-        computed={computed}
         result={e ? <p>{sizeText(e, details)}</p> : null}
-        note="Auf diesem Gerät gemessen."
+        note="So liest du das: oben Zeit, unten Bytes."
       />
     </Mini>
   );
@@ -353,6 +340,7 @@ export function RumPayloadPlayground() {
   const [navType, setNavType] = useState('');
   const [path, setPath] = useState('');
   const [log, setLog] = useState<Flush[]>([]);
+  const [hides, setHides] = useState(0);
   const payloadRef = useRef('');
   const sampledRef = useRef(false);
 
@@ -383,7 +371,8 @@ export function RumPayloadPlayground() {
     const onVis = () => {
       if (document.visibilityState !== 'hidden') return;
       const body = payloadRef.current;
-      setLog((l) => [{ at: performance.now(), bytes: new TextEncoder().encode(body).length, sampled: sampledRef.current }, ...l].slice(0, 2));
+      setLog((l) => [{ at: performance.now(), bytes: new TextEncoder().encode(body).length, sampled: sampledRef.current }, ...l].slice(0, 1));
+      setHides((n) => n + 1);
       // Hier stünde in echt: navigator.sendBeacon('/rum', body). Diese Demo sendet nichts.
     };
     document.addEventListener('visibilitychange', onVis);
@@ -413,8 +402,10 @@ export function RumPayloadPlayground() {
     roll === null
       ? []
       : [
-          { label: 'Zufallszahl', value: roll.toLocaleString('de-DE', { maximumFractionDigits: 2 }) },
-          { label: `Stichprobe (< ${rate.replace('.', ',')})`, value: sampled ? `ja, ${bytes} Bytes` : 'nein' },
+          {
+            label: `Zufallszahl < ${rate.replace('.', ',')}?`,
+            value: `${roll.toLocaleString('de-DE', { maximumFractionDigits: 2 })}: ${sampled ? `ja, ${bytes} Bytes` : 'nein'}`,
+          },
         ];
 
   return (
@@ -425,6 +416,7 @@ export function RumPayloadPlayground() {
         onReset={() => {
           setRate('0.25');
           setLog([]);
+          setHides(0);
         }}
         controls={
           <Segmented
@@ -449,7 +441,7 @@ export function RumPayloadPlayground() {
               ) : (
                 log.map((f) => (
                   <li key={f.at}>
-                    hidden bei {fmtS(f.at)}: {f.sampled ? `würde ${f.bytes} Bytes senden` : 'nichts zu senden'}
+                    {hides}× hidden, zuletzt bei {fmtS(f.at)}: {f.sampled ? `${f.bytes} Bytes` : 'nichts zu senden'}
                   </li>
                 ))
               )}
@@ -461,13 +453,13 @@ export function RumPayloadPlayground() {
           roll === null ? null : (
           <p>
             {sampled
-              ? 'In der Stichprobe: Wird der Tab versteckt, ginge die Nutzlast per sendBeacon raus.'
-              : 'Nicht in der Stichprobe: Dieser Besuch sendet nichts.'}{' '}
+              ? 'Misst mit: Bei hidden ginge das JSON per sendBeacon raus.'
+              : 'Nicht in der Stichprobe: sendet nichts.'}{' '}
             {metrics.lcp === undefined && 'LCP fehlt, z.B. weil der Tab beim Laden im Hintergrund war.'}
           </p>
           )
         }
-        note="Auf diesem Gerät gemessen. Die Demo sendet nichts, sie schreibt nur ins Protokoll."
+        note="Auf diesem Gerät gemessen. Die Demo sendet nichts."
       />
     </Mini>
   );
@@ -510,7 +502,7 @@ export function PercentilePlayground() {
     <Mini>
       <Playground
         title="p75 gegen Mittelwert"
-        task={<p>Zwölf erfundene LCP-Werte, nur gerechnet. Ab wann kippt p75?</p>}
+        task={<p>Zwölf erfundene LCP-Werte, nur gerechnet. Wie viele langsame Besuche verträgt p75?</p>}
         onReset={() => {
           setSlow(1);
           setSlowMs(20000);
@@ -552,12 +544,12 @@ export function PercentilePlayground() {
           <p>
             {slow <= 3
               ? mean > GOOD
-                ? `${slow} von 12 langsam: p75 bleibt, der Mittelwert kippt schon.`
-                : `${slow} von 12 langsam: p75 bleibt. Ein Viertel darf langsam sein.`
-              : `${slow} von 12 langsam: mehr als ein Viertel, p75 springt auf ${fmtS(p)}.`}
+                ? `${slow} von 12 langsam: p75 bleibt, der Mittelwert kippt.`
+                : `${slow} von 12 langsam: p75 bleibt.`
+              : `${slow} von 12 langsam, über ein Viertel: p75 springt.`}
           </p>
         }
-        note="p75 nach Nearest-Rank. Grün: gut bis 2,5 s laut web.dev."
+        note="So liest du das: Punkt = Besuch, grün = gut."
       />
     </Mini>
   );

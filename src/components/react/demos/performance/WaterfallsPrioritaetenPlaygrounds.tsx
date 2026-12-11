@@ -88,8 +88,8 @@ export function WaterfallModelPlayground() {
   return (
     <Mini>
       <Playground
-        title="Was eine Ebene kostet"
-        task={<p>Berechnet, nicht gemessen: Was spart jede Variante bei welcher RTT?</p>}
+        title="Was eine Stufe kostet"
+        task={<p>Gerechnet, nicht gemessen.</p>}
         onReset={() => {
           setMode('seq');
           setRtt(100);
@@ -132,9 +132,10 @@ export function WaterfallModelPlayground() {
               ))}
             </ol>
             <p className="wfp-legend">
-              <span className="wfp-key wfp-key-wait" aria-hidden="true" /> Warten (RTT){' '}
-              <span className="wfp-key wfp-key-dl" aria-hidden="true" /> Download{' '}
-              <span className="wfp-key wfp-key-cpu" aria-hidden="true" /> Ausführen
+              <span className="wfp-key wfp-key-wait" aria-hidden="true" /> warten{' '}
+              <span className="wfp-key wfp-key-dl" aria-hidden="true" /> laden{' '}
+              <span className="wfp-key wfp-key-cpu" aria-hidden="true" /> JS{' '}
+              <span className="wfp-key wfp-key-end" aria-hidden="true" /> fertig
             </p>
           </div>
         }
@@ -146,7 +147,7 @@ export function WaterfallModelPlayground() {
                 <dd>{fmtMs(t)}</dd>
               </div>
               <div>
-                <dt>Ebenen</dt>
+                <dt>Stufen</dt>
                 <dd>{LEVELS[mode]}</dd>
               </div>
               <div>
@@ -155,17 +156,15 @@ export function WaterfallModelPlayground() {
               </div>
             </dl>
             <p>
-              {mode === 'seq' && 'Jedes await wartet auf die vorige Antwort: fünf volle RTTs hintereinander.'}
-              {mode === 'all' &&
-                'Beide Daten-Requests starten gleichzeitig. Eine Ebene fällt weg: eine RTT plus Download.'}
-              {mode === 'early' && 'Das HTML nennt die Daten. Sie laden, während app.js noch unterwegs ist.'}
+              {mode === 'seq' && 'Jedes await wartet auf das vorige.'}
+              {mode === 'all' && 'Daten zugleich: eine Stufe weniger.'}
+              {mode === 'early' && 'Die Daten laden schon neben app.js.'}
             </p>
           </>
         }
         note={
           <>
-            Vereinfachtes Modell: Verbindung steht, je Request eine RTT plus feste Downloadzeit, unbegrenzt parallel, JS{' '}
-            {EXEC} ms.
+            Vereinfachtes Modell: Verbindung steht, je Request 1 RTT plus Download, alles parallel, JS {EXEC} ms.
           </>
         }
       />
@@ -280,7 +279,7 @@ export function FetchParallelPlayground() {
     <Mini>
       <Playground
         title="Nacheinander oder parallel?"
-        task={<p>Drei echte Dateien, jedes Mal frisch geladen. Vergleiche beide Varianten.</p>}
+        task={<p>Drei echte Dateien, jedes Mal frisch.</p>}
         onReset={() => {
           setMode('seq');
           setRuns({});
@@ -333,17 +332,17 @@ export function FetchParallelPlayground() {
                   <dd>{fmtMs(run.total)}</dd>
                 </div>
                 <div>
-                  <dt>Summe der Requests</dt>
+                  <dt>Summe aller Balken</dt>
                   <dd>{fmtMs(run.sum)}</dd>
                 </div>
               </dl>
               <p>
                 {mode === 'seq'
-                  ? 'Die Balken liegen hintereinander. Die Gesamtzeit ist mindestens die Summe.'
+                  ? 'Versetzt: Gesamtzeit ≥ Summe.'
                   : run.total < run.sum
-                    ? 'Die Balken überlappen. Die Gesamtzeit ist kleiner als die Summe.'
-                    : 'Lokal sind die Dateien so schnell da, dass sich kaum etwas überschneidet. Miss noch einmal.'}
-                {runs.seq && runs.all && ` Nacheinander: ${fmtMs(runs.seq.total)}, parallel: ${fmtMs(runs.all.total)}.`}
+                    ? 'Überlappt: Gesamtzeit < Summe.'
+                    : 'Lokal zu schnell, kaum Überlappung. Miss noch mal.'}
+                {runs.seq && runs.all && ` Nacheinander ${fmtMs(runs.seq.total)}, parallel ${fmtMs(runs.all.total)}.`}
               </p>
             </>
           ) : (
@@ -352,8 +351,8 @@ export function FetchParallelPlayground() {
         }
         note={
           <>
-            Auf diesem Gerät gemessen (Resource Timing). Die Dateien kommen vom Server dieser Seite, die RTT ist oft
-            kurz. Im Mobilfunknetz kostet jede Stufe eine volle RTT.
+            So liest du das: versetzt = nacheinander, gleicher Start = gleichzeitig. Auf diesem Gerät gemessen
+            (Resource Timing).
             {!fromTiming &&
               ' Dein Browser hat keine Resource-Timing-Einträge geliefert, die Zeiten stammen aus performance.now().'}
           </>
@@ -403,12 +402,12 @@ const ROWS: PrioRow[] = [
   },
   {
     id: 'css-media',
-    label: 'CSS mit nicht passendem media',
-    code: '<link rel="stylesheet" href="print.css" media="print">',
+    label: 'CSS mit unpassendem media',
+    code: '<link rel="stylesheet" href="p.css" media="print">',
     auto: 4,
     high: 1,
     low: 4,
-    note: 'Der Preload Scanner lädt sie nicht. Laut web.dev kommt sie auch mit high sehr spät.',
+    note: 'Der Preload Scanner lädt sie nicht, auch mit high kommt sie sehr spät.',
   },
   { id: 'font', label: 'Font aus CSS', code: '@font-face { src: url(brand.woff2); }', auto: 0, high: null, low: null },
   {
@@ -450,7 +449,7 @@ const ROWS: PrioRow[] = [
     auto: 1,
     high: 1,
     low: 3,
-    note: 'Bilder starten mit Low. Beim Layout hebt Chrome Bilder im Viewport auf High.',
+    note: 'Startet Low, beim Layout High.',
   },
   {
     id: 'img-big',
@@ -459,7 +458,7 @@ const ROWS: PrioRow[] = [
     auto: 2,
     high: 1,
     low: 3,
-    note: 'Groß heißt laut web.dev über 10.000 px². Medium gilt seit Chrome 117.',
+    note: 'Groß: über 10.000 px². Seit Chrome 117.',
   },
   { id: 'img', label: 'anderes Bild', code: '<img src="footer.jpg" alt="…">', auto: 3, high: 1, low: 3 },
   { id: 'fetch', label: 'fetch()', code: "fetch('/api/products')", auto: 1, high: 1, low: 3 },
@@ -487,7 +486,7 @@ export function PriorityLookupPlayground() {
       <Playground
         title="Welche Priorität?"
         task={
-          <p>Wähl eine Ressource und schau nach, welche Priorität Chromium ihr gibt. Nachgeschlagen, nicht gemessen.</p>
+          <p>Nachgeschlagen, nicht gemessen.</p>
         }
         onReset={() => {
           setId('img');
@@ -496,7 +495,7 @@ export function PriorityLookupPlayground() {
         controls={
           <>
             <Select
-              label="Ressource"
+              label="Datei"
               value={id}
               options={ROWS.map((r) => ({ value: r.id, label: r.label }))}
               onChange={(v) => {
@@ -537,36 +536,28 @@ export function PriorityLookupPlayground() {
         }
         result={
           <>
-            <dl className="wfp-stats" aria-label="Nachgeschlagen bei web.dev">
-              <div>
-                <dt>Priority-Spalte</dt>
-                <dd>{LEVEL_NAMES[level]}</dd>
-              </div>
-              <div>
-                <dt>Ohne fetchpriority</dt>
-                <dd>{LEVEL_NAMES[row.auto]}</dd>
-              </div>
-            </dl>
             <p>
+              <strong className="wfp-strong">{LEVEL_NAMES[level]}</strong>
+              {diff !== 0 && ` statt ${LEVEL_NAMES[row.auto]}`}.{' '}
               {!canAttr
-                ? 'Hier gibt es kein Element, an dem fetchpriority stehen könnte.'
+                ? 'Hier gibt es kein Element für fetchpriority.'
                 : noEffect
-                  ? 'Für diese Ressource nennt web.dev keine Wirkung von fetchpriority.'
+                  ? 'web.dev nennt hier keine Wirkung von fetchpriority.'
                   : diff < 0
                     ? `fetchpriority="high" hebt sie um ${-diff} Stufe${diff === -1 ? '' : 'n'}.`
                     : diff > 0
                       ? `fetchpriority="low" senkt sie um ${diff} Stufe${diff === 1 ? '' : 'n'}.`
                       : fp === 'auto'
                         ? 'Das ist die Standardpriorität.'
-                        : `Die Stufe bleibt gleich: Laut web.dev ändert fetchpriority="${fp}" hier nichts.`}{' '}
+                        : `Laut web.dev ändert fetchpriority="${fp}" hier nichts.`}{' '}
               {row.note}
             </p>
           </>
         }
         note={
           <>
-            Quelle: Tabellen in „Optimize resource loading with the Fetch Priority API“ auf web.dev. Gilt nur für
-            Chromium und kann sich ändern.
+            So liest du das: gefüllt = Priority-Spalte, gestrichelt = ohne fetchpriority. Quelle: web.dev, nur
+            Chromium.
           </>
         }
       />

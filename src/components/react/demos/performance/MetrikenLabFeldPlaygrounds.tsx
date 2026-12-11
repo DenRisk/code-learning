@@ -16,8 +16,9 @@ const fmt = (n: number) => (Math.round(n * 10) / 10 || 0).toLocaleString('de-DE'
 /** Ab 10 s in Sekunden, damit die Spalte schmal bleibt (Dev-Server kann sehr langsam sein) */
 const fmtMs = (n: number) => (n >= 10000 ? `${(n / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1 })} s` : `${fmt(n)} ms`);
 
-function Mini({ children }: { children: ReactNode }) {
-  return <div className="mlf-mini">{children}</div>;
+/** cols: berechnete Werte nebeneinander statt untereinander (spart am Handy Höhe) */
+function Mini({ children, cols = false }: { children: ReactNode; cols?: boolean }) {
+  return <div className={cols ? 'mlf-mini mlf-cols' : 'mlf-mini'}>{children}</div>;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -106,19 +107,19 @@ export function NavTimingPlayground() {
 
   const computed: ComputedValue[] = d
     ? [
-        { label: 'TTFB (responseStart)', value: `${fmt(d.ttfb)} ms` },
-        { label: 'FCP', value: d.fcp !== null ? `${fmt(d.fcp)} ms` : 'kein Eintrag' },
-        { label: 'Navigationstyp', value: d.type },
+        { label: 'TTFB', value: fmtMs(d.ttfb) },
+        { label: 'FCP', value: d.fcp !== null ? fmtMs(d.fcp) : 'kein Eintrag' },
+        { label: 'Typ', value: d.type },
       ]
     : [];
 
   return (
-    <Mini>
+    <Mini cols>
       <Playground
-        title="Wohin ging die Zeit beim Laden?"
+        title="Ladephasen"
         task={
           <p>
-            Echte Phasen beim Laden dieses Tabs. Welche gehören zu TTFB, welche zu FCP?
+            Was zählt zu TTFB, was zu FCP?
           </p>
         }
         onReset={() => setFocus('ttfb')}
@@ -175,14 +176,14 @@ export function NavTimingPlayground() {
             <>
               <p>
                 {focus === 'ttfb'
-                  ? 'TTFB endet bei responseStart. Dazu zählt alles davor: Weiterleitung, DNS, Verbindung, TLS und die Anfrage bis zum ersten Byte.'
+                  ? 'Alles bis zum ersten Byte zählt: Weiterleitung, DNS, Verbindung, Anfrage.'
                   : d.fcp !== null
-                    ? `FCP enthält TTFB, hier zu ${Math.round((d.ttfb / d.fcp) * 100)} %. Der Rest: HTML laden, CSS holen, parsen, malen.`
-                    : 'Für diesen Seitenaufruf gibt es keinen FCP-Eintrag, z.B. weil der Tab beim Laden im Hintergrund war.'}
+                    ? `FCP enthält TTFB, hier zu ${Math.round((d.ttfb / d.fcp) * 100)} %. Danach: HTML laden, CSS holen, malen.`
+                    : 'Kein FCP-Eintrag, z.B. weil der Tab beim Laden im Hintergrund war.'}
               </p>
               {d.soft && (
                 <p>
-                  Du kamst per Link: Die Werte gehören zur ersten Seite im Tab ({d.path}). „Neu laden“ misst diese Lektion.
+                  Du kamst per Link: Die Werte gehören zur ersten Seite im Tab ({d.path}). „Neu laden“ misst diese.
                 </p>
               )}
             </>
@@ -190,8 +191,8 @@ export function NavTimingPlayground() {
         }
         note={
           d?.local
-            ? 'Eine Messung auf diesem Gerät. Hier läuft der Dev-Server: Er baut die Seite erst beim Aufruf, TTFB ist nicht aussagekräftig.'
-            : 'Eine Messung auf diesem Gerät. Die Seite ist fertiges HTML von GitHub Pages: TTFB hängt an Netz, Verbindung und dem ausliefernden Server (CDN).'
+            ? 'So liest du das: Strich = TTFB/FCP, farbig zählt mit. Lokaler Server: TTFB sagt wenig.'
+            : 'So liest du das: Strich = TTFB/FCP, farbig zählt mit. Auf diesem Gerät gemessen.'
         }
       />
     </Mini>
@@ -206,8 +207,8 @@ type Parts = '1' | '2' | '4' | '8';
 const LIMIT = 50;
 const SCALE = 800;
 
-/** Bewertung im Lighthouse-Bericht für mobile Geräte laut Lighthouse-Doku */
-const lighthouseBand = (tbt: number) => (tbt <= 200 ? 'grün (0–200 ms)' : tbt <= 600 ? 'orange (200–600 ms)' : 'rot (über 600 ms)');
+/** Bewertung im Lighthouse-Bericht für mobile Geräte laut Lighthouse-Doku: bis 200 ms grün, bis 600 ms orange, darüber rot */
+const lighthouseBand = (tbt: number) => (tbt <= 200 ? 'grün' : tbt <= 600 ? 'orange' : 'rot');
 
 export function TbtRechnerPlayground() {
   const [total, setTotal] = useState(400);
@@ -220,14 +221,10 @@ export function TbtRechnerPlayground() {
   const longCount = tasks.filter((t) => t > LIMIT).length;
 
   return (
-    <Mini>
+    <Mini cols>
       <Playground
-        title="Gleiche Arbeit, andere TBT"
-        task={
-          <p>
-            Gleiche Arbeit, andere Aufteilung. Teile 400 ms in 8 Tasks: Was bleibt von der TBT?
-          </p>
-        }
+        title="Aufteilen hilft"
+        task={<p>Teile 400 ms in 8 Tasks. Was bleibt?</p>}
         onReset={() => {
           setTotal(400);
           setParts('1');
@@ -263,19 +260,21 @@ export function TbtRechnerPlayground() {
           </div>
         }
         computed={[
-          { label: 'Long Tasks (> 50 ms)', value: `${longCount} von ${n}` },
-          { label: 'TBT', value: `${fmt(tbt)} ms`, hint: `Lighthouse mobil: ${lighthouseBand(tbt)}` },
+          { label: 'Long Tasks', value: `${longCount} von ${n}` },
+          { label: 'TBT', value: `${fmt(tbt)} ms`, hint: `Lighthouse: ${lighthouseBand(tbt)}` },
         ]}
         result={
           <p>
             {n} × {fmt(each)} ms:{' '}
             {each > LIMIT
-              ? `Jeder Task zählt mit ${fmt(each - LIMIT)} ms über der 50-ms-Grenze, zusammen ${fmt(tbt)} ms.`
-              : 'Kein Task ist länger als 50 ms. Die TBT ist 0, obwohl die Arbeit gleich bleibt.'}
-            {n > 1 ? ' Zwischen zwei Tasks kann der Browser Klicks verarbeiten.' : ' Während des Tasks wartet jeder Klick.'}
+              ? n > 1
+                ? `je ${fmt(each - LIMIT)} ms über 50 ms, zusammen ${fmt(tbt)} ms.`
+                : `${fmt(tbt)} ms über 50 ms zählen.`
+              : 'kein Task über 50 ms, TBT 0 bei gleicher Arbeit.'}
+            {n > 1 ? ' Dazwischen kommen Klicks dran.' : ' So lange warten Klicks.'}
           </p>
         }
-        note="Reine Rechnung nach der Definition von web.dev, keine Messung."
+        note="So liest du das: ein Balken pro Task. Gerechnet, nicht gemessen."
       />
     </Mini>
   );
@@ -378,7 +377,7 @@ export function LongTaskPlayground() {
         title="Long Tasks selbst messen"
         task={
           <p>
-            Jede Serie blockiert den Hauptthread insgesamt 240 ms. Starte sie nacheinander und vergleiche, was der Browser als Long Task meldet.
+            Jede Serie blockiert 240 ms, nur anders aufgeteilt. Was meldet der Browser als Long Task?
           </p>
         }
         onReset={() => {
@@ -427,12 +426,12 @@ export function LongTaskPlayground() {
           fresh ? (
             <p>
               {series === '8x30'
-                ? 'Acht kurze Tasks: Keiner überschreitet 50 ms, also meldet der Browser keinen Long Task. Zwischen den Tasks hätte ein Klick drankommen können.'
-                : `Gemessen ${fmt(measuredTbt)} ms über der Grenze, gerechnet ${planned} ms. Kleine Abweichungen sind normal: Der Browser misst den ganzen Task, nicht nur die Schleife.`}
+                ? 'Kein Task über 50 ms, also kein Long Task. Zwischen den Tasks hätte ein Klick drankommen können.'
+                : `Gemessen ${fmt(measuredTbt)} ms über 50 ms, gerechnet ${planned} ms. Kleine Abweichungen sind normal: Der Browser misst den ganzen Task, nicht nur die Schleife.`}
             </p>
           ) : null
         }
-        note={<>Feste Busy-Loops nach deinem Klick, gemessen mit PerformanceObserver und dem Typ longtask. Die Werte schwanken von Lauf zu Lauf.</>}
+        note={<>So liest du das: ein Balken pro gemeldetem Long Task, rot ist der Teil über 50 ms. Gemessen auf diesem Gerät, schwankt von Lauf zu Lauf.</>}
       />
     </Mini>
   );

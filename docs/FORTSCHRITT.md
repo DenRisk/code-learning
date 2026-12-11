@@ -166,6 +166,8 @@ Mehrere Lektionen parallel schreiben lassen funktioniert gut, wenn jeder Agent n
 
 Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 33 Lektionen). Fertig: 24 von 33, die Gruppen „Grundlagen und Messen“, „Netzwerk und Caching“, „Bilder und Schriften“, „JavaScript zur Laufzeit“, „Bundle und Build“ und „Rendering-Strategien“ sind komplett. Brief für Agents: Scratchpad `brief-performance.md`.
 
+**Verständlicher Stil (11. Dezember 2026):** Der Nutzer fand die Performance-Lektionen zu komplex und technisch. Neuer Stil: mehr Visualisierungen (kleine SVG-Diagramme), leichte Sprache, höchstens ein Alltagsvergleich pro Lektion (Baustein `Analogy`), keine Normnummern im Fließtext, Sonderfälle und Interview-Tiefe im aufklappbaren Block `Deeper` („Genauer hingeschaut“). Umgebaut: performance-arten, core-web-vitals, metriken-lab-feld, devtools-performance, lighthouse-crux, performance-apis, request-weg, waterfalls-prioritaeten, http-caching (Pilot). Die übrigen 15 Lektionen bleiben vorerst im alten Stil (Wunsch des Nutzers: lieber neue Lektionen im neuen Stil). Neue Lektionen nur noch im neuen Stil.
+
 **Neues Lektionsformat (Wunsch des Nutzers vom 10. Dezember 2026):** In jedem `##`/`###`-Abschnitt ein kurzes Codebeispiel; statt eines großen Playgrounds 2–4 kleine direkt im passenden Abschnitt, je eine Kernaussage, 1–3 Regler, 1–3 Messwerte, bei 375×667 etwa eine Bildschirmhöhe. Vorlage: `css/flexbox-grundlagen` (Pilot, umgebaut). Bestehende Lektionen werden vorerst nicht umgebaut (Entscheidung des Nutzers).
 
 | Lektion | Playgrounds |
