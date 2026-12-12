@@ -1,0 +1,1006 @@
+---
+title: 'Dependency Injection: Services, inject() und Injection Context'
+navTitle: DI-Grundlagen
+topic: angular
+group: di
+summary: 'Was Dependency Injection ist und warum Angular sie nutzt: lose Kopplung, Tests und austauschbare Klassen. Services mit @Service() (neu in v22) und klassisch mit @Injectable({ providedIn: ''root'' }), Tree-Shaking, inject() oder Konstruktor-Injection und die Migration, der Injection Context mit NG0203, runInInjectionContext und assertInInjectionContext, die Optionen von inject(), Singletons und State (auch mit SSR), typische DI-Fehler (NG0201, NG0200) und Services testen mit TestBed. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Dependency Injection, inject(), '@Service', Injection Context, NG0203]
+cheatsheet:
+  - '**Dependency Injection (DI):** Eine Klasse baut ihre Abhängigkeiten nicht selbst mit `new`. Sie fordert sie an, und Angular liefert sie.'
+  - 'Drei Gewinne: lose Kopplung (die Klasse kennt nur, *was* sie braucht), Tests (Ersatz statt echter Klasse) und Austausch per Konfiguration an einer Stelle.'
+  - '`@Service()` ist **neu in v22** und **stabil**: Kurzform für `@Injectable({ providedIn: ''root'' })`. Kein Konstruktor-Injection, nur `inject()`. Optionen: `autoProvided: false` und `factory`.'
+  - '`@Injectable` (**klassisch** für Root-Services) brauchst du weiter für Konstruktor-Injection, `useClass` und Co. und andere Scopes als root.'
+  - 'Root-Services sind **tree-shakable**: Injiziert sie niemand, fehlen sie im Bundle. Ein Eintrag in `providers` landet immer im Bundle.'
+  - 'Modern: `private readonly api = inject(Api)` als Feld. **Klassisch:** `constructor(private api: Api)`. Beides geht. Der Style Guide empfiehlt `inject()`. Migration: `ng generate @angular/core:inject`.'
+  - '**Injection Context:** Konstruktor und Feld-Initialisierer von Klassen, die Angular erstellt, Provider-Factories, Guards, Resolver und Interceptors als Funktionen und alles in `runInInjectionContext()`.'
+  - 'Kein Context: Lifecycle Hooks, Methoden, Event-Handler, `setTimeout`, `subscribe`-Callbacks und alles nach einem `await`. Dort gibt `inject()` den Fehler **NG0203**.'
+  - '`inject(X, { optional: true })` liefert `null` statt NG0201. `self`, `skipSelf` und `host` steuern, wo Angular sucht.'
+  - 'Ein Root-Service gibt es einmal pro App. Auf dem Server läuft eine Provider-Factory pro Anfrage neu. Variablen auf Modulebene teilen sich dagegen alle Anfragen.'
+  - 'Fehler: **NG0201** kein Provider, **NG0200** Kreis von Abhängigkeiten, **NG0203** `inject()` außerhalb des Context.'
+  - 'Testen: `TestBed.configureTestingModule({ providers: [{ provide: Api, useValue: fake }] })` und `TestBed.inject(Service)`.'
+terms:
+  - { term: 'Dependency Injection (DI)', definition: 'Ein Entwurfsmuster: Eine Klasse bekommt ihre Abhängigkeiten geliefert, statt sie selbst zu bauen.' }
+  - { term: 'Abhängigkeit (Dependency)', definition: 'Etwas, das eine Klasse zum Arbeiten braucht, zum Beispiel ein Service für HTTP-Anfragen oder ein Logger.' }
+  - { term: 'Service', definition: 'Eine Klasse mit `@Service()` oder `@Injectable`, die Daten oder Logik für viele Stellen der App bereitstellt.' }
+  - { term: 'Injector', definition: 'Der Teil von Angular, der Instanzen baut, sich merkt und herausgibt.' }
+  - { term: 'Provider', definition: 'Das Rezept für den Injector: wie er den Wert zu einem Token baut, zum Beispiel „nimm die Klasse RemoteLogger“.' }
+  - { term: 'Token', definition: 'Der Schlüssel, mit dem du etwas anforderst. Meist die Klasse selbst, sonst ein `InjectionToken`.' }
+  - { term: 'Consumer', definition: 'Die Klasse oder Funktion, die eine Abhängigkeit mit `inject()` anfordert.' }
+  - { term: 'Injection Context', definition: 'Der Moment, in dem ein Injector aktiv ist und `inject()` funktioniert, zum Beispiel beim Erstellen einer Instanz.' }
+  - { term: 'Root-Injector', definition: 'Der oberste Injector der App. Services mit `@Service()` oder `providedIn: ''root''` leben dort, einmal pro App.' }
+  - { term: 'Tree-Shaking', definition: 'Der Bundler entfernt Code, den niemand benutzt. Root-Services, die niemand injiziert, fallen so weg.' }
+  - { term: 'Singleton', definition: 'Eine Klasse, von der es in einem Bereich nur eine Instanz gibt. Root-Services sind Singletons pro App.' }
+related:
+  - angular/provider-arten
+  - angular/injector-hierarchie
+  - angular/kommunikation-strategien
+  - angular/angular-ueberblick
+  - angular/bootstrap-standalone
+  - angular/ngmodules
+  - angular/compiler-build
+  - angular/komponenten-aufbau
+  - angular/lifecycle-hooks
+  - angular/render-hooks-cleanup
+  - angular/guards-resolver
+  - angular/interceptors
+  - angular/state-grundlagen
+  - angular/ssr-praxis
+  - angular/testing-grundlagen
+  - angular/http-router-tests
+  - angular/design-patterns
+  - angular/debugging
+  - angular/migrationen
+  - performance/speicher-memory-leaks
+interview:
+  - question: 'Was ist Dependency Injection, und warum nutzt Angular sie?'
+    level: leicht
+    kind: Definition
+    short: |
+      Eine Klasse baut ihre Abhängigkeiten nicht selbst mit `new`, sondern fordert sie mit `inject()` an. Angular baut sie, merkt sich die Instanz und gibt sie heraus. Das macht Klassen lose gekoppelt, leicht testbar und Implementierungen per Konfiguration austauschbar.
+    detail: |
+      angular.dev nennt drei Vorteile: bessere Wartbarkeit durch getrennte Zuständigkeiten, Wiederverwendung in der ganzen App und einfachere Tests, weil du echte Klassen durch Ersatz (Test Doubles) tauschen kannst.
+
+      Die Rollen: Der **Consumer** fordert mit einem **Token** an, der **Injector** sucht den **Provider** (das Rezept), baut einmal und gibt dieselbe Instanz an alle im selben Injector.
+    pitfalls:
+      - 'DI mit „Services sind global“ gleichsetzen. Wo eine Instanz lebt, bestimmt der Injector, nicht die Klasse.'
+      - 'Zu glauben, ohne DI ginge es auch, nur mit mehr Tipparbeit. Ohne DI hat jede Komponente ihre eigene Instanz und damit ihren eigenen Zustand.'
+  - question: 'Was ist der Unterschied zwischen @Service() und @Injectable({ providedIn: ''root'' })?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `@Service()` ist neu in v22, stabil und laut angular.dev eine Kurzform für `@Injectable({ providedIn: 'root' })`. Es unterstützt aber nur `inject()`, keine Konstruktor-Injection, keine Provider-Schlüssel wie `useClass` und keine anderen Scopes wie `'platform'`.
+    detail: |
+      `@Service()` hat zwei Optionen: `autoProvided: false` (dann musst du die Klasse selbst in eine `providers`-Liste eintragen) und `factory` (eine eigene Bau-Funktion, die im Injection Context läuft). `factory` ersetzt laut Guide `useClass`, `useValue`, `useExisting` und `useFactory`.
+
+      `@Injectable` bleibt für Klassen mit Konstruktor-Parametern, für fortgeschrittene Provider und für Scopes wie `'platform'`. Die Migration `ng generate @angular/core:service` stellt nur Klassen ohne Konstruktor-Injection und mit `providedIn: 'root'` (oder ohne Optionen) um.
+    pitfalls:
+      - '`@Service()` mit Konstruktor-Parametern kombinieren.'
+      - 'Zu sagen, `@Injectable` sei deprecated. Es bleibt für die Fälle oben nötig.'
+  - question: 'Was ist hier falsch? Beim Klick auf Speichern kommt NG0203.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        @Component({ selector: 'app-editor', template: '<button (click)="save()">Speichern</button>' })
+        export class Editor {
+          readonly draft = signal('');
+          save() {
+            const api = inject(DocumentApi);
+            api.save(this.draft());
+          }
+        }
+    short: |
+      `save()` läuft beim Klick, lange nach dem Erstellen der Komponente. Dort gibt es keinen Injection Context, also wirft `inject()` NG0203. Lösung: `private readonly api = inject(DocumentApi);` als Feld und in `save()` nur `this.api.save(...)`.
+    detail: |
+      Laut angular.dev funktioniert `inject()` im Konstruktor, in Feld-Initialisierern, in Provider-Factories und in Code, der mit `runInInjectionContext` läuft. Methoden und Lifecycle Hooks gehören nicht dazu.
+
+      Der Compiler findet das nicht: Für TypeScript ist der Aufruf gültig. Der Fehler kommt erst zur Laufzeit, siehe [Decorators, Compiler, AOT und JIT](/angular/compiler-build/).
+    pitfalls:
+      - 'Den Fehler mit `runInInjectionContext` in jeder Methode „lösen“. Ein Feld ist einfacher und lesbarer.'
+  - question: 'inject() oder Konstruktor-Injection: Was empfiehlt Angular heute, und warum?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Beides wird unterstützt und funktioniert gleich. Der Style Guide auf angular.dev empfiehlt `inject()`: besser lesbar bei vielen Abhängigkeiten, leichter zu kommentieren, bessere Typ-Ableitung und keine Trennung von Feld-Deklaration und Initialisierung.
+    detail: |
+      Konstruktor-Injection ist **klassisch** und in vielen bestehenden Apps Standard. Die Migration `ng generate @angular/core:inject` stellt um. Sie überspringt abstrakte Klassen, außer mit `migrateAbstractClasses`, und kann mit `backwardsCompatibleConstructors` Konstruktor-Signaturen für Vererbung behalten.
+
+      Ein praktischer Vorteil von `inject()`: Unterklassen müssen keine Abhängigkeiten mehr an `super(...)` durchreichen. Außerdem funktioniert `inject()` auch in Funktionen wie Guards und Interceptors, die keinen Konstruktor haben.
+    pitfalls:
+      - 'Zu behaupten, Konstruktor-Injection sei deprecated.'
+      - 'Felder, die andere injizierte Felder lesen, über das `inject()`-Feld schreiben. Felder werden von oben nach unten initialisiert.'
+  - question: 'Was gibt dieser Code aus?'
+    level: schwer
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        let created = 0;
+
+        @Service()
+        export class Cart {
+          readonly nr = ++created;
+        }
+
+        const a = TestBed.inject(Cart);
+        const b = TestBed.inject(Cart);
+        const c = new Cart();
+        console.log(a.nr, b.nr, c.nr, a === b);
+    short: |
+      `1 1 2 true`. Der Injector baut `Cart` beim ersten `inject` und gibt beim zweiten dieselbe Instanz heraus. `new Cart()` geht an der DI vorbei und baut eine zweite Instanz.
+    detail: |
+      Ein Root-Service ist ein Singleton **pro Injector**, kein Sprach-Singleton. `new` funktioniert hier nur, weil `Cart` kein `inject()` enthält. Hätte `Cart` ein Feld wie `inject(Api)`, würde `new Cart()` außerhalb eines Injection Context NG0203 werfen.
+
+      Genau das passiert in Apps, wenn jemand einen Service an einer Stelle mit `new` baut: Es gibt zwei Zustände, und Änderungen an einem sieht der andere nicht.
+    pitfalls:
+      - '`1 2 3 false` zu erwarten, weil jedes `inject` „eine neue Instanz holt“.'
+  - question: 'Euer AppService hat 40 Methoden für Warenkorb, Login, Theme und Logging. Wie schneidest du ihn, und was hat DI damit zu tun?'
+    level: schwer
+    kind: Architektur
+    short: |
+      In kleine Services mit je einer Aufgabe: `CartStore`, `Session`, `ThemeStore`, `Logger`. Jeder Consumer injiziert nur, was er braucht. Braucht ein Service einen anderen, injiziert er ihn. DI verdrahtet das automatisch.
+    detail: |
+      Ein Gott-Service (god service) koppelt alles: Jeder Test muss ihn ganz ersetzen, jede Komponente hängt an allem, und Änderungen haben Nebenwirkungen. Kleine Services lassen sich einzeln tauschen und testen.
+
+      Achte beim Schneiden auf Kreise: Wenn `Session` den `CartStore` braucht und der `CartStore` die `Session`, kommt NG0200. Dann gehört das Gemeinsame in einen dritten Service. Muster wie Facade helfen, wenn eine Komponente viele Services braucht, siehe [Design Patterns](/angular/design-patterns/).
+    pitfalls:
+      - 'Für jede Methode einen eigenen Service. Schneide nach Aufgaben und Daten, nicht nach Funktionen.'
+exercises:
+  - title: NG0203 reparieren
+    task: |
+      Die Seite stürzt beim Öffnen mit NG0203 ab. Repariere sie so, dass alle Abhängigkeiten im Injection Context geholt werden und die Subscription beim Zerstören der Komponente endet.
+    start:
+      lang: ts
+      code: |
+        export class Order implements OnInit {
+          private route = inject(ActivatedRoute);
+
+          ngOnInit() {
+            const api = inject(OrderApi);
+            this.route.paramMap.subscribe((params) => {
+              const log = inject(Logger);
+              log.info('Bestellung ' + params.get('id'));
+              api.load(params.get('id')!);
+            });
+          }
+        }
+    goal: |
+      Kein `inject()` mehr in `ngOnInit` oder im Callback. Die Subscription endet mit der Komponente.
+    hint: |
+      Alles, was du mit `inject()` holst, gehört in Felder. `takeUntilDestroyed()` braucht außerhalb des Injection Context eine `DestroyRef` als Argument.
+    solution:
+      lang: ts
+      code: |
+        export class Order implements OnInit {
+          private readonly route = inject(ActivatedRoute);
+          private readonly api = inject(OrderApi);
+          private readonly log = inject(Logger);
+          private readonly destroyRef = inject(DestroyRef);
+
+          ngOnInit() {
+            this.route.paramMap
+              .pipe(takeUntilDestroyed(this.destroyRef))
+              .subscribe((params) => {
+                this.log.info('Bestellung ' + params.get('id'));
+                this.api.load(params.get('id')!);
+              });
+          }
+        }
+    explanation: |
+      Schon `inject(OrderApi)` in `ngOnInit` wirft NG0203: Hooks laufen nach dem Erstellen. Der Callback in `subscribe` läuft noch später. Als Felder werden alle Abhängigkeiten beim Erstellen geholt.
+
+      `takeUntilDestroyed()` ohne Argument holt sich `DestroyRef` selbst per `inject()`. In `ngOnInit` würde das ebenfalls NG0203 geben, darum das Argument. Mehr zum Aufräumen in [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+  - title: Einen Service testbar machen
+    task: |
+      `PriceService` baut seine Abhängigkeiten selbst. Ein Test müsste echte HTTP-Anfragen schicken. Stell ihn auf `@Service()` und `inject()` um (`ProductApi` und `Logger` sind schon Services) und schreib einen Vitest-Test, der `ProductApi` durch einen Ersatz tauscht.
+    start:
+      lang: ts
+      code: |
+        export class PriceService {
+          private api = new ProductApi(new HttpClient(/* ??? */));
+          private log = new ConsoleLogger();
+
+          async total(ids: string[]) {
+            const prices = await this.api.prices(ids);
+            this.log.info('Preise geladen');
+            return prices.reduce((sum, p) => sum + p, 0);
+          }
+        }
+    goal: |
+      Der Service enthält kein `new` mehr. Der Test läuft ohne Netzwerk und prüft `total()` mit festen Preisen.
+    hint: |
+      Im Test: `TestBed.configureTestingModule({ providers: [...] })` mit `{ provide: ProductApi, useValue: ... }`, dann `TestBed.inject(PriceService)`.
+    solution:
+      lang: ts
+      code: |
+        @Service()
+        export class PriceService {
+          private readonly api = inject(ProductApi);
+          private readonly log = inject(Logger);
+          // total() bleibt unverändert
+        }
+
+        // price-service.spec.ts
+        it('summiert die Preise', async () => {
+          const api = { prices: vi.fn().mockResolvedValue([2, 3]) };
+          TestBed.configureTestingModule({
+            providers: [{ provide: ProductApi, useValue: api }],
+          });
+          const service = TestBed.inject(PriceService);
+          expect(await service.total(['a', 'b'])).toBe(5);
+        });
+    explanation: |
+      Mit `inject()` fragt `PriceService` nur noch nach `ProductApi`. Welche Klasse dahinter steckt, entscheidet der Injector. Im Test liefert der TestBed-Injector das Objekt aus `useValue`. Kein Produktionscode ändert sich.
+
+      `new HttpClient(...)` war ohnehin kaum möglich: `HttpClient` braucht selbst einen Handler mit allen Interceptors. Das baut die DI für dich. Mehr zum Testen in [Testing in Angular](/angular/testing-grundlagen/).
+  - title: Guard mit await reparieren
+    task: |
+      Der Guard soll nur Admins durchlassen. Er wirft aber NG0203, sobald `refresh()` fertig ist. Finde die Ursache und repariere ihn.
+    start:
+      lang: ts
+      code: |
+        export const adminGuard: CanActivateFn = async () => {
+          const session = inject(Session);
+          await session.refresh();
+          const router = inject(Router);
+          return session.isAdmin() ? true : router.parseUrl('/login');
+        };
+    goal: |
+      Alle `inject()`-Aufrufe laufen vor dem ersten `await`.
+    solution:
+      lang: ts
+      code: |
+        export const adminGuard: CanActivateFn = async () => {
+          const session = inject(Session);
+          const router = inject(Router); // vor dem ersten await
+          await session.refresh();
+          return session.isAdmin() ? true : router.parseUrl('/login');
+        };
+    explanation: |
+      Der Router ruft den Guard im Injection Context auf. Der gilt aber nur synchron. Laut API-Seite von `runInInjectionContext` geht `inject()` nicht in asynchronen Callbacks und nicht nach einem `await`. Was nach dem `await` steht, läuft später in einem neuen Stack Frame.
+
+      Faustregel für Funktionen: erst alles injizieren, dann arbeiten. Mehr zu Guards in [Guards, Resolver, UrlTree und Lazy Loading](/angular/guards-resolver/).
+quiz:
+  - question: 'Wo darfst du `inject()` aufrufen? (Mehrere Antworten)'
+    options:
+      - 'Im Feld-Initialisierer einer Komponente'
+      - 'Im Konstruktor eines Services'
+      - 'In `ngOnInit`'
+      - 'In einer Methode, die ein Klick aufruft'
+      - 'In der `useFactory`-Funktion eines Providers'
+    answer: [0, 1, 4]
+    explanation: |
+      Laut angular.dev: Konstruktor, Feld-Initialisierer, Provider-Factories und Code in `runInInjectionContext`. Lifecycle Hooks und Methoden laufen nach dem Erstellen. Dort kommt NG0203.
+  - question: 'Was passiert, wenn ein Klick `search(''angular'')` aufruft?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        export class Search {
+          private readonly http = inject(HttpClient);
+          search(term: string) {
+            const log = inject(Logger);
+            log.info(term);
+            return this.http.get('/api/search?q=' + term);
+          }
+        }
+    options:
+      - 'Der Logger schreibt „angular“, dann startet die Anfrage.'
+      - 'NG0203 beim Aufruf von `inject(Logger)`'
+      - 'NG0203 schon beim Erstellen der Komponente'
+      - 'Ein Fehler beim Build'
+    answer: 1
+    explanation: |
+      Das Feld `http` ist in Ordnung, es läuft beim Erstellen. `inject(Logger)` steht aber in einer Methode. Beim Klick gibt es keinen Injection Context. Der Compiler meldet das nicht, der Fehler kommt zur Laufzeit.
+  - question: '`@Service()` unterstützt Konstruktor-Injection wie `constructor(private api: Api)`.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Laut angular.dev unterstützt `@Service` nur die Funktion `inject()`. Für Konstruktor-Parameter brauchst du `@Injectable`.
+  - question: 'Für `Analytics` gibt es keinen Provider. Was liefert `inject(Analytics, { optional: true })`?'
+    options:
+      - 'Eine neue Instanz von `Analytics`'
+      - '`null`'
+      - '`undefined`'
+      - 'Den Fehler NG0201'
+    answer: 1
+    explanation: |
+      Laut API-Seite liefert `inject()` mit `optional: true` den Wert `null`, wenn der Token nicht gefunden wird. Ohne die Option kommt NG0201.
+  - question: '`AuthService` injiziert `UserService`, und `UserService` injiziert `AuthService`. Welcher Fehler kommt?'
+    options:
+      - 'NG0201 (No provider found)'
+      - 'NG0200 (Circular dependency in DI)'
+      - 'NG0203 (inject() außerhalb des Injection Context)'
+      - 'Kein Fehler, Angular löst den Kreis auf'
+    answer: 1
+    explanation: |
+      Das ist ein Kreis: Um `AuthService` zu bauen, braucht Angular `UserService`, und dafür wieder `AuthService`. Die Fehlerseite rät, den Kreis aufzubrechen, zum Beispiel mit einem dritten Service, den beide nutzen.
+  - question: 'Was ist hier falsch? Die Komponente wirft beim Erstellen NG0201.'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        @Service({ autoProvided: false })
+        export class Analytics {}
+
+        @Component({ selector: 'app-shop', template: '' })
+        export class Shop {
+          private readonly analytics = inject(Analytics);
+        }
+    options:
+      - '`@Service` braucht immer `providedIn`.'
+      - 'Mit `autoProvided: false` steht `Analytics` nicht im Root-Injector. Ein `providers`-Eintrag fehlt.'
+      - '`inject()` darf nicht in Feldern stehen.'
+      - '`Analytics` hat keinen Konstruktor.'
+    answer: 1
+    explanation: |
+      `autoProvided: false` schaltet die automatische Bereitstellung ab. Dann musst du `Analytics` selbst in eine `providers`-Liste eintragen, etwa in `appConfig`, in einer Route oder in einer Komponente. Sonst findet kein Injector einen Provider.
+  - question: 'Ein `@Service()` namens `Analytics` wird nirgends injiziert. Was passiert beim Production-Build?'
+    options:
+      - 'Er landet trotzdem im Bundle, weil er im Root-Injector steht.'
+      - 'Er fehlt im Bundle, weil Root-Services tree-shakable sind.'
+      - 'Der Build bricht ab, weil ein Service unbenutzt ist.'
+      - 'Angular erstellt ihn beim Start einmal auf Vorrat.'
+    answer: 1
+    explanation: |
+      Laut angular.dev sind Services, die automatisch im Root stehen, tree-shakable: Benutzt sie niemand, entfernt der Bundler sie. Ein Eintrag in einer `providers`-Liste dagegen hält die Klasse immer im Bundle.
+sources:
+  - { title: 'Angular: Dependency injection (Überblick)', url: 'https://angular.dev/guide/di' }
+  - { title: 'Angular: Creating and using services (@Service, @Injectable)', url: 'https://angular.dev/guide/di/creating-and-using-services' }
+  - { title: 'Angular: Injection context', url: 'https://angular.dev/guide/di/dependency-injection-context' }
+  - { title: 'Angular: inject (API)', url: 'https://angular.dev/api/core/inject' }
+  - { title: 'Angular: Service (Decorator, API)', url: 'https://angular.dev/api/core/Service' }
+  - { title: 'Angular: runInInjectionContext (API)', url: 'https://angular.dev/api/core/runInInjectionContext' }
+  - { title: 'Angular: assertInInjectionContext (API)', url: 'https://angular.dev/api/core/assertInInjectionContext' }
+  - { title: 'Angular: NG0203 inject() must be called from an injection context', url: 'https://angular.dev/errors/NG0203' }
+  - { title: 'Angular: NG0201 No Provider Found', url: 'https://angular.dev/errors/NG0201' }
+  - { title: 'Angular: NG0200 Circular Dependency in DI', url: 'https://angular.dev/errors/NG0200' }
+  - { title: 'Angular: Migration to the inject function', url: 'https://angular.dev/reference/migrations/inject-function' }
+  - { title: 'Angular: Migration von @Injectable zu @Service', url: 'https://angular.dev/reference/migrations/injectable-to-service' }
+  - { title: 'Angular: Style Guide (inject statt Konstruktor-Parameter)', url: 'https://angular.dev/style-guide' }
+  - { title: 'Angular: Testing services', url: 'https://angular.dev/guide/testing/services' }
+  - { title: 'Angular: Interceptors (Injection Context)', url: 'https://angular.dev/guide/http/interceptors' }
+  - { title: 'Angular: Server-side rendering (Provider pro Anfrage)', url: 'https://angular.dev/guide/ssr' }
+  - { title: 'Angular v22.0.0 Release Notes (@Service, als stabil markiert)', url: 'https://github.com/angular/angular/releases/tag/v22.0.0' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Analogy from '@/components/site/Analogy';
+import { AbhaengigkeitsGraphPlayground, InjectionContextPlayground } from '@/components/react/demos/angular/DiGrundlagenPlaygrounds';
+
+## Kurz gesagt
+
+Fast jede Komponente braucht Helfer: einen Service, der Daten lädt, einen Logger, einen Warenkorb. Du könntest sie mit `new` selbst bauen. Dann müsste die Komponente aber wissen, wie man jeden Helfer baut, und jede Komponente hätte ihre eigene Kopie.
+
+**Dependency Injection** (DI, deutsch etwa „Abhängigkeiten einspritzen“) dreht das um: Die Komponente sagt nur, **was** sie braucht. Angular baut es, merkt es sich und liefert es.
+
+```ts
+@Service() // neu in v22: steht automatisch app-weit bereit
+export class Cart {
+  readonly items = signal<string[]>([]);
+}
+
+@Component({ selector: 'app-cart-badge', template: '{{ cart.items().length }}' })
+export class CartBadge {
+  protected readonly cart = inject(Cart); // Angular liefert die Instanz
+}
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 222" role="img" aria-labelledby="ngdg-f1-title">
+    <title id="ngdg-f1-title">Oben ohne DI: CartPage baut mit new einen CartService, der baut mit new einen ApiService, der baut einen HttpClient. Jede Klasse kennt die Kette darunter. Unten mit DI: CartPage ruft inject(CartService) auf. Der Injector baut CartService, ApiService und HttpClient je einmal, merkt sie sich und gibt die Instanz zurück.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <text x="8" y="16" fontSize="12.5" fontWeight="700" fill="#a8380b">Ohne DI: jede Klasse baut selbst</text>
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">
+        <rect x="8" y="34" width="76" height="30" rx="6" fill="#fbe3ee" stroke="#8c7799" />
+        <text x="46" y="53" textAnchor="middle">CartPage</text>
+        <rect x="98" y="34" width="84" height="30" rx="6" fill="#ffffff" stroke="#8c7799" />
+        <text x="140" y="53" textAnchor="middle">CartService</text>
+        <rect x="196" y="34" width="76" height="30" rx="6" fill="#ffffff" stroke="#8c7799" />
+        <text x="234" y="53" textAnchor="middle">ApiService</text>
+        <rect x="286" y="34" width="68" height="30" rx="6" fill="#ffffff" stroke="#8c7799" />
+        <text x="320" y="53" textAnchor="middle">HttpClient</text>
+      </g>
+      <g stroke="#a8380b" strokeWidth="1.4" markerEnd="url(#ngdg-f1-a1)">
+        <path d="M84 49 L95 49" />
+        <path d="M182 49 L193 49" />
+        <path d="M272 49 L283 49" />
+      </g>
+      <text x="8" y="82" fontSize="11" fill="#4a3a55">Pfeil = „ruft new auf“. Tausch und Test heißen: Code ändern.</text>
+      <line x1="8" y1="96" x2="352" y2="96" stroke="#d9cfe0" />
+      <text x="8" y="116" fontSize="12.5" fontWeight="700" fill="#0e5c4b">Mit DI: Angular liefert</text>
+      <rect x="8" y="132" width="76" height="40" rx="6" fill="#fbe3ee" stroke="#8c7799" />
+      <text x="46" y="156" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">CartPage</text>
+      <path d="M84 142 L124 142" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#ngdg-f1-a2)" />
+      <path d="M126 162 L87 162" stroke="#0e5c4b" strokeWidth="1.4" strokeDasharray="4 3" markerEnd="url(#ngdg-f1-a2)" />
+      <text x="8" y="190" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#0e5c4b">inject(CartService)</text>
+      <text x="8" y="206" fontSize="11" fill="#4a3a55">zurück: die Instanz</text>
+      <rect x="128" y="108" width="224" height="108" rx="10" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="140" y="126" fontSize="12" fontWeight="700" fill="#1e1226">Injector</text>
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">
+        <rect x="140" y="136" width="96" height="26" rx="5" fill="#ffffff" stroke="#0e5c4b" />
+        <text x="188" y="153" textAnchor="middle">CartService</text>
+        <rect x="246" y="136" width="96" height="26" rx="5" fill="#ffffff" stroke="#0e5c4b" />
+        <text x="294" y="153" textAnchor="middle">ApiService</text>
+        <rect x="246" y="170" width="96" height="26" rx="5" fill="#ffffff" stroke="#0e5c4b" />
+        <text x="294" y="187" textAnchor="middle">HttpClient</text>
+      </g>
+      <text x="140" y="186" fontSize="11" fill="#1e1226">baut je einmal,</text>
+      <text x="140" y="202" fontSize="11" fill="#1e1226">merkt sie sich</text>
+    </g>
+    <defs>
+      <marker id="ngdg-f1-a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#a8380b" />
+      </marker>
+      <marker id="ngdg-f1-a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema. Ohne DI kennt jede Klasse die ganze Kette. Mit DI fragt sie nur nach dem, was sie direkt braucht.</figcaption>
+</figure>
+
+**Status, geprüft Dezember 2026, Angular 22.3:** `inject()` ist **stabil**. `@Service()` ist **neu in v22** und **stabil** (in v22.0 als stabil markiert). `@Injectable` ist **nicht deprecated** (kein Hinweis auf der API-Seite). Für neue Root-Services ist `@Injectable({ providedIn: 'root' })` **klassisch**, für Konstruktor-Injection, `useClass` und Co. und andere Scopes brauchst du es aber weiter. Konstruktor-Injection ist **klassisch** und weiter unterstützt. `runInInjectionContext()` und `assertInInjectionContext()` sind **stabil**.
+
+Diese Lektion erklärt die Grundlagen: Services, `inject()` und wann `inject()` überhaupt funktioniert. Wie du Provider genau konfigurierst (`useClass`, `useValue`, `useFactory`, `InjectionToken`), steht in [Provider-Arten](/angular/provider-arten/). Wo Instanzen leben und wie Angular sucht, in [Injector-Hierarchie, Scopes und DI-Fehler](/angular/injector-hierarchie/).
+
+<Analogy>
+In einer Restaurantküche bestellt der Koch „Mehl“ beim Lager. Er mahlt es nicht selbst und muss nicht wissen, von welcher Mühle es kommt. Wechselt die Küche den Lieferanten, kocht er weiter wie bisher.
+</Analogy>
+
+## Warum DI? Drei Gründe
+
+DI ist kein Selbstzweck. Laut angular.dev bringt sie drei Dinge:
+
+- **Lose Kopplung** (loose coupling): Eine Klasse kennt nur, *was* sie braucht, nicht *wie* man es baut. Ändert sich der Bau, bleibt sie gleich.
+- **Testbarkeit**: Im Test lieferst du einen Ersatz (Test Double) statt der echten Klasse, ohne den Code zu ändern.
+- **Austauschbare Implementierungen**: Welche Klasse hinter einem Token steckt, entscheidest du an **einer** Stelle, zum Beispiel in `app.config.ts`.
+
+Dabei gibt es vier Rollen. Der **Consumer** fordert etwas an. Er nennt dafür einen **Token** (Schlüssel), meist die Klasse selbst. Der **Injector** sucht den **Provider** (das Rezept) zu diesem Token, baut die Instanz und merkt sie sich.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 200" role="img" aria-labelledby="ngdg-f2-title">
+    <title id="ngdg-f2-title">Der Consumer CartPage ruft inject mit dem Token CartService auf. Der Injector schaut zuerst, ob er schon eine Instanz hat. Wenn nicht, sucht er den Provider, also das Rezept, baut damit einmal eine Instanz und merkt sie sich. Dann liefert er sie. Beim nächsten inject kommt dieselbe Instanz.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <rect x="8" y="8" width="120" height="48" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="18" y="28" fontSize="12" fontWeight="700" fill="#1e1226">Consumer</text>
+      <text x="18" y="46" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">CartPage</text>
+      <rect x="232" y="8" width="120" height="48" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="242" y="28" fontSize="12" fontWeight="700" fill="#1e1226">Injector</text>
+      <text x="242" y="46" fontSize="11" fill="#1e1226">sucht, baut, merkt</text>
+      <path d="M128 24 L228 24" stroke="#1e1226" strokeWidth="1.4" markerEnd="url(#ngdg-f2-a)" />
+      <text x="178" y="18" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">inject(Token)</text>
+      <path d="M232 44 L132 44" stroke="#0e5c4b" strokeWidth="1.4" strokeDasharray="4 3" markerEnd="url(#ngdg-f2-a)" />
+      <text x="180" y="60" textAnchor="middle" fontSize="11" fill="#0e5c4b">Instanz</text>
+      <rect x="232" y="104" width="120" height="48" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="242" y="124" fontSize="12" fontWeight="700" fill="#1e1226">Provider</text>
+      <text x="242" y="142" fontSize="11" fill="#1e1226">Rezept: wie bauen?</text>
+      <path d="M292 56 L292 100" stroke="#1e1226" strokeWidth="1.4" markerEnd="url(#ngdg-f2-a)" />
+      <text x="284" y="76" textAnchor="end" fontSize="11" fill="#4a3a55">noch keine</text>
+      <text x="284" y="90" textAnchor="end" fontSize="11" fill="#4a3a55">Instanz da?</text>
+      <rect x="8" y="104" width="120" height="48" rx="8" fill="#ffffff" stroke="#0e5c4b" />
+      <text x="18" y="124" fontSize="12" fontWeight="700" fill="#1e1226">Instanz</text>
+      <text x="18" y="142" fontSize="11" fill="#1e1226">einmal gebaut</text>
+      <path d="M232 128 L132 128" stroke="#1e1226" strokeWidth="1.4" markerEnd="url(#ngdg-f2-a)" />
+      <text x="180" y="122" textAnchor="middle" fontSize="11" fill="#4a3a55">baut</text>
+      <text x="8" y="176" fontSize="11.5" fill="#1e1226">Beim nächsten inject(CartService) liefert der</text>
+      <text x="8" y="192" fontSize="11.5" fill="#1e1226">Injector dieselbe Instanz aus seinem Speicher.</text>
+    </g>
+    <defs>
+      <marker id="ngdg-f2-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema der vier Rollen. Provider und Tokens im Detail: Lektion Provider-Arten.</figcaption>
+</figure>
+
+Im Code siehst du den Unterschied sofort. Links baut die Komponente die Kette selbst, rechts fragt sie nur:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Komponente kennt die ganze Kette, jede Instanz eigener Zustand, Test braucht echtes HTTP"
+  goodNote="nur anfordern, eine Instanz für alle, im Test per Provider tauschbar"
+  bad={`export class CartPage {
+  // Wie baut man HttpClient? Welcher Handler? Welche Interceptors?
+  private readonly api = new ApiService(new HttpClient(/* ??? */));
+  private readonly cart = new CartService(this.api, new ConsoleLogger());
+}`}
+  good={`export class CartPage {
+  private readonly cart = inject(CartService);
+}
+
+@Service()
+export class CartService {
+  private readonly api = inject(ApiService);
+  private readonly log = inject(Logger);
+}`}
+/>
+
+Probier es im Modell aus. Tausch den Logger oder gib dem Test einen Fake. Schalte dann auf „ohne DI“ und vergleiche, welche Dateien sich ändern und wie viele Instanzen entstehen:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AbhaengigkeitsGraphPlayground />
+</div>
+
+Achte auf zwei Zahlen. Mit DI gibt es **eine** `CartService`-Instanz für Seite und Header, also einen gemeinsamen Warenkorb. Ohne DI baut jede Komponente ihren eigenen, und der Header zeigt die Artikel der Seite nicht.
+
+<Deeper>
+- **Inversion of Control:** DI ist eine Form davon. Nicht die Klasse steuert, wann und wie ihre Helfer entstehen, sondern das Framework. Der Begriff fällt in Interviews oft zusammen mit DI.
+- **Ist `inject()` ein Service Locator?** Es sieht so aus: Die Klasse ruft eine Funktion und bekommt etwas. Der Unterschied: `inject()` fragt immer den Injector des aktuellen Kontexts, und welche Klasse herauskommt, legen Provider außerhalb fest. Darum bleibt der Tausch ohne Code-Änderung möglich. Die Abhängigkeiten stehen aber nicht mehr in der Konstruktor-Signatur. Halte sie darum als Felder oben in der Klasse, damit man sie auf einen Blick sieht.
+- **Abstrakte Klasse als Token:** Mit DI kann der Consumer nach einem allgemeinen Typ fragen (`Logger`), und die Konfiguration entscheidet über die konkrete Klasse (`RemoteLogger`). Wie das mit `useClass` geht, zeigt [Provider-Arten](/angular/provider-arten/).
+</Deeper>
+
+## Einen Service schreiben: @Service() und @Injectable
+
+Ein **Service** ist eine Klasse, die Daten oder Logik für viele Stellen bereitstellt. Laut angular.dev ist er „die häufigste Art“, Daten und Funktionen in der App zu teilen. Seit v22 schreibst du ihn so:
+
+```ts
+import { Service, inject, signal } from '@angular/core';
+
+@Service() // neu in v22, stabil
+export class CartStore {
+  private readonly api = inject(CartApi);
+  readonly items = signal<Item[]>([]);
+}
+```
+
+**Klassisch** und in fast jedem bestehenden Projekt steht dasselbe mit `@Injectable`:
+
+```ts
+import { Injectable } from '@angular/core';
+
+@Injectable({ providedIn: 'root' }) // klassisch, weiter voll unterstützt
+export class CartStore {
+  constructor(private api: CartApi) {} // Konstruktor-Injection geht nur hier
+}
+```
+
+Laut angular.dev ist `@Service()` eine Kurzform für `@Injectable({ providedIn: 'root' })`. Beide stellen den Service **im Root-Injector** bereit: eine Instanz für die ganze App, ohne Eintrag in einer `providers`-Liste. Die Unterschiede:
+
+| Merkmal | `@Service()` | `@Injectable()` |
+|---|---|---|
+| Automatisch im Root | ja (abschaltbar mit `autoProvided: false`) | nur mit `providedIn: 'root'` |
+| Konstruktor-Injection | nein, nur `inject()` | ja |
+| `useClass`, `useValue`, `useExisting`, `useFactory` | nein, dafür `factory` | ja |
+| andere Scopes wie `'platform'` | nein | ja |
+| Status | neu in v22, stabil | nicht deprecated, für Root-Services klassisch |
+
+Die CLI legt in v22 mit `ng generate service` einen `@Service()` an. Wie das genau aussieht, steht in [Angular, CLI und Workspace](/angular/angular-ueberblick/).
+
+**Tree-Shaking** (Abschütteln von unbenutztem Code): Ein Service, der automatisch im Root steht, landet nur im Bundle, wenn ihn jemand injiziert. Ein Eintrag in `providers: [Analytics]` hält die Klasse dagegen immer im Bundle, auch wenn niemand sie nutzt.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 214" role="img" aria-labelledby="ngdg-f3-title">
+    <title id="ngdg-f3-title">Der Root-Injector der App hält eine Instanz von CartStore. CartPage und Header injizieren beide CartStore und bekommen dieselbe Instanz. Analytics hat Service, wird aber nirgends injiziert. Beim Build fällt Analytics durch Tree-Shaking weg.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <rect x="8" y="8" width="344" height="78" rx="10" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="20" y="28" fontSize="12.5" fontWeight="700" fill="#1e1226">Root-Injector (einer pro App)</text>
+      <rect x="120" y="40" width="120" height="34" rx="7" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="180" y="62" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="11.5" fill="#1e1226">CartStore ×1</text>
+      <rect x="30" y="128" width="110" height="34" rx="7" fill="#fbe3ee" stroke="#8c7799" />
+      <text x="85" y="150" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">CartPage</text>
+      <rect x="220" y="128" width="110" height="34" rx="7" fill="#fbe3ee" stroke="#8c7799" />
+      <text x="275" y="150" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">Header</text>
+      <path d="M85 128 L160 78" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#ngdg-f3-a)" />
+      <path d="M275 128 L200 78" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#ngdg-f3-a)" />
+      <text x="70" y="108" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#0e5c4b">inject(CartStore)</text>
+      <text x="236" y="108" fontSize="11" fill="#0e5c4b">dieselbe Instanz</text>
+      <rect x="8" y="176" width="150" height="30" rx="7" fill="#ffffff" stroke="#a8380b" strokeDasharray="5 4" />
+      <text x="83" y="196" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="11" fill="#a8380b">Analytics</text>
+      <text x="168" y="189" fontSize="11" fill="#1e1226">niemand injiziert ihn:</text>
+      <text x="168" y="203" fontSize="11" fontWeight="700" fill="#a8380b">nicht im Bundle</text>
+    </g>
+    <defs>
+      <marker id="ngdg-f3-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema nach angular.dev. Root-Services: eine Instanz, nur im Bundle, wenn jemand sie nutzt.</figcaption>
+</figure>
+
+Zwei Optionen hat `@Service()`. Mit `autoProvided: false` steht der Service **nicht** automatisch bereit. Dann trägst du ihn selbst in eine `providers`-Liste ein, zum Beispiel einer Route oder Komponente. Mit `factory` bestimmst du, wie er gebaut wird. Die Factory läuft im Injection Context, darf also `inject()` aufrufen:
+
+```ts
+@Service({ autoProvided: false }) // nur dort, wo du ihn in providers einträgst
+export class WizardState {}
+
+@Service({
+  // eigene Bau-Anleitung: läuft im Injection Context
+  factory: () => (inject(ANALYTICS_ENABLED) ? new GoogleAnalytics() : new Analytics()),
+})
+export class Analytics {}
+```
+
+Und eine Klasse ganz ohne `providedIn` oder `@Service()`? Dann kennt der Root-Injector sie nicht. Injizierst du sie, kommt **NG0201**, bis ein Provider sie bereitstellt. Ein klassisches `@Injectable()` ohne Optionen verhält sich genauso wie `@Service({ autoProvided: false })`.
+
+<Deeper>
+- **Was macht der Compiler daraus?** `@Service` und `@Injectable` werden beim Build zu einem statischen Feld `ɵprov` mit der Factory. Zur Laufzeit gibt es keinen Decorator mehr. Details in [Decorators, Compiler, AOT und JIT](/angular/compiler-build/).
+- **Migration:** `ng generate @angular/core:service` stellt `@Injectable({ providedIn: 'root' })` auf `@Service()` um und `@Injectable()` ohne Optionen auf `@Service({ autoProvided: false })`. Sie überspringt Klassen mit Konstruktor-Injection, mit anderen Optionen als `providedIn` oder mit einem anderen Scope als `'root'`. Die Doku rät: erst die `inject()`-Migration, dann diese.
+- Laut den Release Notes zu v22.0 geht `factory` auch auf **abstrakten Klassen**, und der Rückgabetyp der Factory wird geprüft. So kann `Logger` abstrakt sein und die Factory eine konkrete Unterklasse liefern.
+- `providedIn: 'platform'` (ein Injector für mehrere Apps auf einer Seite) gibt es nur mit `@Injectable`. Das brauchst du selten, mehr in [Injector-Hierarchie](/angular/injector-hierarchie/).
+- In NgModule-Apps standen Services früher in `providers` eines Moduls. Warum `providedIn: 'root'` das abgelöst hat, steht in [NgModules](/angular/ngmodules/).
+</Deeper>
+
+## inject() oder Konstruktor-Injection
+
+Es gibt zwei Wege, eine Abhängigkeit anzufordern. **Modern** ist die Funktion `inject()`, meist als Feld:
+
+```ts
+export class ProductPage {
+  private readonly api = inject(ProductApi);
+  private readonly route = inject(ActivatedRoute);
+  // darf frühere Felder lesen: Felder laufen von oben nach unten
+  protected readonly id = this.route.snapshot.paramMap.get('id');
+}
+```
+
+**Klassisch** stehen die Abhängigkeiten als Parameter im Konstruktor. Angular liest die Typen und liefert passende Instanzen:
+
+```ts
+@Component({ selector: 'app-product-page', template: '' })
+export class ProductPage {
+  protected readonly id: string | null;
+  constructor(private api: ProductApi, private route: ActivatedRoute) {
+    this.id = route.snapshot.paramMap.get('id'); // erst hier, nach den Parametern
+  }
+}
+```
+
+Beides wird unterstützt und funktioniert laut Style Guide gleich. Der Style Guide empfiehlt aber `inject()`:
+
+- besser lesbar, vor allem bei vielen Abhängigkeiten,
+- leichter zu kommentieren,
+- bessere Typ-Ableitung,
+- kein Trennen von Feld-Deklaration und Initialisierung (mit ES2022 und `useDefineForClassFields`).
+
+Dazu kommen zwei praktische Gründe: `@Service()` kann gar keine Konstruktor-Injection. Und Funktionen wie Guards, Resolver und Interceptors haben keinen Konstruktor, dort geht nur `inject()`.
+
+Bestehenden Code stellt eine Migration um:
+
+```bash
+ng generate @angular/core:inject
+```
+
+Aus `@Inject(TOKEN) @Optional() token` wird dabei `inject(TOKEN, { optional: true })`.
+
+<Deeper>
+- **Optionen der Migration:** `path` (nur einen Ordner), `migrateAbstractClasses` (abstrakte Klassen, standardmäßig aus, weil Angular ihre Parameter nicht prüft), `backwardsCompatibleConstructors` (behält eine Konstruktor-Signatur, damit Unterklassen weiter kompilieren) und `nonNullableOptional` (setzt `!` hinter optionale `inject()`-Aufrufe; das kann Typfehler verstecken).
+- **Vererbung:** Mit Konstruktor-Injection muss jede Unterklasse alle Abhängigkeiten der Basisklasse annehmen und an `super(...)` weitergeben. Mit `inject()` in Feldern holt sich die Basisklasse ihre Abhängigkeiten selbst.
+- **Reihenfolge:** Feld-Initialisierer laufen von oben nach unten und vor dem Rest des Konstruktors. Liest ein Feld ein anderes, muss das andere darüber stehen. Sonst ist es noch `undefined`.
+- Wann der Konstruktor im Lebenslauf einer Komponente läuft und warum Inputs dort noch nicht gesetzt sind, steht in [Lifecycle Hooks](/angular/lifecycle-hooks/).
+</Deeper>
+
+## Der Injection Context
+
+`inject()` funktioniert nicht überall. Es braucht einen **Injection Context**: einen Moment, in dem Angular weiß, welcher Injector gerade gilt. Laut angular.dev gibt es den hier:
+
+- im **Konstruktor** einer Klasse, die Angular erstellt (Komponente, Directive, Pipe, Service),
+- in den **Feld-Initialisierern** dieser Klassen,
+- in der `useFactory`-Funktion eines Providers und der `factory` eines `InjectionToken` oder `@Service`,
+- in Funktionen, die Angular **im Context aufruft**, zum Beispiel Guards und Resolver als Funktionen und funktionale Interceptors,
+- in allem, was du mit **`runInInjectionContext()`** startest.
+
+Keinen Context gibt es, sobald die Instanz fertig ist: in Lifecycle Hooks wie `ngOnInit`, in Methoden und Event-Handlern, in Callbacks von `setTimeout` oder `subscribe` und nach jedem `await`. Dort wirft `inject()` den Fehler:
+
+```text
+NG0203: `inject()` must be called from an injection context
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 196" role="img" aria-labelledby="ngdg-f4-title">
+    <title id="ngdg-f4-title">Zeitstrahl. Links, grün: Die Instanz wird erstellt, Feld-Initialisierer und Konstruktor laufen, das ist der Injection Context. Rechts, orange: danach kommen ngOnInit, Klicks, setTimeout-Callbacks und Code nach await, dort gibt es keinen Context und inject wirft NG0203. Darunter zwei grüne Inseln im späteren Bereich: Der Router ruft Guards im Context auf, und runInInjectionContext öffnet einen Context für eine Funktion.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <rect x="8" y="8" width="140" height="62" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="18" y="27" fontSize="12" fontWeight="700" fill="#1e1226">Erstellen</text>
+      <text x="18" y="44" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">Felder,</text>
+      <text x="18" y="60" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">constructor()</text>
+      <rect x="156" y="8" width="196" height="62" rx="8" fill="#fdf0d5" stroke="#a8380b" />
+      <text x="166" y="27" fontSize="12" fontWeight="700" fill="#1e1226">danach</text>
+      <text x="166" y="44" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">ngOnInit, Klick,</text>
+      <text x="166" y="60" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">setTimeout, nach await</text>
+      <path d="M8 84 L348 84" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngdg-f4-a)" />
+      <text x="348" y="100" textAnchor="end" fontSize="11" fill="#4a3a55">Zeit</text>
+      <text x="18" y="100" fontSize="11" fontWeight="700" fill="#0e5c4b">inject() geht</text>
+      <text x="166" y="100" fontSize="11" fontWeight="700" fill="#a8380b">inject(): NG0203</text>
+      <text x="8" y="124" fontSize="11" fill="#1e1226">Inseln mit Context:</text>
+      <rect x="156" y="112" width="94" height="44" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="166" y="130" fontSize="11" fontWeight="700" fill="#1e1226">Guard</text>
+      <text x="166" y="147" fontSize="10.5" fill="#1e1226">vom Router</text>
+      <rect x="258" y="112" width="94" height="44" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="268" y="130" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">runIn…</text>
+      <text x="268" y="147" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">Context(fn)</text>
+      <text x="8" y="178" fontSize="11.5" fill="#1e1226">Eine Insel gilt nur synchron: bis zum ersten await</text>
+      <text x="8" y="193" fontSize="11.5" fill="#1e1226">oder bis die Funktion zurückkehrt.</text>
+    </g>
+    <defs>
+      <marker id="ngdg-f4-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema nach angular.dev (Injection context, NG0203, runInInjectionContext).</figcaption>
+</figure>
+
+Prüf dich selbst an acht Beispielen. Entscheide erst, dann siehst du die Erklärung:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <InjectionContextPlayground />
+</div>
+
+Der häufigste Fehler in echten Apps: `inject()` in einem Callback. Der Code steht zwar im Konstruktor, läuft aber später:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Callback läuft nach dem Konstruktor: NG0203 beim ersten Wert"
+  goodNote="beim Erstellen holen, im Callback nur benutzen"
+  bad={`export class PriceTicker {
+  constructor() {
+    inject(PriceFeed).prices$.subscribe((price) => {
+      inject(Logger).info('Neuer Preis ' + price);
+    });
+  }
+}`}
+  good={`export class PriceTicker {
+  private readonly log = inject(Logger);
+  private readonly feed = inject(PriceFeed);
+
+  constructor() {
+    this.feed.prices$
+      .pipe(takeUntilDestroyed())
+      .subscribe((price) => this.log.info('Neuer Preis ' + price));
+  }
+}`}
+/>
+
+`takeUntilDestroyed()` ohne Argument braucht selbst einen Injection Context. Im Konstruktor passt das. Mehr zum Aufräumen in [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/) und zu Speicherlecks in [Speicher und Memory Leaks](/performance/speicher-memory-leaks/).
+
+### runInInjectionContext und assertInInjectionContext
+
+Manchmal brauchst du `inject()` doch später, etwa in einer Hilfsfunktion, die ein Klick startet. Dann merkst du dir beim Erstellen einen Injector und öffnest damit später einen Context:
+
+```ts
+export class ReportPage {
+  private readonly injector = inject(Injector);
+
+  print() {
+    runInInjectionContext(this.injector, () => {
+      const pdf = inject(PdfExport); // geht: Context für die Dauer der Funktion
+      pdf.run();
+    });
+  }
+}
+```
+
+Schreibst du eigene `inject…()`-Funktionen, prüf am Anfang mit `assertInInjectionContext()`. Laut angular.dev gibt das eine klarere Fehlermeldung, die deine Funktion beim Namen nennt:
+
+```ts
+export function injectNativeElement<T extends Element>(): T {
+  assertInInjectionContext(injectNativeElement); // Fehler nennt diese Funktion
+  return inject(ElementRef).nativeElement;
+}
+```
+
+<Deeper>
+- **Nur synchron:** Laut API-Seite von `runInInjectionContext` geht `inject()` nicht in asynchronen Callbacks und nicht nach `await`. Auch ein Guard, den der Router im Context aufruft, verliert ihn nach dem ersten `await`. Hol darum alles am Anfang.
+- **Injector als Option:** Einige APIs brauchen einen Context, weil sie intern `inject()` aufrufen, etwa `effect()`, `toSignal()`, `afterNextRender()` und `takeUntilDestroyed()`. Außerhalb des Konstruktors gibst du ihnen den Injector bzw. die `DestroyRef` mit, zum Beispiel `takeUntilDestroyed(this.destroyRef)`.
+- **Tests:** Laut Fehlerseite NG0203 lässt `TestBed.runInInjectionContext(() => …)` Funktionen mit `inject()` im Test laufen, etwa einen Guard.
+- **Warum wirft Angular überhaupt?** `inject()` liest einen „aktuellen Injector“, den Angular nur während des Erstellens oder eines Aufrufs setzt. Danach ist er wieder leer. Ein späterer Aufruf weiß nicht, welcher Injector gemeint ist: der der Komponente, einer Route oder der Root.
+</Deeper>
+
+## Die Optionen von inject()
+
+`inject()` nimmt als zweites Argument Optionen. Laut API-Seite entsprechen sie den klassischen Parameter-Decorators `@Optional()`, `@Self()`, `@SkipSelf()` und `@Host()`:
+
+```ts
+export class Toolbar {
+  // kein Provider? dann null statt NG0201
+  private readonly analytics = inject(Analytics, { optional: true });
+  // nur im eigenen Injector suchen
+  private readonly local = inject(FormState, { self: true, optional: true });
+  // erst beim Eltern-Injector anfangen
+  private readonly parentMenu = inject(Menu, { skipSelf: true, optional: true });
+  // höchstens bis zum Host-Element suchen
+  private readonly group = inject(RadioGroup, { host: true, optional: true });
+}
+```
+
+Mit `optional: true` ist der Typ `T | null`, du musst `null` also behandeln. `self`, `skipSelf` und `host` steuern, **wo** Angular im Baum der Injectors sucht. Das ergibt erst mit der Hierarchie Sinn und steht darum in [Injector-Hierarchie, Scopes und DI-Fehler](/angular/injector-hierarchie/).
+
+Klassisch sah dasselbe so aus: `constructor(@Optional() private analytics: Analytics | null) {}`.
+
+## Singletons und State in Services
+
+Ein Root-Service ist ein **Singleton** pro App: Alle, die ihn injizieren, teilen eine Instanz. Darum eignet er sich für geteilten Zustand. Mit Signals sieht das so aus:
+
+```ts
+@Service()
+export class CartStore {
+  private readonly items = signal<Item[]>([]);
+  readonly count = computed(() => this.items().length); // nur lesen von außen
+  add(item: Item) {
+    this.items.update((list) => [...list, item]);
+  }
+}
+```
+
+Das Feld `items` ist privat. Andere lesen über `count` und ändern nur über `add()`. So bleibt klar, wer den Zustand ändert. Wie Komponenten über Services, Signals und Observables zusammenarbeiten, zeigt [Kommunikation über Services](/angular/kommunikation-strategien/). Welche Arten von State es gibt, steht in [Application State](/angular/state-grundlagen/).
+
+„Singleton“ gilt nur für **einen** Injector. Trägst du den Service zusätzlich in die `providers` einer Komponente ein, bekommt diese Komponente ihre eigene Instanz. Das ist manchmal gewollt, oft aber ein Versehen. Mehr in [Injector-Hierarchie](/angular/injector-hierarchie/).
+
+**Mit SSR** (Server-Side Rendering) rendert ein Server-Prozess viele Anfragen. Laut angular.dev läuft eine Provider-Factory dort **für jede Anfrage neu**. Root-Services entstehen also pro Anfrage. Werte, die beim Laden des Codes einmal gesetzt werden, bleiben dagegen über alle Anfragen bestehen: `useValue`-Provider und Variablen auf Modulebene.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="ngdg-f5-title">
+    <title id="ngdg-f5-title">Ein Server-Prozess. Darin eine Variable auf Modulebene, die alle Anfragen teilen. Darunter zwei Anfragen, A und B. Jede bekommt ihre eigene App mit eigenem Root-Injector und eigenem CartStore.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <rect x="4" y="4" width="352" height="162" rx="10" fill="#efeaf1" stroke="#8c7799" />
+      <text x="14" y="22" fontSize="12" fontWeight="700" fill="#1e1226">Server-Prozess (Node)</text>
+      <rect x="14" y="32" width="332" height="34" rx="7" fill="#fdf0d5" stroke="#a8380b" strokeDasharray="5 4" />
+      <text x="24" y="53" fontSize="11" fill="#1e1226"><tspan fontFamily="ui-monospace, monospace">let currentUser</tspan> auf Modulebene: <tspan fontWeight="700" fill="#a8380b">alle teilen</tspan></text>
+      <rect x="14" y="78" width="160" height="78" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="24" y="96" fontSize="11.5" fontWeight="700" fill="#1e1226">Anfrage A</text>
+      <text x="24" y="114" fontSize="11" fill="#1e1226">App + Root-Injector</text>
+      <rect x="24" y="122" width="140" height="24" rx="5" fill="#ffffff" stroke="#0e5c4b" />
+      <text x="94" y="138" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">CartStore (A)</text>
+      <rect x="186" y="78" width="160" height="78" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="196" y="96" fontSize="11.5" fontWeight="700" fill="#1e1226">Anfrage B</text>
+      <text x="196" y="114" fontSize="11" fill="#1e1226">App + Root-Injector</text>
+      <rect x="196" y="122" width="140" height="24" rx="5" fill="#ffffff" stroke="#0e5c4b" />
+      <text x="266" y="138" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">CartStore (B)</text>
+    </g>
+  </svg>
+  <figcaption>Vereinfachtes Schema. Zustand gehört in Services, nicht in Modul-Variablen.</figcaption>
+</figure>
+
+Speicherst du also den angemeldeten Nutzer in einer Modul-Variable, kann Anfrage B die Daten von Anfrage A sehen. Im Service passiert das nicht. Wie du Services SSR-tauglich machst, steht in [SSR-taugliche Services](/angular/ssr-praxis/).
+
+Achte beim Schneiden auf die Größe. Ein Service für alles wird schnell zum Problem:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Gott-Service: jeder hängt an allem, jeder Test muss alles ersetzen"
+  goodNote="kleine Services mit einer Aufgabe, jeder injiziert nur, was er braucht"
+  bad={`@Service()
+export class AppService {
+  readonly items = signal<Item[]>([]);
+  readonly user = signal<User | null>(null);
+  readonly theme = signal<'light' | 'dark'>('light');
+  login(name: string) { /* … */ }
+  addToCart(item: Item) { /* … */ }
+  log(msg: string) { /* … */ }
+  // … 30 weitere Methoden
+}`}
+  good={`@Service()
+export class CartStore {
+  private readonly items = signal<Item[]>([]);
+  readonly count = computed(() => this.items().length);
+  add(item: Item) { this.items.update((list) => [...list, item]); }
+}
+
+@Service()
+export class Session {
+  readonly user = signal<User | null>(null);
+}`}
+/>
+
+<Deeper>
+- **Lebensdauer:** Ein Root-Service lebt so lange wie die App. Er braucht darum selten Aufräumcode. Services in den `providers` einer Komponente leben nur so lange wie die Komponente. Für sie gibt es `ngOnDestroy` bzw. `inject(DestroyRef).onDestroy(...)`.
+- **Signals nach außen schützen:** Statt eines privaten Signals mit `computed()` geht auch `readonly items = this._items.asReadonly()`. Beides verhindert, dass Komponenten den Zustand direkt setzen.
+- **Pro Anfrage auf dem Server:** Die SSR-Doku sagt nur, dass Factories pro Anfrage laufen. Dass dahinter pro Anfrage eine eigene App mit eigenem Root-Injector steht, ist ein vereinfachtes Bild. Für die Praxis zählt: Request-Daten über Tokens wie `REQUEST` lesen und nicht in globalen Variablen ablegen.
+</Deeper>
+
+## Typische DI-Fehler
+
+Drei Fehlercodes begegnen dir immer wieder. Alle kommen erst zur **Laufzeit**, nicht beim Build:
+
+| Code | Titel auf angular.dev | typische Ursache |
+|---|---|---|
+| NG0201 | No Provider Found | kein Provider: `autoProvided: false` oder `@Injectable()` ohne Eintrag in `providers`, eigenes Token ohne Provider |
+| NG0200 | Circular Dependency in DI | A braucht B, B braucht A (auch über Umwege) |
+| NG0203 | `inject()` must be called from an injection context | `inject()` in Hook, Methode, Callback oder nach `await` |
+
+Bei NG0201 nennt die Meldung den Token, der fehlt. Laut Fehlerseite gehst du von dort rückwärts: Wer injiziert ihn, und wo sollte der Provider stehen?
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 132" role="img" aria-labelledby="ngdg-f6-title">
+    <title id="ngdg-f6-title">Links ein Kreis: AuthService injiziert UserService, UserService injiziert AuthService. Ergebnis NG0200. Rechts die Lösung: Beide injizieren einen dritten Service, TokenStore. Kein Kreis mehr.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <text x="8" y="16" fontSize="12" fontWeight="700" fill="#a8380b">Kreis: NG0200</text>
+      <rect x="8" y="28" width="96" height="30" rx="7" fill="#ffffff" stroke="#a8380b" />
+      <text x="56" y="47" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">AuthService</text>
+      <rect x="8" y="94" width="96" height="30" rx="7" fill="#ffffff" stroke="#a8380b" />
+      <text x="56" y="113" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">UserService</text>
+      <path d="M40 58 L40 90" stroke="#a8380b" strokeWidth="1.4" markerEnd="url(#ngdg-f6-a1)" />
+      <path d="M72 94 L72 62" stroke="#a8380b" strokeWidth="1.4" markerEnd="url(#ngdg-f6-a1)" />
+      <text x="112" y="80" fontSize="10.5" fill="#4a3a55">inject</text>
+      <line x1="170" y1="8" x2="170" y2="124" stroke="#d9cfe0" />
+      <text x="184" y="16" fontSize="12" fontWeight="700" fill="#0e5c4b">Gelöst: drittes Teil</text>
+      <rect x="184" y="28" width="80" height="30" rx="7" fill="#ffffff" stroke="#0e5c4b" />
+      <text x="224" y="47" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10" fill="#1e1226">AuthService</text>
+      <rect x="272" y="28" width="80" height="30" rx="7" fill="#ffffff" stroke="#0e5c4b" />
+      <text x="312" y="47" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10" fill="#1e1226">UserService</text>
+      <rect x="222" y="94" width="92" height="30" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="268" y="113" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">TokenStore</text>
+      <path d="M232 58 L256 90" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#ngdg-f6-a2)" />
+      <path d="M304 58 L280 90" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#ngdg-f6-a2)" />
+    </g>
+    <defs>
+      <marker id="ngdg-f6-a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#a8380b" />
+      </marker>
+      <marker id="ngdg-f6-a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema. Die Fehlerseite NG0200 rät: den Kreis aufbrechen, meist durch Umbauen der Abhängigkeiten.</figcaption>
+</figure>
+
+```ts
+@Service()
+export class AuthService {
+  private readonly users = inject(UserService); // braucht UserService …
+}
+
+@Service()
+export class UserService {
+  private readonly auth = inject(AuthService); // … und der braucht AuthService: NG0200
+}
+```
+
+Weitere Fallen ohne eigenen Fehlercode:
+
+- **`new` statt `inject()`:** Die Klasse geht an der DI vorbei. Es gibt eine zweite Instanz mit eigenem Zustand. Enthält sie `inject()`-Felder, kommt sogar NG0203.
+- **Doppelt bereitgestellt:** `@Service()` und zusätzlich `providers: [CartStore]` in einer Komponente ergibt dort eine eigene Instanz. Der Warenkorb der Komponente ist dann leer.
+- **`EnvironmentProviders` am falschen Ort:** `provideHttpClient()` in den `providers` einer Komponente gibt NG0207. Das erklärt [Bootstrap und ApplicationConfig](/angular/bootstrap-standalone/).
+
+<Deeper>
+- **Kreise aufbrechen:** Meist gehört das, was beide brauchen, in einen dritten Service. Manchmal reicht es, eine Funktion als Parameter zu übergeben statt den ganzen Service zu injizieren. Ein Kreis ist fast immer ein Zeichen, dass die Aufgaben nicht sauber getrennt sind.
+- **Fehler lesen:** Laut Fehlerseiten führt der Call Stack zur Stelle, an der die Abhängigkeit angefordert wird. Von dort gehst du rückwärts. Wie du die Codes systematisch nachschlägst, steht in [Debugging](/angular/debugging/).
+- **Fehlende Provider bei Tokens:** `inject(API_URL)` ohne Provider gibt NG0201. Tokens und ihre Provider erklärt [Provider-Arten](/angular/provider-arten/).
+</Deeper>
+
+## Services testen
+
+DI zahlt sich in Tests aus. Du baust den Service über den Test-Injector `TestBed` und tauschst Abhängigkeiten per `providers` aus. Angular-CLI-Projekte nutzen laut angular.dev standardmäßig **Vitest**:
+
+```ts
+describe('CartService', () => {
+  const api = { load: vi.fn().mockResolvedValue([]) }; // Ersatz für ApiService
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [{ provide: ApiService, useValue: api }],
+    });
+  });
+
+  it('lädt beim Start', async () => {
+    const cart = TestBed.inject(CartService); // gebaut mit dem Ersatz
+    await cart.refresh();
+    expect(api.load).toHaveBeenCalledOnce();
+  });
+});
+```
+
+`TestBed.inject()` liefert die Instanz aus dem Test-Injector. `CartService` selbst bleibt unverändert, er fragt weiter nur nach `ApiService`. Welche Klasse kommt, entscheidet der Test.
+
+Ein `new CartService()` im Test geht dagegen nicht, wenn der Service `inject()`-Felder hat: Außerhalb eines Injection Context gibt das NG0203. Funktionen mit `inject()`, etwa Guards, testest du mit `TestBed.runInInjectionContext()`.
+
+Komponenten, HTTP und Router testest du nach demselben Prinzip. Das zeigen [Testing in Angular](/angular/testing-grundlagen/) und [HTTP, Router, Forms und Mocks testen](/angular/http-router-tests/).
+
+<Deeper>
+- `useValue` mit einem Objekt reicht für die meisten Ersatz-Services. Mit TypeScript prüft `Mocked<ApiService>` aus Vitest, dass der Ersatz die richtigen Methoden hat.
+- Ein Ersatz kann auch eine eigene Klasse sein: `{ provide: ApiService, useClass: FakeApiService }`. Die Unterschiede der Provider-Arten stehen in [Provider-Arten](/angular/provider-arten/).
+- **Klassisch** liefen Angular-Tests mit Karma und Jasmine (`jasmine.createSpyObj` statt `vi.fn()`). Das DI-Prinzip ist dasselbe.
+</Deeper>

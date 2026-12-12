@@ -1,0 +1,1023 @@
+---
+title: 'Signals: signal(), computed() und Abhängigkeiten'
+navTitle: signal() und computed()
+topic: angular
+group: signals
+summary: 'Was ein Signal ist und wie Angular Änderungen verteilt: signal() mit set(), update() und asReadonly(), Gleichheit mit Object.is und warum Mutation niemanden benachrichtigt, computed() als fauler, gemerkter Wert mit dynamischen Abhängigkeiten, untracked(), das Push-Pull-Verfahren ohne Zwischenzustände, Signals im Template mit Zoneless und OnPush sowie die typischen Fehler. Dazu zwei Demos mit einer kleinen echten Signal-Laufzeit.'
+level: Fortgeschritten
+tags: [signal(), computed(), Push-Pull, Gleichheit, untracked()]
+cheatsheet:
+  - 'Ein Signal ist ein Wert in einer Hülle, die weiß, wer ihn liest. Lesen mit `count()`, schreiben mit `set()` oder `update()`. Stabil seit v17 (geprüft Dezember 2026, Angular 22.3).'
+  - '`signal(0)` ergibt ein `WritableSignal<number>`. `asReadonly()` gibt dieselbe Quelle ohne `set()` und `update()` heraus.'
+  - 'Gleichheit: Standard ist `Object.is`. Ein gleicher Wert meldet nichts. Bei Objekten zählt die Referenz: `items().push(x)` benachrichtigt niemanden. Immer ein neues Array oder Objekt setzen.'
+  - '`mutate()` gab es nur in v16 (Developer Preview). Seit v17 ist es entfernt, nimm `update()` mit einer Kopie.'
+  - '`computed()` ist lazy und memoized: Es rechnet erst beim Lesen und nur, wenn sich eine Abhängigkeit geändert hat. Danach liefert es den gemerkten Wert.'
+  - 'Abhängigkeiten sind dynamisch: Es zählen nur die Signals, die der letzte Lauf gelesen hat. Ein Zweig, der nicht lief, erzeugt keine Abhängigkeit.'
+  - 'In `computed()` nichts schreiben: `set()` dort wirft NG0600. Keine HTTP-Aufrufe oder anderen Nebenwirkungen. Schreibbare Ableitung: `linkedSignal()`, Nebenwirkung: `effect()`, Laden: `resource()`.'
+  - 'Push-Pull: Schreiben markiert Leser als dirty (push), neu gerechnet wird erst beim Lesen (pull). So sieht nie jemand einen halben Zustand (glitch-free).'
+  - '`untracked(() => x())` liest ohne Abhängigkeit.'
+  - 'Im Template immer aufrufen: `{{ count() }}`, `@if (open())`. Ändert sich ein gelesenes Signal, aktualisiert Angular nur die Komponenten, die es lesen.'
+  - 'Abgeleiteten Zustand nie in einem zweiten Signal von Hand nachführen. Dafür ist `computed()` da.'
+terms:
+  - { term: 'Signal', definition: 'Ein Wert in einer Hülle. Wer ihn liest, wird als Leser vermerkt und bei einer Änderung benachrichtigt. Technisch eine Funktion ohne Parameter, die den Wert liefert.' }
+  - { term: 'WritableSignal', definition: 'Ein Signal mit `set()`, `update()` und `asReadonly()`. Entsteht mit `signal()`.' }
+  - { term: 'Computed Signal', definition: 'Ein nur lesbares Signal, dessen Wert aus anderen Signals berechnet wird. Entsteht mit `computed()`.' }
+  - { term: 'Producer und Consumer', definition: 'Producer liefert Werte (ein Signal), Consumer liest sie (computed, effect, Template). Ein computed ist beides.' }
+  - { term: 'Reaktiver Kontext (reactive context)', definition: 'Eine Phase, in der Angular Lesezugriffe auf Signals als Abhängigkeit vermerkt: beim Rechnen eines computed, in einem effect und beim Rendern eines Templates.' }
+  - { term: 'Lazy (faul)', definition: 'Wird erst berechnet, wenn jemand den Wert liest.' }
+  - { term: 'Memoized (gemerkt)', definition: 'Das Ergebnis wird gespeichert und wiederverwendet, solange sich keine Abhängigkeit ändert.' }
+  - { term: 'Dirty', definition: 'Markierung: „Ein Wert, von dem ich abhänge, hat sich vielleicht geändert. Vor dem nächsten Lesen prüfen.“' }
+  - { term: 'Glitch', definition: 'Ein kurzer, falscher Zwischenzustand, z.B. „1 ist gerade“, weil ein abgeleiteter Wert noch nicht nachgezogen hat. Angulars Signals verhindern das.' }
+  - { term: 'Gleichheitsfunktion (equal)', definition: 'Entscheidet, ob ein neuer Wert als Änderung zählt. Standard: `Object.is`.' }
+related:
+  - angular/effects-linked-signal
+  - angular/resource
+  - angular/signals-und-rxjs
+  - angular/inputs-outputs
+  - angular/queries
+  - angular/kommunikation-strategien
+  - angular/change-detection
+  - angular/zone-zoneless
+  - angular/state-grundlagen
+  - angular/subjects
+  - angular/render-hooks-cleanup
+  - angular/angular-performance
+interview:
+  - question: 'Was ist ein Signal in Angular, und was unterscheidet es von einem normalen Feld?'
+    level: leicht
+    kind: Definition
+    short: |
+      Ein Signal ist ein Wert in einer Hülle, die weiß, wer ihn liest. Ich lese es mit `count()` und ändere es mit `set()` oder `update()`. Ändert sich der Wert, bekommen genau die Leser Bescheid: `computed()`, `effect()` und Templates. Ein normales Feld meldet keine Änderung, Angular muss es bei der Change Detection selbst prüfen.
+    detail: |
+      Laut angular.dev ist ein Signal „a wrapper around a value that notifies interested consumers when that value changes“. Technisch ist es eine Funktion ohne Parameter, Typ `Signal<T> = (() => T) & { [SIGNAL]: unknown }`.
+
+      Die Leser muss niemand angeben. Angular merkt sich, welche Signals ein `computed()`, ein `effect()` oder ein Template beim Laufen liest.
+
+      Warum das wichtig ist: Seit v21 ist Zoneless Standard, seit v22 OnPush. Ein Signal, das im Template gelesen wird, sagt Angular genau, welche Komponente neu gerendert werden muss. Ein Feld, das z.B. in einem `setTimeout` geändert wird, sieht Angular dagegen nicht.
+    pitfalls:
+      - 'Glauben, Signals seien ein Ersatz für RxJS. Sie sind für Zustand mit aktuellem Wert gedacht, nicht für Ereignisse über die Zeit.'
+  - question: 'Was gibt dieser Code aus?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        const count = signal(0);
+        let runs = 0;
+        const double = computed(() => { runs++; return count() * 2; });
+
+        count.set(1);
+        count.set(2);
+        count.set(3);
+        console.log(runs);
+        console.log(double());
+        console.log(double());
+        console.log(runs);
+    short: |
+      `0`, `6`, `6`, `1`. `computed()` ist lazy: Die drei `set()` rechnen nichts. Erst das erste Lesen rechnet einmal. Das zweite Lesen nimmt den gemerkten Wert.
+    detail: |
+      Laut Signals-Guide sind computed Signals „both lazily evaluated and memoized“. Die Rechenfunktion läuft erst, wenn der Wert zum ersten Mal gelesen wird. Danach liegt das Ergebnis im Cache.
+
+      Beim zweiten Lesen hat sich seit dem letzten Rechnen kein Signal geändert. Die Laufzeit erkennt das an einem globalen Zähler (laut Quellcode „epoch“) und überspringt sogar die Prüfung der Abhängigkeiten.
+
+      Darum ist es egal, wie oft du `double()` im Template oder im Code liest. Teuer ist nur das Rechnen, und das passiert höchstens einmal pro Änderung.
+    pitfalls:
+      - 'Erwarten, dass `set()` sofort alle computed neu rechnet. Gerechnet wird beim Lesen.'
+      - 'Aus Angst vor Kosten Signals in Hilfsvariablen kopieren. Lesen ist billig.'
+  - question: 'Wie oft läuft die Rechenfunktion? Was steht am Ende in `runs`?'
+    level: schwer
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        const show = signal(false);
+        const name = signal('Ada');
+        let runs = 0;
+        const label = computed(() => { runs++; return show() ? name() : '–'; });
+
+        label();
+        name.set('Grace');
+        label();
+        show.set(true);
+        label();
+        name.set('Linus');
+        label();
+        console.log(runs);
+    short: |
+      `3`. Beim ersten Lauf ist `show()` false, `name` wird nicht gelesen und ist keine Abhängigkeit. `name.set('Grace')` löst deshalb nichts aus. Nach `show.set(true)` liest der Lauf auch `name`, und ab dann zählt `name.set('Linus')`.
+    detail: |
+      Laut Signals-Guide werden nur die Signals verfolgt, die bei der letzten Berechnung wirklich gelesen wurden. Abhängigkeiten können bei jedem Lauf dazukommen und wegfallen.
+
+      Ablauf:
+
+      - 1. Lauf: liest `show` (false). Abhängigkeiten: `show`.
+      - `name.set('Grace')`: `label` prüft beim Lesen nur `show`. Unverändert, kein Lauf.
+      - `show.set(true)`: 2. Lauf, liest `show` und `name`.
+      - `name.set('Linus')`: 3. Lauf.
+
+      Im Graph-Playground dieser Lektion kannst du das mit `showFull` und `lastName` nachstellen.
+    pitfalls:
+      - 'Glauben, `computed()` analysiert den Code vorab und kennt alle möglichen Abhängigkeiten. Es zählt nur, was gelesen wurde.'
+  - question: 'Was ist hier falsch? Der Zähler im Header bleibt bei 0, obwohl Todos dazukommen.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class TodoStore {
+          readonly todos = signal<Todo[]>([]);
+          readonly openCount = computed(() => this.todos().filter((t) => !t.done).length);
+
+          add(title: string) {
+            this.todos().push({ id: crypto.randomUUID(), title, done: false });
+          }
+        }
+    short: |
+      `add()` verändert das Array an Ort und Stelle. Es gibt kein `set()` und kein `update()`, also meldet das Signal nichts. `openCount` rechnet nicht neu, der Header bleibt alt. Richtig: `this.todos.update((list) => [...list, todo])`.
+    detail: |
+      Ein Signal merkt Änderungen nur über `set()` und `update()`. Dort vergleicht es alt und neu mit `Object.is`. Bei einer Mutation bleibt die Referenz gleich, selbst ein `set(this.todos())` danach würde nichts melden.
+
+      Zweiter Fehler: Das Signal ist öffentlich und schreibbar. Jede Komponente kann `store.todos().push(…)` oder `store.todos.set([])` aufrufen. Besser: privat schreiben, nach außen `asReadonly()`. Laut Signals-Guide schützt aber auch ein nur lesbares Signal nicht vor tiefer Mutation. Darum gilt: Im Service immer neue Arrays und Objekte setzen.
+
+      Das Muster mit privatem Signal, `asReadonly()` und Intent-Methoden zeigt [Kommunikation über Services](/angular/kommunikation-strategien/).
+    example:
+      lang: ts
+      code: |
+        private readonly _todos = signal<Todo[]>([]);
+        readonly todos = this._todos.asReadonly();
+        readonly openCount = computed(() => this._todos().filter((t) => !t.done).length);
+
+        add(title: string) {
+          const todo = { id: crypto.randomUUID(), title, done: false };
+          this._todos.update((list) => [...list, todo]);
+        }
+    pitfalls:
+      - 'Mit `mutate()` antworten. Das gab es nur in v16 und ist seit v17 entfernt.'
+  - question: 'Was bedeuten „push-pull“ und „glitch-free“ bei Angulars Signals?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Ein Schreiben läuft in zwei Phasen. Push: Die Änderung markiert alle betroffenen Leser als dirty, aber niemand rechnet. Pull: Erst wer liest, löst das Neurechnen aus. Weil in der ersten Phase nichts gerechnet und kein Effect ausgeführt wird, sieht niemand einen halben Zustand. Das heißt glitch-free.
+    detail: |
+      Das Angular-Repository beschreibt das in `packages/core/primitives/signals/README.md`. Beispiel von dort: `counter` ist 0, `evenOrOdd` ist computed, ein Effect loggt beides. Nach `counter.set(1)` könnte eine naive Umsetzung zuerst den Effect laufen lassen und „1 is even“ loggen. Angular markiert stattdessen zuerst alles, dann liest der Effect beide Werte frisch: „1 is odd“.
+
+      Dazu kommt das Versions-Verfahren: Jedes Signal hat eine Versionsnummer, die nur bei einem neuen Wert steigt. Ein computed, das neu rechnet und denselben Wert erhält, behält seine Version. Seine Leser erkennen dann, dass sich nichts geändert hat, und laufen nicht.
+
+      Im Vergleich: Bei RxJS mit `combineLatest` aus zwei Subjects kann ein Zwischenwert durchrutschen, wenn beide nacheinander senden.
+    pitfalls:
+      - 'Glauben, Effects laufen synchron bei `set()`. Laut README plant die Laufzeit sie ein, der genaue Zeitpunkt ist nicht festgelegt.'
+  - question: 'Signal, normales Feld oder BehaviorSubject: Was nimmst du wofür?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Signal für Zustand, den das Template zeigt oder aus dem ich ableite. Normales Feld nur für Werte, die sich nie ändern oder nur in Event-Handlern des Templates. `BehaviorSubject` in bestehendem RxJS-Code oder wenn ich den Wert durch Operatoren über die Zeit schicke. Am Rand verbinden `toSignal()` und `toObservable()` beides.
+    detail: |
+      - **Signal:** immer ein aktueller Wert, synchron lesbar, Ableitung mit `computed()`, sagt Angular genau, welche Komponente sich ändert.
+      - **Feld:** Mit OnPush (Standard seit v22) und Zoneless markiert ein Template-Listener die Komponente noch zum Prüfen. Ein Feld, das ein Timer oder ein `subscribe()` ändert, erscheint aber nicht.
+      - **BehaviorSubject:** hat auch einen aktuellen Wert, sendet aber jedes `next()`, auch gleiche Werte. Lesen im Template mit `async`-Pipe oder `toSignal()`. Stark bei Abläufen: entprellen, abbrechen, kombinieren.
+
+      Mehr dazu in [Signal oder Observable im Service?](/angular/kommunikation-strategien/) und [Signals im Einsatz](/angular/signals-und-rxjs/).
+    pitfalls:
+      - 'Ein Ereignis wie „gespeichert“ als Signal modellieren. Zweimal derselbe Wert löst nichts aus.'
+exercises:
+  - title: Von Hand synchron gehalten
+    task: |
+      Der Warenkorb führt die Summe in einem zweiten Signal mit. Beim Entfernen stimmt sie nicht mehr. Bau `total` so um, dass es nie falsch sein kann.
+    start:
+      lang: ts
+      code: |
+        export class Cart {
+          readonly items = signal<Item[]>([]);
+          readonly total = signal(0);
+
+          add(item: Item) {
+            this.items.update((list) => [...list, item]);
+            this.total.update((t) => t + item.price);
+          }
+          remove(id: string) {
+            this.items.update((list) => list.filter((i) => i.id !== id));
+          }
+        }
+    goal: |
+      `total` ist kein schreibbares Signal mehr. Keine Methode muss die Summe pflegen.
+    hint: |
+      Alles, was sich aus anderen Signals ergibt, ist ein `computed()`.
+    solution:
+      lang: ts
+      code: |
+        export class Cart {
+          readonly items = signal<Item[]>([]);
+          readonly total = computed(() =>
+            this.items().reduce((sum, i) => sum + i.price, 0),
+          );
+
+          add(item: Item) {
+            this.items.update((list) => [...list, item]);
+          }
+          remove(id: string) {
+            this.items.update((list) => list.filter((i) => i.id !== id));
+          }
+        }
+    explanation: |
+      Es gibt nur noch eine Quelle der Wahrheit: `items`. `total` rechnet automatisch neu, wenn sich `items` ändert, und nur dann, wenn jemand die Summe liest. Eine neue Methode wie `clear()` kann die Summe nicht mehr vergessen.
+  - title: Mutation im Service reparieren
+    task: |
+      Häkchen bei einem Todo ändern nichts an der Anzeige „3 offen“. Repariere `toggle()` und schütze das Signal vor Schreibzugriffen von außen.
+    start:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class TodoStore {
+          readonly todos = signal<Todo[]>([]);
+          readonly open = computed(() => this.todos().filter((t) => !t.done).length);
+
+          toggle(id: string) {
+            const todo = this.todos().find((t) => t.id === id);
+            if (todo) todo.done = !todo.done;
+          }
+        }
+    goal: |
+      `toggle()` setzt ein neues Array mit einem neuen Todo-Objekt. Komponenten können `todos` lesen, aber nicht `set()` aufrufen.
+    hint: |
+      `update()` mit `map()`: Für das passende Todo ein neues Objekt mit Spread erzeugen, alle anderen unverändert übernehmen.
+    solution:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class TodoStore {
+          private readonly _todos = signal<Todo[]>([]);
+          readonly todos = this._todos.asReadonly();
+          readonly open = computed(() => this._todos().filter((t) => !t.done).length);
+
+          toggle(id: string) {
+            this._todos.update((list) =>
+              list.map((t) => (t.id === id ? { ...t, done: !t.done } : t)),
+            );
+          }
+        }
+    explanation: |
+      Vorher blieb die Referenz des Arrays gleich, und es gab kein `set()`. Niemand wurde benachrichtigt. Jetzt entsteht ein neues Array, `Object.is` meldet eine Änderung, `open` rechnet neu. Unveränderte Todos behalten ihr Objekt, das hilft z.B. `@for` mit `track`.
+  - title: NG0600 beheben
+    task: |
+      Beim ersten Tippen in die Suche wirft Angular NG0600. Die Suchhistorie soll trotzdem funktionieren.
+    start:
+      lang: ts
+      code: |
+        export class Search {
+          readonly query = signal('');
+          readonly history = signal<string[]>([]);
+          readonly results = computed(() => {
+            const q = this.query();
+            this.history.update((h) => [q, ...h].slice(0, 5));
+            return ALL.filter((x) => x.includes(q));
+          });
+        }
+    goal: |
+      `results` ist eine reine Berechnung ohne Schreibzugriff. Die Historie wird dort ergänzt, wo die Suche passiert.
+    hint: |
+      Laut Fehlerseite zu NG0600: Schreib dort, wo die Änderung wirklich passiert, z.B. im Event-Handler.
+    solution:
+      lang: ts
+      code: |
+        export class Search {
+          readonly query = signal('');
+          readonly history = signal<string[]>([]);
+          readonly results = computed(() =>
+            ALL.filter((x) => x.includes(this.query())),
+          );
+
+          search(q: string) {
+            this.query.set(q);
+            this.history.update((h) => [q, ...h].slice(0, 5));
+          }
+        }
+        // Template: <input (input)="search($any($event.target).value)" />
+    explanation: |
+      In `computed()` ist Schreiben verboten. Angular wirft NG0600 („Signal write in a disallowed context“). Event-Handler, Lifecycle Hooks und Effects dürfen schreiben. Die Historie gehört zur Aktion „suchen“, nicht zur Berechnung der Treffer. Nebenbei landet jetzt nicht mehr jeder Zwischenstand beim Rechnen in der Historie, sondern jede Suche genau einmal.
+quiz:
+  - question: 'Was gibt der zweite `console.log` aus?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        const user = signal({ name: 'Ada' });
+        const upper = computed(() => user().name.toUpperCase());
+        console.log(upper());
+        user().name = 'Grace';
+        console.log(upper());
+    options:
+      - '`GRACE`'
+      - '`ADA`'
+      - 'Einen Fehler, weil `user()` nur lesbar ist'
+      - '`undefined`'
+    answer: 1
+    explanation: |
+      Die Mutation ändert das Objekt, aber es gab kein `set()`. Kein Signal hat eine neue Version, also nimmt `upper()` den gemerkten Wert `ADA`. Erst `user.set({ ...user() })` oder besser `user.update((u) => ({ ...u, name: 'Grace' }))` ergibt `GRACE`.
+  - question: 'Welche Aufrufe benachrichtigen die Leser von `items = signal<string[]>([''Tee''])`? (Mehrere Antworten)'
+    options:
+      - '`items.update((a) => [...a, ''Saft''])`'
+      - '`items().push(''Saft'')`'
+      - '`items.set(items())`'
+      - '`items.set([...items()])`'
+    answer: [0, 3]
+    explanation: |
+      Benachrichtigt wird nur, wenn `set()` oder `update()` einen Wert bekommt, der laut `Object.is` neu ist. Eine Kopie ist ein neues Array, auch bei gleichem Inhalt. `push()` ändert in place ohne `set()`. `set(items())` gibt dieselbe Referenz und bricht ab. Probier alle vier in der Gleichheits-Falle.
+  - question: 'Ein `computed()` rechnet sofort neu, sobald sich eines seiner Signals ändert.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Ein Schreiben markiert das computed nur als dirty. Gerechnet wird erst beim nächsten Lesen, und nur, wenn sich eine Abhängigkeit wirklich geändert hat. Liest niemand, wird nie gerechnet.
+  - question: 'Was passiert bei diesem Code?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        readonly count = signal(1);
+        readonly total = signal(0);
+        readonly doubled = computed(() => {
+          this.total.set(this.count() * 2);
+          return this.count() * 2;
+        });
+    options:
+      - 'Funktioniert, `total` ist danach 2'
+      - 'Angular wirft NG0600, Schreiben in `computed()` ist nicht erlaubt'
+      - 'Endlosschleife, weil `total` neu rechnet'
+      - 'Compilerfehler, weil `set()` in Klassen verboten ist'
+    answer: 1
+    explanation: |
+      Laut Fehlerseite wirft Angular NG0600, wenn ein Signal in `computed()` oder beim Auswerten eines Templates geschrieben wird. Die Lösung von dort: `total = computed(() => this.count() * 2)`.
+  - question: 'Was meldet der Compiler bei `<p>{{ count }} Artikel</p>`, wenn `count` ein Signal ist?'
+    options:
+      - 'Nichts, Angular ruft Signals im Template automatisch auf'
+      - 'NG8109: Signals müssen in Interpolationen aufgerufen werden (mit `strictTemplates`)'
+      - 'NG0600'
+      - 'Einen Laufzeitfehler beim Rendern'
+    answer: 1
+    explanation: |
+      NG8109 ist eine Extended Diagnostic und braucht `strictTemplates`, das seit v22 Standard ist. Angular ruft das Signal nicht von selbst auf. Ohne `()` steht die Funktion selbst im Template, nicht die Zahl.
+  - question: 'Ein Signal, das nur `CartBadge` im Template liest, ändert sich (Zoneless, OnPush). Was aktualisiert Angular laut angular.dev?'
+    options:
+      - 'Die ganze App'
+      - 'Nur Komponenten, die das Signal lesen'
+      - 'Die Komponente, die `set()` aufgerufen hat'
+      - 'Nichts, bis `markForCheck()` aufgerufen wird'
+    answer: 1
+    explanation: |
+      Laut Best-Practice-Seite „Skipping component subtrees“ aktualisiert Angular nur die Komponenten, die das Signal lesen. Ein Signal im Template ist einer der Auslöser, die Zoneless kennt, `markForCheck()` brauchst du dafür nicht.
+  - question: 'Welche Methode hatte `WritableSignal` in Angular 16 und ist seit Angular 17 entfernt?'
+    options:
+      - '`update()`'
+      - '`asReadonly()`'
+      - '`mutate()`'
+      - '`set()`'
+    answer: 2
+    explanation: |
+      `mutate()` veränderte den Wert an Ort und Stelle und meldete trotzdem eine Änderung. Die Release Notes zu 17.0.0 nennen das Entfernen als Breaking Change. Ersatz: `update()` mit einer Kopie.
+sources:
+  - { title: 'Angular: Signals (Guide)', url: 'https://angular.dev/guide/signals' }
+  - { title: 'Angular: signal (API)', url: 'https://angular.dev/api/core/signal' }
+  - { title: 'Angular: computed (API)', url: 'https://angular.dev/api/core/computed' }
+  - { title: 'Angular: untracked (API)', url: 'https://angular.dev/api/core/untracked' }
+  - { title: 'Angular: WritableSignal (API, stabil seit v17)', url: 'https://angular.dev/api/core/WritableSignal' }
+  - { title: 'Angular: Signal (API, stabil seit v17)', url: 'https://angular.dev/api/core/Signal' }
+  - { title: 'Angular: CreateSignalOptions (equal, debugName)', url: 'https://angular.dev/api/core/CreateSignalOptions' }
+  - { title: 'Angular: isSignal (API)', url: 'https://angular.dev/api/core/isSignal' }
+  - { title: 'Angular: isWritableSignal (API, stabil seit v21.1)', url: 'https://angular.dev/api/core/isWritableSignal' }
+  - { title: 'Angular: NG0600 Signal write in a disallowed context', url: 'https://angular.dev/errors/NG0600' }
+  - { title: 'Angular: NG8109 Signals must be invoked in template interpolations', url: 'https://angular.dev/extended-diagnostics/NG8109' }
+  - { title: 'Angular: Zoneless', url: 'https://angular.dev/guide/zoneless' }
+  - { title: 'Angular: Skipping component subtrees (OnPush)', url: 'https://angular.dev/best-practices/skipping-subtrees' }
+  - { title: 'Angular-Repository: Signals-Implementierung (README, Push-Pull, Glitch-free)', url: 'https://github.com/angular/angular/blob/main/packages/core/primitives/signals/README.md' }
+  - { title: 'Angular-Quellcode: defaultEquals (Object.is)', url: 'https://github.com/angular/angular/blob/main/packages/core/primitives/signals/src/equality.ts' }
+  - { title: 'Angular-Quellcode: computed (Cache, Fehler, Zyklen)', url: 'https://github.com/angular/angular/blob/main/packages/core/primitives/signals/src/computed.ts' }
+  - { title: 'Angular Release 17.0.0 (mutate entfernt, Signals stabil)', url: 'https://github.com/angular/angular/releases/tag/17.0.0' }
+  - { title: 'TC39: Proposal Signals', url: 'https://github.com/tc39/proposal-signals' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import {
+  AbhaengigkeitsgraphPlayground,
+  GleichheitsFallePlayground,
+} from '@/components/react/demos/angular/SignalsGrundlagenPlaygrounds';
+
+## Kurz gesagt
+
+Ein **Signal** ist ein Wert in einer Hülle. Die Hülle weiß, **wer den Wert liest**. Ändert sich der Wert, bekommen genau diese Leser Bescheid. Leser sind abgeleitete Werte (`computed()`), Effects und die Templates deiner Komponenten.
+
+```ts
+import { computed, signal } from '@angular/core';
+
+const count = signal(0);                     // Quelle, schreibbar
+const double = computed(() => count() * 2);  // abgeleitet, nur lesbar
+
+count.set(3);
+console.log(double()); // 6
+```
+
+Du liest ein Signal, indem du es **aufrufst**: `count()`. Leser musst du nirgends anmelden. Angular merkt sich selbst, welche Signals ein `computed()` oder ein Template beim Laufen liest.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 132" role="img" aria-labelledby="ngsg-k-title">
+    <title id="ngsg-k-title">Ein Signal count mit dem Wert 3 kennt seine Leser: das computed double und das Template einer Komponente. Ändert sich count, bekommen genau diese beiden Bescheid.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <rect x="6" y="36" width="130" height="60" rx="10" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5" />
+      <text x="71" y="60" textAnchor="middle" fontSize="13" fontWeight="700" fontFamily="ui-monospace, monospace" fill="#1e1226">count</text>
+      <text x="71" y="80" textAnchor="middle" fontSize="12" fill="#4a3a55">Wert: 3</text>
+      <rect x="226" y="8" width="128" height="44" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="290" y="27" textAnchor="middle" fontSize="12.5" fontWeight="700" fontFamily="ui-monospace, monospace" fill="#1e1226">double</text>
+      <text x="290" y="44" textAnchor="middle" fontSize="11" fill="#4a3a55">computed</text>
+      <rect x="226" y="80" width="128" height="44" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="290" y="99" textAnchor="middle" fontSize="12.5" fontWeight="700" fill="#1e1226">Template</text>
+      <text x="290" y="116" textAnchor="middle" fontSize="11" fill="#4a3a55">liest count()</text>
+      <g stroke="#1e1226" strokeWidth="1.4">
+        <path d="M138 56 L220 32" markerEnd="url(#ngsg-arr)" />
+        <path d="M138 76 L220 100" markerEnd="url(#ngsg-arr)" />
+      </g>
+      <text x="178" y="72" textAnchor="middle" fontSize="11" fill="#4a3a55">meldet</text>
+    </g>
+    <defs>
+      <marker id="ngsg-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+      <marker id="ngsg-arr-o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#9a5a00" />
+      </marker>
+      <marker id="ngsg-arr-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema. Ein Signal führt eine Liste seiner Leser und benachrichtigt nur sie.</figcaption>
+</figure>
+
+Warum das so wichtig ist: Seit v21 arbeitet Angular ohne Zone.js, seit v22 ist OnPush Standard. Angular schaut also nicht mehr bei jedem Klick den ganzen Baum durch. Signals sagen genau, **welche Komponente** sich ändern muss.
+
+**Status** (geprüft Dezember 2026, Angular 22.3):
+
+| API | Status |
+|---|---|
+| `signal()`, `computed()`, `untracked()`, `isSignal()` | stabil seit v17 |
+| `Signal<T>`, `WritableSignal<T>` mit `set()`, `update()`, `asReadonly()` | stabil seit v17 |
+| `isWritableSignal()` | stabil, neu in v21.1 |
+| `WritableSignal.mutate()` | entfernt in v17 |
+| `effect()`, `linkedSignal()` | stabil seit v20, eigene Lektion |
+
+Signals kommen schon in anderen Lektionen vor: Inputs sind Signals ([Inputs und Outputs](/angular/inputs-outputs/)), Queries auch ([Signal Queries](/angular/queries/)), und Services mit Signal-Zustand zeigt [Kommunikation über Services](/angular/kommunikation-strategien/). Hier geht es um das Fundament: wie Signals intern Abhängigkeiten verfolgen. `effect()` und `linkedSignal()` folgen in [effect(), linkedSignal() und wann was](/angular/effects-linked-signal/), Laden mit Signals in [Asynchrone Daten](/angular/resource/).
+
+<Deeper title="Signals außerhalb von Angular">
+- **TC39-Vorschlag:** Es gibt einen Vorschlag, Signals in JavaScript selbst einzubauen. Laut Repository steht er auf **Stufe 1**, der Status-Abschnitt sagt sogar, man solle ihn eher als „Stage 0“ sehen. Der Entwurf beruht laut Repository auf Ideen der Teams von Angular und vielen anderen Frameworks.
+- **Für Frameworks, nicht für Apps:** Die API (`Signal.State`, `Signal.Computed`, `Signal.subtle.Watcher`) ist laut Vorschlag „not designed to be especially ergonomic“. Frameworks sollen sie verpacken.
+- **Gleiche Ideen:** Auch der Vorschlag beschreibt Signals als „push-pull“, lazy und glitch-free. Diese Begriffe lernst du hier mit Angulars Umsetzung.
+- **Kein Zusammenhang mit `AbortSignal`:** Das Signal von `AbortController` ist eine Browser-API zum Abbrechen und hat nichts mit reaktiven Werten zu tun.
+</Deeper>
+
+## signal(): Wert setzen und ändern
+
+`signal(startwert)` erzeugt ein **`WritableSignal`**. Den Typ leitet TypeScript aus dem Startwert ab. Zum Ändern gibt es zwei Methoden:
+
+```ts
+export class Counter {
+  readonly count = signal(0);                 // WritableSignal<number>
+  readonly user = signal<User | null>(null);  // Typ ausdrücklich angeben
+
+  increment() {
+    this.count.update((c) => c + 1);  // neuer Wert aus dem alten
+  }
+  reset() {
+    this.count.set(0);                // neuer Wert direkt
+  }
+}
+```
+
+- **`set(wert)`** ersetzt den Wert.
+- **`update(fn)`** bekommt den alten Wert und gibt den neuen zurück. Laut Quellcode ist das genau `set(fn(alterWert))`.
+- **Lesen** mit `this.count()`. Das geht überall, auch außerhalb von Komponenten.
+
+`readonly` am Feld schützt nur das Feld, nicht den Inhalt: `count.set()` geht trotzdem. Soll niemand von außen schreiben, gib eine nur lesbare Sicht heraus:
+
+```ts
+private readonly _count = signal(0);
+readonly count = this._count.asReadonly(); // Signal<number>, ohne set() und update()
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 112" role="img" aria-labelledby="ngsg-ro-title">
+    <title id="ngsg-ro-title">Vergleich. Links WritableSignal aus signal(): lesen ja, set ja, update ja. Rechts das Ergebnis von asReadonly(): lesen ja, set nein, update nein. Beide zeigen denselben Wert.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12">
+      <rect x="4" y="4" width="168" height="104" rx="10" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5" />
+      <text x="88" y="24" textAnchor="middle" fontWeight="700" fontFamily="ui-monospace, monospace" fill="#1e1226">signal(0)</text>
+      <text x="20" y="50" fill="#1e1226">lesen: count()</text>
+      <text x="156" y="50" textAnchor="end" fontWeight="700" fill="#0e5c4b">ja</text>
+      <text x="20" y="72" fill="#1e1226">set()</text>
+      <text x="156" y="72" textAnchor="end" fontWeight="700" fill="#0e5c4b">ja</text>
+      <text x="20" y="94" fill="#1e1226">update()</text>
+      <text x="156" y="94" textAnchor="end" fontWeight="700" fill="#0e5c4b">ja</text>
+      <rect x="188" y="4" width="168" height="104" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="272" y="24" textAnchor="middle" fontWeight="700" fontFamily="ui-monospace, monospace" fill="#1e1226">asReadonly()</text>
+      <text x="204" y="50" fill="#1e1226">lesen: count()</text>
+      <text x="340" y="50" textAnchor="end" fontWeight="700" fill="#0e5c4b">ja</text>
+      <text x="204" y="72" fill="#1e1226">set()</text>
+      <text x="340" y="72" textAnchor="end" fontWeight="700" fill="#9b1c1c">nein</text>
+      <text x="204" y="94" fill="#1e1226">update()</text>
+      <text x="340" y="94" textAnchor="end" fontWeight="700" fill="#9b1c1c">nein</text>
+    </g>
+  </svg>
+  <figcaption>Laut API-Doku. Beide Sichten zeigen denselben Wert, nur eine darf schreiben.</figcaption>
+</figure>
+
+Dieses Muster (privat schreiben, öffentlich lesen) ist die Grundlage für Zustand in Services. Ausführlich in [Geteilter Service mit Signals](/angular/kommunikation-strategien/).
+
+<Deeper>
+- **Ein Signal ist eine Funktion.** Laut API-Doku: `type Signal<T> = (() => T) & { [SIGNAL]: unknown }`. Darum liest du mit `()`, und darum kannst du ein Signal als Funktion weitergeben.
+- **Wo du schreiben darfst:** Laut Fehlerseite NG0600 in Event-Handlern, Lifecycle Hooks, Output-Handlern und Effects. Nicht in `computed()`, `linkedSignal()` und nicht beim Auswerten eines Templates.
+- **`debugName`:** `signal(0, { debugName: 'count' })`. Laut API-Doku dient der Name den Angular DevTools. Die DevTools zeigen laut Signals-Guide auch den Graph aus Signals, computed und Effects einer Komponente.
+- **Kein Injection Context nötig:** `signal()` und `computed()` funktionieren überall, auch in einfachen Funktionen und Tests. Anders `effect()`, das braucht einen Injector.
+</Deeper>
+
+## Gleichheit: wann ein Signal Bescheid gibt
+
+Bevor ein Signal einen neuen Wert übernimmt, vergleicht es alt und neu. Standard ist laut Quellcode **`Object.is`**. Sind beide gleich, passiert nichts: kein neuer Wert, keine Meldung.
+
+```ts
+const count = signal(1);
+count.set(1);  // gleich: niemand wird benachrichtigt
+
+const items = signal(['Tee']);
+items().push('Saft');                     // Mutation: kein set(), keine Meldung
+items.update((a) => [...a, 'Saft']);      // neues Array: Meldung
+```
+
+Bei Zahlen und Strings zählt der Wert. Bei **Objekten und Arrays zählt die Referenz**, also die Frage „ist es dasselbe Objekt?“. Veränderst du ein Array mit `push()` an Ort und Stelle, gibt es gar kein `set()`. Und selbst ein `items.set(items())` danach meldet nichts, weil die Referenz gleich bleibt.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 132" role="img" aria-labelledby="ngsg-eq-title">
+    <title id="ngsg-eq-title">Zwei Wege. Oben: items().push ändert Array Nummer 1 an Ort und Stelle, es gibt kein set, also keine Meldung, die Anzeige bleibt alt. Unten: items.update mit Spread erzeugt Array Nummer 2, Object.is von alt und neu ist false, also Meldung, die Leser rechnen neu.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="2" y="6" width="128" height="50" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="66" y="27" textAnchor="middle" fontFamily="ui-monospace, monospace" fill="#1e1226">items().push()</text>
+      <text x="66" y="44" textAnchor="middle" fill="#4a3a55">gleiches Array #1</text>
+      <rect x="194" y="6" width="164" height="50" rx="8" fill="#fbe3ee" stroke="#9b1c1c" />
+      <text x="276" y="27" textAnchor="middle" fontWeight="700" fill="#9b1c1c">kein set(): keine Meldung</text>
+      <text x="276" y="44" textAnchor="middle" fill="#4a3a55">Anzeige bleibt alt</text>
+      <rect x="2" y="76" width="128" height="50" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="66" y="97" textAnchor="middle" fontFamily="ui-monospace, monospace" fill="#1e1226">update([...a, x])</text>
+      <text x="66" y="114" textAnchor="middle" fill="#4a3a55">neues Array #2</text>
+      <rect x="194" y="76" width="164" height="50" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="276" y="97" textAnchor="middle" fontWeight="700" fill="#0e5c4b">Object.is: false → Meldung</text>
+      <text x="276" y="114" textAnchor="middle" fill="#4a3a55">Leser rechnen neu</text>
+      <g stroke="#1e1226" strokeWidth="1.3">
+        <path d="M132 31 L188 31" markerEnd="url(#ngsg-arr)" />
+        <path d="M132 101 L188 101" markerEnd="url(#ngsg-arr)" />
+      </g>
+    </g>
+  </svg>
+  <figcaption>Laut Angular-Quellcode (defaultEquals). Gemeldet wird nur über set() und update() mit einer neuen Referenz.</figcaption>
+</figure>
+
+Probier alle vier Wege aus. Das Modell nutzt eine kleine eigene Signal-Laufzeit mit `Object.is`, und das Template rendert nur, wenn `count()` einen neuen Wert hat:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <GleichheitsFallePlayground />
+</div>
+
+Der vierte Weg zeigt eine Feinheit: Eine Kopie mit gleichem Inhalt meldet sich, `count` rechnet neu. Weil `count` aber dieselbe Zahl ergibt, behält es seine Version. Das Template rendert nicht. `computed()` vergleicht sein Ergebnis also auch mit `Object.is`.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="ändert das Array in place: kein Leser erfährt davon"
+  goodNote="neues Array, neue Referenz: computed und Template ziehen nach"
+  bad={`addTag(tag: string) {
+  this.tags().push(tag);
+  this.tags.set(this.tags()); // hilft nicht: gleiche Referenz
+}`}
+  good={`addTag(tag: string) {
+  this.tags.update((list) => [...list, tag]);
+}
+removeTag(tag: string) {
+  this.tags.update((list) => list.filter((t) => t !== tag));
+}`}
+/>
+
+Willst du selbst festlegen, was „gleich“ heißt, gib eine Gleichheitsfunktion mit:
+
+```ts
+const filter = signal<Filter>({ q: '', tags: [] }, {
+  // gleicher Suchtext und gleiche Tags gelten als „keine Änderung“
+  equal: (a, b) => a.q === b.q && a.tags.join() === b.tags.join(),
+});
+```
+
+<Deeper>
+- **Geschichte, gern gefragt:** In v16 (Developer Preview) galten Objekte nie als gleich, und es gab `mutate()`, das in place änderte und trotzdem meldete. Mit v17 kam laut Release Notes das Breaking Change „The `mutate` method was removed from the `WritableSignal` interface“. Seit v17 vergleicht der Standard laut Quellcode nur noch mit `Object.is`.
+- **`Object.is` statt `===`:** Unterschied bei zwei Sonderfällen. `NaN` gilt als gleich zu `NaN`, `+0` und `-0` gelten als verschieden.
+- **`equal` geht auch bei `computed()`:** `computed(fn, { equal })`. Laut README blockiert ein „gleich“ die Übernahme des Werts und das Weitermelden.
+- **Gleichheitsfunktion billig halten:** Sie läuft bei jedem `set()`. Ein tiefer Vergleich großer Objekte kostet bei jeder Änderung Zeit. Meist ist eine neue Referenz die bessere Lösung.
+- **`asReadonly()` schützt nicht tief:** Laut Signals-Guide verhindert ein nur lesbares Signal keine Mutation seines Inhalts. `store.cart().push(x)` geht trotzdem.
+- **Große, tiefe Objekte in einem Signal:** Jede kleine Änderung erzeugt eine neue Hülle, und jeder Leser des ganzen Objekts rechnet neu. Teile großen Zustand in mehrere Signals oder lies mit `computed()` gezielt nur die Teile, die du brauchst.
+</Deeper>
+
+## computed(): abgeleitete Werte
+
+`computed()` berechnet einen Wert aus anderen Signals. Das Ergebnis ist ein **nur lesbares** Signal:
+
+```ts
+export class CartSummary {
+  readonly items = signal<CartItem[]>([]);
+  readonly discount = signal(0);
+
+  readonly subtotal = computed(() =>
+    this.items().reduce((sum, i) => sum + i.price * i.qty, 0),
+  );
+  readonly total = computed(() => this.subtotal() * (1 - this.discount())); // computed liest computed
+}
+```
+
+Laut Signals-Guide sind computed Signals **lazy und memoized**:
+
+- **Lazy (faul):** Die Rechenfunktion läuft erst, wenn jemand den Wert zum ersten Mal liest.
+- **Memoized (gemerkt):** Das Ergebnis wird gespeichert. Weitere Lesezugriffe liefern den gespeicherten Wert, bis sich eine Abhängigkeit ändert.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 100" role="img" aria-labelledby="ngsg-lazy-title">
+    <title id="ngsg-lazy-title">Zeitleiste von links nach rechts. Drei Mal set auf count: double wird jeweils nur als dirty markiert, gerechnet wird nicht. Danach double lesen: eine Berechnung. Danach noch einmal lesen: Wert aus dem Cache, keine Berechnung.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <path d="M8 34 L352 34" stroke="#8c7799" strokeWidth="1.2" />
+      <g fontFamily="ui-monospace, monospace">
+        <rect x="4" y="18" width="62" height="32" rx="7" fill="#fbe3ee" stroke="#c21366" />
+        <text x="35" y="38" textAnchor="middle" fill="#1e1226">set(1)</text>
+        <rect x="74" y="18" width="62" height="32" rx="7" fill="#fbe3ee" stroke="#c21366" />
+        <text x="105" y="38" textAnchor="middle" fill="#1e1226">set(2)</text>
+        <rect x="144" y="18" width="62" height="32" rx="7" fill="#fbe3ee" stroke="#c21366" />
+        <text x="175" y="38" textAnchor="middle" fill="#1e1226">set(3)</text>
+        <rect x="216" y="18" width="66" height="32" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+        <text x="249" y="38" textAnchor="middle" fill="#1e1226">lesen</text>
+        <rect x="290" y="18" width="66" height="32" rx="7" fill="#ffffff" stroke="#0e5c4b" />
+        <text x="323" y="38" textAnchor="middle" fill="#1e1226">lesen</text>
+      </g>
+      <text x="35" y="68" textAnchor="middle" fill="#9a5a00">dirty</text>
+      <text x="105" y="68" textAnchor="middle" fill="#9a5a00">dirty</text>
+      <text x="175" y="68" textAnchor="middle" fill="#9a5a00">dirty</text>
+      <text x="249" y="68" textAnchor="middle" fontWeight="700" fill="#0e5c4b">rechnet 1×</text>
+      <text x="323" y="68" textAnchor="middle" fill="#4a3a55">Cache</text>
+      <text x="180" y="92" textAnchor="middle" fill="#4a3a55">double = computed(() =&gt; count() * 2)</text>
+    </g>
+  </svg>
+  <figcaption>Laut Signals-Guide: lazy und memoized. Drei Änderungen, eine Berechnung.</figcaption>
+</figure>
+
+Darum darf eine teure Berechnung (Filtern, Sortieren) ruhig in `computed()` stehen. Sie läuft höchstens einmal pro Änderung, egal wie oft das Template sie liest.
+
+**Zwei Regeln:**
+
+1. **Nicht beschreibbar.** Ein computed hat kein `set()`. Laut Guide ist ein Versuch ein Compilerfehler. Brauchst du einen abgeleiteten Startwert, den du danach selbst ändern kannst, nimm `linkedSignal()` (stabil seit v20), siehe [effect(), linkedSignal() und wann was](/angular/effects-linked-signal/).
+2. **Keine Nebenwirkungen.** In `computed()` nichts schreiben, nichts laden, nichts loggen. Ein `set()` darin wirft **NG0600** („Signal write in a disallowed context“).
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="zwei Quellen der Wahrheit: jede Methode muss count pflegen, eine vergessene genügt"
+  goodNote="eine Quelle, count rechnet sich selbst"
+  bad={`readonly items = signal<Item[]>([]);
+readonly count = signal(0);
+
+add(item: Item) {
+  this.items.update((l) => [...l, item]);
+  this.count.set(this.items().length);
+}
+clear() {
+  this.items.set([]); // count vergessen: zeigt weiter die alte Zahl
+}`}
+  good={`readonly items = signal<Item[]>([]);
+readonly count = computed(() => this.items().length);
+
+add(item: Item) {
+  this.items.update((l) => [...l, item]);
+}
+clear() {
+  this.items.set([]);
+}`}
+/>
+
+<Deeper>
+- **Fehler werden gemerkt:** Wirft die Rechenfunktion, speichert die Laufzeit laut Quellcode den Fehler und wirft ihn bei jedem Lesen erneut, bis sich eine Abhängigkeit ändert.
+- **Zyklen:** Liest ein computed sich selbst (auch über Umwege), wirft Angular im Dev-Modus „Detected cycle in computations.“
+- **Wann kein computed?** Wenn die Ableitung trivial ist und nur an einer Stelle im Template steht, z.B. `{{ count() * 2 }}`. Ein computed lohnt sich, sobald du den Wert mehrfach brauchst, er teuer ist oder einen Namen verdient.
+- **computed liest computed:** Ketten sind normal. Laut README ist ein computed zugleich Consumer (es liest) und Producer (es wird gelesen).
+</Deeper>
+
+## Dynamische Abhängigkeiten
+
+Ein computed meldet seine Abhängigkeiten nicht vorher an. Angular **beobachtet**, was es beim Rechnen liest. Laut Signals-Guide zählen nur die Signals, die bei der **letzten** Berechnung gelesen wurden.
+
+```ts
+readonly firstName = signal('Ada');
+readonly lastName = signal('Lovelace');
+readonly showFull = signal(true);
+
+readonly fullName = computed(() =>
+  this.showFull() ? `${this.firstName()} ${this.lastName()}` : this.firstName(),
+);
+```
+
+Ist `showFull()` false, läuft der zweite Zweig. `lastName` wird nicht gelesen und ist dann **keine Abhängigkeit**. Änderst du den Nachnamen, rechnet `fullName` nicht neu, denn das Ergebnis hängt ja gerade nicht davon ab.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 128" role="img" aria-labelledby="ngsg-dyn-title">
+    <title id="ngsg-dyn-title">Zwei Zustände desselben computed fullName. Links showFull true: Kanten von first, last und show zu fullName. Rechts showFull false: Kanten nur von first und show, last ist gestrichelt und hat keine Kante.</title>
+    <g fontFamily="ui-monospace, monospace" fontSize="11">
+      <text x="88" y="12" textAnchor="middle" fontFamily="system-ui, sans-serif" fontWeight="700" fill="#1e1226">showFull = true</text>
+      <rect x="4" y="22" width="50" height="26" rx="6" fill="#fbe3ee" stroke="#c21366" />
+      <text x="29" y="39" textAnchor="middle" fill="#1e1226">first</text>
+      <rect x="63" y="22" width="50" height="26" rx="6" fill="#fbe3ee" stroke="#c21366" />
+      <text x="88" y="39" textAnchor="middle" fill="#1e1226">last</text>
+      <rect x="122" y="22" width="50" height="26" rx="6" fill="#fbe3ee" stroke="#c21366" />
+      <text x="147" y="39" textAnchor="middle" fill="#1e1226">show</text>
+      <rect x="28" y="90" width="120" height="30" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="88" y="109" textAnchor="middle" fill="#1e1226">fullName</text>
+      <g stroke="#1e1226" strokeWidth="1.3">
+        <path d="M29 50 L70 86" markerEnd="url(#ngsg-arr)" />
+        <path d="M88 50 L88 86" markerEnd="url(#ngsg-arr)" />
+        <path d="M147 50 L106 86" markerEnd="url(#ngsg-arr)" />
+      </g>
+      <path d="M180 18 L180 122" stroke="#8c7799" strokeDasharray="3 3" />
+      <text x="272" y="12" textAnchor="middle" fontFamily="system-ui, sans-serif" fontWeight="700" fill="#1e1226">showFull = false</text>
+      <rect x="188" y="22" width="50" height="26" rx="6" fill="#fbe3ee" stroke="#c21366" />
+      <text x="213" y="39" textAnchor="middle" fill="#1e1226">first</text>
+      <rect x="247" y="22" width="50" height="26" rx="6" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="272" y="39" textAnchor="middle" fill="#4a3a55">last</text>
+      <rect x="306" y="22" width="50" height="26" rx="6" fill="#fbe3ee" stroke="#c21366" />
+      <text x="331" y="39" textAnchor="middle" fill="#1e1226">show</text>
+      <rect x="212" y="90" width="120" height="30" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="272" y="109" textAnchor="middle" fill="#1e1226">fullName</text>
+      <g stroke="#1e1226" strokeWidth="1.3">
+        <path d="M213 50 L254 86" markerEnd="url(#ngsg-arr)" />
+        <path d="M331 50 L290 86" markerEnd="url(#ngsg-arr)" />
+      </g>
+      <text x="272" y="70" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="10.5" fill="#4a3a55">keine Kante</text>
+    </g>
+  </svg>
+  <figcaption>Laut Signals-Guide und README: Abhängigkeiten kommen bei jedem Lauf dazu oder fallen weg.</figcaption>
+</figure>
+
+Das ist ein Vorteil: Du brauchst keine Abhängigkeitsliste wie bei React-Hooks, und es wird nie zu viel gerechnet. Ausprobieren kannst du es gleich im nächsten Abschnitt.
+
+<Deeper>
+- **So merkt sich Angular die Liste:** Laut README liegen die Abhängigkeiten in einer Liste. Bei jedem Lauf vergleicht Angular jeden Lesezugriff mit dem Eintrag an derselben Stelle vom letzten Mal. Passt er nicht, wird der alte Eintrag ersetzt. Was am Ende übrig ist, fällt weg.
+- **Nach `await` wird nichts verfolgt:** Laut Signals-Guide ist der reaktive Kontext nur im synchronen Code aktiv. Ein Signal, das erst nach einem `await` gelesen wird, ist keine Abhängigkeit. Lies es vorher.
+- **Kurzschluss beachten:** `a() && b()` liest `b` nur, wenn `a()` wahr ist. Das ist gewollt, kann aber überraschen, wenn du die Abhängigkeiten im Kopf durchgehst.
+</Deeper>
+
+## Push und Pull: wie eine Änderung ankommt
+
+Was passiert genau bei `firstName.set('Grace')`? Angular arbeitet laut README in **zwei Phasen**:
+
+1. **Push (schieben):** Das Signal markiert alle Leser als **dirty**, also „vielleicht veraltet“. Die geben das an ihre Leser weiter, bis zum Template oder Effect. **Gerechnet wird dabei nichts.**
+2. **Pull (ziehen):** Erst wer einen Wert liest, löst das Neurechnen aus. Beim nächsten Rendern liest das Template `fullName()`, und erst dann rechnet `fullName`.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="ngsg-pp-title">
+    <title id="ngsg-pp-title">Zwei Phasen. Links Phase 1 Push: firstName set markiert fullName als dirty, fullName markiert das Template als dirty, nichts wird gerechnet. Rechts Phase 2 Pull: Das Template liest fullName, fullName liest firstName und rechnet neu, das Template zeigt den neuen Wert.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <text x="88" y="14" textAnchor="middle" fontWeight="700" fill="#9a5a00">1. Push: markieren</text>
+      <text x="272" y="14" textAnchor="middle" fontWeight="700" fill="#0e5c4b">2. Pull: lesen, rechnen</text>
+      <g fontFamily="ui-monospace, monospace">
+        <rect x="28" y="24" width="120" height="30" rx="8" fill="#fbe3ee" stroke="#c21366" />
+        <text x="88" y="43" textAnchor="middle" fill="#1e1226">firstName.set()</text>
+        <rect x="28" y="78" width="120" height="30" rx="8" fill="#fdf0d5" stroke="#9a5a00" strokeDasharray="5 3" />
+        <text x="88" y="97" textAnchor="middle" fill="#1e1226">fullName: dirty</text>
+        <rect x="28" y="132" width="120" height="30" rx="8" fill="#fdf0d5" stroke="#9a5a00" strokeDasharray="5 3" />
+        <text x="88" y="151" textAnchor="middle" fill="#1e1226">Template: dirty</text>
+        <rect x="212" y="24" width="120" height="30" rx="8" fill="#fbe3ee" stroke="#c21366" />
+        <text x="272" y="43" textAnchor="middle" fill="#1e1226">firstName()</text>
+        <rect x="212" y="78" width="120" height="30" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+        <text x="272" y="97" textAnchor="middle" fill="#1e1226">fullName rechnet</text>
+        <rect x="212" y="132" width="120" height="30" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+        <text x="272" y="151" textAnchor="middle" fill="#1e1226">Template liest</text>
+      </g>
+      <g stroke="#9a5a00" strokeWidth="1.6">
+        <path d="M88 56 L88 74" markerEnd="url(#ngsg-arr-o)" />
+        <path d="M88 110 L88 128" markerEnd="url(#ngsg-arr-o)" />
+      </g>
+      <g stroke="#0e5c4b" strokeWidth="1.6">
+        <path d="M272 130 L272 112" markerEnd="url(#ngsg-arr-g)" />
+        <path d="M272 76 L272 58" markerEnd="url(#ngsg-arr-g)" />
+      </g>
+      <path d="M180 22 L180 164" stroke="#8c7799" strokeDasharray="3 3" />
+    </g>
+  </svg>
+  <figcaption>Laut README im Angular-Repository: dirty wird geschoben (push), gerechnet wird beim Lesen (pull).</figcaption>
+</figure>
+
+**Warum zwei Phasen?** Damit niemand einen halben Zustand sieht. Das README zeigt dazu dieses Beispiel:
+
+```ts
+const counter = signal(0);
+const evenOrOdd = computed(() => (counter() % 2 === 0 ? 'even' : 'odd'));
+effect(() => console.log(counter() + ' is ' + evenOrOdd()));
+
+counter.set(1);
+// Würde der Effect sofort laufen, bevor evenOrOdd nachzieht: "1 is even" (falsch)
+// Angular: erst alles markieren, dann frisch lesen: "1 is odd"
+```
+
+Einen falschen Zwischenzustand wie „1 is even“ nennt man **Glitch**. Weil in der Push-Phase nichts läuft und nichts gerechnet wird, garantiert Angular laut README eine **glitch-freie** Ausführung.
+
+Im Modell siehst du beide Phasen. Ändere die Namen: `fullName` wird dirty, rechnet aber nicht. Erst „fullName() lesen“ rechnet, und der Zähler steigt. Schalte `showFull` aus, lies einmal und ändere dann den Nachnamen:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AbhaengigkeitsgraphPlayground />
+</div>
+
+<Deeper>
+- **Live und nicht live:** Laut README schiebt Angular die dirty-Markierung nur zu Lesern, die **live** sind: Effects, Templates und alles, was sie lesen. Ein computed, das nur dein Code ab und zu liest, ist nicht live. Es fragt beim Lesen seine Abhängigkeiten ab (polling). Vorteil: Das Signal hält keinen Verweis auf das computed, das kann der Garbage Collector wegräumen. Das Modell oben vereinfacht das, das sichtbare Ergebnis ist gleich.
+- **Versionen:** Jedes Signal hat eine Versionsnummer, die nur bei einem neuen Wert steigt. Ein Leser merkt sich, welche Version er zuletzt gesehen hat. Beim Lesen vergleicht er.
+- **Gleiche Ergebnisse stoppen die Welle:** Rechnet ein computed neu und erhält denselben Wert, bleibt seine Version gleich. Laut README laufen dann seine Leser nicht, auch kein Effect. Das zeigt die Gleichheits-Falle oben mit `set([...items()])`.
+- **Effects laufen nicht synchron:** Laut README werden sie eingeplant, der genaue Zeitpunkt ist nicht festgelegt. Mehr in [effect(), linkedSignal() und wann was](/angular/effects-linked-signal/).
+</Deeper>
+
+## untracked(): lesen ohne Abhängigkeit
+
+Manchmal willst du einen Wert lesen, ohne davon abzuhängen. Dafür gibt es **`untracked()`**. Es führt eine Funktion aus, in der Lesezugriffe nicht als Abhängigkeit zählen.
+
+```ts
+import { computed, untracked } from '@angular/core';
+
+readonly greeting = computed(() => {
+  const name = this.name();                          // Abhängigkeit
+  const locale = untracked(() => this.locale());     // nur lesen, keine Abhängigkeit
+  return `${locale === 'de' ? 'Hallo' : 'Hello'} ${name}`;
+});
+```
+
+`greeting` rechnet nur neu, wenn sich `name` ändert. Ändert sich nur `locale`, bleibt der alte Gruß, bis sich der Name das nächste Mal ändert.
+
+Der zweite Einsatz laut Signals-Guide: In einem Effect fremden Code aufrufen, der vielleicht selbst Signals liest. Diese Lesezugriffe sollen den Effect nicht auslösen:
+
+```ts
+effect(() => {
+  const user = this.currentUser();                 // nur davon abhängen
+  untracked(() => this.logger.log(`Neu: ${user}`)); // liest der Logger Signals, zählen sie nicht
+});
+```
+
+<Deeper>
+- **Absicht dokumentieren:** `untracked()` macht eine Ableitung bewusst „unvollständig“. Schreib einen kurzen Kommentar dazu, warum. Wer den Code später liest, sucht sonst den Fehler „Gruß ändert sich nicht“.
+- **`untracked()` und NG0600:** Laut Fehlerseite unterdrückt `untracked()` auch den Fehler beim Schreiben in `computed()`. Die Seite rät, das nur zu tun, wenn das Schreiben gewollt ist und sich nicht verschieben lässt. Meist ist die Lösung ein Event-Handler, ein `linkedSignal()` oder ein Effect.
+- **Status:** `untracked()` ist laut Commit „mark core signal APIs as stable“ seit v17 stabil.
+</Deeper>
+
+## Signals im Template
+
+Im Template liest du ein Signal genauso: **aufrufen**.
+
+```html
+<p>{{ count() }} Artikel</p>
+@if (isOpen()) {
+  <app-panel />
+}
+<button type="button" (click)="count.update((c) => c + 1)">+1</button>
+```
+
+Laut Signals-Guide ist das Rendern eines Templates ein **reaktiver Kontext**. Angular merkt sich also, welche Signals ein Template liest. Ändert sich eines davon, plant Angular die Change Detection ein. Laut Zoneless-Guide ist „Updating a signal that's read in a template“ einer der Auslöser, die Angular ohne Zone.js kennt.
+
+Und es wird gezielt aktualisiert. Laut angular.dev („Skipping component subtrees“): Angular aktualisiert nur die Komponenten, die das Signal lesen.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="ngsg-tpl-title">
+    <title id="ngsg-tpl-title">Komponentenbaum. App hat Header und ProductPage. Header hat CartBadge, ProductPage hat ProductList. Nur CartBadge liest das Signal count und wird nach count.set aktualisiert. Die anderen Komponenten bleiben, wie sie sind.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="130" y="6" width="100" height="28" rx="7" fill="#ffffff" stroke="#8c7799" />
+      <text x="180" y="24" textAnchor="middle" fill="#4a3a55">App</text>
+      <rect x="30" y="58" width="120" height="28" rx="7" fill="#ffffff" stroke="#8c7799" />
+      <text x="90" y="76" textAnchor="middle" fill="#4a3a55">Header</text>
+      <rect x="210" y="58" width="120" height="28" rx="7" fill="#ffffff" stroke="#8c7799" />
+      <text x="270" y="76" textAnchor="middle" fill="#4a3a55">ProductPage</text>
+      <rect x="20" y="110" width="140" height="34" rx="8" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="2" />
+      <text x="90" y="124" textAnchor="middle" fontWeight="700" fill="#1e1226">CartBadge</text>
+      <text x="90" y="138" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#0e5c4b">liest count()</text>
+      <rect x="210" y="110" width="120" height="34" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="270" y="131" textAnchor="middle" fill="#4a3a55">ProductList</text>
+      <g stroke="#8c7799" strokeWidth="1.2">
+        <path d="M160 34 L100 58" />
+        <path d="M200 34 L260 58" />
+        <path d="M90 86 L90 110" />
+        <path d="M270 86 L270 110" />
+      </g>
+      <text x="180" y="104" textAnchor="middle" fill="#4a3a55">nicht aktualisiert</text>
+    </g>
+  </svg>
+  <figcaption>Laut angular.dev: Nach einer Signal-Änderung aktualisiert Angular nur die Komponenten, die das Signal lesen.</figcaption>
+</figure>
+
+Die häufigste Falle: **Die Klammern fehlen.**
+
+```html
+<p>{{ count }} Artikel</p>  <!-- NG8109: zeigt die Funktion, nicht die Zahl -->
+@if (isOpen) { … }          <!-- immer wahr: eine Funktion ist truthy -->
+```
+
+Für Interpolationen meldet der Compiler das als **NG8109** („Signals must be invoked in template interpolations“). Die Prüfung braucht `strictTemplates`, das seit v22 Standard ist. NG8109 betrifft laut Doku nur Interpolationen. Bei Bedingungen wie `@if` verlass dich nicht darauf und achte selbst auf die Klammern.
+
+Ein Signal im Template aufzurufen ist billig. Die Regel „keine Methoden im Template“ gilt für Methoden, die bei jeder Prüfung rechnen. Ein Signal liefert nur seinen gespeicherten Wert, ein computed rechnet höchstens einmal pro Änderung.
+
+<Deeper>
+- **Normales Feld statt Signal:** Mit OnPush (Standard seit v22) und Zoneless (Standard seit v21) markiert ein Listener im Template die Komponente noch zum Prüfen. Ein Feld, das du dort änderst, erscheint also. Ändert dagegen ein `setTimeout`, ein `subscribe()` oder ein `addEventListener` das Feld, erfährt Angular nichts. Mit einem Signal ist es in allen Fällen richtig. Wie Change Detection genau läuft, steht in [Change Detection verstehen](/angular/change-detection/) und [Zone.js und Zoneless](/angular/zone-zoneless/).
+- **Nichts schreiben beim Rendern:** Laut Fehlerseite NG0600 darf auch eine Methode, die das Template aufruft, kein Signal setzen. Das Rendern ist ein reaktiver Kontext.
+- **Signal Inputs und Queries** sind ebenfalls Signals und funktionieren im Template genauso, siehe [Inputs und Outputs](/angular/inputs-outputs/) und [Signal Queries](/angular/queries/).
+</Deeper>
+
+## Signal, Feld oder BehaviorSubject?
+
+| Du hast … | Nimm |
+|---|---|
+| Zustand, den das Template zeigt oder aus dem du ableitest | `signal()` und `computed()` |
+| einen Wert, der sich nie ändert (Konfiguration, Konstanten) | normales `readonly`-Feld |
+| Ereignisse über die Zeit: entprellen, abbrechen, kombinieren | Observable, am Ende `toSignal()` |
+| bestehenden RxJS-Code mit `BehaviorSubject` | weiter nutzen, im Template `toSignal()` |
+| ein Ereignis wie „gespeichert“, das auch zweimal gleich sein darf | `Subject` oder `output()`, kein Signal |
+
+Der wichtigste Unterschied zu einem `BehaviorSubject`: Ein Signal meldet einen **gleichen** Wert nicht noch einmal, ein Subject sendet jedes `next()`. Ein Signal liest du synchron mit `()`, ein Observable musst du abonnieren.
+
+Für Zustand in Services gilt das Muster aus dem Signals-Guide:
+
+```ts
+@Injectable({ providedIn: 'root' })
+export class CartStore {
+  private readonly items = signal<CartItem[]>([]);       // nur der Service schreibt
+  readonly cart = this.items.asReadonly();               // alle lesen
+  readonly count = computed(() => this.items().length);  // Selektor
+
+  add(item: CartItem) {
+    this.items.update((list) => [...list, item]);        // Intent-Methode
+  }
+}
+```
+
+Ausführlich mit Bildern und dem RxJS-Gegenstück in [Kommunikation über Services, Signals und Observables](/angular/kommunikation-strategien/). Wie Signals und RxJS zusammenarbeiten (`toSignal`, `toObservable`) und welche Antipatterns es gibt, steht in [Signals im Einsatz](/angular/signals-und-rxjs/).
+
+### Typen prüfen: Signal, WritableSignal, isSignal
+
+Für Funktionen, die einen Wert **oder** ein Signal annehmen, gibt es Typen und Prüffunktionen:
+
+```ts
+import { isSignal, isWritableSignal, type Signal } from '@angular/core';
+
+function unwrap<T>(v: T | Signal<T>): T {
+  return isSignal(v) ? (v as Signal<T>)() : (v as T); // Signal aufrufen, Wert durchreichen
+}
+
+isSignal(42);                          // false
+isWritableSignal(computed(() => 1));   // false: computed ist nur lesbar
+```
+
+`Signal<T>` ist der nur lesbare Typ, `WritableSignal<T>` erweitert ihn um `set()`, `update()` und `asReadonly()`. `isSignal()` ist seit v17 stabil, `isWritableSignal()` laut API-Doku seit v21.1.
+
+## Nebenwirkungen gehören nicht in computed
+
+`computed()` soll **rein** sein: gleiche Eingaben, gleiches Ergebnis, keine Wirkung nach außen. Der Grund folgt aus Lazy und Pull: Wann und wie oft die Funktion läuft, bestimmt Angular. Liest niemand den Wert, läuft sie gar nicht. Ein HTTP-Aufruf darin startet also irgendwann, vielleicht nie, vielleicht mitten im Rendern.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Request beim Lesen, keine Abbrüche, Ergebnis landet per set() in einem Signal: NG0600"
+  goodNote="Laden mit httpResource (stabil seit v22), Wirkung nach außen mit effect()"
+  bad={`readonly userId = signal(1);
+readonly user = signal<User | null>(null);
+readonly userLoader = computed(() => {
+  this.http.get<User>(\`/api/users/\${this.userId()}\`)
+    .subscribe((u) => this.user.set(u));
+  return this.userId();
+});`}
+  good={`readonly userId = signal(1);
+readonly user = httpResource<User>(() => \`/api/users/\${this.userId()}\`);
+
+constructor() {
+  // Wirkung nach außen: Effect statt computed
+  effect(() => localStorage.setItem('lastUser', String(this.userId())));
+}`}
+/>
+
+- **Daten laden:** `resource()`, `rxResource()` oder `httpResource()`, alle stabil seit v22. Sie verfolgen ihre Signals selbst und brechen veraltete Anfragen ab. Siehe [Asynchrone Daten](/angular/resource/) und, allgemein zum Planen von Requests, [Requests planen](/performance/requests-planen/).
+- **Wirkung nach außen** (Logging, `localStorage`, ein Chart-Objekt): `effect()`. Wann ein Effect passt und wann nicht, klärt [effect(), linkedSignal() und wann was](/angular/effects-linked-signal/).
+- **Wert ableiten:** `computed()`, ohne Wirkung.
+
+## Typische Fehler
+
+- **`()` vergessen:** `{{ count }}` zeigt die Funktion (NG8109), `@if (isOpen)` ist immer wahr. Immer `count()` und `isOpen()`.
+- **Array oder Objekt in place ändern:** `items().push(x)` oder `user().name = …` benachrichtigt niemanden. `update()` mit einer Kopie.
+- **`mutate()` suchen:** Gibt es seit v17 nicht mehr.
+- **Abgeleiteten Zustand in einem zweiten Signal nachführen:** Eine vergessene Stelle, und die Werte laufen auseinander. `computed()` nehmen.
+- **In `computed()` schreiben:** NG0600. Schreiben gehört in Event-Handler, Lifecycle Hooks oder Effects.
+- **Nebenwirkungen in `computed()`:** HTTP, Logging, DOM. Läuft zu unvorhersehbaren Zeiten oder gar nicht. `resource()` oder `effect()` nehmen.
+- **Einen beschreibbaren computed erwarten:** Gibt es nicht. Für „abgeleitet, aber überschreibbar“ ist `linkedSignal()` da.
+- **Ein riesiges Signal mit tiefem Objekt:** Jede Änderung braucht eine neue Kopie, und jeder Leser rechnet neu. Zustand aufteilen und mit `computed()` gezielt lesen.
+- **Teure Gleichheitsfunktion:** Ein tiefer Vergleich läuft bei jedem `set()`. Lieber neue Referenzen.
+- **Signals nach `await` lesen und eine Abhängigkeit erwarten:** Verfolgt wird nur synchron.
+- **Schreibbares Signal öffentlich machen:** Jeder kann `set()` aufrufen. Privat schreiben, mit `asReadonly()` herausgeben.
+- **Ein Ereignis als Signal modellieren:** Zweimal „gespeichert“ ist derselbe Wert und löst nichts aus. Dafür `Subject` oder `output()`.

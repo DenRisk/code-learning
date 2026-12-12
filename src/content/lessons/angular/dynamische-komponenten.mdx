@@ -1,0 +1,1052 @@
+---
+title: Dynamische Komponenten und Template Outlets
+navTitle: Dynamische Komponenten
+topic: angular
+group: templates
+summary: 'Komponenten erst zur Laufzeit wählen: Registry statt langer @if-Ketten, NgComponentOutlet mit Inputs, Injector und Content, ViewContainerRef.createComponent mit ComponentRef, setInput und den Bindings aus v20 (inputBinding, outputBinding, twoWayBinding), createComponent() mit ApplicationRef für Toasts am body, Lazy Loading mit import() oder @defer, Vorlagen als Input mit typisiertem Kontext, Aufräumen ohne Memory Leaks, Sicherheit und Hydration. Dazu die Geschichte von ComponentFactoryResolver. Geprüft Dezember 2026, Angular 22.3.'
+level: Experte
+tags: [NgComponentOutlet, ViewContainerRef, ComponentRef, createComponent, ngTemplateOutlet, Registry]
+cheatsheet:
+  - 'Dynamisch heißt: Die Komponente steht nicht im Template, sondern wird zur Laufzeit gewählt. Typisch für Dashboards, Tabs aus Konfiguration, CMS-Seiten, Dialoge und Toasts.'
+  - 'Konfiguration liefert **Strings**, eine **Registry** (`Record<string, Type<unknown>>`) macht daraus Klassen. Was nicht in der Registry steht, wird nicht erstellt.'
+  - '`*ngComponentOutlet="cmp; inputs: data"` rendert eine Klasse im Template. Neuer Typ: alte Instanz zerstört, neue erstellt. Inputs neu in v16.2. Outputs kann das Outlet nicht binden.'
+  - '`ViewContainerRef.createComponent(Cmp, { injector, environmentInjector, projectableNodes, bindings, directives, index })` erstellt im Code und liefert eine `ComponentRef`.'
+  - '`ComponentRef`: `instance`, `setInput()`, `hostView`, `changeDetectorRef`, `location`, `destroy()`, `onDestroy()`. `setInput()` markiert auch OnPush-Komponenten zur Prüfung.'
+  - '`bindings: [inputBinding(...), outputBinding(...), twoWayBinding(...)]` und `directives` sind neu in v20. Mit Bindings ist `setInput()` an derselben Komponente verboten.'
+  - 'Views in einem `ViewContainerRef` sterben mit der View, zu der der Container gehört. `createComponent()` ohne Container und `attachView()` musst du selbst mit `destroy()` aufräumen.'
+  - 'Lazy: `const { X } = await import(''./x'')`, dann Outlet oder `createComponent`. Steht die Komponente fest und soll nur später laden, ist `@defer` einfacher.'
+  - 'Vorlage als Input: `itemTemplate = input<TemplateRef<Ctx>>()`. Das Outlet prüft den Kontext gegen `Ctx` (seit v16). Für Typen in `let-` braucht die Vorlage eine Direktive mit `static ngTemplateContextGuard`.'
+  - 'Nie HTML-Strings mit Komponenten per `innerHTML` und nie Templates aus Nutzereingaben kompilieren. `ComponentFactoryResolver`: deprecated seit v13, entfernt in v22.'
+terms:
+  - { term: 'Dynamische Komponente', definition: 'Eine Komponente, die nicht fest im Template steht. Der Code entscheidet zur Laufzeit, welche Klasse wo erscheint.' }
+  - { term: 'Registry', definition: 'Eine Tabelle von Schlüssel zu Komponentenklasse, zum Beispiel `kpi` zu `KpiWidget`. Sie ist zugleich die Whitelist: Nur was darin steht, kann erscheinen.' }
+  - { term: 'ViewContainerRef', definition: 'Eine Stelle im Template, an der Code Views einsetzen, verschieben und entfernen kann. Sie hängt an einem Anker-Element oder Kommentar-Knoten.' }
+  - { term: 'ComponentRef', definition: 'Der Griff auf eine dynamisch erstellte Komponente: Instanz, Host-Element, View, Inputs setzen und Zerstören.' }
+  - { term: 'Host View (hostView)', definition: 'Die View, die das Host-Element einer Komponente enthält. Sie wird in einen Container eingehängt oder an die ApplicationRef gehängt.' }
+  - { term: 'ApplicationRef', definition: 'Die laufende Anwendung. Views, die du mit `attachView()` anhängst, prüft sie bei jeder Change Detection mit.' }
+  - { term: 'EnvironmentInjector', definition: 'Der Injector auf Anwendungs- oder Routen-Ebene, zum Beispiel mit `providedIn: root`-Services. Gegenstück zum Element-Injector im Komponentenbaum.' }
+  - { term: 'Binding-Funktionen', definition: '`inputBinding`, `outputBinding` und `twoWayBinding`. Sie verbinden Inputs und Outputs schon beim Erstellen, ähnlich wie Bindungen im Template. Neu in v20.' }
+  - { term: 'Template-Kontext-Guard', definition: 'Eine statische Methode `ngTemplateContextGuard` an einer Direktive. Sie sagt dem Template-Compiler, welchen Typ der Kontext eines `ng-template` hat.' }
+related:
+  - angular/content-projection
+  - angular/directives
+  - angular/queries
+  - angular/inputs-outputs
+  - angular/defer-views
+  - angular/cdk-overlay
+  - angular/render-hooks-cleanup
+  - angular/injector-hierarchie
+  - angular/change-detection
+  - angular/control-flow
+  - angular/angular-security
+  - angular/hydration
+  - angular/guards-resolver
+  - angular/compiler-build
+  - performance/code-splitting
+  - performance/speicher-memory-leaks
+interview:
+  - question: 'Wann brauchst du dynamische Komponenten, und welche Wege bietet Angular 22?'
+    level: leicht
+    kind: Definition
+    short: |
+      Wenn erst zur Laufzeit feststeht, welche Komponente erscheint: Widgets aus einer Konfiguration, Seiten aus einem CMS, Dialoge, Toasts. Im Template nimmst du `NgComponentOutlet`, im Code `ViewContainerRef.createComponent()`. Für Komponenten außerhalb des Baums gibt es die Funktion `createComponent()` mit `ApplicationRef.attachView()`.
+    detail: |
+      Steht die Komponente fest und soll nur später laden, ist `@defer` die einfachere Wahl. Für Markup statt Klassen gibt es `ngTemplateOutlet` mit einem `TemplateRef`.
+
+      Gemeinsam ist allen Wegen: Die Klasse muss im Bundle sein oder per `import()` geladen werden. Angular erstellt Komponenten nie aus Strings oder HTML. Darum braucht jede konfigurierbare Lösung eine Registry, die Schlüssel auf Klassen abbildet.
+    pitfalls:
+      - 'Für jede Variante ein `@if` zu schreiben, statt eine Registry zu pflegen.'
+      - 'Dynamische Komponenten für Fälle zu bauen, die `@switch` oder `@defer` einfacher lösen.'
+  - question: 'Was gibt dieser Code aus, wenn swap() einmal aufgerufen wird?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        @Component({ selector: 'app-a', template: 'A' })
+        class A { ngOnDestroy() { console.log('A: destroy'); } }
+
+        @Component({ selector: 'app-b', template: 'B' })
+        class B {
+          constructor() { console.log('B: constructor'); }
+          ngOnInit() { console.log('B: init'); }
+        }
+
+        @Component({
+          imports: [NgComponentOutlet],
+          template: `<ng-container *ngComponentOutlet="cmp()" />`,
+        })
+        export class Host {
+          cmp = signal<Type<unknown>>(A);
+          swap() { this.cmp.set(B); }
+        }
+    short: |
+      `A: destroy`, dann `B: constructor`, dann `B: init`. Das Outlet sieht einen neuen Typ, leert seinen Container (A wird zerstört) und erstellt B. `ngOnInit` läuft bei der Change Detection direkt danach.
+    detail: |
+      Im Quelltext von `NgComponentOutlet` steht es genau so: In `ngOnChanges` ruft die Direktive bei neuem Typ, neuem Injector oder neuem Content `viewContainerRef.clear()` auf und danach `createComponent()`. Die Inputs aus `ngComponentOutletInputs` setzt sie in `ngDoCheck` per `setInput()`.
+
+      Wechselst du nur die Inputs, bleibt die Instanz erhalten. Ein Typwechsel verliert dagegen jeden State der alten Instanz, auch Eingaben in Formularfeldern.
+    pitfalls:
+      - 'Zu erwarten, dass A erhalten bleibt und nur versteckt wird.'
+      - 'Zu erwarten, dass `ngOnInit` von B vor `A: destroy` kommt.'
+  - question: 'Was ist hier falsch? Nach einer Stunde ist die App langsam.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class ToastService {
+          private appRef = inject(ApplicationRef);
+          private env = inject(EnvironmentInjector);
+
+          show(text: string) {
+            const host = document.createElement('div');
+            const ref = createComponent(Toast, {
+              hostElement: host,
+              environmentInjector: this.env,
+              bindings: [inputBinding('text', () => text), outputBinding('closed', () => host.remove())],
+            });
+            this.appRef.attachView(ref.hostView);
+            document.body.append(host);
+          }
+        }
+    short: |
+      Beim Schließen wird nur das DOM-Element entfernt. Die `ComponentRef` lebt weiter, ihre View hängt an der `ApplicationRef` und läuft bei jeder Change Detection mit. Nach 500 Toasts prüft Angular 500 unsichtbare Views. Richtig: im Close-Handler `ref.destroy()` aufrufen.
+    detail: |
+      `createComponent()` ohne Container hängt an keiner View. Niemand zerstört die Komponente für dich. Laut API von `ApplicationRef` hängt `destroy()` die View auch automatisch wieder aus.
+
+      Dazu kommen Folgefehler: Timer und Subscriptions in `Toast` laufen weiter, `ngOnDestroy` kommt nie. Im Heap-Snapshot siehst du die Instanzen als „Detached“-Knoten oder als wachsende Zahl von `Toast`-Objekten. Wie du solche Lecks findest, zeigt [Speicher und Memory Leaks](/performance/speicher-memory-leaks/).
+    example:
+      lang: ts
+      code: |
+        outputBinding('closed', () => {
+          host.remove();
+          ref.destroy(); // ngOnDestroy läuft, View weg aus der ApplicationRef
+        }),
+    pitfalls:
+      - 'Zu glauben, ein Element ohne DOM-Knoten werde automatisch eingesammelt.'
+      - '`document` direkt zu nutzen: Im SSR gibt es kein echtes `document`. Toasts entstehen ohnehin nur nach Nutzeraktionen im Browser.'
+  - question: 'setInput() oder inputBinding(): Was ist der Unterschied?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `setInput(name, value)` setzt einen Wert einmal, wann immer du es aufrufst. `inputBinding(name, () => value)` (neu in v20) verbindet ein Input dauerhaft mit einem Signal oder Getter, wie eine Bindung im Template. Beide markieren die Komponente zur Prüfung, auch mit OnPush.
+    detail: |
+      `setInput` ignoriert einen Wert, der per `Object.is` gleich dem letzten ist. Ein unbekannter Input-Name führt im Dev-Modus zu einer Fehlermeldung.
+
+      Wichtig: Benutzt eine Komponente `inputBinding` oder `twoWayBinding`, wirft `setInput` an derselben `ComponentRef` im Dev-Modus einen Fehler. Entscheide dich pro Komponente für einen Weg.
+
+      Klassisch hat man `ref.instance.title = 'x'` geschrieben. Das umgeht `ngOnChanges` und die OnPush-Markierung und geht mit Signal-Inputs (`input()`) gar nicht, weil sie nur lesbar sind.
+    pitfalls:
+      - 'Inputs über `ref.instance` zu setzen.'
+      - 'Erst `inputBinding` und später zusätzlich `setInput` für dasselbe Ref zu nutzen.'
+  - question: 'Wie baust du eine Seite, deren Aufbau aus einem CMS kommt?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Das CMS liefert Blöcke als Daten, etwa `{ type: 'hero', props: {…} }`. Eine Registry bildet jeden Typ auf einen Loader ab (`() => import(...)`). Unbekannte Typen zeigen einen Fallback. Gerendert wird mit `@for` und `NgComponentOutlet`, die `props` gehen als Inputs hinein.
+    detail: |
+      Wichtige Punkte:
+
+      - **Whitelist:** Nur Typen aus der Registry. Nie Klassennamen, Pfade oder HTML aus dem CMS ausführen.
+      - **Validierung:** Props prüfen, bevor sie Inputs werden. Ein Tippfehler im CMS darf keinen Laufzeitfehler auslösen.
+      - **Lazy:** Pro Typ ein `import()`, damit seltene Blöcke nicht im Haupt-Bundle landen.
+      - **`track`** über eine stabile Block-ID, damit Umsortieren keine Instanzen neu baut.
+      - **SSR:** Die Loader müssen auch auf dem Server laufen, sonst fehlt der Inhalt im HTML.
+    pitfalls:
+      - 'Rich-Text mit eingebetteten Komponenten per `innerHTML` rendern zu wollen.'
+      - 'Den Typ-String direkt in einen Import-Pfad zu bauen. Bundler können solche Pfade nicht auflösen, und es öffnet die Tür für fremde Module.'
+  - question: 'Ein altes Projekt nutzt ComponentFactoryResolver. Was tust du beim Update auf v22?'
+    level: schwer
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        const factory = this.resolver.resolveComponentFactory(AlertComponent);
+        const ref = this.vcr.createComponent(factory);
+        ref.instance.message = 'Gespeichert';
+    short: |
+      `ComponentFactoryResolver` und `ComponentFactory` sind in v22 entfernt, deprecated waren sie seit v13. Die Klasse geht direkt an `createComponent`: `this.vcr.createComponent(AlertComponent)`. Den Input setzt du mit `ref.setInput('message', 'Gespeichert')`.
+    detail: |
+      Seit Ivy trägt jede Komponentenklasse ihre Definition selbst (das statische Feld `ɵcmp`). Eine Factory als Zwischenschritt braucht es nicht mehr. Der Changelog von v22 nennt als Ersatz genau diese beiden Wege: Klasse an `ViewContainerRef.createComponent` übergeben oder die Funktion `createComponent` nutzen.
+
+      In NgModule-Projekten gab es außerdem `entryComponents`. Sie sind seit Ivy überflüssig. Was der Compiler aus Klassen macht, steht in [Compiler, AOT und JIT](/angular/compiler-build/).
+    pitfalls:
+      - '`ref.instance.message = …` zu behalten. Mit Signal-Inputs geht das nicht, und OnPush merkt die Änderung nicht.'
+exercises:
+  - title: Dashboard ohne Duplikate
+    task: |
+      Das Dashboard baut seine Widgets in einem `effect()` auf. Nach jedem Neuladen der Konfiguration stehen die Widgets doppelt da, und der Speicher wächst. Repariere es.
+    start:
+      lang: ts
+      code: |
+        export class Dashboard {
+          config = input.required<WidgetConfig[]>();
+          private slot = viewChild.required('slot', { read: ViewContainerRef });
+
+          constructor() {
+            effect(() => {
+              for (const w of this.config()) {
+                const ref = this.slot().createComponent(REGISTRY[w.type]);
+                ref.setInput('data', w.data);
+              }
+            });
+          }
+        }
+    goal: |
+      Nach jedem Neuladen steht jedes Widget genau einmal da. Alte Instanzen bekommen `ngOnDestroy`. Unbekannte Typen führen nicht zu einem Fehler.
+    hint: |
+      Was passiert mit den Views, die schon im Container stehen? Welche Methode von `ViewContainerRef` zerstört alle auf einmal? Und was liefert `REGISTRY[w.type]` bei einem Tippfehler?
+    solution:
+      lang: ts
+      code: |
+        effect(() => {
+          const vcr = this.slot();
+          vcr.clear(); // alte Views zerstören
+          for (const w of this.config()) {
+            const cmp = REGISTRY[w.type];
+            if (!cmp) continue; // nicht in der Whitelist: nichts erstellen
+            vcr.createComponent(cmp).setInput('data', w.data);
+          }
+        });
+    explanation: |
+      `createComponent` hängt immer an. Ohne `clear()` bleiben die alten Views im Container und leben, bis die Dashboard-View stirbt. `clear()` zerstört laut API alle Views im Container, ihre Komponenten bekommen `ngOnDestroy`.
+
+      Einfacher ist meist das Template: `@for (w of config(); track w.id)` mit `*ngComponentOutlet`. Dann baut Angular nur neu, was sich geändert hat, und räumt selbst auf. Den manuellen Weg brauchst du, wenn du zum Beispiel `bindings` oder `directives` übergeben willst.
+  - title: Toast am body, sauber aufgeräumt
+    task: |
+      Schreib einen `ToastService` mit `show(text)`. Der Toast hängt direkt am `body`, damit er über allem liegt. Er hat einen Output `closed`. Nach dem Schließen darf nichts zurückbleiben.
+    goal: |
+      Der Toast erscheint, sein Text wird angezeigt, und nach `closed` sind DOM-Element, View und Instanz weg (`ngOnDestroy` läuft).
+    hint: |
+      Die Funktion `createComponent` braucht einen `EnvironmentInjector`. Damit die View geprüft wird, muss sie an die `ApplicationRef`. Was gehört in den Handler von `outputBinding`?
+    solution:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class ToastService {
+          private appRef = inject(ApplicationRef);
+          private env = inject(EnvironmentInjector);
+          private doc = inject(DOCUMENT);
+
+          show(text: string) {
+            const host = this.doc.createElement('div');
+            const ref = createComponent(Toast, {
+              hostElement: host,
+              environmentInjector: this.env,
+              bindings: [
+                inputBinding('text', () => text),
+                outputBinding('closed', () => { host.remove(); ref.destroy(); }),
+              ],
+            });
+            this.appRef.attachView(ref.hostView); // sonst keine Change Detection
+            this.doc.body.append(host);
+          }
+        }
+    explanation: |
+      Das ist das Muster aus dem Guide „Programmatically rendering components“. `hostElement` gibt das Host-Element vor, sonst erzeugt Angular eines aus dem Selector. `attachView` nimmt die View in die Change Detection auf. `destroy()` zerstört die Komponente und hängt sie laut API auch aus der `ApplicationRef` aus. `inject(DOCUMENT)` statt `document` hält den Service SSR-tauglich.
+
+      Für echte Overlays mit Fokus, Position und Stapeln nimm lieber das CDK, siehe [CDK Overlay, Portal und Dialog](/angular/cdk-overlay/). Ansagen für Screenreader brauchen eine Live-Region, siehe [Live-Regionen](/accessibility/live-regionen/).
+  - title: Typisierte Zellen-Vorlage
+    task: |
+      Die Tabelle nimmt eine Zellen-Vorlage als Input. In der Vorlage ist `row` vom Typ `any`, Tippfehler wie `row.totl` fallen erst im Browser auf. Sorge dafür, dass der Compiler `row` als `Order` kennt.
+    start:
+      lang: html
+      code: |
+        <app-table [rows]="orders()" [cell]="totalCell" />
+
+        <ng-template #totalCell let-row let-i="index">
+          {{ i + 1 }}: {{ row.total | currency: 'EUR' }}
+        </ng-template>
+    goal: |
+      `row.totl` in der Vorlage ist ein Build-Fehler. `row.total` und `i` sind korrekt typisiert.
+    hint: |
+      Der Compiler braucht eine Direktive auf dem `ng-template`, die den Kontext beschreibt. Welche statische Methode liest er?
+    solution:
+      lang: ts
+      code: |
+        export interface CellCtx { $implicit: Order; index: number; }
+
+        @Directive({ selector: 'ng-template[orderCell]' })
+        export class OrderCell {
+          static ngTemplateContextGuard(dir: OrderCell, ctx: unknown): ctx is CellCtx {
+            return true; // nur für den Compiler, läuft nie
+          }
+        }
+
+        // Template: <ng-template #totalCell orderCell let-row let-i="index">
+        // Tabelle:  cell = input.required<TemplateRef<CellCtx>>();
+    explanation: |
+      `ngTemplateContextGuard` ist eine Typ-Information für den Template-Compiler. Steht die Direktive auf dem `ng-template`, kennt er den Typ von `$implicit` und `index`. Laut angular.dev funktioniert das so für strukturelle Direktiven, eine Marker-Direktive nutzt denselben Mechanismus.
+
+      Auf der anderen Seite prüft die Tabelle seit v16 ihr `[ngTemplateOutletContext]` gegen `CellCtx`, weil der Input `TemplateRef<CellCtx>` ist. Für generische Tabellen macht man die Direktive generisch und übergibt die Zeilen als Input, wie im Beispiel `SelectDirective<T>` der Doku.
+quiz:
+  - question: 'Ein Dashboard rendert `@for (w of widgets(); track w.id)` mit `*ngComponentOutlet`. Du schiebst Widget 3 an die erste Stelle. Wie oft läuft ngOnDestroy?'
+    kind: Vorhersage
+    options:
+      - 'Nie'
+      - 'Einmal, für Widget 3'
+      - 'Für jedes Widget einmal'
+      - 'Für alle Widgets ab Position 1'
+    answer: 0
+    explanation: |
+      Mit `track w.id` erkennt `@for` die Einträge wieder und verschiebt ihre Views. Die Outlets und ihre Komponenten bleiben dieselben, kein Hook läuft. Ein neuer Typ für dasselbe Widget würde dagegen die alte Instanz zerstören.
+  - question: 'Was kann `NgComponentOutlet` direkt übergeben? (Mehrere Antworten)'
+    options:
+      - 'Inputs als Objekt'
+      - 'Einen eigenen Injector'
+      - 'Projizierte DOM-Knoten (content)'
+      - 'Output-Handler'
+    answer: [0, 1, 2]
+    explanation: |
+      Laut API-Seite: `ngComponentOutletInputs` (neu in v16.2), `ngComponentOutletInjector`, `ngComponentOutletEnvironmentInjector` (neu in v20.1), `ngComponentOutletContent` und `ngComponentOutletNgModule`. Für Outputs gibt es keine Option. Dann nimm `ViewContainerRef.createComponent` mit `outputBinding` oder lass die Komponente mit einem Service sprechen.
+  - question: '`ComponentFactoryResolver` ist in Angular 22 deprecated, funktioniert aber noch.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Deprecated war er seit v13, laut Changelog von v22.0.0 sind `ComponentFactoryResolver` und `ComponentFactory` entfernt. Die Klasse geht direkt an `ViewContainerRef.createComponent` oder an die Funktion `createComponent`.
+  - question: 'Ein CMS liefert `<p>Hallo</p><app-chart></app-chart>`. Du bindest es mit `[innerHTML]`. Was erscheint?'
+    kind: Vorhersage
+    options:
+      - 'Der Absatz und ein funktionierender Chart'
+      - 'Der Absatz. Das unbekannte Element entfernt der Sanitizer, ein Chart entsteht nie'
+      - 'Ein Fehler beim Build'
+      - 'Der Chart, aber ohne Inputs'
+    answer: 1
+    explanation: |
+      Angular erstellt Komponenten nur aus kompilierten Templates. Der Sanitizer lässt laut Quelltext nur bekannte, sichere Elemente stehen. Andere Tags entfernt er, ihren Inhalt behält er. Selbst mit `bypassSecurityTrustHtml` wäre `<app-chart>` nur ein leeres, unbekanntes Element. Richtig ist eine Registry, die Blöcke aus Daten in Komponenten übersetzt.
+  - question: 'Du rufst `ref.setInput(''title'', ''A'')` zweimal hintereinander mit demselben Wert auf. Was passiert beim zweiten Mal?'
+    options:
+      - 'Die Komponente wird erneut als dirty markiert, ngOnChanges läuft wieder'
+      - 'Nichts, gleiche Werte (Object.is) ignoriert Angular'
+      - 'Angular wirft einen Fehler'
+      - 'Die Komponente wird neu erstellt'
+    answer: 1
+    explanation: |
+      Laut Quelltext von `ComponentRef` merkt sich `setInput` den letzten Wert und kehrt bei gleichem Wert früh zurück. Das entspricht Bindungen im Template. Ein Objekt, das du mutierst, ist darum „gleich“: Gib neue Objekte statt veränderter.
+  - question: 'Der Toast erscheint, aber sein Text aktualisiert sich nie. Erstellt wurde er mit der Funktion `createComponent()` und `hostElement`. Was fehlt am wahrscheinlichsten?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        const ref = createComponent(Toast, { hostElement: host, environmentInjector: env });
+        ref.setInput('text', 'Speichere …');
+        document.body.append(host);
+    options:
+      - '`appRef.attachView(ref.hostView)`'
+      - '`ref.destroy()`'
+      - '`ChangeDetectionStrategy.Eager`'
+      - 'Ein `<ng-container>` als Anker'
+    answer: 0
+    explanation: |
+      Eine Komponente aus `createComponent()` hängt an keiner View. Erst `attachView` nimmt sie laut API in die Change Detection der `ApplicationRef` auf. Ohne das rendert sie nie neu. Die API-Seite zeigt alternativ einen einmaligen Aufruf von `ref.changeDetectorRef.detectChanges()`, das reicht aber nur für den Moment.
+  - question: 'Welcher Wert für `ngTemplateOutletInjector` lässt die Vorlage den Injector vom Ort des Outlets erben?'
+    options:
+      - '`''outlet''`'
+      - '`''parent''`'
+      - '`null`'
+      - '`''root''`'
+    answer: 0
+    explanation: |
+      Standard ist der Injector vom Ort der **Deklaration** des `ng-template`. Mit `'outlet'` (neu in v21.2) erbt die View laut API den Injector vom Ort des Outlets. Alternativ übergibst du einen eigenen `Injector`.
+sources:
+  - { title: 'Angular: Programmatically rendering components', url: 'https://angular.dev/guide/components/programmatic-rendering' }
+  - { title: 'Angular: NgComponentOutlet (API)', url: 'https://angular.dev/api/common/NgComponentOutlet' }
+  - { title: 'Angular: ViewContainerRef (API)', url: 'https://angular.dev/api/core/ViewContainerRef' }
+  - { title: 'Angular: ComponentRef (API)', url: 'https://angular.dev/api/core/ComponentRef' }
+  - { title: 'Angular: createComponent (API)', url: 'https://angular.dev/api/core/createComponent' }
+  - { title: 'Angular: inputBinding (API)', url: 'https://angular.dev/api/core/inputBinding' }
+  - { title: 'Angular: ApplicationRef (API)', url: 'https://angular.dev/api/core/ApplicationRef' }
+  - { title: 'Angular: NgTemplateOutlet (API)', url: 'https://angular.dev/api/common/NgTemplateOutlet' }
+  - { title: 'Angular: Structural directives (Typing the directive context)', url: 'https://angular.dev/guide/directives/structural-directives' }
+  - { title: 'Angular: Security', url: 'https://angular.dev/best-practices/security' }
+  - { title: 'Angular: Hydration', url: 'https://angular.dev/guide/hydration' }
+  - { title: 'Angular: NG0503 (Projektion von DOM-Knoten und Hydration)', url: 'https://angular.dev/errors/NG0503' }
+  - { title: 'Angular CHANGELOG (v14.2 createComponent, v16.2 Outlet-Inputs, v20 Bindings, v22 Entfernung ComponentFactoryResolver)', url: 'https://github.com/angular/angular/blob/main/CHANGELOG.md' }
+  - { title: 'Angular-Quelltext: ng_component_outlet.ts', url: 'https://github.com/angular/angular/blob/main/packages/common/src/directives/ng_component_outlet.ts' }
+  - { title: 'Angular-Quelltext: component_ref.ts (setInput)', url: 'https://github.com/angular/angular/blob/main/packages/core/src/render3/component_ref.ts' }
+  - { title: 'Angular-Quelltext: html_sanitizer.ts', url: 'https://github.com/angular/angular/blob/main/packages/core/src/sanitization/html_sanitizer.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import { WidgetDashboardPlayground, ToastLeckPlayground, TemplateInputPlayground } from '@/components/react/demos/angular/DynamischeKomponentenPlaygrounds';
+
+## Kurz gesagt
+
+Normalerweise steht jede Komponente fest im Template: `<app-chart />`. Manchmal weißt du aber erst zur Laufzeit, **welche** Komponente erscheinen soll. Das nennt man **dynamische Komponenten**. Typische Fälle:
+
+- ein **Dashboard**, dessen Widgets der Nutzer selbst wählt,
+- **Tabs** oder Formular-Schritte aus einer Konfiguration,
+- eine **Seite aus einem CMS**, die aus Blöcken besteht,
+- **Dialoge** und **Toasts**, die ein Service öffnet.
+
+Der Ablauf ist immer gleich: Daten sagen, *was* gebraucht wird. Eine **Registry** (eine Tabelle von Namen zu Klassen) übersetzt das in eine Komponentenklasse. Angular erstellt daraus eine Instanz.
+
+```ts
+// Registry: Schlüssel aus der Konfiguration → Komponentenklasse
+export const WIDGETS: Record<string, Type<unknown>> = {
+  kpi: KpiWidget,
+  chart: ChartWidget,
+  news: NewsWidget,
+};
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="ngdc-flow-title">
+    <title id="ngdc-flow-title">Ablauf in vier Schritten. Konfiguration mit type kpi. Registry schlägt kpi nach und findet die Klasse KpiWidget. Angular erstellt die Komponente. Ergebnis ist eine ComponentRef im DOM. Ein unbekannter Typ wie map fällt an der Registry heraus, es wird nichts erstellt.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <rect x="4" y="10" width="78" height="56" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="43" y="30" textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#1e1226">Daten</text>
+      <text x="43" y="48" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">type: 'kpi'</text>
+      <rect x="96" y="10" width="78" height="56" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="135" y="30" textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#1e1226">Registry</text>
+      <text x="135" y="48" textAnchor="middle" fontSize="10.5" fill="#1e1226">Whitelist</text>
+      <rect x="188" y="10" width="78" height="56" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="227" y="30" textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#1e1226">Klasse</text>
+      <text x="227" y="48" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">KpiWidget</text>
+      <rect x="280" y="10" width="76" height="56" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="318" y="30" textAnchor="middle" fontSize="11.5" fontWeight="700" fill="#1e1226">Instanz</text>
+      <text x="318" y="48" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">ComponentRef</text>
+      <path d="M82 38 L94 38" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngdc-arr)" />
+      <path d="M174 38 L186 38" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngdc-arr)" />
+      <path d="M266 38 L278 38" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngdc-arr)" />
+      <path d="M135 66 L135 96" stroke="#a8380b" strokeWidth="1.4" strokeDasharray="4 3" markerEnd="url(#ngdc-arr)" />
+      <rect x="60" y="100" width="150" height="40" rx="8" fill="#fbe9df" stroke="#a8380b" />
+      <text x="135" y="117" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace" fill="#1e1226">type: 'map'</text>
+      <text x="135" y="132" textAnchor="middle" fontSize="11" fill="#1e1226">nicht gelistet: nichts</text>
+      <text x="320" y="92" textAnchor="end" fontSize="11" fill="#4a3a55">Angular baut nie</text>
+      <text x="320" y="108" textAnchor="end" fontSize="11" fill="#4a3a55">aus Strings oder HTML</text>
+    </g>
+    <defs>
+      <marker id="ngdc-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema. Die Registry ist Übersetzer und Türsteher zugleich.</figcaption>
+</figure>
+
+Für Vorlagen statt Klassen gibt es `ngTemplateOutlet`. Die Grundlagen dazu (`ng-template`, Kontext, Lazy Content) stehen in [Content Projection](/angular/content-projection/). Hier geht es um die Werkzeuge im Detail.
+
+**Status, geprüft Dezember 2026, Angular 22.3:** `NgComponentOutlet`, `NgTemplateOutlet`, `ViewContainerRef`, `ComponentRef`, `ApplicationRef` und die Funktion `createComponent()` sind **stabil**. `ComponentFactoryResolver` ist **deprecated seit v13** und **entfernt in v22**. Neue Optionen tragen unten jeweils ihr „neu in vX“.
+
+## Vier Werkzeuge im Überblick
+
+| Werkzeug | Wo | Wofür |
+|---|---|---|
+| `NgComponentOutlet` | Template | Klasse rendern, Inputs aus einem Objekt |
+| `ViewContainerRef.createComponent()` | Code | volle Kontrolle: Position, Bindings, Direktiven |
+| `createComponent()` + `ApplicationRef` | Code | Komponente außerhalb des Baums, zum Beispiel am `body` |
+| `@defer` | Template | feste Komponente, aber später laden |
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 166" role="img" aria-labelledby="ngdc-pick-title">
+    <title id="ngdc-pick-title">Entscheidungshilfe. Frage eins: Steht die Komponente fest und soll nur später laden? Ja: @defer. Nein: Frage zwei: Gehört sie an eine Stelle im Template? Ja: NgComponentOutlet, oder ViewContainerRef.createComponent wenn du Outputs, Bindings oder Direktiven brauchst. Nein, zum Beispiel ein Toast am body: Funktion createComponent mit ApplicationRef.attachView.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="4" y="4" width="352" height="30" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="180" y="23" textAnchor="middle" fill="#1e1226">Steht die Komponente fest und soll nur später laden?</text>
+      <path d="M90 34 L60 52" stroke="#0e5c4b" strokeWidth="1.3" markerEnd="url(#ngdc-arr2)" />
+      <text x="88" y="50" fill="#0e5c4b">ja</text>
+      <rect x="4" y="54" width="90" height="28" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="49" y="72" textAnchor="middle" fontWeight="700" fontFamily="ui-monospace, monospace" fill="#1e1226">@defer</text>
+      <path d="M250 34 L250 52" stroke="#4a3a55" strokeWidth="1.3" markerEnd="url(#ngdc-arr2)" />
+      <text x="256" y="48" fill="#4a3a55">nein</text>
+      <rect x="120" y="54" width="236" height="30" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="238" y="73" textAnchor="middle" fill="#1e1226">Gehört sie an eine Stelle im Template?</text>
+      <path d="M180 84 L130 104" stroke="#0e5c4b" strokeWidth="1.3" markerEnd="url(#ngdc-arr2)" />
+      <text x="140" y="98" textAnchor="end" fill="#0e5c4b">ja</text>
+      <path d="M300 84 L300 104" stroke="#4a3a55" strokeWidth="1.3" markerEnd="url(#ngdc-arr2)" />
+      <text x="306" y="98" fill="#4a3a55">nein</text>
+      <rect x="4" y="106" width="226" height="56" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="14" y="124" fontWeight="700" fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">NgComponentOutlet</text>
+      <text x="14" y="140" fontSize="10.5" fill="#1e1226">Outputs, Bindings, Direktiven nötig?</text>
+      <text x="14" y="155" fontSize="11" fontFamily="ui-monospace, monospace" fill="#1e1226">→ vcr.createComponent()</text>
+      <rect x="240" y="106" width="116" height="56" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="298" y="124" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace" fontWeight="700" fill="#1e1226">createComponent()</text>
+      <text x="298" y="140" textAnchor="middle" fontSize="10.5" fill="#1e1226">+ attachView</text>
+      <text x="298" y="155" textAnchor="middle" fontSize="10.5" fill="#4a3a55">z. B. Toast am body</text>
+    </g>
+    <defs>
+      <marker id="ngdc-arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Eigene Empfehlung nach dem Guide „Programmatically rendering components“.</figcaption>
+</figure>
+
+Der häufigste Fehler ist nicht ein falsches Werkzeug, sondern gar keins: Für jede Variante ein eigener Zweig im Template.
+
+<CodeCompare
+  lang="html"
+  stacked
+  badNote="20 Zweige, jeder neue Typ ändert dieses Template"
+  goodNote="Registry + Outlet: neuer Typ = eine Zeile in der Registry"
+  bad={`@for (w of widgets(); track w.id) {
+  @switch (w.type) {
+    @case ('kpi') { <app-kpi-widget [data]="w.data" /> }
+    @case ('chart') { <app-chart-widget [data]="w.data" /> }
+    @case ('news') { <app-news-widget [data]="w.data" /> }
+    <!-- … 17 weitere Fälle, alle importiert -->
+  }
+}`}
+  good={`@for (w of widgets(); track w.id) {
+  @if (registry[w.type]; as cmp) {
+    <ng-container *ngComponentOutlet="cmp; inputs: { data: w.data }" />
+  } @else {
+    <p>Unbekanntes Widget</p>
+  }
+}`}
+/>
+
+Bei drei festen Fällen ist `@switch` völlig in Ordnung und gut lesbar. Die Registry lohnt sich, wenn die Fälle wachsen, aus Daten kommen oder von anderen Teams beigesteuert werden.
+
+<Deeper>
+- Die Registry kann auch Loader statt Klassen enthalten: `kpi: () => import('./kpi-widget').then((m) => m.KpiWidget)`. Mehr dazu unten bei Lazy Loading.
+- Gibst du die Registry als `InjectionToken` heraus, können Feature-Bibliotheken eigene Einträge beisteuern (zum Beispiel per `multi: true`-Provider). Das Muster heißt Plugin- oder Erweiterungspunkt. Grundlagen zu Tokens in [Provider-Arten](/angular/provider-arten/).
+- `@for` ohne stabiles `track` baut bei jeder neuen Liste alle Outlets neu. Mit `track w.id` werden Einträge nur verschoben. Siehe [Control Flow](/angular/control-flow/).
+</Deeper>
+
+## NgComponentOutlet im Template
+
+`NgComponentOutlet` (stabil) rendert eine Komponentenklasse an einer Stelle im Template. Am besten auf einem `<ng-container>`, dann entsteht kein zusätzliches Element.
+
+```ts
+@Component({
+  imports: [NgComponentOutlet],
+  template: `
+    <ng-container *ngComponentOutlet="widget(); inputs: widgetInputs()" />
+  `,
+})
+export class Slot {
+  widget = input.required<Type<unknown>>();
+  widgetInputs = input<Record<string, unknown>>({});
+}
+```
+
+Die Optionen heißen ausgeschrieben `ngComponentOutletInputs`, `ngComponentOutletInjector` usw. In der Stern-Schreibweise lässt du das Präfix weg:
+
+| Option | Typ | Seit |
+|---|---|---|
+| `inputs` | `Record<string, unknown>` | neu in v16.2 |
+| `injector` | `Injector` (Standard: Injector des Containers) | |
+| `environmentInjector` | `EnvironmentInjector` | neu in v20.1 |
+| `content` | `Node[][]`, ein Array pro `ng-content`-Slot | |
+| `ngModule` | NgModule-Klasse, klassisch | |
+
+Was das Outlet intern tut, steht im Quelltext der Direktive:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 148" role="img" aria-labelledby="ngdc-outlet-title">
+    <title id="ngdc-outlet-title">Zwei Spuren. Obere Spur: Typ ändert sich von KpiWidget zu ChartWidget. Das Outlet ruft clear auf, KpiWidget wird zerstört, ngOnDestroy läuft. Dann createComponent ChartWidget, dann setInput für jeden Input. Untere Spur: nur die Inputs ändern sich. Die Instanz bleibt, das Outlet ruft nur setInput mit dem neuen Wert auf.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <text x="4" y="16" fontSize="11.5" fontWeight="700" fill="#1e1226">Typ ändert sich</text>
+      <rect x="4" y="24" width="100" height="40" rx="7" fill="#fbe9df" stroke="#a8380b" />
+      <text x="54" y="41" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace" fill="#1e1226">clear()</text>
+      <text x="54" y="56" textAnchor="middle" fontSize="10.5" fill="#1e1226">alte: ngOnDestroy</text>
+      <rect x="128" y="24" width="112" height="40" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="184" y="41" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace" fill="#1e1226">createComponent</text>
+      <text x="184" y="56" textAnchor="middle" fontSize="10.5" fill="#1e1226">neue Instanz</text>
+      <rect x="264" y="24" width="92" height="40" rx="7" fill="#fbe3ee" stroke="#c21366" />
+      <text x="310" y="41" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace" fill="#1e1226">setInput()</text>
+      <text x="310" y="56" textAnchor="middle" fontSize="10.5" fill="#1e1226">je Input</text>
+      <path d="M104 44 L126 44" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngdc-arr3)" />
+      <path d="M240 44 L262 44" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngdc-arr3)" />
+      <text x="4" y="92" fontSize="11.5" fontWeight="700" fill="#1e1226">nur Inputs ändern sich</text>
+      <rect x="4" y="100" width="236" height="40" rx="7" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="122" y="124" textAnchor="middle" fontSize="11" fill="#4a3a55">Instanz bleibt, State bleibt</text>
+      <rect x="264" y="100" width="92" height="40" rx="7" fill="#fbe3ee" stroke="#c21366" />
+      <text x="310" y="117" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace" fill="#1e1226">setInput()</text>
+      <text x="310" y="132" textAnchor="middle" fontSize="10.5" fill="#1e1226">in ngDoCheck</text>
+      <path d="M240 120 L262 120" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngdc-arr3)" />
+    </g>
+    <defs>
+      <marker id="ngdc-arr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Nach <code>ng_component_outlet.ts</code> (v22). Neu erstellt wird auch bei neuem Injector, Environment-Injector oder Content.</figcaption>
+</figure>
+
+Wichtig für die Praxis:
+
+- Ein **neuer Typ** zerstört die alte Instanz. Ihr State (Eingaben, offene Menüs) ist weg.
+- **Inputs** werden per `setInput()` gesetzt. Fällt ein Schlüssel aus dem Objekt heraus, setzt das Outlet ihn auf `undefined`.
+- **Outputs** kann das Outlet nicht binden. Brauchst du Events, nimm `ViewContainerRef.createComponent()` mit `outputBinding()` oder einen Service.
+- An die Instanz kommst du über die Template-Variable: `#outlet="ngComponentOutlet"`, dann `outlet.componentInstance` (neu in v19.1, vor dem ersten Rendern `null`).
+
+Probier es im Modell aus. Die Konfiguration ist eine Liste von Objekten, die Registry kennt drei Typen:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <WidgetDashboardPlayground />
+</div>
+
+Achte auf drei Fälle: Umsortieren erstellt nichts neu. Ein Typwechsel zerstört und erstellt. Und `'map'` steht nicht in der Registry, also entsteht gar nichts.
+
+<Deeper>
+- **Content:** `content` erwartet DOM-Knoten. Die Doku baut sie aus einem `ng-template` mit `vcr.createEmbeddedView(tpl).rootNodes`. Mit `document.createElement` gebaute Knoten brechen die Hydration (NG0503).
+- **Injector:** `Injector.create({ providers: [...], parent: this.injector })` gibt einer einzelnen Komponente eigene Services, zum Beispiel einen Kontext pro Widget. Hierarchie und Auflösung erklärt [Injector-Hierarchie](/angular/injector-hierarchie/).
+- **klassisch:** Vor v16.2 gab es keine `inputs`. Teams haben Daten über einen eigenen Injector mit Token übergeben. Das findest du in älteren Projekten noch. Die Option `ngModuleFactory` war seit v14 deprecated und ist **entfernt in v21**, `ngModule` nimmt die Modul-Klasse direkt.
+- Die Kurzschrift mit Stern ist kein klassisches `*ngIf`-Erbe, das bald verschwindet: `*ngComponentOutlet` ist eine normale strukturelle Schreibweise für dieses Outlet. Deprecated sind nur `*ngIf`, `*ngFor` und `*ngSwitch`.
+</Deeper>
+
+## Im Code: ViewContainerRef und createComponent
+
+Brauchst du mehr Kontrolle, erstellst du die Komponente selbst. Dafür brauchst du einen **ViewContainerRef**: eine Stelle im Template, an der Code Views einsetzen kann. Die bekommst du auf zwei Wegen:
+
+- `inject(ViewContainerRef)` in einer Komponente oder Direktive. Neue Komponenten erscheinen laut Guide dann **hinter** deren Host-Element, als Geschwister.
+- Eine Query auf einen Anker im Template: `viewChild.required('slot', { read: ViewContainerRef })`. Wie Queries arbeiten, steht in [Queries](/angular/queries/).
+
+```ts
+@Component({ template: `<ng-container #slot />` })
+export class Dashboard {
+  private slot = viewChild.required('slot', { read: ViewContainerRef });
+
+  add(type: string) {
+    const ref = this.slot().createComponent(WIDGETS[type]);
+    ref.setInput('title', 'Umsatz'); // markiert auch OnPush zur Prüfung
+  }
+}
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="ngdc-ref-title">
+    <title id="ngdc-ref-title">Links der DOM-Baum: section, darin ein Kommentar-Knoten als Anker für den Container, danach zwei Host-Elemente app-kpi und app-chart als Geschwister. Rechts die ComponentRef mit ihren Teilen: instance ist die Klasse, location das Host-Element, hostView die View im Container, changeDetectorRef, setInput, destroy.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <rect x="4" y="4" width="160" height="162" rx="9" fill="#ffffff" stroke="#8c7799" />
+      <text x="14" y="22" fontSize="12" fontWeight="700" fill="#1e1226">DOM</text>
+      <g fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">
+        <text x="14" y="44">&lt;section&gt;</text>
+        <text x="24" y="64" fill="#4a3a55">&lt;!--container--&gt;</text>
+        <rect x="20" y="74" width="128" height="22" rx="5" fill="#fbe3ee" stroke="#c21366" />
+        <text x="28" y="89">&lt;app-kpi&gt;</text>
+        <rect x="20" y="102" width="128" height="22" rx="5" fill="#dff3e4" stroke="#0e5c4b" />
+        <text x="28" y="117">&lt;app-chart&gt;</text>
+        <text x="14" y="146">&lt;/section&gt;</text>
+      </g>
+      <text x="24" y="160" fontSize="10.5" fill="#4a3a55">Anker, dann Geschwister</text>
+      <rect x="180" y="4" width="176" height="162" rx="9" fill="#efeaf1" stroke="#8c7799" />
+      <text x="190" y="22" fontSize="12" fontWeight="700" fill="#1e1226">ComponentRef</text>
+      <g fontSize="11" fill="#1e1226">
+        <text x="190" y="44"><tspan fontFamily="ui-monospace, monospace">instance</tspan>: die Klasse</text>
+        <text x="190" y="62"><tspan fontFamily="ui-monospace, monospace">location</tspan>: Host-Element</text>
+        <text x="190" y="80"><tspan fontFamily="ui-monospace, monospace">hostView</tspan>: View im Container</text>
+        <text x="190" y="98"><tspan fontFamily="ui-monospace, monospace">changeDetectorRef</tspan></text>
+        <text x="190" y="116"><tspan fontFamily="ui-monospace, monospace">setInput(name, v)</tspan></text>
+        <text x="190" y="134"><tspan fontFamily="ui-monospace, monospace">destroy()</tspan>, <tspan fontFamily="ui-monospace, monospace">onDestroy(fn)</tspan></text>
+      </g>
+      <path d="M148 85 L178 62" stroke="#c21366" strokeWidth="1.3" strokeDasharray="4 3" markerEnd="url(#ngdc-arr4)" />
+    </g>
+    <defs>
+      <marker id="ngdc-arr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#c21366" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Nach der API von <code>ComponentRef</code> und <code>ViewContainerRef</code>.</figcaption>
+</figure>
+
+Die Optionen von `createComponent(Cmp, options)` laut API:
+
+- `index`: Position im Container. Ohne Angabe wird angehängt.
+- `injector`: Eltern-Injector für die neue Komponente.
+- `environmentInjector`: Environment-Injector, zum Beispiel einer Lazy-Route.
+- `projectableNodes`: DOM-Knoten für die `ng-content`-Slots.
+- `bindings` und `directives`: **neu in v20**, siehe unten.
+- `onError`: Fehler bei Change Detection und Lifecycle-Hooks abfangen. Laut Guide **Developer Preview**.
+
+### Bindings beim Erstellen (neu in v20)
+
+Seit v20 kannst du Inputs, Outputs und Two-Way-Bindings direkt beim Erstellen verbinden. Das ist wie eine Bindung im Template, nur in Code:
+
+```ts
+const ref = this.slot().createComponent(Rating, {
+  bindings: [
+    inputBinding('max', () => 5),          // Wert oder Signal
+    outputBinding<number>('rated', (v) => this.save(v)),
+    twoWayBinding('value', this.stars),    // WritableSignal
+  ],
+  directives: [Tooltip],                   // Direktive auf den Host
+});
+```
+
+`inputBinding` liest den Wert über eine Funktion. Gibst du ein Signal, aktualisiert sich das Input von selbst, wenn das Signal sich ändert. Über `directives` hängst du Direktiven an das Host-Element, auf Wunsch mit eigenen Bindings: `{ type: Tooltip, bindings: [inputBinding('text', ...)] }`.
+
+**Status, geprüft Dezember 2026, Angular 22.3:** `inputBinding`, `outputBinding`, `twoWayBinding` und die Optionen `bindings` und `directives` sind **neu in v20** (Changelog 20.0.0). Die API-Seiten zeigen kein Preview-Label. Sie gelten auch für die Funktion `createComponent()`.
+
+<Deeper>
+- **setInput oder Bindings:** Nutzt eine Komponente `inputBinding` oder `twoWayBinding`, wirft `setInput` an ihrer `ComponentRef` im Dev-Modus einen Fehler (Quelltext von `component_ref.ts`). Pro Komponente ein Weg.
+- **setInput im Detail:** Gleicher Wert (per `Object.is`) wird ignoriert. Ein unbekannter Input-Name führt im Dev-Modus zu einer Meldung, dass das Input nicht deklariert ist. Sonst markiert `setInput` die View als dirty und `ngOnChanges` läuft beim nächsten Check.
+- **klassisch:** `ref.instance.title = 'x'` umgeht `ngOnChanges` und OnPush. Mit Signal-Inputs (`input()`) geht es gar nicht mehr, sie sind nur lesbar.
+- **Weitere Methoden:** `vcr.move(viewRef, i)`, `vcr.detach(i)` und `vcr.insert(viewRef)` verschieben Views, ohne sie zu zerstören. `vcr.createEmbeddedView(tpl, ctx)` macht dasselbe für `ng-template`. Strukturelle Direktiven bauen darauf, siehe [Directives](/angular/directives/).
+- `changeDetectorRef.detectChanges()` erzwingt eine sofortige Prüfung, etwa in Tests. Normalerweise reicht die Markierung durch `setInput` oder ein Signal. Siehe [Change Detection](/angular/change-detection/).
+</Deeper>
+
+## Aufräumen ohne Memory Leaks
+
+Wer etwas erstellt, muss wissen, wer es wieder zerstört. Hier gibt es zwei Fälle:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 172" role="img" aria-labelledby="ngdc-own-title">
+    <title id="ngdc-own-title">Links: Komponente Dashboard mit ViewContainerRef, darin zwei Views. Wird das Dashboard zerstört, zerstört Angular auch alle Views im Container. Rechts: ApplicationRef mit einer angehängten Toast-View. Sie gehört zu keiner Komponente. Nur ref.destroy zerstört sie, sonst lebt sie bis zum Ende der App.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <rect x="4" y="4" width="170" height="164" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.3" />
+      <text x="14" y="23" fontSize="12" fontWeight="700" fill="#1e1226">Im Container</text>
+      <rect x="14" y="32" width="150" height="76" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="24" y="50" fontSize="11" fontFamily="ui-monospace, monospace" fill="#1e1226">Dashboard-View</text>
+      <rect x="24" y="58" width="62" height="40" rx="6" fill="#fbe3ee" stroke="#c21366" />
+      <text x="55" y="82" textAnchor="middle" fontSize="10.5" fill="#1e1226">Widget</text>
+      <rect x="92" y="58" width="62" height="40" rx="6" fill="#fbe3ee" stroke="#c21366" />
+      <text x="123" y="82" textAnchor="middle" fontSize="10.5" fill="#1e1226">Widget</text>
+      <text x="14" y="128" fontSize="11" fill="#1e1226">Host-View stirbt:</text>
+      <text x="14" y="144" fontSize="11" fill="#1e1226">Container-Views sterben mit.</text>
+      <text x="14" y="160" fontSize="11" fill="#0e5c4b">Vorher weg: clear(), remove()</text>
+      <rect x="186" y="4" width="170" height="164" rx="10" fill="#fbe9df" stroke="#a8380b" strokeWidth="1.3" />
+      <text x="196" y="23" fontSize="12" fontWeight="700" fill="#1e1226">Außerhalb des Baums</text>
+      <rect x="196" y="32" width="150" height="76" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="206" y="50" fontSize="11" fontFamily="ui-monospace, monospace" fill="#1e1226">ApplicationRef</text>
+      <rect x="206" y="58" width="130" height="40" rx="6" fill="#efeaf1" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="271" y="82" textAnchor="middle" fontSize="10.5" fill="#1e1226">Toast (attachView)</text>
+      <text x="196" y="128" fontSize="11" fill="#1e1226">Kein Besitzer im Baum:</text>
+      <text x="196" y="144" fontSize="11" fill="#1e1226">lebt bis zur App-Ende.</text>
+      <text x="196" y="160" fontSize="11" fill="#a8380b">Nur ref.destroy() hilft.</text>
+    </g>
+  </svg>
+  <figcaption>Nach der API von <code>ViewContainerRef</code> und <code>ApplicationRef</code> und dem Angular-Quelltext (<code>destroyViewTree</code>).</figcaption>
+</figure>
+
+1. **Im Container:** Views in einem `ViewContainerRef` gehören zur View, in der der Container steht. Stirbt sie, räumt Angular laut Quelltext auch die Container-Views ab. Willst du früher aufräumen: `vcr.clear()` (alle), `vcr.remove(i)` (eine) oder `ref.destroy()`.
+2. **Außerhalb des Baums:** Eine Komponente aus der Funktion `createComponent()` hat keinen Besitzer. Hängt sie per `attachView()` an der `ApplicationRef`, lebt sie bis zum Ende der App, bis du `ref.destroy()` aufrufst.
+
+Der gefährliche Fall ist der zweite, denn er fällt nicht auf. Probier es mit einem Toast-Service:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ToastLeckPlayground />
+</div>
+
+Ein Leck gibt es aber auch im ersten Fall: Ein Container in einer langlebigen Komponente (etwa der App-Shell) stirbt nie. Wer dort bei jedem Klick `createComponent()` aufruft, ohne alte Views zu entfernen, sammelt Instanzen. Darum bindest du das Aufräumen an den Lebenszyklus, zum Beispiel mit `DestroyRef`:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Panel wird geschlossen, die Komponente lebt im Shell-Container weiter"
+  goodNote="genau eine Instanz, und sie stirbt mit dem Besitzer"
+  bad={`export class HelpPanel {
+  private vcr = inject(ShellOutlet).vcr; // Container der App-Shell
+
+  open() {
+    this.vcr.createComponent(HelpContent); // jedes Mal eine neue
+  }
+  close() {
+    this.visible.set(false); // nur versteckt
+  }
+}`}
+  good={`export class HelpPanel {
+  private vcr = inject(ShellOutlet).vcr;
+  private ref?: ComponentRef<HelpContent>;
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => this.close());
+  }
+  open() {
+    this.ref ??= this.vcr.createComponent(HelpContent);
+  }
+  close() {
+    this.ref?.destroy();
+    this.ref = undefined;
+  }
+}`}
+/>
+
+<Deeper>
+- `ref.onDestroy(fn)` meldet sich für das Ende der Komponente an. Praktisch, wenn ein Service Buch über offene Instanzen führt.
+- Laut API von `ApplicationRef` hängt `destroy()` eine angehängte View automatisch aus. `detachView()` brauchst du nur, wenn die Komponente weiterleben, aber nicht mehr geprüft werden soll.
+- Was in der zerstörten Komponente aufgeräumt wird (Subscriptions, Timer, `DestroyRef`-Callbacks), erklärt [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/). Wie du Lecks im Heap-Snapshot findest: [Speicher und Memory Leaks](/performance/speicher-memory-leaks/).
+- `NgComponentOutlet` räumt selbst auf: Neuer Typ, `null` oder das Ende des Outlets zerstören die Komponente.
+</Deeper>
+
+## Außerhalb des Baums: createComponent() und ApplicationRef
+
+Toasts, Overlays und manche Dialoge sollen direkt am `body` hängen, damit sie über allem liegen und kein `overflow: hidden` sie abschneidet. Dafür gibt es die Funktion `createComponent()` (stabil, neu in v14.2). Sie hängt die Komponente nirgendwo ein. Das machst du selbst:
+
+```ts
+const host = this.doc.createElement('div');
+const ref = createComponent(Toast, {
+  hostElement: host,                     // sonst erzeugt Angular ein Element
+  environmentInjector: this.env,         // Pflicht
+  bindings: [inputBinding('text', () => text)],
+});
+this.appRef.attachView(ref.hostView);    // jetzt prüft die Change Detection mit
+this.doc.body.append(host);
+```
+
+Drei Schritte, die man leicht vergisst:
+
+1. **`environmentInjector`** ist Pflicht. Ein Service holt ihn mit `inject(EnvironmentInjector)`.
+2. **`attachView()`**: Ohne sie prüft niemand die View. Inputs und Signals ändern dann nichts auf dem Bildschirm.
+3. **`destroy()`** beim Schließen. Sonst das Leck aus dem Modell oben.
+
+Weitere Optionen: `elementInjector` (Element-Injector für die Komponente), `projectableNodes`, `directives`, `bindings` und `onError` (Developer Preview).
+
+<Deeper>
+- Ohne `hostElement` erzeugt Angular laut API ein Element aus dem Tag-Namen im Selector, ersatzweise ein `div`.
+- Die API-Seite zeigt auch, wie man in ein schon vorhandenes Element rendert: Element suchen, `createComponent` mit `hostElement`, `attachView`, `changeDetectorRef.detectChanges()`. Das funktioniert laut Doku auch für Komponenten aus NgModules.
+- Für echte Overlays mit Positionierung, Fokusfalle, Escape und Stapelung nimm das CDK. Es baut auf denselben Bausteinen (Portal = Komponente oder Vorlage, die woanders gerendert wird). Siehe [CDK Overlay, Portal und Dialog](/angular/cdk-overlay/).
+</Deeper>
+
+## Lazy laden: import() oder @defer
+
+Seltene Widgets sollen nicht im Haupt-Bundle landen. Mit dynamischem `import()` lädt der Bundler sie in einen eigenen Chunk. Die geladene Klasse gibst du an das Outlet oder an `createComponent`:
+
+```ts
+const LOADERS: Record<string, () => Promise<Type<unknown>>> = {
+  kpi: () => import('./kpi-widget').then((m) => m.KpiWidget),
+  map: () => import('./map-widget').then((m) => m.MapWidget),
+};
+
+async show(type: string) {
+  const load = LOADERS[type];
+  if (!load) return;                    // nicht in der Whitelist
+  this.widget.set(await load());        // *ngComponentOutlet="widget()"
+}
+```
+
+Wichtig: Die Pfade stehen **fest** im Code. Nur so findet der Bundler die Chunks. Ein Pfad aus der Konfiguration (`import('./' + type)`) funktioniert nicht zuverlässig und wäre auch ein Sicherheitsrisiko.
+
+Steht die Komponente dagegen fest und soll nur **später** laden, ist `@defer` einfacher. Angular macht den Chunk, das Laden und das Rendern selbst:
+
+```html
+@defer (on viewport) {
+  <app-map-widget [region]="region()" />
+} @placeholder {
+  <p>Karte lädt, sobald sie sichtbar ist.</p>
+}
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 112" role="img" aria-labelledby="ngdc-lazy-title">
+    <title id="ngdc-lazy-title">Vergleich. Oben import plus Outlet: Du entscheidest zur Laufzeit welche Klasse, und schreibst Laden, Fehler und Ladezustand selbst. Unten @defer: Die Komponente steht im Template fest, Angular erledigt Chunk, Trigger, Platzhalter und Fehler.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <rect x="4" y="4" width="352" height="48" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="14" y="22" fontWeight="700" fontFamily="ui-monospace, monospace" fill="#1e1226">import() + Outlet</text>
+      <text x="14" y="40" fill="#1e1226">welche Klasse: zur Laufzeit · Laden, Fehler, Spinner: selbst</text>
+      <rect x="4" y="60" width="352" height="48" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="14" y="78" fontWeight="700" fontFamily="ui-monospace, monospace" fill="#1e1226">@defer</text>
+      <text x="14" y="96" fill="#1e1226">welche Klasse: fest · Trigger, Platzhalter, Fehler: Angular</text>
+    </g>
+  </svg>
+  <figcaption>Eigene Gegenüberstellung nach dem Guide „Programmatically rendering components“.</figcaption>
+</figure>
+
+`@defer` ist seit v18 stabil. Trigger, Prefetch und Fallstricke stehen in [Deferrable Views](/angular/defer-views/), das Prinzip Code Splitting in [Code Splitting](/performance/code-splitting/). Lazy Routes mit `loadComponent` gehören zum Router, siehe [Guards, Resolver und Lazy Loading](/angular/guards-resolver/).
+
+<Deeper>
+- Eine Komponente aus einer Lazy Route braucht unter Umständen Services, die nur diese Route bereitstellt. Dann übergib den `EnvironmentInjector` der Route (`inject(EnvironmentInjector)` in einer Komponente dieser Route) als `environmentInjector`.
+- Lade Chunks nicht doppelt: Ein `import()` wird vom Browser zwar gecacht, aber ein Klick, der schneller ist als das Laden, startet sonst zwei Renderings. Merke dir das laufende Promise oder sperre den Button.
+- Fehler beim Laden (offline, neues Deployment) fängst du mit `try/catch` um `await load()`. `@defer` hat dafür `@error`.
+</Deeper>
+
+## Vorlagen als Input
+
+Nicht immer brauchst du eine ganze Komponente. Oft reicht eine **Vorlage**: Eine Liste oder Tabelle besitzt die Struktur (`ul`, `tr`), die Eltern bestimmen, wie eine Zeile aussieht. Der Grundbaustein `ngTemplateOutlet` mit Kontext steht in [Content Projection](/angular/content-projection/). Hier geht es um die Vorlage als **Input** und um Typen.
+
+```ts
+export interface ItemCtx<T> { $implicit: T; index: number; last: boolean; }
+
+@Component({
+  selector: 'app-user-list',
+  imports: [NgTemplateOutlet],
+  templateUrl: './user-list.html',
+})
+export class UserList {
+  items = input.required<User[]>();
+  itemTemplate = input<TemplateRef<ItemCtx<User>>>();
+}
+```
+
+```html
+<!-- user-list.html -->
+<ul>
+  @for (item of items(); track item.id; let i = $index, last = $last) {
+    <li>
+      @if (itemTemplate(); as tpl) {
+        <ng-container *ngTemplateOutlet="tpl; context: { $implicit: item, index: i, last }" />
+      } @else { {{ item.name }} }
+    </li>
+  }
+</ul>
+```
+
+Die Eltern geben die Vorlage per Template-Variable: `<app-user-list [items]="users()" [itemTemplate]="numTpl" />`. Wechsle die Vorlage und sieh, welcher Teil des Kontexts in jeder Zeile ankommt:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TemplateInputPlayground />
+</div>
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 120" role="img" aria-labelledby="ngdc-type-title">
+    <title id="ngdc-type-title">Zwei Seiten der Typprüfung. Rechts die Liste: Der Input ist TemplateRef von ItemCtx. Seit v16 prüft der Compiler das Kontext-Objekt am Outlet gegen ItemCtx. Links die Eltern: let-user ist ohne Hilfe any. Erst eine Direktive mit static ngTemplateContextGuard auf dem ng-template gibt let-user einen Typ.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <rect x="4" y="4" width="170" height="112" rx="9" fill="#fbe9df" stroke="#a8380b" />
+      <text x="14" y="22" fontSize="12" fontWeight="700" fill="#1e1226">Eltern (deklariert)</text>
+      <text x="14" y="42" fontFamily="ui-monospace, monospace" fill="#1e1226">let-user</text>
+      <text x="14" y="58" fill="#1e1226">ohne Hilfe: any</text>
+      <text x="14" y="82" fill="#1e1226">Typ nur mit Direktive +</text>
+      <text x="14" y="98" fontFamily="ui-monospace, monospace" fill="#1e1226">ngTemplateContextGuard</text>
+      <rect x="186" y="4" width="170" height="112" rx="9" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="196" y="22" fontSize="12" fontWeight="700" fill="#1e1226">Liste (rendert)</text>
+      <text x="196" y="42" fontFamily="ui-monospace, monospace" fill="#1e1226">TemplateRef&lt;ItemCtx&gt;</text>
+      <text x="196" y="58" fill="#1e1226">Kontext am Outlet wird</text>
+      <text x="196" y="74" fill="#1e1226">gegen ItemCtx geprüft</text>
+      <text x="196" y="98" fill="#0e5c4b">seit v16 automatisch</text>
+    </g>
+  </svg>
+  <figcaption>Nach dem Changelog von v16.0.0 und dem Guide „Structural directives“.</figcaption>
+</figure>
+
+Die Liste ist also streng geprüft: Ein falscher Schlüssel im Kontext ist ein Build-Fehler. Bei den Eltern ist `let-user` dagegen `any`. Typen bekommt die Vorlage nur über eine Direktive mit einer statischen Methode `ngTemplateContextGuard`, wie in Übung 3. Das Muster mit generischer Direktive erklärt [Directives](/angular/directives/).
+
+<Deeper>
+- **Injector der Vorlage:** Eine Vorlage nimmt ihre Abhängigkeiten vom Ort der **Deklaration**. `ngTemplateOutletInjector` ändert das: Ein eigener `Injector` oder `'outlet'` (**neu in v21.2**). Mit `'outlet'` erbt die Vorlage den Injector vom Ort des Outlets. Praktisch, wenn die Zeile einen Service der Liste braucht, etwa den Auswahl-Zustand.
+- **Input oder Query?** Ein Input (`[itemTemplate]="tpl"`) ist explizit und funktioniert auch mit Vorlagen von weiter oben. `contentChild(TemplateRef)` ist bequemer, wenn die Vorlage zwischen den Tags steht. Für mehrere Vorlagen in einer Komponente nimm Marker-Direktiven, siehe [Queries](/angular/queries/).
+- Vorlage oder Komponente? Eine Vorlage hat keinen eigenen State und keine eigene Klasse, ihre Bindungen laufen gegen die Eltern. Braucht eine Zeile eigene Logik, eigene Services oder Tests, wird sie zur Komponente.
+</Deeper>
+
+## Sicherheit: Konfiguration statt HTML
+
+Ein CMS liefert gern Rich Text mit „eingebetteten Komponenten“. Die Versuchung ist groß, das als HTML-String in `[innerHTML]` zu stecken. Das geht schief, und zwar doppelt:
+
+- Angular erstellt Komponenten **nur aus kompilierten Templates**. Ein `<app-chart>` in einem String ist für den Browser ein unbekanntes Element.
+- Der **Sanitizer** behält laut Quelltext nur bekannte, sichere Elemente. Unbekannte Tags wie `<app-chart>` entfernt er, ihren Inhalt behält er. Mit `bypassSecurityTrustHtml` öffnest du dagegen die Tür für XSS.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Keine Komponente entsteht, und mit bypass… wird es eine XSS-Lücke"
+  goodNote="Blöcke als Daten, Whitelist über die Registry, Text bleibt Text"
+  bad={`// CMS: '<p>Hallo</p><app-chart region="eu"></app-chart>'
+@Component({
+  template: \`<div [innerHTML]="html()"></div>\`,
+})
+export class CmsPage {
+  private sanitizer = inject(DomSanitizer);
+  html = computed(() =>
+    this.sanitizer.bypassSecurityTrustHtml(this.page().body),
+  );
+}`}
+  good={`// CMS: [{ type: 'text', props: { text: 'Hallo' } },
+//       { type: 'chart', props: { region: 'eu' } }]
+@Component({
+  imports: [NgComponentOutlet],
+  template: \`
+    @for (b of page().blocks; track b.id) {
+      <ng-container *ngComponentOutlet="blocks[b.type] ?? Unknown; inputs: b.props" />
+    }
+  \`,
+})
+export class CmsPage {
+  blocks = CMS_BLOCKS; // Record<string, Type<unknown>>, die Whitelist
+  Unknown = UnknownBlock;
+}`}
+/>
+
+Die zweite Regel ist noch wichtiger: **Kompiliere nie Templates aus Nutzereingaben.** Die Sicherheitsseite von angular.dev sagt klar, dass man Templates nie aus Nutzereingabe und Template-Syntax zusammensetzen soll, und empfiehlt den AOT-Compiler für jede Produktion. Ein Template aus fremdem Text wäre ausführbarer Code im Kontext deiner App. Wie AOT und JIT sich unterscheiden, steht in [Compiler, AOT und JIT](/angular/compiler-build/).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 120" role="img" aria-labelledby="ngdc-sec-title">
+    <title id="ngdc-sec-title">Zwei Wege für Inhalte aus einem CMS. Oben: HTML-String geht durch den Sanitizer, app-chart wird entfernt, keine Komponente. Unten: Blöcke als Daten gehen durch die Registry, nur bekannte Typen werden Komponenten, Props werden Inputs.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <rect x="4" y="8" width="96" height="40" rx="7" fill="#ffffff" stroke="#8c7799" />
+      <text x="52" y="32" textAnchor="middle" fill="#1e1226">HTML-String</text>
+      <rect x="128" y="8" width="96" height="40" rx="7" fill="#efeaf1" stroke="#8c7799" />
+      <text x="176" y="32" textAnchor="middle" fill="#1e1226">Sanitizer</text>
+      <rect x="252" y="8" width="104" height="40" rx="7" fill="#fbe9df" stroke="#a8380b" />
+      <text x="304" y="26" textAnchor="middle" fill="#1e1226">Tag entfernt,</text>
+      <text x="304" y="40" textAnchor="middle" fill="#1e1226">keine Komponente</text>
+      <path d="M100 28 L126 28" stroke="#4a3a55" strokeWidth="1.3" markerEnd="url(#ngdc-arr5)" />
+      <path d="M224 28 L250 28" stroke="#4a3a55" strokeWidth="1.3" markerEnd="url(#ngdc-arr5)" />
+      <rect x="4" y="70" width="96" height="40" rx="7" fill="#ffffff" stroke="#8c7799" />
+      <text x="52" y="94" textAnchor="middle" fill="#1e1226">Blöcke (Daten)</text>
+      <rect x="128" y="70" width="96" height="40" rx="7" fill="#fbe3ee" stroke="#c21366" />
+      <text x="176" y="94" textAnchor="middle" fill="#1e1226">Registry</text>
+      <rect x="252" y="70" width="104" height="40" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="304" y="88" textAnchor="middle" fill="#1e1226">Komponente,</text>
+      <text x="304" y="102" textAnchor="middle" fill="#1e1226">Props als Inputs</text>
+      <path d="M100 90 L126 90" stroke="#4a3a55" strokeWidth="1.3" markerEnd="url(#ngdc-arr5)" />
+      <path d="M224 90 L250 90" stroke="#4a3a55" strokeWidth="1.3" markerEnd="url(#ngdc-arr5)" />
+    </g>
+    <defs>
+      <marker id="ngdc-arr5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Nach angular.dev (Security) und <code>html_sanitizer.ts</code>.</figcaption>
+</figure>
+
+<Deeper>
+- Auch die Registry ist eine Grenze: Props aus dem CMS sind fremde Daten. Prüfe sie (Typ, Länge, erlaubte Werte), bevor sie Inputs werden. Eine Komponente, die eine URL-Prop in `[href]` bindet, ist durch Angulars URL-Sanitizing geschützt, eine Komponente, die Props an `bypassSecurityTrust…` weitergibt, nicht.
+- Echte Web Components (Custom Elements) erwachen auch in fremdem HTML, wenn sie im Browser registriert sind. Angular bietet dafür `@angular/elements`. Der Sanitizer entfernt ihre Tags aber genauso, durch käme nur ungeprüftes HTML. Für Inhalte innerhalb einer Angular-App ist die Registry fast immer der bessere Weg.
+- Den XSS-Schutz von Angular im Überblick (Kontexte, Trusted Types) zeigt [Sicherheitsmodell](/angular/angular-security/). Bindungen an `innerHTML` erklärt [Bindings](/angular/template-bindings/).
+</Deeper>
+
+## SSR und Hydration
+
+Dynamische Komponenten funktionieren auch beim Server-Rendering. Zwei Punkte brauchen Aufmerksamkeit:
+
+- **DOM-Knoten selbst bauen:** Gibst du `projectableNodes` oder `content` mit Knoten aus `document.createElement` mit, bricht die Hydration mit **NG0503**. Baue die Knoten aus einem `ng-template` (`vcr.createEmbeddedView(tpl).rootNodes`) oder setze als letzten Ausweg `ngSkipHydration` an den Host.
+- **`document` direkt:** Auf dem Server gibt es kein Browser-`document`. Hol es per `inject(DOCUMENT)`. Ein Toast entsteht nach einer Nutzeraktion, also nur im Browser. Was beim Start an den `body` soll, gehört in `afterNextRender()`.
+
+```ts
+// Nur im Browser: läuft nach dem ersten Rendern, nie auf dem Server
+afterNextRender(() => {
+  this.toasts.show('Willkommen zurück');
+});
+```
+
+<Deeper>
+- Laut Hydration-Guide führt jede Änderung am DOM an Angular vorbei (`appendChild`, `innerHTML`, verschobene Knoten) zu Fehlern beim Abgleich.
+- Lädst du eine Komponente erst nach einem Klick, ist sie im Server-HTML natürlich nicht enthalten. Was Suchmaschinen und der erste Eindruck sehen sollen, muss beim ersten Rendern feststehen. Mehr in [Hydration](/angular/hydration/) und [SSR-Praxis](/angular/ssr-praxis/).
+</Deeper>
+
+## Klassisch: ComponentFactoryResolver
+
+In älteren Projekten und in Interviews triffst du noch den Weg über eine Factory. Vor Ivy kannte eine Komponentenklasse ihre eigene Definition nicht, man brauchte einen Resolver:
+
+```ts
+// klassisch: deprecated seit v13, entfernt in v22
+const factory = this.resolver.resolveComponentFactory(AlertComponent);
+const ref = this.vcr.createComponent(factory);
+ref.instance.message = 'Gespeichert';
+
+// modern
+const ref = this.vcr.createComponent(AlertComponent);
+ref.setInput('message', 'Gespeichert');
+```
+
+**Status, geprüft Dezember 2026, Angular 22.3:** `ComponentFactoryResolver` und `ComponentFactory` sind **deprecated seit v13** und laut Changelog von v22.0.0 **entfernt in v22**. Dazu gehörte früher `entryComponents` in NgModules: Komponenten, die nur dynamisch erstellt wurden, musste man dort eintragen. Mit Ivy ist das überflüssig. Mehr zu NgModules in [NgModules](/angular/ngmodules/).
+
+<Deeper>
+- Seit Ivy trägt jede Komponentenklasse ihre Definition als statisches Feld (`ɵcmp`), erzeugt vom Compiler. Darum reicht die Klasse.
+- Wer vor dem Update auf v22 steht: Suche nach `ComponentFactoryResolver`, `resolveComponentFactory` und `ComponentFactory`. Fast jede Stelle wird zu `vcr.createComponent(Klasse)` oder zur Funktion `createComponent`. Inputs über `ref.instance` stellst du dabei gleich auf `setInput` um.
+</Deeper>
+
+## Typische Fehler
+
+- **Lange `@switch`- oder `@if`-Ketten** für jede Variante. Ab einer Handvoll Typen: Registry und Outlet.
+- **Strings aus Daten ungeprüft als Klasse nutzen.** Nur Typen aus der Registry rendern, für Unbekanntes einen Fallback zeigen.
+- **`createComponent` ohne `clear()`** bei jedem Neuaufbau: Duplikate und wachsender Speicher.
+- **Nur das DOM-Element entfernen.** Ohne `ref.destroy()` lebt die Komponente in der `ApplicationRef` weiter.
+- **`attachView` vergessen:** Die Komponente erscheint, aktualisiert sich aber nie.
+- **Inputs über `ref.instance` setzen.** Umgeht `ngOnChanges` und OnPush, geht mit Signal-Inputs nicht. `setInput()` oder `inputBinding()` nehmen, aber nicht beides.
+- **Outputs am `NgComponentOutlet` erwarten.** Gibt es nicht. `outputBinding()` mit `ViewContainerRef` oder ein Service.
+- **Typwechsel unterschätzen:** Ein neuer Typ im Outlet zerstört die alte Instanz mit ihrem State.
+- **`innerHTML` mit Komponenten-Tags:** Erstellt nichts, und mit `bypassSecurityTrustHtml` wird es gefährlich.
+- **Import-Pfade aus der Konfiguration bauen.** Der Bundler findet sie nicht. Feste Loader in der Registry.
+- **Eigene DOM-Knoten als Content** bei SSR: NG0503. Knoten aus einem `ng-template` bauen.

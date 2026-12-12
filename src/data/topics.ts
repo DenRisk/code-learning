@@ -90,7 +90,7 @@ export const topics: Topic[] = [
       'Angular 22 von Grund auf und in der Tiefe: Komponenten, Templates, Dependency Injection, Signals, RxJS, Change Detection, Routing, Forms, HTTP, State, SSR, Testing und Architektur. Moderne APIs zuerst, klassische Ansätze für bestehende Projekte.',
     short: 'Modernes Angular mit Signals, RxJS und klarer Architektur.',
     icon: 'angular',
-    status: 'planned',
+    status: 'active',
     groups: angularGroups,
   },
   {

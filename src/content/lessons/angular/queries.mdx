@@ -1,0 +1,872 @@
+---
+title: ViewChild, ContentChild und Signal Queries
+navTitle: Queries
+topic: angular
+group: kommunikation
+summary: 'Wie eine Komponente Kinder findet: View Queries im eigenen Template, Content Queries im projizierten Inhalt. Signal Queries mit viewChild(), viewChildren(), contentChild(), contentChildren() und .required, Locator und read, descendants, wann Ergebnisse da sind (static, ngAfterViewInit, Signal Queries), computed() statt QueryList.changes, klassische Decorator-Queries und die Migration, NG0100 durch nachträgliches Schreiben, Queries oder DI bei Tabs und Fokus setzen mit afterNextRender. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [viewChild, contentChildren, Signal Queries, '@ViewChild', QueryList, ElementRef, NG0100]
+cheatsheet:
+  - '**View Query** sucht im eigenen Template der Komponente. **Content Query** sucht im Inhalt, den die Eltern zwischen die Tags schreiben. Keine Query geht in das Template einer anderen Komponente.'
+  - '`viewChild()` und `contentChild()` liefern `Signal<T | undefined>`. `viewChildren()` und `contentChildren()` liefern `Signal<readonly T[]>`. Alle stabil seit v19.'
+  - '`.required` (nur für Einzel-Queries) entfernt `undefined` aus dem Typ. Ohne Treffer wirft das Lesen den Fehler NG0951.'
+  - 'Locator: Klasse einer Komponente oder Direktive, Name einer Template-Variable (`''search''` für `#search`), `TemplateRef` oder ein anderer `ProviderToken`. CSS-Selektoren gehen nicht.'
+  - '`read` ändert, was zurückkommt: `{ read: ElementRef }`, `{ read: ViewContainerRef }`, `{ read: TemplateRef }`, `{ read: Injector }`.'
+  - '`contentChild` sucht standardmäßig in allen Nachfahren, `contentChildren` nur in direkten Kindern. `descendants: true` ändert das. View Queries suchen immer überall im eigenen Template.'
+  - 'Decorator-Queries: View-Ergebnisse vor `ngAfterViewInit`, Content-Ergebnisse vor `ngAfterContentInit`. `static: true` liefert schon in `ngOnInit`, aktualisiert sich aber nie und passt nicht zu `@if`.'
+  - 'Signal Queries rechnen lazy und bleiben aktuell. Lies sie in `computed()`, `effect()`, Event-Handlern oder `afterNextRender()`, nicht im Konstruktor.'
+  - 'Nicht in Kinder schreiben, nicht in Eltern schreiben: Das ist laut Guide brüchig und führt zu NG0100. Werte mit `computed()` ableiten.'
+  - 'Zusammengehörige Komponenten (Tabs und Tab): Die Kinder injizieren die Eltern mit `inject(Tabs)` und lesen deren Signals. Die Query bleibt nur zum Lesen.'
+  - 'Migration: `ng generate @angular/core:signal-queries-migration`. Die Decorators sind nicht deprecated.'
+terms:
+  - { term: 'Query', definition: 'Eine Abfrage in der Klasse einer Komponente. Sie findet Kinder (Komponenten, Direktiven, Elemente) und liefert eine Referenz darauf.' }
+  - { term: 'View Query', definition: 'Eine Query, die im eigenen Template der Komponente sucht (`viewChild`, `viewChildren`).' }
+  - { term: 'Content Query', definition: 'Eine Query, die im projizierten Inhalt sucht, also zwischen den Tags der Komponente im Eltern-Template (`contentChild`, `contentChildren`).' }
+  - { term: 'Locator', definition: 'Das erste Argument einer Query: wonach gesucht wird. Eine Klasse, der Name einer Template-Variable oder ein anderer Token.' }
+  - { term: 'Signal Query', definition: 'Eine Query als Funktion (`viewChild()` usw.). Das Ergebnis ist ein Signal, das Angular aktuell hält.' }
+  - { term: 'QueryList', definition: 'Das Ergebnis der klassischen Decorators `@ViewChildren` und `@ContentChildren`. Eine Liste mit Array-Methoden und dem Observable `changes`.' }
+  - { term: 'Statische Query (static query)', definition: 'Eine Decorator-Query mit `static: true`. Angular löst sie einmal vor `ngOnInit` auf und aktualisiert sie danach nie.' }
+  - { term: 'ElementRef', definition: 'Eine Hülle um ein DOM-Element. Das Element selbst steht in `nativeElement`.' }
+  - { term: 'Compound Component', definition: 'Mehrere Komponenten, die nur zusammen Sinn ergeben, zum Beispiel Tabs mit Tab oder Accordion mit Panel.' }
+related:
+  - angular/content-projection
+  - angular/template-bindings
+  - angular/host-bindings
+  - angular/inputs-outputs
+  - angular/directives
+  - angular/dynamische-komponenten
+  - angular/lifecycle-hooks
+  - angular/render-hooks-cleanup
+  - angular/signals-grundlagen
+  - angular/effects-linked-signal
+  - angular/kommunikation-strategien
+  - angular/injector-hierarchie
+  - angular/change-detection
+  - angular/cdref-fehler
+  - angular/migrationen
+  - angular/cdk-a11y
+  - accessibility/tastatur-fokus
+  - accessibility/tabs-carousel
+interview:
+  - question: 'Was ist der Unterschied zwischen View Queries und Content Queries?'
+    level: leicht
+    kind: Definition
+    short: |
+      Eine View Query (`viewChild`, `viewChildren`) sucht im eigenen Template der Komponente. Eine Content Query (`contentChild`, `contentChildren`) sucht im Inhalt, den die Eltern zwischen die Tags schreiben. Beide gehen nie in das Template einer anderen Komponente.
+    detail: |
+      Bei `<app-tabs><app-tab /></app-tabs>` steht `<app-tab>` im Eltern-Template. Für `Tabs` ist das Content, auch wenn es später in seinem `<ng-content>` erscheint. Ein `viewChild(Tab)` in `Tabs` findet es darum nicht.
+
+      Dazu die Grenze: Steht in `<app-panel>` intern ein `<app-tab>`, findet keine Query von `Tabs` diesen Tab. Laut angular.dev durchbrechen Queries nie Komponenten-Grenzen.
+    pitfalls:
+      - 'Projizierten Inhalt mit `viewChild` zu suchen, weil er „in meinem Template angezeigt wird“.'
+      - 'Zu glauben, `descendants: true` gehe auch in fremde Komponenten-Templates.'
+  - question: 'Was gibt dieser Code in der Konsole aus?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-search',
+          template: `@if (ready) { <input #box /> }`,
+        })
+        export class Search implements OnInit, AfterViewInit {
+          ready = true;
+          @ViewChild('box') box?: ElementRef<HTMLInputElement>;
+          ngOnInit() { console.log('init', this.box); }
+          ngAfterViewInit() { console.log('view', this.box); }
+        }
+    short: |
+      `init undefined` und dann `view ElementRef`. Eine Decorator-Query ohne `static: true` ist laut Guide erst ab `ngAfterViewInit` gesetzt. Vorher ist sie `undefined`.
+    detail: |
+      Mit `static: true` wäre der Wert normalerweise schon in `ngOnInit` da. Hier aber nicht: Das Input steht in einem `@if`. Eine statische Query wird nur einmal bei der Erstellung aufgelöst, das `@if` rendert seinen Inhalt aber erst danach. Die Doku sagt dazu: Mit `static: true` versprichst du, dass das Ziel immer da ist und nicht bedingt gerendert wird.
+
+      Modern: `box = viewChild<ElementRef<HTMLInputElement>>('box')` und lesen, wo du es brauchst, etwa in `afterNextRender()` oder einem Event-Handler.
+    pitfalls:
+      - '`static: true` zu setzen, um den Fehler zu „beheben“, obwohl das Ziel in `@if` steht.'
+  - question: 'Was unterscheidet Signal Queries von den Decorator-Queries?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Signal Queries liefern ein Signal statt eines Felds: `Signal<T | undefined>` oder `Signal<readonly T[]>` statt `QueryList`. Sie bleiben aktuell, rechnen lazy und lassen sich in `computed()` und `effect()` verwenden. Es gibt `.required`, aber kein `static`.
+    detail: |
+      Die Decorators funktionieren laut Guide gleich, nur Typ und Zeitpunkt unterscheiden sich: Feld ab `ngAfterViewInit` bzw. `ngAfterContentInit`, mit `static: true` ab `ngOnInit`. Auf Änderungen reagierst du dort mit `QueryList.changes`, einem Observable.
+
+      Die Decorators sind nicht deprecated (geprüft Dezember 2026, Angular 22.3). Das Team empfiehlt für neuen Code die Funktionen. Die Migration heißt `ng generate @angular/core:signal-queries-migration`.
+    pitfalls:
+      - 'Zu sagen, `@ViewChild` sei deprecated.'
+      - 'Bei `viewChildren()` nach `.changes` zu suchen: Das Signal ist selbst die Änderungsmeldung.'
+  - question: 'Was ist hier falsch? Die Tab-Leiste zeigt nur zwei von drei Tabs.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: html
+      code: |
+        <!-- tabs.ts: tabs = contentChildren(Tab); -->
+        <app-tabs>
+          <app-tab label="Profil" />
+          <div class="extra">
+            <app-tab label="Konto" />
+          </div>
+          <app-tab label="Hilfe" />
+        </app-tabs>
+    short: |
+      `contentChildren` findet standardmäßig nur direkte Kinder. Der Tab im `div` ist ein Enkel. Entweder das `div` weglassen oder `contentChildren(Tab, { descendants: true })`.
+    detail: |
+      `contentChild` (Einzahl) sucht dagegen standardmäßig in allen Nachfahren. Diese Asymmetrie steht so im Guide und auf den API-Seiten.
+
+      Ein `<ng-container>` als Hülle stört übrigens nicht: Laut Angular-Quelltext überspringt die Prüfung auf direkte Kinder `ng-container`. Ein echtes Element wie `div` zählt dagegen als Ebene.
+    pitfalls:
+      - 'Zu erwarten, dass `descendants: true` auch Tabs im Template einer anderen Komponente findet.'
+  - question: 'Ein Kollege setzt in ngAfterViewInit ein Feld aus einer Query. Im Dev-Mode kommt NG0100, mit OnPush nicht. Warum?'
+    level: schwer
+    kind: Zusammenhang
+    code:
+      lang: ts
+      code: |
+        @ViewChild(AddressForm) form!: AddressForm;
+        canSave = false; // Template: <button [disabled]="!canSave">
+        ngAfterViewInit() {
+          this.canSave = this.form.valid();
+        }
+    short: |
+      Das Template hat `canSave` schon geprüft, dann ändert `ngAfterViewInit` den Wert. Der Dev-Mode prüft nach jedem Durchlauf ein zweites Mal und meldet die Abweichung als NG0100. Mit OnPush überspringt dieser zweite Durchlauf standardmäßig Views, die nicht als geändert markiert sind. Der Fehler ist dann versteckt, der Button zeigt aber den alten Wert.
+    detail: |
+      Die NG0100-Seite nennt `ngAfterViewInit` als typische Ursache und gibt den Fehler nur im Dev-Mode aus. Dass OnPush ihn verstecken kann, steht bei `provideCheckNoChangesConfig({ exhaustive: true })` (Developer Preview seit v20): Damit prüft Angular alle Views, auch OnPush.
+
+      Die Lösung ist kein `setTimeout`, sondern ein abgeleiteter Wert: `form = viewChild.required(AddressForm)` und `canSave = computed(() => this.form().valid())`. Signale melden Änderungen selbst.
+    pitfalls:
+      - '`setTimeout` oder `detectChanges()` als Lösung. Das verschiebt das Problem nur.'
+  - question: 'Wie verbindest du eine Tabs-Komponente mit ihren Tab-Kindern: Query oder Dependency Injection?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Beides, mit klaren Rollen: `Tabs` hält den Zustand (`selected` als Signal) und liest seine Tabs mit `contentChildren(Tab)`, um die Leiste zu rendern. Jeder `Tab` injiziert `Tabs` mit `inject(Tabs)` und berechnet `active` selbst mit `computed()`. Niemand schreibt in den anderen hinein.
+    detail: |
+      Der Guide warnt: Zustand direkt in Kinder zu schreiben, ist brüchig und führt leicht zu NG0100. Ein `forEach` über die Tabs, das `tab.active = …` setzt, verteilt den Zustand auf viele Stellen.
+
+      `inject(Tabs)` funktioniert, weil `<app-tab>` im Eltern-Template ein Kind von `<app-tabs>` ist. Der Element-Injector folgt dem Template, in dem etwas deklariert ist. Für echte Tabs brauchst du außerdem Rollen und Tastatur. Das liefern Angular Aria (stabil in v22) und das CDK.
+    pitfalls:
+      - 'Den Tab-Zustand doppelt zu halten: in `Tabs` und in jedem `Tab`.'
+      - '`Tabs` in `viewProviders` anzubieten: Projizierte Kinder sehen das nicht.'
+exercises:
+  - title: Autofokus reparieren
+    task: |
+      Das Suchfeld soll beim Öffnen der Seite den Fokus bekommen. Manchmal bekommt ihn aber ein anderes Suchfeld auf der Seite, und beim Server-Rendering stürzt die Komponente ab.
+    start:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-search-box',
+          template: `<label>Suche <input class="search" type="search" /></label>`,
+        })
+        export class SearchBox implements OnInit {
+          ngOnInit() {
+            const input = document.querySelector('input.search') as HTMLInputElement;
+            input?.focus();
+          }
+        }
+    goal: |
+      Die Komponente fokussiert genau ihr eigenes Feld, erst wenn es im DOM steht, und nur im Browser.
+    hint: |
+      Gib dem Input eine Template-Variable. Welche Query liefert genau ein Element aus dem eigenen Template? Und welcher Hook läuft nach dem Rendern und nicht auf dem Server?
+    solution:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-search-box',
+          template: `<label>Suche <input #search type="search" /></label>`,
+        })
+        export class SearchBox {
+          private readonly search = viewChild.required<ElementRef<HTMLInputElement>>('search');
+          constructor() {
+            // läuft nach dem nächsten Rendern, nur im Browser
+            afterNextRender(() => this.search().nativeElement.focus());
+          }
+        }
+    explanation: |
+      `document.querySelector` sucht im ganzen Dokument und nimmt das erste passende Feld, auch das einer anderen Instanz. Auf dem Server gibt es kein globales `document`. `viewChild.required` sucht nur im eigenen Template. `afterNextRender` läuft laut API-Seite nach dem Rendern und nur im Browser. Ob Autofokus beim Laden sinnvoll ist, ist eine eigene Frage, siehe Tastatur und Fokus.
+  - title: Tabs ohne Schreiben in Kinder
+    task: |
+      Die Tabs funktionieren beim Start, aber nach einem Klick ändert sich nichts mehr (alle Komponenten nutzen OnPush, den Standard in v22). Bau sie auf Signals um, sodass kein Tab von außen beschrieben wird.
+    start:
+      lang: ts
+      code: |
+        export class Tab {
+          @Input() label = '';
+          active = false; // Template: @if (active) { <ng-content /> }
+        }
+
+        export class Tabs implements AfterContentInit {
+          @ContentChildren(Tab) tabs!: QueryList<Tab>;
+          ngAfterContentInit() { this.select(0); }
+          select(i: number) {
+            this.tabs.forEach((t, j) => (t.active = i === j));
+          }
+        }
+    goal: |
+      `Tabs` hält einen Signal-Zustand. Jeder `Tab` berechnet selbst, ob er aktiv ist. Die Tab-Leiste in `Tabs` rendert die Labels aus der Query.
+    hint: |
+      Kann ein projizierter `Tab` die umgebende `Tabs`-Instanz injizieren? Was gibt `contentChildren(Tab)` zurück, und wie findest du damit den Index eines Tabs?
+    solution:
+      lang: ts
+      code: |
+        @Component({ selector: 'app-tab', template: `<ng-content />`, host: { '[hidden]': '!active()' } })
+        export class Tab {
+          private readonly group = inject(Tabs);
+          readonly label = input.required<string>();
+          readonly active = computed(() => this.group.tabs()[this.group.selected()] === this);
+        }
+
+        @Component({ selector: 'app-tabs', template: `…` })
+        export class Tabs {
+          readonly tabs = contentChildren(Tab); // nur lesen, für die Leiste
+          readonly selected = signal(0);
+        }
+    explanation: |
+      Vorher lag der Zustand in jedem Tab, und ein normales Feld meldet keine Änderung: Mit OnPush prüft Angular die Tabs nach dem Klick nicht neu. Jetzt gibt es eine Quelle der Wahrheit (`selected`), und `active` leitet sich mit `computed()` ab. `[hidden]` statt `@if` um `<ng-content>`, denn projizierter Inhalt wird ohnehin erstellt (siehe Content Projection). Rollen und Tastatur fehlen noch, siehe Tabs und Karussell.
+  - title: QueryList.changes ablösen
+    task: |
+      Migriere die Zählung von `@ViewChildren` mit `changes` auf eine Signal Query. Das Ergebnis soll sich weiter aktualisieren, wenn Zeilen dazukommen oder wegfallen.
+    start:
+      lang: ts
+      code: |
+        export class Cart implements AfterViewInit {
+          @ViewChildren(CartRow) rows!: QueryList<CartRow>;
+          count = 0;
+          private destroyRef = inject(DestroyRef);
+          ngAfterViewInit() {
+            this.count = this.rows.length;
+            this.rows.changes
+              .pipe(takeUntilDestroyed(this.destroyRef))
+              .subscribe((list: QueryList<CartRow>) => (this.count = list.length));
+          }
+        }
+    goal: |
+      Kein Lifecycle-Hook, keine Subscription, `count` ist ein Signal.
+    solution:
+      lang: ts
+      code: |
+        export class Cart {
+          readonly rows = viewChildren(CartRow);
+          readonly count = computed(() => this.rows().length);
+        }
+    explanation: |
+      `viewChildren()` liefert ein Signal mit einem Array. Ändert sich die Liste, ändert sich das Signal, und `computed()` rechnet neu. Das Aufräumen entfällt. Nebenbei verschwindet die NG0100-Falle: Vorher setzte `ngAfterViewInit` ein Feld, das das Template schon gelesen hatte.
+quiz:
+  - question: '`Tabs` hat `tabs = contentChildren(Tab)`. Im Eltern-Template stehen `<app-tab>A</app-tab>`, `<div><app-tab>B</app-tab></div>` und `<app-tab>C</app-tab>`. Was ist in `tabs()`?'
+    kind: Vorhersage
+    options:
+      - '[A, B, C]'
+      - '[A, C]'
+      - '[A]'
+      - '[]'
+    answer: 1
+    explanation: |
+      `contentChildren` nimmt standardmäßig nur direkte Kinder. B steckt in einem `div`. Mit `{ descendants: true }` wäre es `[A, B, C]`.
+  - question: 'Welchen Typ hat `items = viewChildren(Item)`?'
+    options:
+      - '`QueryList<Item>`'
+      - '`Signal<readonly Item[]>`'
+      - '`Signal<Item | undefined>`'
+      - '`Item[]`'
+    answer: 1
+    explanation: |
+      Die Mehrzahl-Funktionen liefern ein Signal mit einem schreibgeschützten Array. `QueryList` gibt es nur bei den Decorators `@ViewChildren` und `@ContentChildren`.
+  - question: '`@ViewChild` ist in Angular 22 deprecated.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Laut Guide bleiben die Decorator-Queries voll unterstützt, die API-Seite zeigt keinen Deprecation-Hinweis (geprüft Dezember 2026, Angular 22.3). Für neuen Code empfiehlt das Team die Signal-Funktionen.
+  - question: 'Welche Locator funktionieren in einer Query? (Mehrere Antworten)'
+    options:
+      - 'Eine Komponenten- oder Direktiven-Klasse'
+      - 'Der Name einer Template-Variable, z.B. `''save''`'
+      - 'Ein CSS-Selektor wie `''.btn''`'
+      - '`TemplateRef`'
+      - 'Ein `InjectionToken`, das ein Kind bereitstellt'
+    answer: [0, 1, 3, 4]
+    explanation: |
+      Laut Guide nimmt eine Query Klassen, Namen von Template-Variablen und jeden `ProviderToken`. `TemplateRef` findet `<ng-template>`. CSS-Selektoren unterstützt Angular ausdrücklich nicht.
+  - question: '`hint = viewChild.required<ElementRef>(''hint'')`. Das `<p #hint>` steht in `@if (show())`, und `show()` ist false. Was passiert, wenn du `hint()` liest?'
+    kind: Vorhersage
+    options:
+      - 'Es liefert `undefined`'
+      - 'Angular wirft den Fehler NG0951'
+      - 'Der Build bricht ab'
+      - 'Es liefert das zuletzt gefundene Element'
+    answer: 1
+    explanation: |
+      `.required` verspricht einen Treffer. Gibt es keinen, wirft das Lesen zur Laufzeit NG0951 („Child query result is required but no value is available“). Für Ziele in `@if` nimm das normale `viewChild()`.
+  - question: 'Was ist hier falsch? `Tabs` hat `first = viewChild<Tab>(''first'')`. Die Eltern schreiben `<app-tabs><app-tab #first /></app-tabs>`. `first()` ist immer `undefined`.'
+    kind: Fehlersuche
+    options:
+      - '`#first` braucht `{ read: Tab }`'
+      - '`#first` steht im Eltern-Template, also im Content: Es braucht `contentChild`'
+      - 'Template-Variablen gehen in Queries nur mit `static: true`'
+      - 'Der Name muss `#first` mit Raute heißen'
+    answer: 1
+    explanation: |
+      Was zwischen den Tags steht, ist Content, auch wenn es im `<ng-content>` von `Tabs` erscheint. `viewChild` sucht nur im eigenen Template. Mit `contentChild<Tab>('first')` kommt die Tab-Instanz, weil `#first` auf einer Komponente sitzt.
+  - question: 'Ab wann hat `@ViewChild(Chart, { static: true }) chart` einen Wert, wenn `<app-chart>` immer im Template steht?'
+    options:
+      - 'Im Konstruktor'
+      - 'In `ngOnInit`'
+      - 'Erst in `ngAfterViewInit`'
+      - 'Erst in `afterNextRender`'
+    answer: 1
+    explanation: |
+      Mit `static: true` löst Angular die Query nach dem Erstellen der View und vor `ngOnInit` auf. Danach aktualisiert sie sich nie mehr. Ohne `static` wäre der Wert erst vor `ngAfterViewInit` gesetzt.
+sources:
+  - { title: 'Angular: Referencing component children with queries', url: 'https://angular.dev/guide/components/queries' }
+  - { title: 'Angular: viewChild (API)', url: 'https://angular.dev/api/core/viewChild' }
+  - { title: 'Angular: viewChildren (API)', url: 'https://angular.dev/api/core/viewChildren' }
+  - { title: 'Angular: contentChild (API)', url: 'https://angular.dev/api/core/contentChild' }
+  - { title: 'Angular: contentChildren (API)', url: 'https://angular.dev/api/core/contentChildren' }
+  - { title: 'Angular: ViewChild (Decorator, API)', url: 'https://angular.dev/api/core/ViewChild' }
+  - { title: 'Angular: ContentChildren (Decorator, API)', url: 'https://angular.dev/api/core/ContentChildren' }
+  - { title: 'Angular: QueryList (API)', url: 'https://angular.dev/api/core/QueryList' }
+  - { title: 'Angular v18: Signal queries (Timing und lazy Auswertung)', url: 'https://v18.angular.dev/guide/signals/queries' }
+  - { title: 'Angular: Migration to signal queries', url: 'https://angular.dev/reference/migrations/signal-queries' }
+  - { title: 'Angular: NG0100 Expression Changed After Checked', url: 'https://angular.dev/errors/NG0100' }
+  - { title: 'Angular: NG0951 Child query result is required', url: 'https://angular.dev/errors/NG0951' }
+  - { title: 'Angular: provideCheckNoChangesConfig (API)', url: 'https://angular.dev/api/core/provideCheckNoChangesConfig' }
+  - { title: 'Angular: afterNextRender (API)', url: 'https://angular.dev/api/core/afterNextRender' }
+  - { title: 'Angular: ElementRef (API)', url: 'https://angular.dev/api/core/ElementRef' }
+  - { title: 'Angular-Quelltext: query_reactive.ts (Signal Queries)', url: 'https://github.com/angular/angular/blob/main/packages/core/src/render3/queries/query_reactive.ts' }
+  - { title: 'Angular-Quelltext: query.ts (direkte Kinder, ng-container)', url: 'https://github.com/angular/angular/blob/main/packages/core/src/render3/queries/query.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Analogy from '@/components/site/Analogy';
+import { QueryFinderPlayground, QueryTimingPlayground } from '@/components/react/demos/angular/QueriesPlaygrounds';
+
+## Kurz gesagt
+
+Manchmal braucht eine Komponente eine **Referenz auf ein Kind**: ein Input, das den Fokus bekommen soll, eine Kind-Komponente, deren Zustand sie liest, oder eine Liste von Tabs, aus der sie eine Leiste baut. Dafür gibt es **Queries** (Abfragen). Du schreibst sie als Feld in die Klasse, Angular sucht die Treffer und hält sie aktuell.
+
+```ts
+@Component({
+  selector: 'app-search-box',
+  template: `<label>Suche <input #search type="search" /></label>`,
+})
+export class SearchBox {
+  // findet das Element mit #search im eigenen Template
+  readonly search = viewChild.required<ElementRef<HTMLInputElement>>('search');
+  focus() { this.search().nativeElement.focus(); }
+}
+```
+
+Es gibt zwei Arten: **View Queries** suchen im eigenen Template, **Content Queries** im Inhalt, den die Eltern zwischen die Tags schreiben. Moderne Queries sind Funktionen und liefern ein **Signal**. Klassisch schreibst du Decorators wie `@ViewChild`.
+
+**Status, geprüft Dezember 2026, Angular 22.3:** `viewChild()`, `viewChildren()`, `contentChild()`, `contentChildren()` und die `.required`-Varianten sind **stabil seit v19**. Die Decorators `@ViewChild`, `@ViewChildren`, `@ContentChild` und `@ContentChildren` sind **klassisch**, aber nicht deprecated. Laut Guide bleiben sie voll unterstützt, für neuen Code empfiehlt das Team die Funktionen. `QueryList` ist **stabil**, `afterNextRender` **stabil seit v20**.
+
+Wie Daten über Inputs und Outputs fließen, steht in [Inputs und Outputs](/angular/inputs-outputs/). Wie Inhalt in eine Komponente kommt, in [Content Projection](/angular/content-projection/). Diese Lektion zeigt, wie eine Komponente ihre Kinder **findet**, und wann du besser einen anderen Weg nimmst.
+
+## View Queries und Content Queries
+
+Eine Komponente sieht zwei Bereiche. Ihre **View** ist ihr eigenes Template. Ihr **Content** ist das, was die Eltern zwischen `<app-tabs>` und `</app-tabs>` schreiben.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 236" role="img" aria-labelledby="ngq-areas-title">
+    <title id="ngq-areas-title">Links das Eltern-Template: app-tabs mit zwei app-tab als Inhalt. Diesen Inhalt durchsuchen contentChild und contentChildren. Rechts das Template von Tabs mit input #search, app-item und ng-content. Das durchsuchen viewChild und viewChildren. Unten das Template von Item, eine andere Komponente: Das durchsucht keine Query von Tabs.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <rect x="4" y="4" width="170" height="150" rx="10" fill="#ffffff" stroke="#8c7799" />
+      <text x="14" y="23" fontSize="12.5" fontWeight="700" fill="#1e1226">Eltern-Template</text>
+      <g fontFamily="ui-monospace, monospace" fontSize="11">
+        <text x="14" y="46" fill="#1e1226">&lt;app-tabs&gt;</text>
+        <rect x="20" y="54" width="144" height="52" rx="7" fill="#fbe3ee" stroke="#c21366" />
+        <text x="28" y="72" fill="#1e1226">&lt;app-tab&gt;A</text>
+        <text x="28" y="92" fill="#1e1226">&lt;app-tab&gt;B</text>
+        <text x="14" y="124" fill="#1e1226">&lt;/app-tabs&gt;</text>
+      </g>
+      <text x="14" y="145" fontSize="11" fontWeight="700" fill="#c21366">Content: contentChild(ren)</text>
+      <rect x="186" y="4" width="170" height="150" rx="10" fill="#efeaf1" stroke="#8c7799" />
+      <text x="196" y="23" fontSize="12.5" fontWeight="700" fill="#1e1226">Template von Tabs</text>
+      <rect x="192" y="32" width="158" height="74" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+      <g fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">
+        <text x="200" y="50">&lt;input #search /&gt;</text>
+        <text x="200" y="70">&lt;app-item /&gt;</text>
+        <text x="200" y="90">&lt;ng-content /&gt;</text>
+      </g>
+      <text x="196" y="124" fontSize="11" fill="#4a3a55">Content erscheint hier,</text>
+      <text x="196" y="138" fontSize="11" fill="#4a3a55">gehört aber den Eltern</text>
+      <text x="196" y="150" fontSize="11" fontWeight="700" fill="#0e5c4b">View: viewChild(ren)</text>
+      <path d="M164 80 L198 88" stroke="#4a3a55" strokeWidth="1.3" strokeDasharray="4 3" markerEnd="url(#ngq-arr1)" />
+      <rect x="186" y="170" width="170" height="60" rx="10" fill="#ffffff" stroke="#a8380b" strokeDasharray="5 4" />
+      <text x="196" y="189" fontSize="12" fontWeight="700" fill="#1e1226">Template von Item</text>
+      <text x="196" y="207" fontSize="11" fontFamily="ui-monospace, monospace" fill="#1e1226">&lt;span #search&gt;</text>
+      <text x="196" y="223" fontSize="11" fill="#a8380b">für Tabs: nie durchsucht</text>
+      <path d="M270 106 L270 168" stroke="#a8380b" strokeWidth="1.3" markerEnd="url(#ngq-arr2)" />
+      <text x="14" y="196" fontSize="11.5" fill="#1e1226">Queries durchbrechen nie</text>
+      <text x="14" y="212" fontSize="11.5" fill="#1e1226">Komponenten-Grenzen.</text>
+    </g>
+    <defs>
+      <marker id="ngq-arr1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+      <marker id="ngq-arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#a8380b" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema nach angular.dev. Jede Query sucht in genau einem Template.</figcaption>
+</figure>
+
+```ts
+export class Tabs {
+  // View: eigenes Template
+  readonly search = viewChild<ElementRef<HTMLInputElement>>('search'); // Signal<ElementRef<…> | undefined>
+  readonly items = viewChildren(Item);                                   // Signal<readonly Item[]>
+  // Content: Inhalt zwischen den Tags
+  readonly firstTab = contentChild(Tab);                                 // Signal<Tab | undefined>
+  readonly tabs = contentChildren(Tab);                                  // Signal<readonly Tab[]>
+}
+```
+
+Die Einzahl-Funktionen liefern den **ersten** Treffer oder `undefined`, zum Beispiel wenn ein `@if` das Ziel gerade ausblendet. Die Mehrzahl-Funktionen liefern ein schreibgeschütztes Array in der Reihenfolge im Template.
+
+Weißt du sicher, dass das Ziel immer da ist, nimm `.required`. Dann fehlt `undefined` im Typ. Gibt es doch keinen Treffer, wirft das Lesen zur Laufzeit den Fehler **NG0951** („Child query result is required but no value is available“). `.required` gibt es nur für `viewChild` und `contentChild`.
+
+<Analogy>
+Eine View Query sucht in deiner eigenen Wohnung. Eine Content Query sucht in der Tasche, die dir jemand in die Hand gibt. In die Wohnung der Nachbarn schaust du nie, auch wenn die Tür offen steht.
+</Analogy>
+
+<Deeper>
+- **Projizierter Inhalt ist Content, nicht View.** Er erscheint zwar im `<ng-content>` deiner Komponente, steht aber im Eltern-Template. Darum findet `viewChild('first')` ein `<app-tab #first>` aus dem Eltern-Template nie. Warum das so ist, erklärt [Content Projection](/angular/content-projection/) (der Inhalt gehört den Eltern).
+- Content Queries suchen laut Guide nur im **selben Template**, in dem die Komponente benutzt wird. Inhalt, den eine dritte Komponente intern weiterreicht, ist für sie nicht sichtbar. Die Doku warnt darum bei Bibliotheks-Komponenten wie Menüs und Tabs, die ihre Kinder per `ContentChildren` verdrahten: Mit verschachtelt projizierten Kindern funktionieren sie oft nicht.
+- Alle Optionen kennen noch `debugName`. Damit benennst du das Signal für die DevTools.
+</Deeper>
+
+## Locator und read: wonach du suchst, was du bekommst
+
+Das erste Argument einer Query heißt **Locator** (wonach gesucht wird). Mit der Option `read` bestimmst du, **was** vom gefundenen Element zurückkommt.
+
+| Locator | findet | liefert ohne `read` |
+|---|---|---|
+| `Item` (Klasse) | Elemente mit dieser Komponente oder Direktive | die Instanz |
+| `'search'` (Name) | das Element mit `#search` | Komponente: die Instanz. Element: `ElementRef`. `ng-template`: `TemplateRef` |
+| `TemplateRef` | `<ng-template>` | `TemplateRef` |
+| `InjectionToken` | Elemente, deren Komponente oder Direktive den Token bereitstellt | den Wert des Tokens |
+
+CSS-Selektoren wie `'.btn'` unterstützt Angular laut Guide **nicht**. Tragen mehrere Elemente denselben Namen, liefert die Einzahl-Query das erste.
+
+```ts
+export class Tabs {
+  // sucht per Klasse, liefert das Host-Element jedes Tabs
+  readonly tabEls = contentChildren(Tab, { read: ElementRef });
+  // Stelle im Template, an der du per Code Views einsetzt
+  readonly slot = viewChild('slot', { read: ViewContainerRef });
+  // Vorlage der Eltern, die eine Marker-Direktive trägt
+  readonly empty = contentChild(EmptyState, { read: TemplateRef });
+}
+```
+
+`read` nimmt laut API-Seite eine Komponente oder Direktive, einen Provider, `TemplateRef`, `ElementRef`, `ViewContainerRef` oder `Injector`. Wofür `ViewContainerRef` gut ist, steht in [Dynamische Komponenten](/angular/dynamische-komponenten/). `#name` selbst erklärt [Bindings](/angular/template-bindings/).
+
+<Deeper>
+- Mit `{ read: Injector }` bekommst du den Injector eines Elements, so wie er an dieser Stelle im Baum aussieht. Der Guide zeigt damit einen Trick: Den Injector einer Fremd-Komponente an `ngTemplateOutletInjector` geben, damit Direktiven in einer projizierten Vorlage deren Provider injizieren können.
+- `contentChild(TemplateRef)` für Lazy-Inhalt kennst du aus [Content Projection](/angular/content-projection/). Mit mehreren Vorlagen ist eine Marker-Direktive auf `ng-template` klarer: `contentChild(EmptyState, { read: TemplateRef })`. Wie du solche Direktiven baust, zeigt [Directives](/angular/directives/).
+- `ElementRef` ist laut API-Seite der letzte Ausweg für direkten DOM-Zugriff. Für Klassen, Attribute und Events nimm Bindings oder `host`, siehe [Host Bindings](/angular/host-bindings/).
+</Deeper>
+
+## descendants: wie tief Content Queries suchen
+
+Content Queries haben eine Option, die View Queries nicht brauchen: `descendants` (Nachfahren). Die Standardwerte sind **unterschiedlich**:
+
+- `contentChild` sucht standardmäßig in **allen Nachfahren** im selben Template.
+- `contentChildren` nimmt standardmäßig nur **direkte Kinder**.
+- View Queries suchen immer im ganzen eigenen Template.
+
+```html
+<app-tabs>
+  <app-tab label="Profil" />          <!-- direktes Kind -->
+  <div class="extra">
+    <app-tab label="Konto" />         <!-- Enkel: fehlt in contentChildren(Tab) -->
+  </div>
+  <app-panel />                       <!-- Tabs in seinem Template: nie gefunden -->
+</app-tabs>
+```
+
+Mit `contentChildren(Tab, { descendants: true })` kommt „Konto“ dazu. Die Tabs im Template von `app-panel` bleiben draußen, egal mit welcher Option.
+
+Probier alle Regeln aus. Der erste Kasten ist die View, der zweite der Content. Grün sind Treffer mit Reihenfolge, rot steht dabei, warum ein Kandidat nicht zählt:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <QueryFinderPlayground />
+</div>
+
+Achte auf vier Fälle: `viewChild('first')` (steht im Content, also `undefined`), `contentChild(Tab)` gegen `contentChildren(Tab)` (anderer Standard für `descendants`), `.required` mit ausgeschaltetem `show()` (NG0951) und `{ read: ElementRef }` (gleiche Treffer, anderer Wert).
+
+<Deeper>
+- **Was zählt als direktes Kind?** Laut Angular-Quelltext (`query.ts`) überspringt die Prüfung `<ng-container>`: Ein Tab darin ist weiter direktes Kind. Auch Elemente direkt in einem `@if`- oder `@for`-Block zählen als direkte Kinder. Ein echtes Element wie `div` ist dagegen eine eigene Ebene.
+- Warum der Unterschied bei den Standardwerten? Die Doku begründet ihn nicht. Merk dir: Einzahl sucht tief, Mehrzahl flach.
+- Für Gruppen wie Tabs ist flach oft richtig. Mit `descendants: true` würde eine äußere Tab-Gruppe auch die Tabs einer **inneren** Tab-Gruppe einsammeln, wenn die im selben Template steht. Die Beispiel-App auf der API-Seite von `ContentChildren` zeigt genau diesen Fall.
+</Deeper>
+
+## Wann sind die Ergebnisse da?
+
+Das ist die häufigste Interviewfrage zu Queries. Die Antwort hängt davon ab, ob du Decorators oder Funktionen benutzt.
+
+**Decorator-Queries** (klassisch) sind Felder, die Angular zu festen Zeitpunkten setzt:
+
+- `@ViewChild`, `@ViewChildren`: laut Guide gesetzt **vor `ngAfterViewInit`**. Vorher `undefined`.
+- `@ContentChild`, `@ContentChildren`: gesetzt **vor `ngAfterContentInit`**.
+- `@ViewChild` und `@ContentChild` mit `static: true`: schon **in `ngOnInit`**. Dafür versprichst du, dass das Ziel immer da ist, nicht in `@if` oder `@for`. Statische Ergebnisse aktualisieren sich laut Guide **nie**.
+
+```ts
+export class Profile implements OnInit, AfterViewInit {
+  @ViewChild(Avatar, { static: true }) avatar!: Avatar; // in ngOnInit da
+  @ViewChild(Badge) badge?: Badge;                       // erst in ngAfterViewInit
+  ngOnInit() { this.avatar.load(); }
+  ngAfterViewInit() { this.badge?.pulse(); }
+}
+```
+
+**Signal Queries** haben keine festen Zeitpunkte und kein `static`. Die Doku zu Signal Queries beschreibt sie so:
+
+- Die Query entsteht mit der Instanz. Bis es Ergebnisse gibt, liefert sie `undefined` (Einzahl) oder `[]` (Mehrzahl). `.required` wirft in dieser Zeit einen Fehler.
+- Angular löst sie erst auf, wenn ein Template fertig gerendert ist. Danach folgen sie jeder Änderung, etwa wenn ein `@if` umschaltet.
+- Sie rechnen **lazy**: Liest niemand das Signal, sammelt Angular nichts.
+
+Lies Signal Queries deshalb dort, wo das Ergebnis sicher da ist oder wo eine Änderung automatisch nachkommt: in `computed()`, `effect()`, Event-Handlern und `afterNextRender()`. Nicht im Konstruktor.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <QueryTimingPlayground />
+</div>
+
+Schalt im Modell das Ziel in `@if` und geh bis „später“. Die statische Query A bleibt dann immer `undefined`. Das ist der Grund für die Regel „`static: true` nur für Ziele, die immer da sind“.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="undefined in ngOnInit, weil das Feld erst vor ngAfterViewInit gesetzt wird"
+  goodNote="Signal Query, gelesen nach dem Rendern"
+  bad={`export class Chart implements OnInit {
+  @ViewChild('canvas') canvas!: ElementRef<HTMLCanvasElement>;
+  ngOnInit() {
+    // TypeError: Cannot read properties of undefined
+    this.draw(this.canvas.nativeElement);
+  }
+}`}
+  good={`export class Chart {
+  private readonly canvas = viewChild.required<ElementRef<HTMLCanvasElement>>('canvas');
+  constructor() {
+    afterNextRender(() => this.draw(this.canvas().nativeElement));
+  }
+}`}
+/>
+
+Die Reihenfolge aller Hooks erklärt [Lifecycle Hooks](/angular/lifecycle-hooks/). `afterNextRender` und Aufräumen stehen in [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+
+<Deeper>
+- **Warum steht in ngOnInit „nicht zugesichert“?** Laut Quelltext (`query_reactive.ts`) liefert eine Signal Query leer, solange ihre View im ersten Erstellungsdurchlauf steckt. So sieht niemand halbe Ergebnisse. Für Elemente außerhalb von `@if` kann der Wert darum schon in `ngOnInit` da sein. Die Doku sichert das aber nicht zu. Verlass dich nicht darauf.
+- Ein `effect()` mit einer Query braucht keinen Hook: Es läuft neu, wenn sich das Ergebnis ändert. Für DOM-Arbeit nach dem Rendern ist `afterRenderEffect()` gedacht. Details in [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+- `static` gibt es nur für die Einzahl-Decorators, nicht für `@ViewChildren` und `@ContentChildren`.
+</Deeper>
+
+## Auf Änderungen reagieren
+
+Ergebnisse ändern sich, wenn ein `@if` umschaltet oder eine `@for`-Liste wächst. Bei Signal Queries ist das Signal selbst die Meldung. Du leitest mit `computed()` ab, was du brauchst.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="klassisch: Hook, Subscription, Aufräumen und ein Feld, das das Template schon gelesen hat"
+  goodNote="modern: ein abgeleitetes Signal, aktualisiert sich selbst"
+  bad={`export class Cart implements AfterViewInit {
+  @ViewChildren(CartRow) rows!: QueryList<CartRow>;
+  total = 0;
+  private destroyRef = inject(DestroyRef);
+  ngAfterViewInit() {
+    this.rows.changes
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => (this.total = this.sum()));
+  }
+  private sum() { return this.rows.reduce((s, r) => s + r.price(), 0); }
+}`}
+  good={`export class Cart {
+  readonly rows = viewChildren(CartRow);
+  readonly total = computed(() =>
+    this.rows().reduce((sum, row) => sum + row.price(), 0),
+  );
+}`}
+/>
+
+`computed()` liest `rows()` und `row.price()`. Ändert sich eins davon, rechnet es neu. Mehr zu `computed()` in [Signals](/angular/signals-grundlagen/), zu `effect()` in [effect() und linkedSignal()](/angular/effects-linked-signal/).
+
+**klassisch:** `QueryList` ist eine Liste mit Array-Methoden (`map`, `filter`, `find`, `reduce`, `forEach`, `some`), `first`, `last`, `length` und `toArray()`. Ihr `changes` ist ein Observable, das bei jeder Änderung der Ergebnisse meldet. Die Subscription musst du selbst beenden.
+
+<Deeper>
+- Die Decorator-Option `emitDistinctChangesOnly` ist laut API-Seite **deprecated**. Sie soll fest auf `true` stehen und dann verschwinden.
+- Wer `changes` erst in `ngAfterViewInit` abonniert, verpasst das erste Setzen. Darum liest klassischer Code den Startwert in `ngAfterViewInit` und abonniert zusätzlich `changes`. Mit `viewChildren()` entfällt diese Doppelung.
+- Ein Signal-Array ist schreibgeschützt (`readonly`). `push` oder `sort` darauf meldet TypeScript als Fehler. Für eine sortierte Sicht: `computed(() => [...this.rows()].sort(…))`.
+</Deeper>
+
+## Klassisch: Decorator-Queries und Migration
+
+In bestehenden Projekten siehst du überall Decorators. Sie funktionieren laut Guide gleich, bis auf Typ und Zeitpunkt.
+
+| Aspekt | Signal Query | Decorator (klassisch) |
+|---|---|---|
+| Einzahl | `viewChild()`, `contentChild()` | `@ViewChild`, `@ContentChild` |
+| Mehrzahl | `Signal<readonly T[]>` | `QueryList<T>` |
+| fehlt sicher nie | `.required` | `!` im Feld (nur für TypeScript) |
+| früh verfügbar | nicht nötig, reaktiv | `static: true` |
+| Änderungen | Signal, `computed()` | `QueryList.changes` |
+
+```ts
+// klassisch
+@ViewChild('search') search?: ElementRef<HTMLInputElement>;
+@ContentChildren(Tab, { descendants: true }) tabs!: QueryList<Tab>;
+
+// modern
+readonly search = viewChild<ElementRef<HTMLInputElement>>('search');
+readonly tabs = contentChildren(Tab, { descendants: true });
+```
+
+Umstellen kannst du automatisch:
+
+```bash
+ng generate @angular/core:signal-queries-migration
+```
+
+Die Migration ersetzt die Felder und ändert jeden Zugriff zu einem Aufruf: im Template, in Host-Bindings und im TypeScript-Code. Mit `--path` begrenzt du sie auf einen Ordner. Abfragen, die sie nicht sicher umstellen kann, lässt sie standardmäßig stehen. `--insert-todos` schreibt dann einen Kommentar mit dem Grund dazu, `--best-effort-mode` stellt auch riskante Fälle um. Wie du große Migrationen planst, steht in [Migrationen](/angular/migrationen/).
+
+<Deeper>
+- Ein typischer Grund für „nicht migriert“: Code **schreibt** in das Query-Feld. Signal Queries sind schreibgeschützt.
+- Die Migration gibt es laut Doku auch als Refactoring in der Angular-Erweiterung für VS Code: Klick auf ein Query-Feld, dann die gelbe Glühbirne.
+- `!` bei `@ViewChild(...) x!: X` ist nur ein Versprechen an TypeScript. Zur Laufzeit ist das Feld bis `ngAfterViewInit` trotzdem `undefined`. `.required` prüft dagegen wirklich und wirft NG0951.
+- In den Komponenten-Metadaten gibt es außerdem das Feld `queries`. Das ist eine ältere Schreibweise und in neuem Code kaum zu sehen.
+</Deeper>
+
+## NG0100: Werte nachträglich in Felder schreiben
+
+Ein klassischer Fehler mit Queries: Die Komponente liest in `ngAfterViewInit` ein Kind und schreibt das Ergebnis in ein Feld, das ihr Template **schon angezeigt hat**.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 196" role="img" aria-labelledby="ngq-ng0100-title">
+    <title id="ngq-ng0100-title">Ablauf in vier Schritten. Eins: Angular prüft das Template, canSave ist false. Zwei: ngAfterViewInit setzt canSave auf true. Drei: Im Dev-Mode prüft Angular ein zweites Mal und vergleicht. Vier: Der Wert ist anders, Angular meldet NG0100. Mit OnPush überspringt die zweite Prüfung die View standardmäßig: kein Fehler, aber der Button zeigt den alten Wert.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="4" y="4" width="170" height="44" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="14" y="22" fontWeight="700" fill="#1e1226">1. Template prüfen</text>
+      <text x="14" y="39" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">canSave = false</text>
+      <rect x="186" y="4" width="170" height="44" rx="8" fill="#fbe9df" stroke="#a8380b" />
+      <text x="196" y="22" fontWeight="700" fill="#1e1226">2. ngAfterViewInit</text>
+      <text x="196" y="39" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">canSave = true</text>
+      <rect x="4" y="68" width="170" height="44" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="14" y="86" fontWeight="700" fill="#1e1226">3. Dev-Mode prüft</text>
+      <text x="14" y="103" fill="#1e1226">noch einmal und vergleicht</text>
+      <rect x="186" y="68" width="170" height="44" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="196" y="86" fontWeight="700" fill="#1e1226">4. false ≠ true</text>
+      <text x="196" y="103" fill="#c21366">NG0100</text>
+      <path d="M174 26 L184 26" stroke="#4a3a55" strokeWidth="1.3" markerEnd="url(#ngq-arr3)" />
+      <path d="M270 48 L120 66" stroke="#4a3a55" strokeWidth="1.3" markerEnd="url(#ngq-arr3)" />
+      <path d="M174 90 L184 90" stroke="#4a3a55" strokeWidth="1.3" markerEnd="url(#ngq-arr3)" />
+      <rect x="4" y="130" width="352" height="60" rx="8" fill="#ffffff" stroke="#0e5c4b" />
+      <text x="14" y="149" fontWeight="700" fill="#1e1226">Mit OnPush (Standard in v22):</text>
+      <text x="14" y="166" fill="#1e1226">Schritt 3 überspringt die View standardmäßig.</text>
+      <text x="14" y="182" fill="#1e1226">Kein Fehler, aber der Button zeigt den alten Wert.</text>
+    </g>
+    <defs>
+      <marker id="ngq-arr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema nach der NG0100-Fehlerseite und der API-Seite von provideCheckNoChangesConfig.</figcaption>
+</figure>
+
+Laut der Fehlerseite prüft Angular im **Dev-Mode** nach jedem Durchlauf ein zweites Mal, ob die Bindungen gleich geblieben sind. Hat sich ein Wert geändert, kommt `ExpressionChangedAfterItHasBeenCheckedError` (NG0100). In Produktion gibt es diese Prüfung nicht. `ngAfterViewInit` nennt die Seite ausdrücklich als typische Ursache.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="schreibt nach der Prüfung in ein Feld: NG0100 oder veralteter Button"
+  goodNote="leitet ab: ändert sich das Formular, ändert sich der Button"
+  bad={`@Component({ template: \`<app-address-form /> <button [disabled]="!canSave">Speichern</button>\` })
+export class Checkout implements AfterViewInit {
+  @ViewChild(AddressForm) form!: AddressForm;
+  canSave = false;
+  ngAfterViewInit() {
+    this.canSave = this.form.valid(); // Wert ändert sich nach der Prüfung
+  }
+}`}
+  good={`@Component({ template: \`<app-address-form /> <button [disabled]="!canSave()">Speichern</button>\` })
+export class Checkout {
+  private readonly form = viewChild.required(AddressForm);
+  readonly canSave = computed(() => this.form().valid());
+}`}
+/>
+
+Die gute Variante schreibt nichts nachträglich. `canSave` ist eine Ableitung aus dem Kind. Signale melden ihre Änderungen selbst, Angular aktualisiert dann die View.
+
+Der Guide fasst es in zwei Regeln: **Schreib Zustand nicht direkt in Kinder** und **schreib nie in Eltern oder Vorfahren**. Beides ist brüchig und führt leicht zu NG0100. Halte für geteilten Zustand eine einzige Quelle der Wahrheit.
+
+<Deeper>
+- **Warum kommt mit OnPush kein Fehler?** Laut API-Seite von `provideCheckNoChangesConfig` überspringt die zweite Prüfung standardmäßig OnPush-Views, die nicht als geändert markiert sind. Mit `provideCheckNoChangesConfig({ exhaustive: true })` (Developer Preview seit v20) prüft Angular alle Views wie bei `Eager`. Das deckt laut Doku Fehler auf, die OnPush versteckt.
+- `setTimeout(() => this.canSave = …)` lässt den Fehler verschwinden, weil die Änderung im nächsten Durchlauf landet. Die Ursache bleibt: zwei Wahrheiten, die kurz auseinanderlaufen. Gleiches gilt für ein zusätzliches `detectChanges()`.
+- Die Fehlerseite rät: Startwerte im Konstruktor oder in `ngOnInit` setzen und im Call-Stack die Template-Expression suchen, deren Wert sich geändert hat. Mehr dazu in [ChangeDetectorRef und ExpressionChanged-Fehler](/angular/cdref-fehler/) und [Change Detection](/angular/change-detection/).
+</Deeper>
+
+## Queries oder Dependency Injection?
+
+Queries sind gut, um Kinder zu **lesen**: eine Liste für die Tab-Leiste, ein Element für den Fokus, eine Größe zum Messen. Schlecht sind sie, um Kinder zu **steuern**. Bei Komponenten, die nur zusammen Sinn ergeben (Tabs und Tab, Accordion und Panel), ist der Weg andersherum oft sauberer: Das Kind **injiziert** die Eltern.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="ngq-di-title">
+    <title id="ngq-di-title">Links schlecht: Tabs schreibt mit Pfeilen nach unten in jeden Tab active gleich true oder false. Der Zustand liegt dreimal vor. Rechts gut: Tabs hält ein Signal selected. Jeder Tab injiziert Tabs, Pfeile zeigen nach oben, und berechnet active selbst mit computed. Der Zustand liegt einmal vor.</title>
+    <g fontFamily="system-ui, sans-serif">
+      <text x="4" y="16" fontSize="12" fontWeight="700" fill="#a8380b">Eltern schreiben in Kinder</text>
+      <rect x="44" y="26" width="90" height="30" rx="7" fill="#fbe9df" stroke="#a8380b" />
+      <text x="89" y="45" textAnchor="middle" fontSize="11.5" fontFamily="ui-monospace, monospace" fill="#1e1226">Tabs</text>
+      <g fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">
+        <rect x="4" y="100" width="52" height="40" rx="6" fill="#ffffff" stroke="#a8380b" />
+        <text x="30" y="117" textAnchor="middle">Tab</text>
+        <text x="30" y="132" textAnchor="middle">active</text>
+        <rect x="63" y="100" width="52" height="40" rx="6" fill="#ffffff" stroke="#a8380b" />
+        <text x="89" y="117" textAnchor="middle">Tab</text>
+        <text x="89" y="132" textAnchor="middle">active</text>
+        <rect x="122" y="100" width="52" height="40" rx="6" fill="#ffffff" stroke="#a8380b" />
+        <text x="148" y="117" textAnchor="middle">Tab</text>
+        <text x="148" y="132" textAnchor="middle">active</text>
+      </g>
+      <path d="M70 56 L34 98" stroke="#a8380b" strokeWidth="1.3" markerEnd="url(#ngq-arr4)" />
+      <path d="M89 56 L89 98" stroke="#a8380b" strokeWidth="1.3" markerEnd="url(#ngq-arr4)" />
+      <path d="M108 56 L144 98" stroke="#a8380b" strokeWidth="1.3" markerEnd="url(#ngq-arr4)" />
+      <text x="4" y="162" fontSize="11" fill="#a8380b">Zustand 3× verteilt</text>
+      <text x="190" y="16" fontSize="12" fontWeight="700" fill="#0e5c4b">Kinder lesen von den Eltern</text>
+      <rect x="216" y="26" width="120" height="30" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="276" y="45" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace" fill="#1e1226">Tabs: selected()</text>
+      <g fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">
+        <rect x="190" y="100" width="52" height="40" rx="6" fill="#ffffff" stroke="#0e5c4b" />
+        <text x="216" y="117" textAnchor="middle">Tab</text>
+        <text x="216" y="132" textAnchor="middle">computed</text>
+        <rect x="250" y="100" width="52" height="40" rx="6" fill="#ffffff" stroke="#0e5c4b" />
+        <text x="276" y="117" textAnchor="middle">Tab</text>
+        <text x="276" y="132" textAnchor="middle">computed</text>
+        <rect x="308" y="100" width="48" height="40" rx="6" fill="#ffffff" stroke="#0e5c4b" />
+        <text x="332" y="117" textAnchor="middle">Tab</text>
+        <text x="332" y="132" textAnchor="middle">comp.</text>
+      </g>
+      <path d="M216 98 L256 58" stroke="#0e5c4b" strokeWidth="1.3" markerEnd="url(#ngq-arr5)" />
+      <path d="M276 98 L276 58" stroke="#0e5c4b" strokeWidth="1.3" markerEnd="url(#ngq-arr5)" />
+      <path d="M332 98 L296 58" stroke="#0e5c4b" strokeWidth="1.3" markerEnd="url(#ngq-arr5)" />
+      <text x="282" y="82" fontSize="10.5" fill="#0e5c4b">inject(Tabs)</text>
+      <text x="190" y="162" fontSize="11" fill="#0e5c4b">Zustand 1× in Tabs</text>
+    </g>
+    <defs>
+      <marker id="ngq-arr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#a8380b" />
+      </marker>
+      <marker id="ngq-arr5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema. Links das Muster, vor dem der Queries-Guide warnt, rechts eine Quelle der Wahrheit.</figcaption>
+</figure>
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Eltern verteilen Zustand per Query in die Kinder"
+  goodNote="Kinder injizieren die Eltern und leiten ihren Zustand ab"
+  bad={`export class Tabs implements AfterContentInit {
+  @ContentChildren(Tab) tabs!: QueryList<Tab>;
+  ngAfterContentInit() { this.select(0); }
+  select(i: number) {
+    this.tabs.forEach((t, j) => (t.active = i === j)); // schreibt in jedes Kind
+  }
+}`}
+  good={`export class Tabs {
+  readonly tabs = contentChildren(Tab); // nur lesen: Labels für die Leiste
+  readonly selected = signal(0);
+}
+
+export class Tab {
+  private readonly group = inject(Tabs); // die umgebende Tab-Gruppe
+  readonly label = input.required<string>();
+  readonly active = computed(() => this.group.tabs()[this.group.selected()] === this);
+}`}
+/>
+
+`inject(Tabs)` funktioniert, weil `<app-tab>` im Eltern-Template ein Kind von `<app-tabs>` ist. Der Element-Injector folgt dem Template, in dem etwas deklariert ist (mehr in [Content Projection](/angular/content-projection/) und [Injector-Hierarchie](/angular/injector-hierarchie/)).
+
+Faustregeln (eigene Empfehlung):
+
+- **Query** für Lesen und DOM: Liste rendern, Fokus setzen, messen, Vorlagen einsammeln.
+- **inject()** für Zusammenarbeit in Compound Components: Das Kind holt sich die Gruppe und liest deren Signals.
+- **Inputs und Outputs** für alles, was über die Grenze einer einzelnen Komponente fließt (siehe [Inputs und Outputs](/angular/inputs-outputs/)). Für weiter entfernte Komponenten ein Service, siehe [Kommunikation über Services](/angular/kommunikation-strategien/).
+
+<Deeper>
+- Eine Variante ohne Content Query: Jeder Tab **registriert** sich im Konstruktor bei `Tabs` (`group.register(this)`) und meldet sich über `DestroyRef.onDestroy` wieder ab. Das trägt auch Tabs, die tiefer verschachtelt oder in anderen Templates stehen, wo Queries nicht hinkommen. Nachteil: Die Reihenfolge ist die der Erstellung, nicht die im Template.
+- `inject(Tabs, { optional: true })` macht den Tab auch außerhalb einer Gruppe nutzbar. Ohne `optional` wirft ein einzelner Tab ohne Gruppe einen DI-Fehler, was oft gewollt ist.
+- Für echte Tabs brauchst du Rollen, `aria-selected` und Pfeiltasten. Angular Aria bringt Tabs als Direktiven mit (stabil in v22), siehe [CDK a11y und Angular Aria](/angular/cdk-a11y/). Das Muster selbst steht in [Tabs und Karussell](/accessibility/tabs-carousel/).
+</Deeper>
+
+## Praxis: Fokus setzen
+
+Der häufigste Grund für `viewChild` mit `ElementRef` ist Fokus: Ein Dialog geht auf, ein Suchfeld klappt aus, nach dem Löschen soll der Fokus nicht im Nichts landen. Wann das sinnvoll ist, steht in [Tastatur und Fokus](/accessibility/tastatur-fokus/). Hier geht es um das Wie.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="sucht im ganzen Dokument, kann zu früh laufen, bricht beim Server-Rendering"
+  goodNote="sucht nur im eigenen Template, läuft nach dem Rendern, nur im Browser"
+  bad={`export class SearchBox implements OnInit {
+  ngOnInit() {
+    // findet das erste .search der Seite, vielleicht ein fremdes
+    const input = document.querySelector('input.search') as HTMLInputElement;
+    input?.focus();
+  }
+}`}
+  good={`export class SearchBox {
+  private readonly search = viewChild.required<ElementRef<HTMLInputElement>>('search');
+  constructor() {
+    afterNextRender(() => this.search().nativeElement.focus());
+  }
+}`}
+/>
+
+Steht das Ziel in einem `@if`, gibt es das Element erst nach dem nächsten Rendern. Setz dann den Zustand und plane den Fokus für danach:
+
+```ts
+export class FilterPanel {
+  private readonly injector = inject(Injector);
+  readonly open = signal(false);
+  private readonly firstField = viewChild<ElementRef<HTMLInputElement>>('first');
+
+  show() {
+    this.open.set(true); // @if (open()) rendert das Feld
+    afterNextRender(() => this.firstField()?.nativeElement.focus(), { injector: this.injector });
+  }
+}
+```
+
+Außerhalb des Konstruktors gibt es keinen Injection Context. Darum bekommt `afterNextRender` den Injector als Option mit.
+
+<Deeper>
+- `afterNextRender` läuft laut API-Seite nur im Browser, nie auf dem Server. Damit ist DOM-Code beim Server-Rendering automatisch sicher. Ein globales `document` gibt es dort nicht.
+- `ElementRef.nativeElement` ist laut API-Seite der letzte Ausweg. Für Fokus ist er richtig, denn dafür gibt es kein Binding. Für Klassen, Attribute oder Events nimm Bindings und `host`, siehe [Host Bindings](/angular/host-bindings/).
+- Fokus-Fallen, Fokus zurückgeben beim Schließen und sichtbare Fokus-Ringe liefert das CDK (`cdkTrapFocus`, `FocusMonitor`), siehe [CDK a11y und Angular Aria](/angular/cdk-a11y/).
+</Deeper>
+
+## Typische Fehler
+
+- **Projizierten Inhalt mit `viewChild` suchen:** Was zwischen den Tags steht, ist Content. `contentChild` nehmen.
+- **`contentChildren` und verschachtelte Kinder:** Standard sind nur direkte Kinder. `descendants: true` oder die Hülle entfernen.
+- **Query in fremde Templates:** Keine Query geht in das Template einer anderen Komponente, auch nicht mit `descendants: true`.
+- **`@ViewChild` in `ngOnInit` lesen:** Ohne `static: true` ist es dort `undefined`.
+- **`static: true` für Ziele in `@if`:** Bleibt `undefined` und aktualisiert sich nie.
+- **`.required` für Ziele in `@if`:** Wirft NG0951, sobald das `@if` false ist.
+- **Signal Query im Konstruktor lesen:** Noch keine Ergebnisse. In `computed()`, `effect()`, Handlern oder `afterNextRender()` lesen.
+- **In `ngAfterViewInit` Felder für das Template setzen:** NG0100 oder veraltete Anzeige. Mit `computed()` ableiten.
+- **Zustand per Query in Kinder schreiben:** Brüchig. Kinder injizieren die Gruppe und leiten ab.
+- **`document.querySelector` in Komponenten:** Findet fremde Elemente und bricht beim Server-Rendering. `viewChild` nehmen.
+- **CSS-Selektor als Locator:** Geht nicht. Template-Variable, Klasse oder Marker-Direktive nehmen.
+- **`@ViewChild` für deprecated halten:** Ist es nicht. Umstellen lohnt trotzdem, mit der Migration geht es automatisch.

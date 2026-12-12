@@ -15,7 +15,7 @@ Letzte Aktualisierung: 10. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 77 CSS-, 28 HTML-, 32 Performance- und 38 Accessibility-Lektionen in voller Struktur (Angular-Kurs mit 80 Lektionen läuft, erste Lektionen fertig). Komplett: **alle CSS-Kategorien (77/77)**, **alle Performance-Lektionen (32/32)**, **alle Accessibility-Lektionen (38/38)**; HTML Grundlagen, Formulare, HTML und der Browser |
+| 7. Inhalte nach Kategorien | laufend: 77 CSS-, 28 HTML-, 32 Performance- und 38 Accessibility-Lektionen in voller Struktur (Angular-Kurs läuft: 20 von 80 Lektionen fertig und veröffentlicht). Komplett: **alle CSS-Kategorien (77/77)**, **alle Performance-Lektionen (32/32)**, **alle Accessibility-Lektionen (38/38)**; HTML Grundlagen, Formulare, HTML und der Browser |
 | 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
@@ -172,9 +172,13 @@ Korrekturen an bestehenden Lektionen im Zuge des Ausbaus: `live-regionen` (Gatsb
 
 Bewusst anders als geplant: Im `praxis-audit` läuft axe nicht live in der Demo, sondern zeigt ein vorher gemessenes Ergebnis (axe-core 4.14.1, 11.12.2026). Grund: Turbopack schreibt den axe-Quelltext so um, dass er im iframe nicht startet; eine Regel in `next.config` nur für eine Demo war es nicht wert. Der Abschlusstest (40 Fragen) deckt die 35 Lektionen ab, die beim Schreiben fertig waren; praxis-audit und a11y-interviewfragen sind nur verlinkt.
 
-## Thema Angular (geplant, ab 11. Dezember 2026)
+## Thema Angular (ab 11. Dezember 2026, aktiv seit 12. Dezember 2026)
 
 Kursplan mit 80 Lektionen nach den 24 Themenbereichen des Nutzers, Stand Angular 22.3 (Fakten im Scratchpad `angular-facts.md`, Brief `brief-angular.md`). RxJS 7.8.2 ist installiert, damit Marble-Diagramme echtes RxJS nutzen. Moderne APIs zuerst, klassische gekennzeichnet, API-Status (stabil/experimentell/deprecated/entfernt) je Lektion.
+
+Fertig (20 von 80, mit Demos, Interviewfragen, Übungen und Quiz, noch ohne Karteikarten): angular-ueberblick, bootstrap-standalone, ngmodules, compiler-build, komponenten-aufbau, template-bindings, host-bindings, content-projection, dynamische-komponenten, control-flow, directives, inputs-outputs, queries, kommunikation-strategien, lifecycle-hooks, render-hooks-cleanup, di-grundlagen, provider-arten, injector-hierarchie, signals-grundlagen. Das Thema ist seit 12.12.2026 aktiv; noch nicht geschriebene Lektionen erscheinen im Kursplan als „geplant“. Halbfertige Lektionen werden beim Deploy nicht mitgenommen (nicht committen, solange der Agent arbeitet).
+
+Korrekturen aus den Agenten-Berichten: View Engine für Apps in v12 entfernt (nicht v13); `provideHttpClient()` in Component-`providers` ist zuerst ein TypeScript-Fehler, NG0207 nur zur Laufzeit; `ngOnChanges` meldet auch Signal-Inputs. Gruppe „Komponentenkommunikation“ heißt „Kommunikation zwischen Komponenten“ (lange Großbuchstaben-Eyebrow lief am Handy über; `.eyebrow` darf jetzt umbrechen).
 
 ## Thema Performance
 
