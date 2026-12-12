@@ -113,7 +113,8 @@ export function getRole(el: Element): string {
     case 'textarea':
       return 'textbox';
     case 'select':
-      return (el as HTMLSelectElement).multiple ? 'listbox' : 'combobox';
+      // HTML-AAM: Listbox bei multiple oder size > 1, sonst Combobox
+      return (el as HTMLSelectElement).multiple || (el as HTMLSelectElement).size > 1 ? 'listbox' : 'combobox';
     case 'h1':
     case 'h2':
     case 'h3':

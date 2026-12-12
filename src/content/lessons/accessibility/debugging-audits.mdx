@@ -1,0 +1,860 @@
+---
+title: DevTools, Audits und Tests in CI
+navTitle: DevTools, Audits, CI
+topic: accessibility
+group: testen
+summary: 'Wie du Barrieren mit den DevTools von Chrome, Edge und Firefox findest, Fokusfehler in der Konsole aufspürst, axe-Tests in der CI sinnvoll einrichtest und einen Audit planst, dokumentierst und priorisierst.'
+level: Fortgeschritten
+tags: ['Accessibility-DevTools', 'Fokus debuggen', 'axe in CI', 'Playwright', 'Audit und Priorisierung']
+wcag:
+  - { id: '1.4.3', name: 'Kontrast (Minimum)', level: 'AA', slug: 'contrast-minimum' }
+  - { id: '2.1.2', name: 'Keine Tastaturfalle', level: 'A', slug: 'no-keyboard-trap' }
+  - { id: '2.4.3', name: 'Fokus-Reihenfolge', level: 'A', slug: 'focus-order' }
+  - { id: '2.4.7', name: 'Fokus sichtbar', level: 'AA', slug: 'focus-visible' }
+  - { id: '4.1.2', name: 'Name, Rolle, Wert', level: 'A', slug: 'name-role-value' }
+  - { id: '4.1.3', name: 'Statusmeldungen', level: 'AA', slug: 'status-messages' }
+cheatsheet:
+  - '**Drei Werkzeuge, drei Fragen:** DevTools (Warum ist dieses Element kaputt?), Tests in CI (Ist etwas kaputtgegangen?), Audit (Wie gut ist das ganze Produkt?).'
+  - '**Chrome/Edge:** Elements → Tab *Accessibility*: ARIA-Attribute, *Computed Properties* (Name, Rolle), Schalter für den ganzen Accessibility Tree, *Source Order Viewer*.'
+  - '**Rendering-Panel** (Command Menu → *Show Rendering*): `prefers-reduced-motion`, `prefers-color-scheme`, `forced-colors`, `prefers-contrast`, Sehschwächen simulieren, *Emulate a focused page*.'
+  - '**Kontrast:** Tooltip im Inspect-Modus, *Contrast ratio* im Color Picker, *Contrast issues* in CSS Overview.'
+  - '**Lighthouse:** gewichteter Durchschnitt automatischer Audits, jedes nur bestanden oder nicht. Manuelle Audits zählen nicht. 100 heißt nicht barrierefrei.'
+  - '**Firefox:** Tab *Accessibility* mit *Check for issues* (Contrast, Keyboard, Text Labels), *Show Tabbing Order* (Momentaufnahme) und *Simulate*.'
+  - '**Fokus debuggen:** `focusin` loggen, Live Expression `document.activeElement`. Fokus auf `body` = verloren.'
+  - '**axe in CI:** gemeinsame Konfiguration als Fixture, jeden wichtigen **Zustand** scannen, Regel-IDs ausgeben, Ergebnisse anhängen.'
+  - '**Bekannte Fehler:** lieber Fingerabdruck (Regel + Selektor) als Snapshot als `exclude()`. `exclude()` schaltet für den Bereich **alle** Regeln ab.'
+  - '**Audit:** Umfang, Stichprobe aus Vorlagen und Kernprozessen, Befund mit Kriterium, Ort, Schritten, Auswirkung, Lösung. Blocker zuerst, dann Schwere × Reichweite. Nachtesten.'
+notes:
+  - point: '**Drei Werkzeuge, drei Fragen.**'
+    explain: 'DevTools fragen: Warum ist dieses Element kaputt? Tests in CI fragen: Ist etwas kaputtgegangen? Ein Audit fragt: Wie gut ist das ganze Produkt? Keins ersetzt die anderen.'
+  - point: '**Computed Properties im Accessibility-Tab zeigen Name und Rolle.**'
+    explain: 'Das ist die wichtigste Stelle beim Debuggen. Das HTML kann einen Namen versprechen, den der Browser nicht berechnet. Die Computed Properties haben recht.'
+    code:
+      lang: html
+      code: |
+        <!-- Sieht korrekt aus. Computed Properties zeigen: Name leer. -->
+        <button aria-labelledby="lbl-x"><svg aria-hidden="true">…</svg></button>
+  - point: '**Kontrast findest du in Chrome an drei Stellen.**'
+    explain: 'Im Inspect-Modus als Tooltip, im Color Picker unter *Contrast ratio* und in *CSS Overview* unter *Contrast issues*.'
+    code:
+      lang: css
+      code: |
+        /* zu wenig Kontrast für normalen Text */
+        .hint { color: #9a8fa3; background: #fff; }
+  - point: '**Das Rendering-Panel simuliert Einstellungen des Systems.**'
+    explain: 'Du öffnest es über das Command Menu mit *Show Rendering*. Es simuliert `prefers-reduced-motion`, `prefers-color-scheme`, `forced-colors` und `prefers-contrast`. Dazu kommen Sehschwächen und *Emulate a focused page*.'
+    code:
+      lang: css
+      code: |
+        @media (prefers-reduced-motion: reduce) {
+          .toast { animation: none; }
+        }
+  - point: '**Lighthouse 100 heißt nicht barrierefrei.**'
+    explain: 'Der Score ist ein gewichteter Durchschnitt automatischer Audits. Jedes Audit ist nur bestanden oder nicht. Manuelle Audits zählen nicht in den Score.'
+  - point: '**Firefox: *Check for issues* und *Show Tabbing Order*.**'
+    explain: '*Check for issues* filtert nach Contrast, Keyboard und Text Labels. *Show Tabbing Order* zeigt Nummern an fokussierbaren Elementen. Es ist eine Momentaufnahme: Nachgeladenes erscheint erst nach einem Neustart des Inspektors.'
+  - point: '**Fokus debuggen: `focusin` loggen und `document.activeElement` ansehen.**'
+    explain: 'In Chrome legst du dafür eine Live Expression an. Laut Doku wird sie alle 250 ms neu ausgewertet.'
+    code:
+      lang: js
+      code: |
+        document.addEventListener('focusin', (e) => {
+          console.log('Fokus:', e.target);
+        });
+  - point: '**Steht nach einer Aktion `body` im Fokus, ist der Fokus verloren.**'
+    explain: 'Das fokussierte Element wurde entfernt, und niemand hat den Fokus neu gesetzt. Wähle vorher ein neues Ziel und rufe `focus()` auf. Ein nur mit `opacity: 0` versteckter Bereich bleibt in der Tab-Reihenfolge, `hidden` nimmt ihn heraus.'
+    code:
+      lang: js
+      code: |
+        const next = item.nextElementSibling ?? item.previousElementSibling;
+        item.remove();
+        (next?.querySelector('button') ?? heading).focus();
+  - point: '**Doppelte ids meldet axe-core standardmäßig nicht mehr.**'
+    explain: 'Seit WCAG 2.2 ist 4.1.1 Parsing entfernt. Doppelte ids machen `label for` und ARIA-Verweise trotzdem mehrdeutig. Du findest sie mit einem kleinen Skript.'
+    code:
+      lang: js
+      code: |
+        const ids = [...document.querySelectorAll('[id]')].map((el) => el.id);
+        console.log([...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))]);
+  - point: '**axe prüft nur den Zustand, den die Seite gerade hat.**'
+    explain: 'Scanne jeden wichtigen Zustand einzeln, zum Beispiel erst nach dem Öffnen eines Dialogs. Gib Regel-IDs aus und hänge die Ergebnisse an. Tags und Ausnahmen legst du einmal als Fixture fest.'
+  - point: '**`exclude()` schaltet für den Bereich alle Regeln ab.**'
+    explain: 'Bei vielen Altlasten speicherst du besser einen Fingerabdruck aus Regel und Selektor als Snapshot. Dann schlägt der Test nur bei neuen Verstößen an.'
+  - point: '**Ein Audit hat Stichprobe, Befunde und Priorität.**'
+    explain: 'Wähle eine Stichprobe aus Vorlagen und Kernprozessen. Ein Befund nennt Kriterium, Ort, Schritte, Auswirkung und Lösung. Blocker kommen zuerst, dann Schwere mal Reichweite. Danach testest du nach.'
+terms:
+  - { term: 'Computed Properties', definition: 'Bereich im Accessibility-Tab von Chrome und Edge. Er zeigt, was der Browser für ein Element berechnet hat, etwa Name und Rolle.' }
+  - { term: 'Rendering-Panel', definition: 'Panel der Chrome DevTools, das unter anderem Media Features wie prefers-reduced-motion und Sehschwächen simuliert.' }
+  - { term: 'Live Expression', definition: 'Ein Ausdruck, den die Chrome-Konsole laufend neu auswertet, laut Doku alle 250 Millisekunden. Gut für document.activeElement.' }
+  - { term: 'Fokusverlust', definition: 'Das fokussierte Element verschwindet und niemand setzt den Fokus neu. document.activeElement ist dann body.' }
+  - { term: 'Fingerabdruck (axe)', definition: 'Kurzform eines Verstoßes aus Regel-ID und Selektoren. Als Snapshot gespeichert, schlägt der Test nur bei neuen Verstößen an.' }
+  - { term: 'Stichprobe', definition: 'Die Auswahl von Seiten und Abläufen, die ein Audit wirklich prüft. Sie soll das ganze Produkt gut vertreten.' }
+  - { term: 'Blocker', definition: 'Ein Befund, der eine Aufgabe ganz verhindert, etwa eine Tastaturfalle oder ein Bezahl-Button ohne Namen.' }
+related:
+  - accessibility/testen
+  - accessibility/screenreader-accessibility-tree
+  - accessibility/wcag-verstehen
+  - accessibility/praxis-audit
+  - accessibility/tastatur-fokus
+  - accessibility/bewegung
+  - accessibility/farbe-kontrast
+  - accessibility/recht-bewerbung
+interview:
+  - question: 'Ein Icon-Button wird vom Screenreader nur als „Schalter“ angesagt. Wie gehst du in den DevTools vor?'
+    level: leicht
+    kind: Debugging
+    short: |
+      Element im Elements-Panel auswählen, Tab *Accessibility* öffnen. Unter *Computed Properties* steht der berechnete Name. Ist er leer, fehlt ein Name: sichtbarer Text, `aria-label` oder `aria-labelledby`. Danach im Tab nachsehen, ob der Name jetzt ankommt.
+    detail: |
+      Der Accessibility-Tab zeigt, was der **Browser** an Hilfstechnik meldet. Unter *ARIA Attributes* siehst du die gesetzten Attribute, unter *Computed Properties* das Ergebnis. Liegt das Problem dort richtig, klingt der Screenreader aber trotzdem falsch, liegt es am Screenreader oder an der Kombination. Das prüfst du dann mit dem Screenreader selbst.
+    pitfalls:
+      - 'Nur ins HTML schauen. `aria-labelledby` kann auf eine id zeigen, die es nicht gibt. Erst die Computed Properties zeigen das Ergebnis.'
+  - question: 'Nach dem Löschen eines Eintrags weiß ein Tastatur-Nutzer nicht mehr, wo er ist. Wie findest du die Ursache?'
+    level: mittel
+    kind: Debugging
+    short: |
+      In der Konsole `focusin` loggen oder eine Live Expression mit `document.activeElement` anlegen. Dann löschen. Steht danach `body` da, ist der Fokus verloren: Das fokussierte Element wurde entfernt, und niemand hat den Fokus neu gesetzt.
+    detail: |
+      Lösung: Nach dem Entfernen den Fokus gezielt setzen, etwa auf den nächsten Eintrag oder auf die Überschrift der Liste mit `tabindex="-1"`. Im Test sicherst du das mit `toBeFocused()` ab.
+    example:
+      lang: js
+      code: |
+        document.addEventListener('focusin', (e) => {
+          console.log('Fokus:', e.target);
+        });
+        // Live Expression in Chrome: document.activeElement
+  - question: 'Was misst der Lighthouse-Score für Barrierefreiheit, und was nicht?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Er ist ein gewichteter Durchschnitt automatischer Audits. Jedes Audit ist bestanden oder nicht, Teilpunkte gibt es nicht. Manuelle Prüfungen zählen nicht in den Score. 100 Punkte heißen also nur: Die automatischen Regeln haben nichts gefunden.
+    detail: |
+      Die Gewichte stammen laut Chrome-Doku aus den Einschätzungen von axe, und die Audits gehören zu Regeln von axe-core. Für die CI nimmst du besser axe direkt: Dort wählst du Tags, prüfst mehrere Zustände und bekommst Regel-IDs statt einer Zahl.
+    pitfalls:
+      - '„Lighthouse 100, also barrierefrei.“ Tastatur, Screenreader und Verständlichkeit prüft der Score nicht.'
+  - question: 'Was ist an diesem Test problematisch?'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        await page.goto('/warenkorb');
+        const r = await new AxeBuilder({ page })
+          .exclude('#app')
+          .analyze();
+        expect(r.violations).toEqual([]);
+        await page.getByRole('button', { name: 'Gutschein' }).click();
+    short: |
+      Zwei Dinge. `exclude('#app')` nimmt den ganzen App-Bereich samt Kindern aus, für alle Regeln. Und der Scan läuft vor dem Klick: Was der Button öffnet, wird nie geprüft.
+    detail: |
+      `analyze()` prüft die Seite in ihrem **aktuellen** Zustand. Für Dialoge, Menüs und Fehlermeldungen musst du sie erst öffnen und dann erneut scannen. `exclude()` gehört nur an Bereiche, die du nicht kontrollierst, etwa ein fremdes Widget. Dann als bekannte Lücke notieren.
+  - question: 'Ein altes Projekt hat 300 axe-Verstöße. Wie führst du axe in der CI ein, ohne dass der Build monatelang rot ist?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Den Ist-Stand als Fingerabdruck speichern: pro Verstoß Regel-ID und Selektoren, als Snapshot. Dann schlägt der Test nur bei **neuen** Verstößen an. Die alten arbeitest du nach Priorität ab und aktualisierst den Snapshot, wenn welche wegfallen.
+    detail: |
+      Playwright rät davon ab, die ganze `violations`-Liste zu speichern, weil HTML-Schnipsel darin sich ständig ändern. `disableRules()` für eine Regel mit vielen Altlasten geht auch, schaltet die Regel aber überall ab, auch für neuen Code. `exclude()` ist noch grober. Wichtig ist ein Plan: Wer baut die Altlasten bis wann ab?
+    pitfalls:
+      - 'Den Snapshot bei jedem roten Build einfach aktualisieren. Dann prüft der Test nichts mehr.'
+  - question: 'Wie planst und priorisierst du einen Accessibility-Audit?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Nach WCAG-EM: Umfang und Ziel festlegen (etwa WCAG 2.2 AA), das Produkt erkunden, eine Stichprobe aus typischen Vorlagen und Kernprozessen wählen, prüfen, berichten. Jeder Befund nennt Kriterium, Ort, Schritte, Auswirkung und Lösung. Zuerst kommen Blocker in Kernprozessen, dann Schwere mal Reichweite.
+    detail: |
+      - Eine Vorlage, die auf 500 Seiten steckt, behebst du einmal und hilfst 500 Seiten.
+      - Nach dem Beheben wird nachgetestet, am besten mit denselben Schritten aus dem Befund.
+      - Aus einer Stichprobe folgt laut WCAG-EM keine Konformitätserklärung für die ganze Website.
+      Wie du WCAG-EM liest, steht in [WCAG-Erfolgskriterien lesen und anwenden](/accessibility/wcag-verstehen/).
+exercises:
+  - title: 'Der unsichtbare Fokus: Fehler finden und beheben'
+    task: |
+      Mit Tab landet der Fokus nach „Filter“ zweimal im Nichts. Finde den Fehler und behebe ihn. Das Panel soll weiter auf- und zugehen.
+    start:
+      lang: html
+      code: |
+        <button aria-expanded="false" aria-controls="filter">Filter</button>
+        <div id="filter" class="panel">
+          <label><input type="checkbox"> reduziert</label>
+          <label><input type="checkbox"> auf Lager</label>
+        </div>
+        <style>
+          .panel { opacity: 0; height: 0; overflow: hidden; }
+          .panel.open { opacity: 1; height: auto; }
+        </style>
+    goal: |
+      Bei geschlossenem Panel springt Tab von „Filter“ direkt zum nächsten sichtbaren Element. Offen sind beide Checkboxen erreichbar.
+    hint: |
+      `opacity: 0` und `height: 0` verstecken nur fürs Auge. Was nimmt ein Element aus der Tab-Reihenfolge?
+    solution:
+      lang: html
+      code: |
+        <button aria-expanded="false" aria-controls="filter">Filter</button>
+        <div id="filter" class="panel" hidden>
+          <label><input type="checkbox"> reduziert</label>
+          <label><input type="checkbox"> auf Lager</label>
+        </div>
+        <script>
+          const btn = document.querySelector('[aria-controls="filter"]');
+          const panel = document.getElementById('filter');
+          btn.addEventListener('click', () => {
+            const open = btn.getAttribute('aria-expanded') === 'true';
+            btn.setAttribute('aria-expanded', String(!open));
+            // hidden = nicht gerendert, also auch nicht fokussierbar
+            panel.hidden = open;
+          });
+        </script>
+    explanation: |
+      Was nicht gerendert wird (`hidden`, `display: none`), bekommt keinen Fokus und steht nicht im Accessibility Tree. `opacity: 0` lässt beides bestehen. Firefox zeigt so etwas mit *Show Tabbing Order*: Die Nummern stehen an Stellen, wo nichts zu sehen ist. Mehr in [hidden, inert, aria-hidden und visuell versteckt](/accessibility/verstecken/).
+  - title: Die Tab-Reihenfolge im Test festschreiben
+    task: |
+      Schreib einen Playwright-Test für eine Kopfzeile: Nach dem Laden führt Tab der Reihe nach zu „Zum Inhalt springen“, „Startseite“, „Suche“ und „Warenkorb“.
+    goal: |
+      Der Test drückt echte Tasten und prüft nach jedem Tab den zugänglichen Namen des fokussierten Elements.
+    hint: |
+      `page.locator(':focus')` findet das fokussierte Element. Für den Namen gibt es `toHaveAccessibleName()`.
+    solution:
+      lang: ts
+      code: |
+        test('Kopfzeile: Tab-Reihenfolge', async ({ page }) => {
+          await page.goto('/');
+          const expected = ['Zum Inhalt springen', 'Startseite', 'Suche', 'Warenkorb'];
+          for (const name of expected) {
+            await page.keyboard.press('Tab');
+            await expect(page.locator(':focus')).toHaveAccessibleName(name);
+          }
+        });
+    explanation: |
+      axe sieht nur einen Zustand. Ob die Reihenfolge stimmt, zeigt erst ein Test mit Tasten. `toHaveAccessibleName()` prüft den Namen, den der Browser berechnet, nicht nur den Text. Rutscht ein Element in der Reihenfolge, nennt der Fehler den Namen, der stattdessen kam.
+  - title: Einen Befund aufschreiben
+    task: |
+      Im Audit fällt dir auf: Im Checkout öffnet „Gutschein einlösen“ einen Dialog. Mit Escape geht er zu, danach steht der Fokus auf `body`. Schreib den Befund so auf, dass ihn jemand ohne dich nachstellen und beheben kann.
+    goal: |
+      Der Befund hat Titel, Kriterium, Ort, Schritte, Ist, Soll, Auswirkung, Priorität und einen Lösungsvorschlag.
+    hint: |
+      Welches Kriterium regelt eine sinnvolle Fokus-Reihenfolge? Liegt der Dialog in einem Kernprozess?
+    solution:
+      lang: text
+      code: |
+        Titel:      Fokus geht nach Schließen des Gutschein-Dialogs verloren
+        Kriterium:  2.4.3 Fokus-Reihenfolge (A)
+        Ort:        /checkout, Schritt "Zahlung", Dialog "Gutschein einlösen"
+        Umgebung:   Chrome (Version notieren), Windows 11, nur Tastatur
+        Schritte:   1. Mit Tab zu "Gutschein einlösen", Enter
+                    2. Esc drücken
+        Ist:        document.activeElement ist body
+        Soll:       Fokus wieder auf "Gutschein einlösen"
+        Auswirkung: Tastatur- und Screenreader-Nutzer verlieren im
+                    Checkout die Position (Kernprozess)
+        Priorität:  hoch
+        Lösung:     <dialog> mit showModal() und close() nutzen oder
+                    Fokus nach dem Schließen auf den Auslöser setzen
+    explanation: |
+      Ein guter Befund ist nachprüfbar und unabhängig von dir. Die Schritte dienen später auch zum Nachtesten. Umgebung und Version gehören dazu, weil Verhalten je nach Browser und Hilfstechnik abweichen kann. Die Werte in der Lösung sind ein Beispiel.
+quiz:
+  - question: 'Lighthouse zeigt für Barrierefreiheit 100 Punkte. Was heißt das?'
+    options:
+      - 'Die Seite erfüllt WCAG 2.2 AA.'
+      - 'Alle automatischen Audits im Score sind bestanden. Manuelle Prüfungen zählen nicht mit.'
+      - 'Ein Screenreader-Test wurde automatisch ausgeführt.'
+      - 'Die Seite hat höchstens kleine Fehler.'
+    answer: 1
+    explanation: |
+      Der Score ist ein gewichteter Durchschnitt automatischer Audits, jedes nur bestanden oder nicht. Manuelle Audits fließen laut Chrome-Doku nicht ein. Tastatur, Screenreader und Verständlichkeit prüfst du weiter selbst.
+  - question: 'Du schaltest in Firefox *Show Tabbing Order* ein. Danach lädt die Seite neue Buttons nach. Was zeigt das Overlay?'
+    kind: Vorhersage
+    options:
+      - 'Die neuen Buttons bekommen sofort Nummern.'
+      - 'Die neuen Buttons fehlen, bis du den Inspektor neu startest.'
+      - 'Das Overlay schaltet sich ab.'
+    answer: 1
+    explanation: |
+      Laut Firefox-Doku ist das Overlay eine Momentaufnahme. Neue fokussierbare Elemente erscheinen erst, wenn du den Accessibility Inspector neu startest.
+  - question: 'Wie testest du in Chrome, ob deine Animationen bei „Bewegung reduzieren“ aufhören, ohne dein System umzustellen?'
+    options:
+      - 'Im Lighthouse-Panel die Kategorie Accessibility wählen.'
+      - 'Im Rendering-Panel prefers-reduced-motion auf reduce stellen.'
+      - 'Im Accessibility-Tab den ganzen Baum einschalten.'
+      - 'Im Device-Modus ein Handy wählen.'
+    answer: 1
+    explanation: |
+      Das Rendering-Panel (Command Menu → *Show Rendering*) emuliert Media Features wie `prefers-reduced-motion`, `prefers-color-scheme`, `forced-colors` und `prefers-contrast`. In Playwright geht das mit `page.emulateMedia({ reducedMotion: 'reduce' })`.
+  - question: 'Zwei Elemente haben dieselbe id. Keine ARIA-Referenz zeigt darauf. Du rufst `axe.run()` ohne Optionen auf (axe-core 4.14). Was meldet axe?'
+    kind: Vorhersage
+    options:
+      - 'Einen Verstoß der Regel duplicate-id'
+      - 'Nichts, die Regel duplicate-id ist veraltet und standardmäßig aus'
+      - 'Einen Fall unter incomplete'
+    answer: 1
+    explanation: |
+      Seit WCAG 2.2 ist 4.1.1 Parsing entfernt. axe-core führt `duplicate-id` deshalb als veraltete Regel, standardmäßig aus. Nur `duplicate-id-aria` prüft noch ids, auf die ARIA verweist. Doppelte ids findest du mit einem kleinen Skript in der Konsole.
+  - question: '`new AxeBuilder({ page }).exclude(''.chat'')` schaltet für `.chat` und alle Kinder nur die Kontrast-Regel ab.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. `exclude()` nimmt das Element samt Kindern aus, und zwar für **alle** Regeln. Für einzelne Regeln gibt es `disableRules()`, das wirkt dann aber auf der ganzen Seite.
+  - question: 'Der Test findet keinen Fehler, obwohl der Filter-Dialog Buttons ohne Namen hat. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        await page.goto('/produkte');
+        const r = await new AxeBuilder({ page }).analyze();
+        expect(r.violations.map((v) => v.id)).toEqual([]);
+        await page.getByRole('button', { name: 'Filter' }).click();
+    options:
+      - 'axe prüft keine Buttons.'
+      - 'Der Scan lief, bevor der Dialog offen war. analyze() prüft nur den aktuellen Zustand.'
+      - 'getByRole hat den Dialog versteckt.'
+    answer: 1
+    explanation: |
+      Erst öffnen, auf den Dialog warten, dann erneut scannen. Jeder wichtige Zustand braucht einen eigenen Scan.
+  - question: 'Was gehört in einen guten Audit-Befund? (Mehrere richtig)'
+    options:
+      - 'Betroffenes Erfolgskriterium und Ort'
+      - 'Schritte zum Nachstellen'
+      - 'Der Lighthouse-Score der Seite'
+      - 'Auswirkung und Lösungsvorschlag'
+    answer: [0, 1, 3]
+    explanation: |
+      Mit Kriterium, Ort, Schritten, Auswirkung und Lösung kann jemand anderes den Fehler finden, beheben und nachtesten. Ein Score sagt über den einzelnen Befund nichts.
+sources:
+  - { title: 'Chrome for Developers: Accessibility features reference', url: 'https://developer.chrome.com/docs/devtools/accessibility/reference' }
+  - { title: 'Chrome for Developers: Make your website more readable (Kontrast)', url: 'https://developer.chrome.com/docs/devtools/accessibility/contrast' }
+  - { title: 'Chrome for Developers: Emulate CSS media features', url: 'https://developer.chrome.com/docs/devtools/rendering/emulate-css' }
+  - { title: 'Chrome for Developers: Apply effects (Emulate vision deficiencies, Emulate a focused page)', url: 'https://developer.chrome.com/docs/devtools/rendering/apply-effects' }
+  - { title: 'Chrome for Developers: Rendering tab overview', url: 'https://developer.chrome.com/docs/devtools/rendering' }
+  - { title: 'Chrome for Developers: CSS Overview', url: 'https://developer.chrome.com/docs/devtools/css-overview' }
+  - { title: 'Chrome for Developers: Live Expressions', url: 'https://developer.chrome.com/docs/devtools/console/live-expressions' }
+  - { title: 'Chrome for Developers: Lighthouse accessibility scoring', url: 'https://developer.chrome.com/docs/lighthouse/accessibility/scoring' }
+  - { title: 'Firefox Source Docs: Accessibility Inspector', url: 'https://source.firefox.dev/docs/devtools-user/accessibility_inspector/' }
+  - { title: 'WebKit: Web Inspector Reference, Audit Tab', url: 'https://webkit.org/web-inspector/audit-tab/' }
+  - { title: 'Playwright: Accessibility testing', url: 'https://playwright.dev/docs/accessibility-testing' }
+  - { title: 'Playwright: LocatorAssertions (toHaveAccessibleName, toHaveRole, toMatchAriaSnapshot)', url: 'https://playwright.dev/docs/api/class-locatorassertions' }
+  - { title: 'Playwright: page.emulateMedia()', url: 'https://playwright.dev/docs/api/class-page#page-emulate-media' }
+  - { title: '@axe-core/playwright (README)', url: 'https://github.com/dequelabs/axe-core-npm/blob/develop/packages/playwright/README.md' }
+  - { title: 'axe-core: API-Dokumentation', url: 'https://github.com/dequelabs/axe-core/blob/develop/doc/API.md' }
+  - { title: 'axe-core: Rule Descriptions', url: 'https://github.com/dequelabs/axe-core/blob/develop/doc/rule-descriptions.md' }
+  - { title: 'Pa11y CI (GitHub)', url: 'https://github.com/pa11y/pa11y-ci' }
+  - { title: 'Testing Library: ByRole', url: 'https://testing-library.com/docs/queries/byrole/' }
+  - { title: 'W3C WebDriver: Get Computed Role und Get Computed Label', url: 'https://www.w3.org/TR/webdriver2/#get-computed-role' }
+  - { title: 'W3C: WCAG Evaluation Methodology (WCAG-EM)', url: 'https://www.w3.org/TR/WCAG-EM/' }
+  - { title: 'W3C WAI: WCAG-EM Report Tool', url: 'https://www.w3.org/WAI/eval/report-tool/' }
+---
+
+import Analogy from '@/components/site/Analogy';
+import Callout from '@/components/site/Callout';
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import { FocusDetective, AxeConfigLab, PrioritySorter } from '@/components/react/demos/debugging-audits/DebuggingAuditsDemos';
+
+## Kurz gesagt
+
+In [Barrierefreiheit testen](/accessibility/testen/) hast du gelernt, *was* du prüfst: Tastatur, Screenreader, Zoom, und was automatische Tools finden und was nicht. Hier geht es um das *Wie* im Alltag: Wo du in den DevTools nachsiehst, wie du einen Fokusfehler einkreist, wie ein axe-Test in der CI (der automatischen Prüfung bei jedem Commit) robust wird und wie ein Audit abläuft.
+
+<Analogy title="Stell dir vor: ein Haus prüfen">
+Die DevTools sind deine **Lupe**: Du schaust dir eine Steckdose genau an. Der Test in der CI ist der **Rauchmelder**: Er schlägt an, wenn etwas Neues schiefgeht. Der Audit ist die **Hausbegehung**: Jemand geht systematisch durch alle wichtigen Räume und schreibt einen Bericht.
+</Analogy>
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 172" role="img" aria-labelledby="dba-fig-tools-title">
+    <title id="dba-fig-tools-title">Drei Werkzeuge nebeneinander. DevTools: ein Element, jetzt, Frage warum ist es kaputt. Tests in CI: wichtige Seiten und Zustände, bei jedem Commit, Frage ist etwas kaputtgegangen. Audit: Stichprobe des ganzen Produkts, regelmäßig, Frage wie gut ist es insgesamt.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" textAnchor="middle">
+      <rect x="4" y="6" width="112" height="160" rx="10" fill="#f3eef5" stroke="#8c7799" />
+      <text x="60" y="30" fill="#1e1226" fontWeight="700" fontSize="13.5">DevTools</text>
+      <text x="60" y="58" fill="#1e1226">ein Element</text>
+      <text x="60" y="76" fill="#1e1226">jetzt, von Hand</text>
+      <line x1="16" y1="92" x2="104" y2="92" stroke="#8c7799" />
+      <text x="60" y="114" fill="#5b4a63">„Warum ist</text>
+      <text x="60" y="131" fill="#5b4a63">das kaputt?“</text>
+      <rect x="124" y="6" width="112" height="160" rx="10" fill="#fbe3ee" stroke="#c21366" />
+      <text x="180" y="30" fill="#1e1226" fontWeight="700" fontSize="13.5">Tests in CI</text>
+      <text x="180" y="58" fill="#1e1226">Seiten, Zustände</text>
+      <text x="180" y="76" fill="#1e1226">jeder Commit</text>
+      <line x1="136" y1="92" x2="224" y2="92" stroke="#c21366" />
+      <text x="180" y="114" fill="#5b4a63">„Ist etwas</text>
+      <text x="180" y="131" fill="#5b4a63">kaputtgegangen?“</text>
+      <rect x="244" y="6" width="112" height="160" rx="10" fill="#f3eef5" stroke="#8c7799" />
+      <text x="300" y="30" fill="#1e1226" fontWeight="700" fontSize="13.5">Audit</text>
+      <text x="300" y="58" fill="#1e1226">Stichprobe</text>
+      <text x="300" y="76" fill="#1e1226">regelmäßig</text>
+      <line x1="256" y1="92" x2="344" y2="92" stroke="#8c7799" />
+      <text x="300" y="114" fill="#5b4a63">„Wie gut ist</text>
+      <text x="300" y="131" fill="#5b4a63">es insgesamt?“</text>
+    </g>
+  </svg>
+  <figcaption>Schema. Drei Werkzeuge beantworten drei verschiedene Fragen. Keins ersetzt die anderen.</figcaption>
+</figure>
+
+```js
+// Ein erster Handgriff für jede Fehlersuche: Wo ist der Fokus gerade?
+console.log(document.activeElement);
+```
+
+## Chrome und Edge: Accessibility, Kontrast, Rendering
+
+Edge basiert auf Chromium. Die Beschreibung folgt der Chrome-Doku, in Edge können Namen und Orte etwas abweichen.
+
+### Der Accessibility-Tab
+
+Wähl im Panel *Elements* ein Element aus und öffne den Tab *Accessibility* (er kann unter *More Tabs* liegen). Du siehst:
+
+- **ARIA Attributes:** alle ARIA-Attribute des Elements.
+- **Computed Properties:** was der Browser berechnet hat, vor allem **Name** und **Rolle**. Das ist die wichtigste Stelle beim Debuggen.
+- **Show accessibility tree:** Der Schalter ersetzt den DOM-Baum durch den Accessibility Tree der ganzen Seite. Was der Baum ist, erklärt [Screenreader und der Accessibility Tree](/accessibility/screenreader-accessibility-tree/).
+- **Source Order Viewer:** Mit *Show source order* nummeriert Chrome die Elemente nach ihrer Reihenfolge im Quelltext. So siehst du, wo CSS die sichtbare Reihenfolge umstellt.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 196" role="img" aria-labelledby="dba-fig-pane-title">
+    <title id="dba-fig-pane-title">Vereinfachte Skizze des Accessibility-Tabs. Links der DOM-Baum mit einem ausgewählten button-Element. Rechts drei Bereiche: ARIA Attributes mit aria-labelledby gleich lbl-x, Computed Properties mit Name leer und Rolle button, darunter der Hinweis: Name leer, weil die id lbl-x fehlt.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12">
+      <rect x="4" y="6" width="150" height="184" rx="8" fill="#f3eef5" stroke="#8c7799" />
+      <text x="14" y="26" fill="#5b4a63" fontWeight="700">Elements</text>
+      <text x="14" y="52" fill="#1e1226" fontFamily="ui-monospace, monospace" fontSize="11">&lt;header&gt;</text>
+      <rect x="18" y="62" width="130" height="22" rx="4" fill="#fbe3ee" stroke="#c21366" />
+      <text x="24" y="77" fill="#1e1226" fontFamily="ui-monospace, monospace" fontSize="11">&lt;button&gt;</text>
+      <text x="24" y="102" fill="#1e1226" fontFamily="ui-monospace, monospace" fontSize="11">  &lt;svg&gt;</text>
+      <text x="14" y="126" fill="#1e1226" fontFamily="ui-monospace, monospace" fontSize="11">&lt;/header&gt;</text>
+      <rect x="162" y="6" width="194" height="184" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="172" y="26" fill="#5b4a63" fontWeight="700">Accessibility</text>
+      <text x="172" y="50" fill="#1e1226" fontWeight="700">ARIA Attributes</text>
+      <text x="180" y="68" fill="#1e1226" fontFamily="ui-monospace, monospace" fontSize="11">aria-labelledby: lbl-x</text>
+      <text x="172" y="94" fill="#1e1226" fontWeight="700">Computed Properties</text>
+      <text x="180" y="112" fill="#a3153f" fontFamily="ui-monospace, monospace" fontSize="11">Name: ""</text>
+      <text x="180" y="129" fill="#1e1226" fontFamily="ui-monospace, monospace" fontSize="11">Role: button</text>
+      <rect x="170" y="142" width="178" height="40" rx="6" fill="#fbe3ee" />
+      <text x="178" y="158" fill="#1e1226">Name leer: Die id lbl-x</text>
+      <text x="178" y="174" fill="#1e1226">gibt es auf der Seite nicht.</text>
+    </g>
+  </svg>
+  <figcaption>Vereinfachte Skizze, nicht das echte Aussehen. Das HTML sagt „hat einen Namen“, die Computed Properties sagen „leer“. Die Computed Properties haben recht.</figcaption>
+</figure>
+
+```html
+<!-- Sieht korrekt aus. Computed Properties zeigen: Name leer. -->
+<button aria-labelledby="lbl-x"><svg aria-hidden="true">…</svg></button>
+<span id="lbl-search" hidden>Suchen</span>
+```
+
+### Kontrast prüfen
+
+Wie Kontrast berechnet wird, steht in [Farbe und Kontrast](/accessibility/farbe-kontrast/). In Chrome findest du schlechte Werte an drei Stellen:
+
+1. **Inspect-Modus:** Fahr mit der Maus über Text. Der Tooltip zeigt den Kontrast, bei zu wenig mit Warnzeichen.
+2. **Color Picker:** Klick im Styles-Bereich auf das Farbfeld neben `color`. Der Abschnitt *Contrast ratio* zeigt, ob AA oder AAA erreicht ist. Zwei Linien im Farbfeld zeigen die Grenzen, und *Use suggested color* schlägt eine passende Farbe vor.
+3. **CSS Overview:** Unter *More tools* → *CSS Overview* → *Capture overview*. Im Bereich *Colors* listet *Contrast issues* alle Texte mit zu wenig Kontrast, mit Link ins Elements-Panel. Chrome kennzeichnet CSS Overview als Vorschau-Funktion.
+
+```css
+/* Contrast ratio im Color Picker: hier zu wenig für normalen Text */
+.hint { color: #9a8fa3; background: #fff; }
+```
+
+### Das Rendering-Panel: Einstellungen simulieren
+
+Viele Einstellungen hängen am Betriebssystem. Das Rendering-Panel simuliert sie für den aktuellen Tab. Du öffnest es über das Command Menu: <kbd>Strg</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> (Mac: <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>), „rendering“ tippen, *Show Rendering* wählen.
+
+| Einstellung im Rendering-Panel | Was du damit prüfst | Mehr dazu |
+|---|---|---|
+| `prefers-reduced-motion: reduce` | Hören Animationen auf? | [Bewegung und Animation](/accessibility/bewegung/) |
+| `prefers-color-scheme: dark` | Reichen Kontraste auch im dunklen Design? | [Farbe und Kontrast](/accessibility/farbe-kontrast/) |
+| `forced-colors: active` | Bleiben Rahmen, Icons und Fokus im Kontrastmodus sichtbar? | [Farbe und Kontrast](/accessibility/farbe-kontrast/) |
+| `prefers-contrast: more` | Greift dein Stil für mehr Kontrast? | |
+| *Emulate vision deficiencies* | Unscharf, wenig Kontrast, Protanopie, Deuteranopie, Tritanopie, Achromatopsie | [Farbe und Kontrast](/accessibility/farbe-kontrast/) |
+| *Emulate a focused page* | Menüs und Datepicker bleiben offen, während du in den DevTools klickst | |
+
+```css
+/* Diese Regel greift erst, wenn du reduce im Rendering-Panel wählst */
+@media (prefers-reduced-motion: reduce) {
+  .toast { animation: none; }
+}
+```
+
+Für Fokusstile hilft noch ein Trick: Im Styles-Bereich erzwingt der Knopf *:hov* Zustände wie `:focus` und `:focus-visible`. So prüfst du den Fokusrahmen, ohne dass er beim Klick in die DevTools verschwindet.
+
+<Deeper>
+- Eine Simulation ist eine Näherung. *Emulate vision deficiencies* zeigt eine Annäherung, wie Farben wirken. Den echten Kontrastmodus von Windows ersetzt `forced-colors: active` nicht ganz, denn dort wählt das System die Farben.
+- *Emulate a focused page* setzt laut Chrome-Doku `document.visibilityState` auf `visible` und unterdrückt das Ereignis `visibilitychange`. Code, der darauf hört, verhält sich dann anders als sonst.
+- Die gleichen Media Features stellst du in Playwright mit `page.emulateMedia()` ein: `reducedMotion`, `colorScheme`, `forcedColors` und seit Version 1.51 auch `contrast`.
+</Deeper>
+
+### Lighthouse richtig einordnen
+
+Lighthouse ist im DevTools-Panel *Lighthouse* eingebaut. Wähl die Kategorie *Accessibility* und starte die Analyse. Was der Score bedeutet, steht in der Chrome-Doku:
+
+- Er ist ein **gewichteter Durchschnitt** aller Accessibility-Audits. Die Gewichte stammen aus den Einschätzungen von axe, die Audits gehören zu Regeln von axe-core.
+- Jedes Audit ist **bestanden oder nicht**. Fehlt nur einem von zehn Buttons der Name, ist das ganze Audit durchgefallen.
+- **Manuelle Audits** zeigt Lighthouse als Hinweis an, sie zählen aber nicht in den Score.
+
+Ein voller Score heißt also nur: Die automatischen Regeln haben nichts gefunden. Warum das bei Weitem nicht alles ist, steht in [Barrierefreiheit testen](/accessibility/testen/#was-finden-automatische-tools-wirklich).
+
+```text
+Lighthouse Accessibility: 100
+= alle automatischen Audits im Score bestanden
+≠ per Tastatur bedienbar, sinnvoll beschriftet, verständlich
+```
+
+## Firefox und Safari
+
+### Der Accessibility Inspector in Firefox
+
+Firefox hat einen eigenen Tab *Accessibility* in den Entwicklerwerkzeugen. Schneller geht es per Rechtsklick auf ein Element: *Inspect Accessibility Properties*. Links steht der Baum mit Rolle und Name, rechts die Details: `name`, `role`, `description`, `states`, `relations` und mehr.
+
+Drei Funktionen sind besonders nützlich:
+
+- **Check for issues:** Filter für *Contrast*, *Keyboard* und *Text Labels*. Der Baum zeigt dann nur Elemente mit diesem Problem, rechts steht unter *Checks*, was genau fehlt.
+- **Show Tabbing Order:** ein Overlay mit einer Nummer an jedem fokussierbaren Element. Ideal, um Sprünge in der Reihenfolge und unsichtbare Fokusziele zu finden. Achtung: Es ist eine **Momentaufnahme**. Was später nachgeladen wird, erscheint erst nach einem Neustart des Inspektors.
+- **Simulate:** zeigt die Seite mit Farbsehschwächen oder geringerer Kontrastwahrnehmung.
+
+Per Rechtsklick auf einen Eintrag im Baum gibt es außerdem *Print to JSON*. Das ist praktisch, um den Baum vorher und nachher zu vergleichen.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="dba-fig-tab-title">
+    <title id="dba-fig-tab-title">Skizze des Overlays Show Tabbing Order. Eine Kopfzeile mit Button Filter, Nummer 1. Daneben eine gestrichelte leere Fläche mit den Nummern 2 und 3: Dort liegen unsichtbare Checkboxen. Darunter Entfernen-Buttons mit den Nummern 4 und 5. Hinweis: Nummern ohne sichtbares Element deuten auf versteckte, aber fokussierbare Elemente.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12">
+      <rect x="4" y="6" width="352" height="138" rx="10" fill="#ffffff" stroke="#8c7799" />
+      <rect x="18" y="20" width="70" height="28" rx="14" fill="#ffffff" stroke="#6b5a75" />
+      <text x="53" y="39" fill="#1e1226" textAnchor="middle" fontWeight="600">Filter</text>
+      <circle cx="90" cy="20" r="10" fill="#1e1226" />
+      <text x="90" y="24" fill="#ffffff" textAnchor="middle" fontSize="11" fontWeight="700">1</text>
+      <rect x="110" y="18" width="232" height="34" rx="6" fill="#fbe3ee" stroke="#a3153f" strokeDasharray="4 3" />
+      <circle cx="150" cy="35" r="10" fill="#a3153f" />
+      <text x="150" y="39" fill="#ffffff" textAnchor="middle" fontSize="11" fontWeight="700">2</text>
+      <circle cx="250" cy="35" r="10" fill="#a3153f" />
+      <text x="250" y="39" fill="#ffffff" textAnchor="middle" fontSize="11" fontWeight="700">3</text>
+      <text x="18" y="76" fill="#1e1226">Laufschuhe</text>
+      <rect x="250" y="62" width="88" height="24" rx="12" fill="#ffffff" stroke="#6b5a75" />
+      <text x="294" y="78" fill="#1e1226" textAnchor="middle">Entfernen</text>
+      <circle cx="340" cy="62" r="10" fill="#1e1226" />
+      <text x="340" y="66" fill="#ffffff" textAnchor="middle" fontSize="11" fontWeight="700">4</text>
+      <text x="18" y="106" fill="#1e1226">Regenjacke</text>
+      <rect x="250" y="92" width="88" height="24" rx="12" fill="#ffffff" stroke="#6b5a75" />
+      <text x="294" y="108" fill="#1e1226" textAnchor="middle">Entfernen</text>
+      <circle cx="340" cy="92" r="10" fill="#1e1226" />
+      <text x="340" y="96" fill="#ffffff" textAnchor="middle" fontSize="11" fontWeight="700">5</text>
+      <text x="18" y="134" fill="#a3153f" fontWeight="700">2 und 3: Nummern ohne sichtbares Element</text>
+    </g>
+  </svg>
+  <figcaption>Vereinfachte Skizze. Stehen Nummern an leeren Stellen, ist dort etwas fokussierbar, aber unsichtbar.</figcaption>
+</figure>
+
+```text
+Firefox: Rechtsklick auf Element → Inspect Accessibility Properties
+         Tab Accessibility → Check for issues → Keyboard
+```
+
+### Safari
+
+Safari hat im Web Inspector einen Tab *Audit*. Dort ist ein Audit *Accessibility* schon eingebaut, laut WebKit „eine Handvoll Tests“ für gute Praxis im DOM. Fehlerhafte Knoten erscheinen als DOM-Baum, von dem du ins Elements-Panel springst. Für den Alltag reicht das als Ergänzung. Wichtiger ist auf dem Mac der Test mit VoiceOver, siehe [Barrierefreiheit testen](/accessibility/testen/#mit-dem-screenreader-testen).
+
+## Debugging in der Konsole
+
+Manche Fehler siehst du in keinem Panel. Fokusfehler etwa passieren zwischen zwei Momenten. Dann hilft die Konsole.
+
+### Fokus beobachten
+
+Zwei Werkzeuge reichen für fast jeden Fokusfehler:
+
+```js
+// 1. Jeden Fokuswechsel protokollieren. focusin bubbelt, focus nicht.
+document.addEventListener('focusin', (e) => {
+  console.log('Fokus:', e.target);
+});
+
+// 2. In Chrome: Konsole → "Create live expression" → document.activeElement
+//    Der Wert wird laut Doku alle 250 ms neu ausgewertet.
+```
+
+Typische Muster im Protokoll:
+
+- **Fokus landet auf `body`:** Das fokussierte Element wurde entfernt oder versteckt, und niemand hat den Fokus neu gesetzt. Man nennt das **Fokusverlust**.
+- **Fokus landet auf etwas Unsichtbarem:** Ein Element ist nur mit `opacity: 0`, `height: 0` oder außerhalb des Bildschirms versteckt. Es bleibt in der Tab-Reihenfolge.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 120" role="img" aria-labelledby="dba-fig-loss-title">
+    <title id="dba-fig-loss-title">Ablauf eines Fokusverlusts in drei Schritten. Schritt 1: Fokus auf Entfernen. Schritt 2: Der Button wird aus dem DOM gelöscht. Schritt 3: document.activeElement ist body, der Fokus ist verloren. Darunter die Lösung: vor dem Löschen ein neues Ziel wählen und focus() aufrufen.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" textAnchor="middle">
+      <rect x="4" y="8" width="104" height="52" rx="8" fill="#f3eef5" stroke="#8c7799" />
+      <text x="56" y="30" fill="#1e1226" fontWeight="700">1 Fokus auf</text>
+      <text x="56" y="47" fill="#1e1226">„Entfernen“</text>
+      <path d="M110 34 h16" stroke="#5b4a63" strokeWidth="2" />
+      <path d="M126 34 l-6 -4 v8 z" fill="#5b4a63" />
+      <rect x="128" y="8" width="104" height="52" rx="8" fill="#f3eef5" stroke="#8c7799" />
+      <text x="180" y="30" fill="#1e1226" fontWeight="700">2 Button</text>
+      <text x="180" y="47" fill="#1e1226">gelöscht</text>
+      <path d="M234 34 h16" stroke="#5b4a63" strokeWidth="2" />
+      <path d="M250 34 l-6 -4 v8 z" fill="#5b4a63" />
+      <rect x="252" y="8" width="104" height="52" rx="8" fill="#fbe3ee" stroke="#a3153f" />
+      <text x="304" y="30" fill="#a3153f" fontWeight="700">3 Fokus:</text>
+      <text x="304" y="47" fill="#a3153f" fontFamily="ui-monospace, monospace" fontSize="11.5">body</text>
+      <rect x="4" y="74" width="352" height="38" rx="8" fill="#e3f3ee" stroke="#0e5c4b" />
+      <text x="180" y="98" fill="#0e5c4b" fontWeight="700">Lösung: neues Ziel wählen, dann focus()</text>
+    </g>
+  </svg>
+  <figcaption>Schema. Der Browser setzt den Fokus nicht von selbst auf ein sinnvolles Ziel. Das musst du tun.</figcaption>
+</figure>
+
+Probier es aus. Die Merkliste hat zwei versteckte Fokusfehler. Das Protokoll unter der Demo ist ein `focusin`-Listener, nur an der Demo. Die Messwerte liest die Seite aus `document.activeElement` und `checkVisibility()`:
+
+<div className="not-prose demo-island" data-pagefind-ignore><FocusDetective /></div>
+
+Die beiden Korrekturen im Code:
+
+<CodeCompare
+  lang="js"
+  stacked
+  badNote="Das Panel ist nur unsichtbar. Nach dem Löschen setzt niemand den Fokus."
+  goodNote="hidden nimmt das Panel aus der Tab-Reihenfolge. Nach dem Löschen bekommt ein sinnvolles Ziel den Fokus."
+  bad={`panel.style.opacity = open ? '1' : '0';
+
+button.addEventListener('click', () => {
+  item.remove();
+});`}
+  good={`// Nicht gerendert = nicht fokussierbar
+panel.hidden = !open;
+
+button.addEventListener('click', () => {
+  // Nächster Eintrag, sonst voriger, sonst die Überschrift
+  const next = item.nextElementSibling ?? item.previousElementSibling;
+  item.remove();
+  (next?.querySelector('button') ?? heading).focus();
+});`}
+/>
+
+### Namen, doppelte ids und kaputte Verweise
+
+Eine fertige Web-API, die dir im normalen Browser den zugänglichen Namen liefert, gibt es nicht. Nimm dafür die DevTools. In Tests hilft Playwright mit `toHaveAccessibleName()` und `toHaveRole()`. Für Automatisierung definiert WebDriver die Befehle *Get Computed Role* und *Get Computed Label*.
+
+Andere Fehler findest du mit ein paar Zeilen. Doppelte ids meldet axe-core standardmäßig nicht mehr, seit 4.1.1 Parsing in WCAG 2.2 entfernt wurde. Sie machen aber `label for` und ARIA-Verweise mehrdeutig:
+
+```js
+// Doppelte ids finden
+const ids = [...document.querySelectorAll('[id]')].map((el) => el.id);
+console.log([...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))]);
+
+// Verweise auf ids, die es nicht gibt
+for (const el of document.querySelectorAll('[aria-labelledby], [aria-describedby]')) {
+  const refs = `${el.getAttribute('aria-labelledby') ?? ''} ${el.getAttribute('aria-describedby') ?? ''}`;
+  for (const id of refs.split(/\s+/).filter(Boolean)) {
+    if (!document.getElementById(id)) console.warn('Fehlt:', id, el);
+  }
+}
+```
+
+### Live-Regionen prüfen
+
+Ob eine Meldung angesagt wird, hörst du nur mit dem Screenreader. Ob sich die Region überhaupt ändert, siehst du in der Konsole. Wie Live-Regionen funktionieren, steht in [Dynamische Inhalte und Live-Regionen](/accessibility/live-regionen/).
+
+```js
+// Jede Änderung in Live-Regionen protokollieren
+const regions = document.querySelectorAll('[aria-live], [role="status"], [role="alert"], [role="log"]');
+const observer = new MutationObserver(() => {
+  regions.forEach((r) => console.log('Region:', r, JSON.stringify(r.textContent.trim())));
+});
+regions.forEach((r) => observer.observe(r, { childList: true, subtree: true, characterData: true }));
+```
+
+<Deeper>
+- **Fehlt die Region im Protokoll?** Dann wurde sie vermutlich zusammen mit dem Text eingefügt. Viele Screenreader erkennen nur Änderungen an Regionen, die schon vorher da waren.
+- **Ändert sich der Text nicht?** Dieselbe Meldung zweimal hintereinander zu setzen ist für das DOM keine Änderung. Viele Lösungen leeren die Region kurz vorher.
+- **Mehr Rauschen als Inhalt?** Ein `MutationObserver` auf `subtree` sieht auch Änderungen an Kindern, die gar nicht vorgelesen werden sollen. Das Protokoll ist ein Hinweis, kein Beweis.
+</Deeper>
+
+## Tests in CI: axe, Tastatur und Rollen
+
+Die Grundlagen stehen in [Barrierefreiheit testen](/accessibility/testen/#axe-im-browser-und-in-end-to-end-tests): `@axe-core/playwright`, die Tags für WCAG 2.0 bis 2.2, `exclude()` für fremde Bereiche und die Liste `incomplete` für unsichere Fälle. Hier geht es darum, Tests so zu bauen, dass sie im Team lange halten.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 132" role="img" aria-labelledby="dba-fig-ci-title">
+    <title id="dba-fig-ci-title">Ablauf eines Tests in der CI. Seite laden, Zustand herstellen, zum Beispiel Dialog öffnen, dann axe scannen, dann Tastatur und Rollen prüfen. Ergebnis: Regel-IDs im Log und Ergebnisse als Anhang. Ein Pfeil zurück zeigt: jeden wichtigen Zustand einzeln scannen.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" textAnchor="middle">
+      <rect x="4" y="10" width="80" height="48" rx="8" fill="#f3eef5" stroke="#8c7799" />
+      <text x="44" y="31" fill="#1e1226" fontWeight="700">Seite</text>
+      <text x="44" y="47" fill="#1e1226">laden</text>
+      <rect x="96" y="10" width="80" height="48" rx="8" fill="#f3eef5" stroke="#8c7799" />
+      <text x="136" y="31" fill="#1e1226" fontWeight="700">Zustand</text>
+      <text x="136" y="47" fill="#1e1226">herstellen</text>
+      <rect x="188" y="10" width="80" height="48" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="228" y="31" fill="#1e1226" fontWeight="700">axe</text>
+      <text x="228" y="47" fill="#1e1226">scannen</text>
+      <rect x="280" y="10" width="76" height="48" rx="8" fill="#f3eef5" stroke="#8c7799" />
+      <text x="318" y="31" fill="#1e1226" fontWeight="700">Tastatur,</text>
+      <text x="318" y="47" fill="#1e1226">Rollen</text>
+      <path d="M85 34 h9 M177 34 h9 M269 34 h9" stroke="#5b4a63" strokeWidth="2" />
+      <path d="M228 60 v14 h-92 v-12" fill="none" stroke="#c21366" strokeWidth="1.5" strokeDasharray="4 3" />
+      <text x="182" y="88" fill="#a3153f" fontSize="11.5">nächster Zustand: erneut scannen</text>
+      <rect x="4" y="98" width="352" height="28" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="180" y="117" fill="#1e1226">Ergebnis: Regel-IDs im Log, alle Ergebnisse als Anhang</text>
+    </g>
+  </svg>
+  <figcaption>Schema. axe prüft immer nur den Zustand, den die Seite gerade hat.</figcaption>
+</figure>
+
+### Eine gemeinsame Konfiguration
+
+Leg Tags und Ausnahmen einmal fest, statt sie in jeden Test zu kopieren. Playwright zeigt dafür eine **Fixture**, also einen vorbereiteten Baustein, den jeder Test bekommt:
+
+```ts
+// axe-test.ts
+import { test as base } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+export const test = base.extend<{ makeAxeBuilder: () => AxeBuilder }>({
+  makeAxeBuilder: async ({ page }, use) => {
+    await use(() => new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .exclude('#chat-widget'));
+  },
+});
+export { expect } from '@playwright/test';
+```
+
+Mehrere Bereiche schließt du mit mehreren `.exclude()`-Aufrufen aus. Laut README von `@axe-core/playwright` werden Arrays mit mehr als einem Selektor derzeit nicht unterstützt.
+
+Stell den Test zusammen und sieh, was er prüft und was nicht:
+
+<div className="not-prose demo-island" data-pagefind-ignore><AxeConfigLab /></div>
+
+### Bekannte Fehler und lesbare Ergebnisse
+
+Ein Altprojekt hat oft viele Verstöße. Den Test deshalb abzuschalten, wäre schlecht. Playwright nennt drei Wege, vom groben zum feinen:
+
+1. **`exclude()`:** Nimmt einen Bereich samt Kindern aus, für **alle** Regeln. Nur für fremde Inhalte.
+2. **`disableRules()`:** Schaltet eine Regel ab, aber auf der ganzen Seite. Neue Fehler dieser Art fallen dann auch nicht mehr auf.
+3. **Fingerabdruck als Snapshot:** Pro Verstoß nur Regel-ID und Selektoren speichern. Der Test schlägt nur bei **neuen** Verstößen an.
+
+```ts
+// Fingerabdruck: Regel + Selektoren, ohne wechselnde HTML-Schnipsel
+const fingerprints = (r) => JSON.stringify(
+  r.violations.map((v) => ({ rule: v.id, targets: v.nodes.map((n) => n.target) })),
+  null, 2);
+
+// im Test: async ({ makeAxeBuilder }, testInfo) => { … }
+const results = await makeAxeBuilder().analyze();
+expect(fingerprints(results)).toMatchSnapshot();
+// Alles anhängen, auch passes und incomplete: hilft beim Nachsehen
+await testInfo.attach('axe-results', { body: JSON.stringify(results, null, 2), contentType: 'application/json' });
+```
+
+Jeder Verstoß hat eine **Auswirkung** (`impact`): `minor`, `moderate`, `serious` oder `critical`. Das hilft beim Sortieren. Die Auswirkung sagt aber nichts darüber, ob der Fehler in deinem Kernprozess steckt. Das entscheidest du, siehe unten. Die Liste `incomplete` heißt in axe auch „needs review“: Sie ist kein Fehler, sondern Arbeit für dich.
+
+### Tastatur, Rollen und Fokusstile
+
+axe sieht nur einen Zustand. Was dazwischen passiert, prüfst du mit Tasten und Rollen:
+
+- **Rollen als Rauchtest:** `getByRole('button', { name: 'Bezahlen' })` findet nur Elemente mit passender Rolle und passendem Namen. Bricht der Locator, ist oft die Semantik kaputt. `@testing-library/dom` bietet die gleiche Idee als `getByRole`, ganz ohne Framework.
+- **Name und Rolle prüfen:** `toHaveAccessibleName()`, `toHaveRole()`, und mit `toMatchAriaSnapshot()` ein Ausschnitt des Accessibility Tree als Text.
+- **Tastatur:** Tasten drücken und mit `toBeFocused()` prüfen, wo der Fokus steht. Ein Beispiel für Dialoge steht in [Barrierefreiheit testen](/accessibility/testen/#mit-der-tastatur-testen).
+- **Fokusstile:** Ein Screenshot-Vergleich mit `toHaveScreenshot()` nach einem echten Tab fällt auf, wenn jemand den Fokusrahmen wegräumt.
+- **Simulierte Einstellungen:** Mit `page.emulateMedia({ reducedMotion: 'reduce' })` oder `forcedColors: 'active'` scannst du dieselbe Seite noch einmal.
+
+```ts
+test('Fokusrahmen am Hauptbutton bleibt sichtbar', async ({ page }) => {
+  await page.goto('/warenkorb');
+  const pay = page.getByRole('button', { name: 'Bezahlen' });
+  await pay.focus();
+  await expect(pay).toBeFocused();
+  // Vergleich mit einem gespeicherten Bild
+  await expect(pay).toHaveScreenshot('bezahlen-fokus.png');
+});
+```
+
+<Deeper>
+- **`focus()` und `:focus-visible`:** Ob ein per Skript gesetzter Fokus `:focus-visible` auslöst, entscheidet der Browser nach eigenen Regeln. Für einen verlässlichen Screenshot des Tastaturfokus drück lieber <kbd>Tab</kbd> bis zum Element.
+- **Pa11y CI** ist eine Alternative für ganze URL-Listen ohne eigenen Testcode. Die Konfiguration liegt in `.pa11yci` mit `urls` und `defaults`. Standard ist der Prüfer HTML_CodeSniffer (`htmlcs`), mit `"runners": ["axe"]` nutzt es axe-core. Über `--sitemap` prüft es alle Seiten einer Sitemap.
+- **Linter:** html-validate prüft schon die Vorlagen, bevor etwas im Browser läuft. Siehe [Barrierefreiheit testen](/accessibility/testen/#linter-im-editor).
+</Deeper>
+
+## Einen Audit planen, dokumentieren und priorisieren
+
+Ein **Audit** ist eine systematische Prüfung durch Menschen, meist gegen WCAG 2.2 AA. Die Methode des W3C heißt **WCAG-EM** und hat fünf Schritte: Umfang festlegen, erkunden, Stichprobe wählen, prüfen, berichten. Die Schritte im Detail erklärt [WCAG-Erfolgskriterien lesen und anwenden](/accessibility/wcag-verstehen/#wcag-21-zu-22-wcag-em-und-en-301-549). Hier geht es um die Handgriffe.
+
+### Umfang und Stichprobe
+
+Niemand prüft 5.000 Seiten. Du wählst eine **Stichprobe**, die das Produkt gut vertritt:
+
+- **Vorlagen:** jede Art von Seite einmal, etwa Start, Liste, Detail, Formular, Suche, Fehlerseite.
+- **Kernprozesse:** alle Schritte, die Menschen zum Ziel brauchen, etwa Registrierung, Login, Warenkorb bis Bestätigung.
+- **Bausteine:** Dialoge, Menüs, Tabs, Datepicker in jedem Zustand.
+- **Zufall:** ein paar Seiten, die du nicht selbst ausgesucht hast. WCAG-EM sieht das ausdrücklich vor.
+
+```text
+Umfang:     shop.example, WCAG 2.2 AA
+Vorlagen:   Start, Kategorie, Produkt, Suche, Konto, 404
+Prozesse:   Registrierung, Login, Kauf bis Bestätigung
+Zustände:   Menü offen, Filter-Dialog, Formular mit Fehlern
+Umgebung:   Chrome + NVDA, Safari + VoiceOver, 400 % Zoom
+```
+
+### Befunde aufschreiben
+
+Ein guter Befund ist **nachprüfbar**: Jemand anderes kann ihn ohne dich finden, beheben und nachtesten.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 206" role="img" aria-labelledby="dba-fig-finding-title">
+    <title id="dba-fig-finding-title">Eine Befundkarte mit sieben Feldern: Kriterium 2.1.2 Keine Tastaturfalle. Ort: alle Seiten, Cookie-Banner. Schritte: Seite laden, Tab drücken. Ist: Fokus kreist im Banner. Soll: Tab führt aus dem Banner hinaus. Auswirkung: Blocker, nur mit Tastatur keine Nutzung. Lösung: Fokus nicht erzwingen oder echten modalen Dialog mit Ausweg.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12">
+      <rect x="4" y="4" width="352" height="198" rx="10" fill="#ffffff" stroke="#8c7799" />
+      <rect x="4" y="4" width="352" height="30" rx="10" fill="#1e1226" />
+      <text x="16" y="24" fill="#ffffff" fontWeight="700">Befund 1: Tastaturfalle im Cookie-Banner</text>
+      <text x="16" y="56" fill="#5b4a63" fontWeight="700">Kriterium</text>
+      <text x="104" y="56" fill="#1e1226">2.1.2 Keine Tastaturfalle (A)</text>
+      <text x="16" y="79" fill="#5b4a63" fontWeight="700">Ort</text>
+      <text x="104" y="79" fill="#1e1226">alle Seiten, Cookie-Banner</text>
+      <text x="16" y="102" fill="#5b4a63" fontWeight="700">Schritte</text>
+      <text x="104" y="102" fill="#1e1226">Seite laden, mehrmals Tab</text>
+      <text x="16" y="125" fill="#5b4a63" fontWeight="700">Ist / Soll</text>
+      <text x="104" y="125" fill="#1e1226">kreist im Banner / führt hinaus</text>
+      <text x="16" y="148" fill="#5b4a63" fontWeight="700">Auswirkung</text>
+      <rect x="102" y="135" width="62" height="19" rx="9" fill="#a3153f" />
+      <text x="133" y="149" fill="#ffffff" fontWeight="700" textAnchor="middle">Blocker</text>
+      <text x="172" y="148" fill="#1e1226">nur Tastatur: kein Weiterkommen</text>
+      <text x="16" y="171" fill="#5b4a63" fontWeight="700">Lösung</text>
+      <text x="104" y="171" fill="#1e1226">Fokus nicht erzwingen, Ausweg</text>
+      <text x="104" y="189" fill="#1e1226">per Tab und Esc</text>
+    </g>
+  </svg>
+  <figcaption>Beispiel. Die Felder sind gute Praxis, WCAG schreibt kein Format vor. Für Berichte bietet das W3C den WCAG-EM Report Tool an.</figcaption>
+</figure>
+
+### Priorisieren
+
+Ein Audit liefert oft Dutzende Befunde. Was zuerst? Eine verbreitete Faustregel, kein Teil von WCAG:
+
+1. **Blocker zuerst:** Fehler, die eine Aufgabe ganz verhindern. Etwa Tastaturfallen, Bedienelemente ohne Namen in Kernprozessen, Fehler, die man nur mit der Maus beheben kann.
+2. **Dann Schwere × Reichweite:** Wie schlimm ist es für Betroffene? Und wie viele Seiten oder wie wichtige Abläufe trifft es?
+3. **Vorlagen bevorzugen:** Ein Fehler in einer Vorlage steckt auf vielen Seiten. Eine Korrektur behebt alle.
+
+```text
+Priorität = Schwere (1 gering … 4 Blocker) × Reichweite (1 eine Stelle … 3 Kernprozess)
+Blocker stehen immer oben, egal wie viele Punkte.
+```
+
+Probier es mit acht ausgedachten Befunden. Am Anfang sind alle gleich bewertet. Vergleich deine Reihenfolge danach mit der Beispiel-Bewertung:
+
+<div className="not-prose demo-island" data-pagefind-ignore><PrioritySorter /></div>
+
+### Nachtesten und berichten
+
+- **Nachtesten** mit genau den Schritten aus dem Befund. Erst dann ist ein Befund erledigt. Danach sichert ein Test in der CI ab, dass er nicht zurückkommt.
+- **Berichten** heißt: Umfang, Stichprobe, Umgebung, Ergebnisse je Kriterium, offene Punkte. Laut WCAG-EM folgt aus einer Stichprobe keine Konformitätserklärung für die ganze Website.
+- Eine **Erklärung zur Barrierefreiheit** ist ein eigenes, rechtliches Dokument. Was hineingehört, steht in [Recht und Bewerbung](/accessibility/recht-bewerbung/). Wie ein Audit in der Praxis aussieht, übst du in [Praxis-Audit: eine fehlerhafte Seite prüfen](/accessibility/praxis-audit/).
+
+<Callout type="merke" title="Der Satz fürs Gespräch">
+DevTools finden die Ursache, Tests in der CI verhindern Rückschritte, ein Audit zeigt den Stand des ganzen Produkts. Priorisiert wird nach Wirkung auf Menschen: Blocker in Kernprozessen zuerst.
+</Callout>
+
+## Häufige Fehler
+
+- **„Lighthouse 100, fertig.“** Der Score enthält nur automatische Audits, jedes nur bestanden oder nicht.
+- **Dem HTML glauben statt den Computed Properties.** `aria-labelledby` auf eine fehlende id sieht korrekt aus und ergibt trotzdem keinen Namen.
+- **Nur den Startzustand scannen.** Dialoge, Menüs und Fehlermeldungen brauchen eigene Scans.
+- **`exclude()` als Pflaster.** Es schaltet für den Bereich alle Regeln ab. Nur für fremde Inhalte, und dann als Lücke notieren.
+- **Snapshot bei jedem roten Build aktualisieren.** Dann prüft der Test nichts mehr.
+- **Fokusverlust übersehen**, weil die Maus nichts davon merkt. Ein `focusin`-Protokoll zeigt ihn sofort.
+- **Unsichtbares, aber fokussierbares.** `opacity: 0` versteckt nicht vor der Tastatur. *Show Tabbing Order* in Firefox zeigt es.
+- **Befunde ohne Schritte.** „Button kaputt“ kann niemand nachtesten.
+- **Nach Menge priorisieren.** 200 Kontrastfehler in einer Vorlage sind eine Korrektur. Eine Tastaturfalle im Checkout ist ein Blocker.

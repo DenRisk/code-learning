@@ -47,7 +47,7 @@ export const angularGroups: TopicGroup[] = [
   },
   {
     id: 'kommunikation',
-    title: 'Komponentenkommunikation',
+    title: 'Kommunikation zwischen Komponenten',
     description: 'Inputs, Outputs, Model, Queries und Kommunikation über Services',
     outline: [
       t('inputs-outputs', 'Inputs und Outputs: input(), output() und model()', 'interview', 'praxis'),
