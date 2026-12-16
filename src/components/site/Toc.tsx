@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import type { Heading } from '@/lib/content';
+import { STUFEN } from '@/components/site/Stufe';
 
 /** "Auf dieser Seite": markiert den Abschnitt, der gerade im Bild ist (aria-current="location"). */
 export function Toc({ items }: { items: Heading[] }) {
@@ -32,13 +33,22 @@ export function Toc({ items }: { items: Heading[] }) {
 
   return (
     <ul ref={list} className="toc flex flex-col text-[14px]">
-      {items.map((h) => (
-        <li key={h.slug}>
-          <a href={`#${h.slug}`} data-toc={h.slug}>
-            {h.text}
-          </a>
-        </li>
-      ))}
+      {items.map((h, i) => {
+        // Bei Lektionen mit Lernstufen: Stufenname als Zwischentitel, sobald eine neue Stufe beginnt
+        const neueStufe = h.stufe && h.stufe !== items[i - 1]?.stufe ? (h.stufe as 1 | 2 | 3 | 4) : null;
+        return (
+          <li key={h.slug}>
+            {neueStufe && (
+              <span className="toc-stufe" data-stufe={neueStufe}>
+                {neueStufe} {STUFEN[neueStufe].name}
+              </span>
+            )}
+            <a href={`#${h.slug}`} data-toc={h.slug}>
+              {h.text}
+            </a>
+          </li>
+        );
+      })}
     </ul>
   );
 }

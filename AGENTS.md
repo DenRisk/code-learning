@@ -12,6 +12,7 @@ Next.js 16 (App Router, Turbopack) with static export (`output: 'export'`). Star
 - Interactive components need `'use client'`. Wrap demos in MDX with `<div className="not-prose demo-island" data-pagefind-ignore>`.
 - Deliberately inaccessible demo areas carry `data-a11y-demo="bad"` and are excluded from axe checks.
 - Texts are German, simple, and use "du".
+- Lesson structure and didactics follow `docs/DIDAKTIK.md` (mental model first, one running example, four marked stages via `<Stufe>`).
 
 ## Documentation
 

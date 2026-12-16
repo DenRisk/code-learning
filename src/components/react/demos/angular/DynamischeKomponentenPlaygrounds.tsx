@@ -1,489 +1,504 @@
 'use client';
 
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, useState } from 'react';
 import { Segmented, Toggle } from '@/components/playground/controls';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/ng-dynamische-komponenten.css';
 
 /*
- * Drei kleine Modelle für angular/dynamische-komponenten. Hier läuft kein Angular:
- * Die Demos bilden das dokumentierte Verhalten von Angular 22 nach (geprüft Dezember 2026).
- * 1. Widget-Dashboard: @for (track w.id) mit NgComponentOutlet und Registry.
- *    Laut Quelltext von NgComponentOutlet (ng_component_outlet.ts): Ändert sich der Typ, ruft
- *    ngOnChanges viewContainerRef.clear() (alte Instanz zerstört) und createComponent() auf.
- *    Inputs setzt ngDoCheck per ComponentRef.setInput(). @for mit track verschiebt Views beim
- *    Umsortieren, statt sie neu zu erstellen. Ohne Registry-Eintrag wird nichts erstellt.
- * 2. Toast-Leck: standalone createComponent() + ApplicationRef.attachView() wie im Guide
- *    „Programmatically rendering components“. Wer nur das DOM-Element entfernt, lässt
- *    ComponentRef und View in der ApplicationRef zurück (sie läuft weiter in der Change Detection).
- * 3. Template als Input: NgTemplateOutlet mit Kontext. let-x liest $implicit, let-x="key" context.key.
+ * Zwei kleine Modelle für angular/dynamische-komponenten (Smart-City-Dashboard).
+ * Hier läuft kein Angular. Nachgebaut ist das Verhalten von NgComponentOutlet in Angular 22.3
+ * (geprüft Dezember 2026 im Quelltext ng_component_outlet.ts und component_ref.ts):
+ * - Neue Klasse (Input ngComponentOutlet): ngOnChanges ruft viewContainerRef.clear() auf
+ *   (alte Instanz zerstört) und danach createComponent() (neue Instanz).
+ * - ngDoCheck gibt jeden Schlüssel aus ngComponentOutletInputs per ComponentRef.setInput() weiter.
+ *   setInput ignoriert Werte, die per Object.is gleich dem letzten sind. Die Instanz bleibt.
+ * - Falsy-Klasse (null): Container wird geleert, die Komponente zerstört.
+ * - Die Views im Container gehören zur View des Dashboards und sterben mit ihr.
+ * - @for (…; track w.id): gleiche id = dieselbe View (verschoben, nicht neu erstellt).
  */
 
-function Mini({ children }: { children: ReactNode }) {
-  return <div className="ngdc-mini">{children}</div>;
-}
-
-/* ------------------------------------------------------------------------------------------ */
-/* 1. Widget-Dashboard                                                                         */
-/* ------------------------------------------------------------------------------------------ */
-
-type WType = 'kpi' | 'chart' | 'news' | 'map';
-
-const TYPES: { value: WType; label: string }[] = [
-  { value: 'kpi', label: "'kpi'" },
-  { value: 'chart', label: "'chart'" },
-  { value: 'news', label: "'news'" },
-  { value: 'map', label: "'map' (fehlt)" },
-];
-
-/** Registry: Konfigurations-String → Komponentenklasse. 'map' fehlt absichtlich. */
-const REGISTRY: Partial<Record<WType, { cls: string; inputs: [string, string][] }>> = {
-  kpi: { cls: 'KpiWidget', inputs: [['value', '1200']] },
-  chart: { cls: 'ChartWidget', inputs: [['range', "'7d'"]] },
-  news: { cls: 'NewsWidget', inputs: [['max', '3']] },
-};
-
-interface Widget {
-  id: number;
-  type: WType;
-  /** Nummer der lebenden Instanz (null: nichts erstellt) */
-  inst: number | null;
-}
+type LogKind = 'create' | 'input' | 'destroy' | 'move' | 'note';
 
 interface LogEntry {
   id: number;
   text: string;
-  kind: 'create' | 'input' | 'destroy' | 'move' | 'skip';
+  kind: LogKind;
 }
 
-interface Dash {
-  widgets: Widget[];
-  nextWidget: number;
-  nextInst: number;
+function Log({ entries, label, max }: { entries: LogEntry[]; label: string; max: number }) {
+  return (
+    <ol className="ngdc-log" aria-label={label}>
+      {entries.length === 0 && <li className="ngdc-log-empty">noch nichts passiert</li>}
+      {entries.slice(-max).map((e) => (
+        <li key={e.id} data-kind={e.kind}>
+          {e.text}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Counts({ live, created, destroyed }: { live: number; created: number; destroyed: number }) {
+  return (
+    <p className="ngdc-count">
+      lebend <strong>{live}</strong> · erstellt <strong>{created}</strong> · zerstört <strong>{destroyed}</strong>
+    </p>
+  );
+}
+
+/* Erfundene Anzeige-Daten, nur damit die Widgets etwas zeigen */
+const WEATHER: Record<string, string> = {
+  Hamburg: '12 °C, bewölkt',
+  München: '9 °C, sonnig',
+  Köln: '11 °C, Regen',
+  Leipzig: '10 °C, windig',
+  Bremen: '12 °C, Schauer',
+};
+const TRAFFIC: Record<string, string> = {
+  'Ring 1': 'zähfließend',
+  B1: 'frei',
+  A7: '4 km Stau',
+  B96: 'frei',
+};
+
+/* ------------------------------------------------------------------------------------------ */
+/* 1. Wann erstellt Angular eine Instanz?                                                      */
+/* ------------------------------------------------------------------------------------------ */
+
+type Cls = 'weather' | 'traffic' | 'none';
+type Real = Exclude<Cls, 'none'>;
+
+const CLS_NAME: Record<Real, string> = { weather: 'WeatherWidget', traffic: 'TrafficWidget' };
+const CITIES = ['Hamburg', 'München', 'Köln'];
+const STREETS = ['Ring 1', 'B1', 'A7'];
+
+interface A {
+  show: boolean;
+  cls: Cls;
+  city: number;
+  street: number;
+  inst: { n: number; cls: Real } | null;
+  next: number;
   created: number;
   destroyed: number;
   log: LogEntry[];
-  logSeq: number;
+  seq: number;
 }
 
-type DashAction =
-  | { a: 'add' }
-  | { a: 'type'; id: number; type: WType }
-  | { a: 'up'; id: number }
-  | { a: 'remove'; id: number };
+type AAction = { a: 'cls'; cls: Cls } | { a: 'input' } | { a: 'show'; show: boolean };
 
-/** Startzustand: zwei Widgets, beide schon erstellt, Protokoll leer */
-function makeDash(): Dash {
+/** Das Inputs-Objekt, das das Dashboard dem Outlet gibt: pro Klasse ihre eigenen Inputs */
+function inputsOf(s: Pick<A, 'cls' | 'city' | 'street'>): [string, string] | null {
+  if (s.cls === 'weather') return ['city', CITIES[s.city]];
+  if (s.cls === 'traffic') return ['street', STREETS[s.street]];
+  return null;
+}
+
+/** Startzustand: Dashboard sichtbar, WeatherWidget #1 schon erstellt */
+function makeA(): A {
   return {
-    widgets: [
-      { id: 1, type: 'kpi', inst: 1 },
-      { id: 2, type: 'chart', inst: 2 },
-    ],
-    nextWidget: 3,
-    nextInst: 3,
-    created: 2,
+    show: true,
+    cls: 'weather',
+    city: 0,
+    street: 0,
+    inst: { n: 1, cls: 'weather' },
+    next: 2,
+    created: 1,
     destroyed: 0,
-    log: [],
-    logSeq: 0,
+    log: [
+      { id: 1, text: 'createComponent(WeatherWidget) → Instanz #1', kind: 'create' },
+      { id: 2, text: "#1: setInput('city', 'Hamburg')", kind: 'input' },
+    ],
+    seq: 2,
   };
 }
 
-function dashStep(d: Dash, act: DashAction): Dash {
-  let { nextInst, created, destroyed, logSeq } = d;
-  const log = [...d.log];
-  const push = (text: string, kind: LogEntry['kind']) => log.push({ id: ++logSeq, text, kind });
+function stepA(s: A, act: AAction): { next: A; msg: string } {
+  let { inst, next, created, destroyed, seq } = s;
+  const log = [...s.log];
+  const push = (text: string, kind: LogKind) => log.push({ id: ++seq, text, kind });
 
-  /** Erstellt eine Instanz laut Registry, wie NgComponentOutlet: createComponent, dann setInput */
-  const create = (type: WType): number | null => {
-    const entry = REGISTRY[type];
-    if (!entry) {
-      push(`'${type}': nicht in der Registry`, 'skip');
-      return null;
-    }
-    const n = nextInst++;
-    created++;
-    push(`createComponent(${entry.cls}) → #${n}`, 'create');
-    push(`#${n}: ${entry.inputs.map(([k, v]) => `setInput('${k}', ${v})`).join(', ')}`, 'input');
-    return n;
-  };
-  const destroy = (w: Widget) => {
-    if (w.inst === null) return;
+  const destroy = (why: string) => {
+    if (!inst) return;
     destroyed++;
-    push(`${REGISTRY[w.type]!.cls} #${w.inst}: ngOnDestroy`, 'destroy');
+    push(`${why}: #${inst.n} zerstört (ngOnDestroy)`, 'destroy');
+    inst = null;
+  };
+  const create = (st: Pick<A, 'cls' | 'city' | 'street'>) => {
+    if (st.cls === 'none') return;
+    const n = next++;
+    created++;
+    inst = { n, cls: st.cls };
+    push(`createComponent(${CLS_NAME[st.cls]}) → Instanz #${n}`, 'create');
+    const inp = inputsOf(st);
+    if (inp) push(`#${n}: setInput('${inp[0]}', '${inp[1]}')`, 'input');
   };
 
-  let widgets = d.widgets;
-  let nextWidget = d.nextWidget;
-  if (act.a === 'add') {
-    const type: WType = 'kpi';
-    widgets = [...widgets, { id: nextWidget, type, inst: create(type) }];
-    nextWidget++;
-  } else if (act.a === 'type') {
-    widgets = widgets.map((w) => {
-      if (w.id !== act.id || w.type === act.type) return w;
-      // NgComponentOutlet: neuer Typ → clear() zerstört die alte Instanz, dann neu erstellen
-      destroy(w);
-      return { ...w, type: act.type, inst: create(act.type) };
-    });
-  } else if (act.a === 'up') {
-    const i = widgets.findIndex((w) => w.id === act.id);
-    if (i > 0) {
-      const next = [...widgets];
-      [next[i - 1], next[i]] = [next[i], next[i - 1]];
-      widgets = next;
-      push(`Widget ${act.id} verschoben, keine Hooks`, 'move');
+  let st = { cls: s.cls, city: s.city, street: s.street };
+  let show = s.show;
+  let msg = '';
+
+  if (act.a === 'cls') {
+    if (act.cls === s.cls) return { next: s, msg: 'Gleiche Klasse: Das Outlet tut nichts.' };
+    st = { ...st, cls: act.cls };
+    if (!show) {
+      msg = 'Nur das Signal ändert sich. Ohne Dashboard gibt es kein Outlet, also auch keine Instanz.';
+    } else {
+      const old = inst;
+      destroy('clear()');
+      create(st);
+      if (act.cls === 'none') msg = 'widget() ist null: Das Outlet leert seinen Container. Die alte Instanz ist zerstört.';
+      else
+        msg = old
+          ? `Neue Klasse: Die alte Instanz ist weg (mit ihrem State), ${CLS_NAME[act.cls]} #${next - 1} ist neu.`
+          : `${CLS_NAME[act.cls]} #${next - 1} erstellt, die Inputs gesetzt.`;
+    }
+  } else if (act.a === 'input') {
+    if (st.cls === 'weather') st = { ...st, city: (st.city + 1) % CITIES.length };
+    else if (st.cls === 'traffic') st = { ...st, street: (st.street + 1) % STREETS.length };
+    const inp = inputsOf(st);
+    if (inp && show && inst) {
+      push(`#${inst.n}: setInput('${inp[0]}', '${inp[1]}')`, 'input');
+      msg = `Neuer Wert, dieselbe Instanz #${inst.n}. Nichts wird neu erstellt.`;
+    } else if (inp) {
+      msg = 'Nur das Signal ändert sich. Ohne Dashboard gibt es niemanden, der den Wert weitergibt.';
     }
   } else {
-    const w = widgets.find((x) => x.id === act.id);
-    if (w) {
-      if (w.inst === null) push(`Widget ${w.id} entfernt, keine Instanz`, 'skip');
-      else destroy(w);
-      widgets = widgets.filter((x) => x.id !== act.id);
+    show = act.show;
+    if (!show) {
+      if (inst) {
+        destroy('Dashboard weg');
+        msg = 'Das Dashboard ist zerstört, mit ihm der Container und alles darin.';
+      } else {
+        push('Dashboard zerstört, Container leer', 'note');
+        msg = 'Das Dashboard ist zerstört. Im Container war nichts.';
+      }
+    } else {
+      push('Dashboard neu erstellt', 'note');
+      create(st);
+      msg = inst ? 'Neues Dashboard, neues Outlet, neue Instanz. Der alte State ist verloren.' : 'Neues Dashboard. widget() ist null, also bleibt der Container leer.';
     }
   }
-  return { widgets, nextWidget, nextInst, created, destroyed, log, logSeq };
+
+  return { next: { show, ...st, inst, next, created, destroyed, log, seq }, msg };
 }
 
-const MAX_WIDGETS = 3;
+const CLS_OPTIONS: { value: Cls; label: string }[] = [
+  { value: 'weather', label: 'Weather' },
+  { value: 'traffic', label: 'Traffic' },
+  { value: 'none', label: 'null' },
+];
 
-export function WidgetDashboardPlayground() {
-  const [d, setD] = useState<Dash>(makeDash);
-  const [msg, setMsg] = useState('Ändere Typen, sortiere, entferne.');
-  const addRef = useRef<HTMLButtonElement>(null);
+const A_START = 'Wechsle die Klasse, ändere den Wert, entferne das Dashboard.';
 
-  const live = d.widgets.filter((w) => w.inst !== null).length;
+export function OutletLebenszyklusPlayground() {
+  const [s, setS] = useState<A>(makeA);
+  const [msg, setMsg] = useState(A_START);
 
-  const run = (act: DashAction, text: string) => {
-    setD((prev) => dashStep(prev, act));
-    setMsg(text);
+  const run = (act: AAction) => {
+    const r = stepA(s, act);
+    setS(r.next);
+    setMsg(r.msg);
   };
+
+  const inp = inputsOf(s);
+  const live = s.inst ? 1 : 0;
 
   return (
-    <Mini>
+    <div className="ngdc-mini">
       <Playground
-        title="Widget-Dashboard"
-        task={<p>Daten wählen den Typ, die Registry die Komponente.</p>}
+        title="Neue Instanz oder nicht?"
+        task={<p>Achte auf die Nummer der Instanz.</p>}
         onReset={() => {
-          setD(makeDash());
-          setMsg('Ändere Typen, sortiere, entferne.');
-        }}
-        controls={
-          <div className="ngdc-cfg">
-            <div className="ngdc-cfg-head">
-              <code>widgets[i].type</code>
-              <button
-                ref={addRef}
-                type="button"
-                className="btn btn-ghost ngdc-btn"
-                disabled={d.widgets.length >= MAX_WIDGETS}
-                onClick={() => run({ a: 'add' }, 'Neu: KpiWidget erstellt, Input gesetzt.')}
-              >
-                + Widget (&apos;kpi&apos;)
-              </button>
-            </div>
-            <ul className="ngdc-rows" aria-label="Konfiguration der Widgets">
-              {d.widgets.map((w, i) => (
-                <li key={w.id} className="ngdc-row">
-                  <code className="ngdc-row-id">{`id ${w.id}:`}</code>
-                  <select
-                    className="pg-select ngdc-sel"
-                    aria-label={`Typ von Widget ${w.id}`}
-                    value={w.type}
-                    onChange={(e) => {
-                      const type = e.target.value as WType;
-                      const entry = REGISTRY[type];
-                      run(
-                        { a: 'type', id: w.id, type },
-                        entry
-                          ? `Neuer Typ: alt zerstört, ${entry.cls} neu.`
-                          : `'${type}' fehlt: nichts erstellt, Fallback.`,
-                      );
-                    }}
-                  >
-                    {TYPES.map((t) => (
-                      <option key={t.value} value={t.value}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="ngdc-row-btns">
-                    <button
-                      type="button"
-                      className="btn btn-ghost ngdc-icon"
-                      aria-label={`Widget ${w.id} nach oben`}
-                      disabled={i === 0}
-                      onClick={() => run({ a: 'up', id: w.id }, 'Verschoben: keine neue Instanz.')}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost ngdc-icon"
-                      aria-label={`Widget ${w.id} entfernen`}
-                      onClick={() => {
-                        run({ a: 'remove', id: w.id }, 'Entfernt: View und Komponente zerstört.');
-                        requestAnimationFrame(() => addRef.current?.focus());
-                      }}
-                    >
-                      ✕
-                    </button>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        }
-        previewLabel="Modell"
-        preview={
-          <div className="ngdc-dash-wrap">
-            <ul className="ngdc-dash" aria-label="Gerendertes Dashboard">
-              {d.widgets.map((w) => {
-                const entry = REGISTRY[w.type];
-                return entry && w.inst !== null ? (
-                  <li key={w.id} className="ngdc-card" data-type={w.type}>
-                    <strong>
-                      {entry.cls} <span className="ngdc-soft">#{w.inst}</span>
-                    </strong>
-                    <code>{`{ ${entry.inputs.map(([k, v]) => `${k}: ${v}`).join(', ')} }`}</code>
-                  </li>
-                ) : (
-                  <li key={w.id} className="ngdc-card ngdc-card-none">
-                    <strong>Unbekannter Typ</strong>
-                    <code>@else-Zweig, keine Komponente</code>
-                  </li>
-                );
-              })}
-              {d.widgets.length === 0 && <li className="ngdc-card ngdc-card-none">Keine Widgets</li>}
-            </ul>
-            <ol className="ngdc-log" aria-label="Lifecycle-Protokoll, letzte drei Einträge">
-              {d.log.length === 0 && <li className="ngdc-log-empty">noch nichts passiert</li>}
-              {d.log.slice(-3).map((e) => (
-                <li key={e.id} data-kind={e.kind}>
-                  {e.text}
-                </li>
-              ))}
-            </ol>
-          </div>
-        }
-        computed={[{ label: 'Lebend · erstellt · zerstört', value: `${live} · ${d.created} · ${d.destroyed}` }]}
-        result={
-          <p role="status" className="ngdc-result">
-            {msg}
-          </p>
-        }
-        note={<>Modell nach NgComponentOutlet (v22).</>}
-      />
-    </Mini>
-  );
-}
-
-/* ------------------------------------------------------------------------------------------ */
-/* 2. Toast-Leck                                                                               */
-/* ------------------------------------------------------------------------------------------ */
-
-interface Toast {
-  id: number;
-  visible: boolean;
-}
-
-const MAX_VISIBLE = 2;
-const MAX_SQUARES = 24;
-
-export function ToastLeckPlayground() {
-  const [toasts, setToasts] = useState<Toast[]>([]);
-  const [seq, setSeq] = useState(0);
-  const [forget, setForget] = useState(false);
-  const [msg, setMsg] = useState('Zeig ein paar Toasts und schließ sie wieder.');
-  const showRef = useRef<HTMLButtonElement>(null);
-
-  const visible = toasts.filter((t) => t.visible);
-  const live = toasts.length; // jede ComponentRef, die noch nicht zerstört ist
-  const ghosts = live - visible.length;
-
-  const show = () => {
-    const id = seq + 1;
-    setSeq(id);
-    setToasts((prev) => [...prev, { id, visible: true }]);
-    setMsg(`createComponent(Toast) → #${id}, attachView: wird jetzt geprüft.`);
-  };
-
-  const close = (id: number) => {
-    if (forget) {
-      // Nur das DOM-Element entfernt: ComponentRef und View bleiben in der ApplicationRef
-      setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, visible: false } : t)));
-      setMsg(`#${id} unsichtbar, aber nicht zerstört: wird weiter geprüft.`);
-    } else {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-      setMsg(`#${id} zerstört: ngOnDestroy läuft, nichts bleibt zurück.`);
-    }
-    requestAnimationFrame(() => showRef.current?.focus());
-  };
-
-  const code = forget
-    ? `closed: () => host.remove()\n// ref.destroy() vergessen`
-    : `closed: () => { host.remove(); ref.destroy(); }\n// destroy() hängt auch aus appRef aus`;
-
-  const squares = Array.from({ length: Math.min(live, MAX_SQUARES) }, (_, i) => toasts[i]);
-
-  return (
-    <Mini>
-      <Playground
-        title="Vergessen zu zerstören"
-        task={<p>Toasts hängen am body. Wie viele leben wirklich?</p>}
-        onReset={() => {
-          setToasts([]);
-          setSeq(0);
-          setForget(false);
-          setMsg('Zeig ein paar Toasts und schließ sie wieder.');
+          setS(makeA());
+          setMsg(A_START);
         }}
         controls={
           <div className="ngdc-ctl">
-            <button ref={showRef} type="button" className="btn btn-ghost ngdc-btn" onClick={show} disabled={visible.length >= MAX_VISIBLE}>
-              Toast zeigen
-            </button>
-            <Toggle label="Vergessen zu zerstören" checked={forget} onChange={setForget} />
+            <Segmented label="widget()" value={s.cls} options={CLS_OPTIONS} onChange={(cls) => run({ a: 'cls', cls })} />
+            <div className="ngdc-ctl-row">
+              <button type="button" className="btn btn-ghost ngdc-btn" disabled={!inp} onClick={() => run({ a: 'input' })}>
+                {inp ? `${inp[0]} ändern` : 'Input ändern'}
+              </button>
+              <Toggle label="Dashboard" checked={s.show} onChange={(show) => run({ a: 'show', show })} />
+            </div>
           </div>
         }
         previewLabel="Modell"
         preview={
-          <div className="ngdc-toast-stage">
-            <pre className="ngdc-code" aria-label="Close-Handler im Toast-Service">
-              <code>{code}</code>
+          <div className="ngdc-stack">
+            <pre className="ngdc-code" aria-label="Template und aktueller Zustand im Dashboard">
+              <code>
+                {'<ng-container *ngComponentOutlet=\n  "widget(); inputs: inputs()" />\n'}
+                <span className="ngdc-code-state">
+                  {`widget() = ${s.cls === 'none' ? 'null' : CLS_NAME[s.cls]}\ninputs() = ${inp ? `{ ${inp[0]}: '${inp[1]}' }` : '{}'}`}
+                </span>
+              </code>
             </pre>
-            <div className="ngdc-body" aria-label="document.body" role="group">
-              <p className="ngdc-body-label">
-                <code>&lt;body&gt;</code>
-              </p>
-              {visible.length === 0 ? (
-                <p className="ngdc-soft ngdc-body-empty">kein Toast sichtbar</p>
+            <div className="ngdc-out" aria-label="Ausgabe">
+              {!s.show ? (
+                <p className="ngdc-out-empty">Dashboard nicht gerendert</p>
+              ) : !s.inst ? (
+                <p className="ngdc-out-empty">Container leer</p>
               ) : (
-                <ul className="ngdc-toasts">
-                  {visible.map((t) => (
-                    <li key={t.id} className="ngdc-toast">
-                      <span>Gespeichert (#{t.id})</span>
-                      <button type="button" className="btn btn-ghost ngdc-icon" aria-label={`Toast ${t.id} schließen`} onClick={() => close(t.id)}>
-                        ✕
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <div className="ngdc-tile" data-cls={s.inst.cls}>
+                  <p className="ngdc-tile-head">
+                    <strong>{s.inst.cls === 'weather' ? `Wetter ${CITIES[s.city]}` : `Verkehr ${STREETS[s.street]}`}</strong>
+                    <span className="ngdc-chip">Instanz #{s.inst.n}</span>
+                  </p>
+                  <p className="ngdc-tile-body">{s.inst.cls === 'weather' ? WEATHER[CITIES[s.city]] : TRAFFIC[STREETS[s.street]]}</p>
+                </div>
               )}
             </div>
-            <div className="ngdc-refs">
-              <p className="ngdc-refs-label">In der ApplicationRef:</p>
-              <ul className="ngdc-squares" aria-hidden="true">
-                {squares.map((t) => (
-                  <li key={t.id} data-ghost={!t.visible || undefined} />
-                ))}
-                {live === 0 && <li className="ngdc-sq-empty" />}
-              </ul>
-            </div>
+            <Counts live={live} created={s.created} destroyed={s.destroyed} />
+            <Log entries={s.log} label="Protokoll, letzte drei Einträge" max={3} />
           </div>
         }
-        computed={[{ label: 'Sichtbar · lebende ComponentRefs', value: `${visible.length} · ${live}`, hint: ghosts > 0 ? `${ghosts} nicht zerstört` : undefined }]}
         result={
           <p role="status" className="ngdc-result">
             {msg}
           </p>
         }
-        note={<>Modell (v22). Rot: nicht zerstört.</>}
+        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
       />
-    </Mini>
+    </div>
   );
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* 3. Template als Input                                                                       */
+/* 2. Dashboard aus der Konfiguration                                                          */
 /* ------------------------------------------------------------------------------------------ */
 
-type Tpl = 'name' | 'index' | 'status' | 'none';
+type WType = 'weather' | 'traffic' | 'unknown';
 
-const TPLS: { value: Tpl; label: string }[] = [
-  { value: 'name', label: 'name' },
-  { value: 'index', label: 'num' },
-  { value: 'status', label: 'status' },
-  { value: 'none', label: 'keins' },
-];
-
-const TPL_CODE: Record<Tpl, string> = {
-  name: '<ng-template #nameTpl let-user>\n  {{ user.name }}\n</ng-template>',
-  index: '<ng-template #numTpl let-user let-i="index">\n  {{ i + 1 }}. {{ user.name }}\n</ng-template>',
-  status: '<ng-template #statusTpl let-user let-last="last">\n  {{ user.name }}: {{ user.status }} @if (last) { (Ende) }\n</ng-template>',
-  none: '<!-- kein itemTemplate: @else-Zweig der Liste -->\n<app-user-list [items]="users()" />',
-};
-
-const READS: Record<Tpl, string[]> = {
-  name: ['$implicit'],
-  index: ['$implicit', 'index'],
-  status: ['$implicit', 'last'],
-  none: [],
-};
-
-const USERS = [
-  { name: 'Ada', status: 'online' },
-  { name: 'Linus', status: 'offline' },
-  { name: 'Grace', status: 'online' },
-];
-
-function renderRow(t: Tpl, u: (typeof USERS)[number], i: number, last: boolean) {
-  if (t === 'name' || t === 'none') return u.name;
-  if (t === 'index') return `${i + 1}. ${u.name}`;
-  return `${u.name}: ${u.status}${last ? ' (Ende)' : ''}`;
+/** Ein Eintrag der geprüften Konfiguration. value ist der Wert des einen Inputs. */
+interface Entry {
+  id: number;
+  type: WType;
+  value: string;
 }
 
-export function TemplateInputPlayground() {
-  const [tpl, setTpl] = useState<Tpl>('index');
-  const reads = READS[tpl];
+const REGISTRY: Record<WType, { cls: string; key: string }> = {
+  weather: { cls: 'WeatherWidget', key: 'city' },
+  traffic: { cls: 'TrafficWidget', key: 'street' },
+  unknown: { cls: 'UnknownWidget', key: 'type' },
+};
 
-  const key = (k: string, text: string) => (reads.includes(k) ? <mark className="ngdc-read">{text}</mark> : <span className="ngdc-soft">{text}</span>);
+/** Antwort des „Backends“: ungeprüfte Daten, wie sie über das Netz kommen */
+const BACKEND_RAW: unknown = [
+  { id: 1, type: 'weather', inputs: { city: 'Köln' } },
+  { id: 2, type: 'traffic', inputs: { street: 'Ring 1' } },
+  { id: 7, type: 'parking', inputs: { zone: 'Mitte' } },
+  { type: 'weather' },
+];
+
+/** Wie parseConfig() in Schritt 9: ungültige Einträge weg, unbekannte Typen als Fallback */
+function parseConfig(data: unknown): { entries: Entry[]; dropped: number } {
+  if (!Array.isArray(data)) return { entries: [], dropped: 0 };
+  const entries: Entry[] = [];
+  let dropped = 0;
+  for (const x of data) {
+    const e = x as { id?: unknown; type?: unknown; inputs?: Record<string, unknown> } | null;
+    if (typeof e?.id !== 'number' || typeof e.type !== 'string' || typeof e.inputs !== 'object' || e.inputs === null) {
+      dropped++;
+      continue;
+    }
+    if (e.type === 'weather' || e.type === 'traffic') {
+      entries.push({ id: e.id, type: e.type, value: String(e.inputs[REGISTRY[e.type].key]) });
+    } else {
+      entries.push({ id: e.id, type: 'unknown', value: e.type });
+    }
+  }
+  return { entries, dropped };
+}
+
+interface Inst {
+  n: number;
+  type: WType;
+  value: string;
+}
+
+interface B {
+  config: Entry[];
+  insts: Record<number, Inst>;
+  nextId: number;
+  nextInst: number;
+  created: number;
+  destroyed: number;
+  adds: number;
+  log: LogEntry[];
+  seq: number;
+}
+
+const START_CONFIG: Entry[] = [
+  { id: 1, type: 'weather', value: 'Hamburg' },
+  { id: 2, type: 'traffic', value: 'Ring 1' },
+];
+
+function makeB(): B {
+  return {
+    config: START_CONFIG,
+    insts: { 1: { n: 1, type: 'weather', value: 'Hamburg' }, 2: { n: 2, type: 'traffic', value: 'Ring 1' } },
+    nextId: 3,
+    nextInst: 3,
+    created: 2,
+    destroyed: 0,
+    adds: 0,
+    log: [],
+    seq: 0,
+  };
+}
+
+/**
+ * Gleicht die Instanzen mit der neuen Konfiguration ab, wie @for (track w.id) mit NgComponentOutlet:
+ * fehlende ids zerstört, neue erstellt, gleiche id + gleiche Klasse nur setInput, gleiche id + neue Klasse neu.
+ */
+function reconcile(s: B, config: Entry[], extraLog: [string, LogKind][] = []): B {
+  let { nextInst, created, destroyed, seq } = s;
+  const log = [...s.log];
+  const push = (text: string, kind: LogKind) => log.push({ id: ++seq, text, kind });
+  extraLog.forEach(([t, k]) => push(t, k));
+
+  const ids = new Set(config.map((e) => e.id));
+  const insts: Record<number, Inst> = {};
+  for (const [id, inst] of Object.entries(s.insts)) {
+    if (!ids.has(Number(id))) {
+      destroyed++;
+      push(`id ${id}: #${inst.n} zerstört`, 'destroy');
+    }
+  }
+  for (const e of config) {
+    const old = s.insts[e.id];
+    const reg = REGISTRY[e.type];
+    if (old && old.type === e.type) {
+      if (old.value !== e.value) push(`id ${e.id}: setInput('${reg.key}', '${e.value}')`, 'input');
+      insts[e.id] = { ...old, value: e.value };
+    } else {
+      if (old) {
+        destroyed++;
+        push(`id ${e.id}: neue Klasse, #${old.n} zerstört`, 'destroy');
+      }
+      const n = nextInst++;
+      created++;
+      push(`id ${e.id}: '${e.type}' → ${reg.cls} #${n}`, 'create');
+      insts[e.id] = { n, type: e.type, value: e.value };
+    }
+  }
+  return { ...s, config, insts, nextInst, created, destroyed, log, seq };
+}
+
+const ADD_VALUES: Record<'weather' | 'traffic', string[]> = {
+  weather: ['Leipzig', 'Bremen', 'München'],
+  traffic: ['A7', 'B96', 'B1'],
+};
+const MAX_ENTRIES = 3;
+const B_START = 'Füge Widgets hinzu, sortiere, entferne, lade die Antwort vom Backend.';
+
+export function DashboardKonfigPlayground() {
+  const [s, setS] = useState<B>(makeB);
+  const [msg, setMsg] = useState(B_START);
+  const addRef = useRef<HTMLButtonElement>(null);
+
+  const add = (type: 'weather' | 'traffic') => {
+    const value = ADD_VALUES[type][s.adds % ADD_VALUES[type].length];
+    const entry: Entry = { id: s.nextId, type, value };
+    const next = reconcile({ ...s, nextId: s.nextId + 1, adds: s.adds + 1 }, [...s.config, entry]);
+    setS(next);
+    setMsg(`Neuer Eintrag id ${entry.id}: Die Registry liefert ${REGISTRY[type].cls}, das Outlet erstellt eine Instanz.`);
+  };
+
+  const load = () => {
+    const { entries, dropped } = parseConfig(BACKEND_RAW);
+    const extra: [string, LogKind][] = dropped ? [[`parseConfig: ${dropped} Eintrag verworfen`, 'note']] : [];
+    const next = reconcile(s, entries, extra);
+    const changed = next.log.length > s.log.length + extra.length;
+    setS({ ...next, nextId: Math.max(next.nextId, ...entries.map((e) => e.id + 1)) });
+    setMsg(
+      changed
+        ? "Geprüft: 1 ungültiger Eintrag verworfen, 'parking' wird zum Fallback. Gleiche ids behalten ihre Instanz."
+        : 'Gleiche Konfiguration wie vorher: Jeder Wert ist gleich, also erstellt und ändert das Outlet nichts.',
+    );
+  };
+
+  const up = (id: number) => {
+    const i = s.config.findIndex((e) => e.id === id);
+    if (i <= 0) return;
+    const config = [...s.config];
+    [config[i - 1], config[i]] = [config[i], config[i - 1]];
+    setS(reconcile(s, config, [[`id ${id} verschoben, keine Hooks`, 'move']]));
+    setMsg('Verschoben: Wegen track w.id bleibt jede Instanz dieselbe.');
+  };
+
+  const remove = (id: number) => {
+    setS(reconcile(s, s.config.filter((e) => e.id !== id)));
+    setMsg(`id ${id} entfernt: Das Outlet in diesem Eintrag verschwindet, seine Instanz wird zerstört.`);
+    requestAnimationFrame(() => addRef.current?.focus());
+  };
+
+  const live = Object.keys(s.insts).length;
+  const full = s.config.length >= MAX_ENTRIES;
 
   return (
-    <Mini>
+    <div className="ngdc-mini">
       <Playground
-        title="Template als Input"
-        task={<p>Die Liste rendert jede Zeile mit deiner Vorlage.</p>}
-        onReset={() => setTpl('index')}
-        controls={<Segmented label="[itemTemplate]" value={tpl} options={TPLS} onChange={setTpl} />}
+        title="Dashboard aus Daten"
+        task={<p>Registry nachschlagen, Instanz erstellen oder behalten.</p>}
+        onReset={() => {
+          setS(makeB());
+          setMsg(B_START);
+        }}
+        controls={
+          <div className="ngdc-ctl-row">
+            <button ref={addRef} type="button" className="btn btn-ghost ngdc-btn" disabled={full} onClick={() => add('weather')}>
+              + Wetter
+            </button>
+            <button type="button" className="btn btn-ghost ngdc-btn" disabled={full} onClick={() => add('traffic')}>
+              + Verkehr
+            </button>
+            <button type="button" className="btn btn-ghost ngdc-btn" onClick={load}>
+              Backend
+            </button>
+          </div>
+        }
         previewLabel="Modell"
         preview={
-          <div className="ngdc-tpl">
-            <pre className="ngdc-code" aria-label="Vorlage der Eltern">
-              <code>{TPL_CODE[tpl]}</code>
-            </pre>
-            <ol className="ngdc-list" aria-label="Gerenderte Liste mit Kontext pro Zeile">
-              {USERS.map((u, i) => {
-                const last = i === USERS.length - 1;
+          <div className="ngdc-stack">
+            <ul className="ngdc-ws" aria-label="Einträge in widgets() und was das Outlet daraus macht">
+              {s.config.length === 0 && <li className="ngdc-out-empty">Keine Widgets</li>}
+              {s.config.map((e, i) => {
+                const reg = REGISTRY[e.type];
+                const inst = s.insts[e.id];
                 return (
-                  <li key={u.name} className="ngdc-item">
-                    <span className="ngdc-item-out">{renderRow(tpl, u, i, last)}</span>
-                    {tpl === 'none' ? (
-                      <code className="ngdc-ctx">kein Kontext, {'{{ item.name }}'}</code>
-                    ) : (
-                      <code className="ngdc-ctx">
-                        {'{ '}
-                        {key('$implicit', `$implicit: ${u.name}`)}
-                        {', '}
-                        {key('index', `index: ${i}`)}
-                        {', '}
-                        {key('last', `last: ${last}`)}
-                        {' }'}
-                      </code>
-                    )}
+                  <li key={e.id} className="ngdc-w" data-cls={e.type}>
+                    <code className="ngdc-w-cfg">{`{ id: ${e.id}, type: '${e.type}', … }`}</code>
+                    <span className="ngdc-w-out">
+                      → <strong>{reg.cls}</strong> <span className="ngdc-chip">#{inst?.n}</span>{' '}
+                      <code className="ngdc-soft">{`${reg.key}: '${e.value}'`}</code>
+                    </span>
+                    <span className="ngdc-w-btns">
+                      <button type="button" className="btn btn-ghost ngdc-icon" aria-label={`id ${e.id} nach oben`} disabled={i === 0} onClick={() => up(e.id)}>
+                        ↑
+                      </button>
+                      <button type="button" className="btn btn-ghost ngdc-icon" aria-label={`id ${e.id} entfernen`} onClick={() => remove(e.id)}>
+                        ✕
+                      </button>
+                    </span>
                   </li>
                 );
               })}
-            </ol>
+            </ul>
+            <Counts live={live} created={s.created} destroyed={s.destroyed} />
+            <Log entries={s.log} label="Protokoll, letzte drei Einträge" max={3} />
           </div>
         }
         result={
           <p role="status" className="ngdc-result">
-            {tpl === 'none'
-              ? 'Ohne Vorlage zeigt der @else-Zweig nur den Namen.'
-              : `Gleicher Kontext, die Vorlage liest nur ${reads.join(' und ')}.`}
+            {msg}
           </p>
         }
-        note={<>Modell (v22). Markiert: gelesen.</>}
+        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
       />
-    </Mini>
+    </div>
   );
 }

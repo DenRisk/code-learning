@@ -121,6 +121,8 @@ export interface Heading {
   depth: number;
   slug: string;
   text: string;
+  /** Lernstufe (1–4), wenn die Lektion <Stufe nr={…} /> benutzt (siehe docs/DIDAKTIK.md) */
+  stufe?: number;
 }
 export interface Lesson {
   /** z.B. "accessibility/aria" */
@@ -145,6 +147,7 @@ function extractHeadings(body: string): Heading[] {
   const headings: Heading[] = [];
   let inFence = false;
   let inTemplate = false;
+  let stufe: number | undefined;
   for (const line of body.split(/\r?\n/)) {
     if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
     // Code in Template-Literalen (bad={`…`}) ist kein Markdown
@@ -152,11 +155,13 @@ function extractHeadings(body: string): Heading[] {
     if (!inFence && /=\{`/.test(line) && ticks % 2 === 1) inTemplate = true;
     else if (inTemplate && ticks % 2 === 1) inTemplate = false;
     if (inFence || inTemplate) continue;
+    const st = /^<Stufe\s+nr=\{([1-4])\}/.exec(line);
+    if (st) stufe = Number(st[1]);
     const m = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
     if (!m) continue;
     const text = plainText(m[2]);
     const slug = slugger.slug(text);
-    if (m[1].length === 2) headings.push({ depth: 2, slug, text });
+    if (m[1].length === 2) headings.push({ depth: 2, slug, text, ...(stufe ? { stufe } : {}) });
   }
   return headings;
 }
