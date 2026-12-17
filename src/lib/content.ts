@@ -14,7 +14,16 @@ export const CODE_LANGS = ['html', 'css', 'js', 'ts', 'tsx', 'jsx', 'bash', 'jso
 export type CodeLang = (typeof CODE_LANGS)[number];
 
 /** Code in strukturierten Daten (Interviewfragen, Übungen, Quiz) */
-const codeSchema = z.object({ lang: z.enum(CODE_LANGS), code: z.string() });
+const codeSchema = z.object({
+  lang: z.enum(CODE_LANGS),
+  code: z.string(),
+  /**
+   * Nur ts/tsx: Code beim Build mit dem echten TypeScript-Compiler prüfen (Twoslash).
+   * `// ^?` zeigt den abgeleiteten Typ, erwartete Fehler stehen als `// @errors: 2322`.
+   * Unerwartete Fehler brechen den Build ab. Siehe docs/TYPESCRIPT.md.
+   */
+  twoslash: z.boolean().optional(),
+});
 
 const prioritySchema = z.enum(['interview', 'praxis', 'vertiefung']);
 
@@ -84,6 +93,8 @@ const lessonSchema = z.object({
         example: codeSchema.optional(),
         /** Typische Missverständnisse */
         pitfalls: z.array(z.string()).default([]),
+        /** Mögliche Rückfragen im Gespräch, je mit kurzer Antwortrichtung */
+        followups: z.array(z.string()).default([]),
       }),
     )
     .default([]),
@@ -91,6 +102,8 @@ const lessonSchema = z.object({
     .array(
       z.object({
         title: z.string(),
+        /** Schwierigkeit, wenn eine Lektion Übungen in Stufen anbietet */
+        difficulty: z.enum(['Grundlagen', 'Fortgeschritten', 'Herausforderung']).optional(),
         task: z.string(),
         start: codeSchema.optional(),
         /** Woran du erkennst, dass die Aufgabe gelöst ist */
@@ -105,7 +118,7 @@ const lessonSchema = z.object({
     z.object({
       question: z.string(),
       /** Fragetyp, falls es nicht nur Auswahl ist (wird als kleines Label gezeigt) */
-      kind: z.enum(['Vorhersage', 'Fehlersuche', 'Richtig oder falsch']).optional(),
+      kind: z.enum(['Vorhersage', 'Fehlersuche', 'Richtig oder falsch', 'Typinferenz', 'Compilerfehler', 'Codeverständnis']).optional(),
       code: codeSchema.optional(),
       options: z.array(z.string()).min(2),
       /** Eine Zahl = eine richtige Antwort. Liste = Mehrfachauswahl. */

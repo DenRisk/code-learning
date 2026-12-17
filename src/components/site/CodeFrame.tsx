@@ -12,7 +12,14 @@ export function CodeFrame({ children, label }: { children: ReactNode; label?: st
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
-    const text = ref.current?.querySelector('pre')?.textContent ?? '';
+    const pre = ref.current?.querySelector('pre');
+    let text = pre?.textContent ?? '';
+    // Twoslash-Zeilen (abgeleitete Typen, Compilerfehler) gehören nicht zum Code
+    if (pre?.querySelector('.twoslash-meta-line')) {
+      const copyPre = pre.cloneNode(true) as HTMLElement;
+      copyPre.querySelectorAll('.twoslash-meta-line').forEach((el) => el.remove());
+      text = (copyPre.textContent ?? '').replace(/\n{3,}/g, '\n\n');
+    }
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);

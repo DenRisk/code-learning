@@ -30,7 +30,7 @@ export function InterviewQuestions({ questions }: { questions: Question[] }) {
             </span>{' '}
             <span dangerouslySetInnerHTML={{ __html: mdInline(q.question) }} />
           </h3>
-          {q.code && <CodeBlock code={q.code.code} lang={q.code.lang} />}
+          {q.code && <CodeBlock code={q.code.code} lang={q.code.lang} twoslash={q.code.twoslash} />}
           <details className="reveal">
             <summary>
               <span className="reveal-open">Antwort anzeigen</span>
@@ -44,7 +44,7 @@ export function InterviewQuestions({ questions }: { questions: Question[] }) {
               {q.example && (
                 <>
                   <p className="iq-label">Beispiel</p>
-                  <CodeBlock code={q.example.code} lang={q.example.lang} />
+                  <CodeBlock code={q.example.code} lang={q.example.lang} twoslash={q.example.twoslash} />
                 </>
               )}
               {q.pitfalls.length > 0 && (
@@ -52,6 +52,16 @@ export function InterviewQuestions({ questions }: { questions: Question[] }) {
                   <p className="iq-label">Häufige Missverständnisse</p>
                   <ul className="rich pitfalls">
                     {q.pitfalls.map((p) => (
+                      <li key={p} dangerouslySetInnerHTML={{ __html: mdInline(p) }} />
+                    ))}
+                  </ul>
+                </>
+              )}
+              {q.followups.length > 0 && (
+                <>
+                  <p className="iq-label">Mögliche Rückfragen</p>
+                  <ul className="rich pitfalls">
+                    {q.followups.map((p) => (
                       <li key={p} dangerouslySetInnerHTML={{ __html: mdInline(p) }} />
                     ))}
                   </ul>

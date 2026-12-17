@@ -4,6 +4,7 @@ import { angularGroups } from './curriculum/angular';
 import { cssGroups } from './curriculum/css';
 import { htmlGroups } from './curriculum/html';
 import { performanceGroups } from './curriculum/performance';
+import { typescriptGroups } from './curriculum/typescript';
 import type { TopicGroup } from './types';
 
 export type { OutlineLesson, Priority, TopicGroup } from './types';
@@ -76,11 +77,12 @@ export const topics: Topic[] = [
     id: 'typescript',
     title: 'TypeScript',
     subtitle: 'Typen, die helfen',
-    description: 'Generics, Narrowing, Utility Types und typsichere Komponenten.',
-    short: 'Typsicherer Code für skalierbare Anwendungen.',
+    description:
+      'Das Typsystem von Grund auf und in der Tiefe: Inferenz, Unions, Narrowing, Generics, Utility Types, Mapped und Conditional Types, Klassen, Module, tsconfig und typsichere Frontend-Praxis. Frameworkunabhängig, mit echten Compilerergebnissen.',
+    short: 'Typsicherer Code: vom Typsystem bis zur Frontend-Praxis.',
     icon: 'ts',
-    status: 'planned',
-    groups: [],
+    status: 'active',
+    groups: typescriptGroups,
   },
   {
     id: 'angular',

@@ -7,11 +7,13 @@ interface Props {
   lang?: CodeLang;
   /** Kleine Überschrift über dem Code, z.B. „Ausgangscode“ */
   label?: string;
+  /** ts/tsx: mit dem echten Compiler prüfen und Typen/Fehler anzeigen (siehe lib/highlight.ts) */
+  twoslash?: boolean;
 }
 
 /** Hervorgehobener Codeblock mit Kopier-Button (Server-Komponente, Highlighting beim Build). */
-export async function CodeBlock({ code, lang = 'html', label }: Props) {
-  const html = await highlight(code, lang);
+export async function CodeBlock({ code, lang = 'html', label, twoslash }: Props) {
+  const html = await highlight(code, lang, { twoslash });
   return (
     <CodeFrame label={label}>
       <div className="cc-code" dangerouslySetInnerHTML={{ __html: html }} />

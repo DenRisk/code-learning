@@ -180,6 +180,18 @@ Fertig (20 von 80, mit Demos, Interviewfragen, Übungen und Quiz, noch ohne Kart
 
 Korrekturen aus den Agenten-Berichten: View Engine für Apps in v12 entfernt (nicht v13); `provideHttpClient()` in Component-`providers` ist zuerst ein TypeScript-Fehler, NG0207 nur zur Laufzeit; `ngOnChanges` meldet auch Signal-Inputs. Gruppe „Komponentenkommunikation“ heißt „Kommunikation zwischen Komponenten“ (lange Großbuchstaben-Eyebrow lief am Handy über; `.eyebrow` darf jetzt umbrechen).
 
+## Thema TypeScript (ab 17. Dezember 2026)
+
+Auftrag: 16 Kategorien, 48 Lektionen, frameworkunabhängig, für Entwickler mit JS-Erfahrung und Interviewvorbereitung. Kursplan `src/data/curriculum/typescript.ts`, Regeln und Pflichtinhalte je Lektion in `docs/TYPESCRIPT.md` (zusätzlich zu `docs/DIDAKTIK.md`). Thema bleibt „geplant“, bis die erste Kategorie fertig ist.
+
+Infrastruktur (17.12.2026):
+- **Twoslash beim Build:** ```ts twoslash`-Blöcke und Frontmatter-Code mit `twoslash: true` werden mit dem echten Compiler (TypeScript 6.0, JS-API; 7.0 hat keine) geprüft; `// ^?` zeigt abgeleitete Typen, `// @errors` erwartete Fehler mit echtem Meldungstext. Unerwartete Fehler brechen den Build ab. Anzeige als eigene Zeilen statt Hover (Tastatur, Screenreader, Handy). Dateien: `src/lib/twoslash-config.ts`, `src/mdx/rehype-shiki.mjs`, `src/lib/highlight.ts`; `serverExternalPackages` in next.config.
+- **Prüfskript:** `node scripts/check-twoslash.mjs typescript/<slug>` prüft alle ts-Blöcke inkl. Quiz-Code (Quiz ohne Anzeige, damit nichts verraten wird).
+- **Live-Prüfung im Browser:** `TsPlayground` (Compiler im Web Worker, erst auf Klick geladen, Code wird nie ausgeführt), siehe `docs/TS-PLAYGROUND.md`.
+- **Schema:** Übungen mit `difficulty` (Grundlagen/Fortgeschritten/Herausforderung), Interviewfragen mit `followups` (mögliche Rückfragen), Quiz-Arten Typinferenz/Compilerfehler/Codeverständnis, `<Callout type="interview">` als dezente Markierung.
+
+Veröffentlicht (5 von 48, Thema aktiv seit 17.12.2026): einfuehrung, compiler-inferenz, primitive-literal-types, besondere-typen, arrays-tuples. Geprüft auf dem Build: 188 Codeblöcke mit dem Compiler ohne Fehler, axe 0 und kein Überlauf bei 375 hell und 1280 dunkel, Live-Prüfer aktiviert 620 px hoch bei 375. Gemeinsame Beispiel-Domäne (englische Bezeichner und Werte) in docs/TYPESCRIPT.md. Nutzer 17.12.2026: nach den ersten fünf Lektionen Pause. Am 17.12.2026 auf Wunsch des Nutzers mit aktivem Thema veröffentlicht; weiter ab objekte-typisieren.
+
 ## Thema Performance
 
 Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 32 Lektionen). **Komplett: 32 von 32.** Die Gruppen „Daten und gefühlte Performance“ und „Praxis und Interview“ sind im neuen, verständlichen Stil geschrieben. Brief für Agents: Scratchpad `brief-performance.md`.
