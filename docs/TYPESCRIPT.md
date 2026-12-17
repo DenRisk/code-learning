@@ -53,7 +53,7 @@ const anzahl: number = '3';
 ```
 ````
 
-- `twoslash` im Meta: Der Block wird beim Build mit TypeScript geprüft. `// ^?` unter einem Bezeichner zeigt den abgeleiteten Typ als eigene Zeile, erwartete Fehler stehen als `// @errors: 2322` (Codes durch Leerzeichen getrennt) und erscheinen mit dem echten Meldungstext unter der Zeile.
+- `twoslash` im Meta: Der Block wird beim Build mit TypeScript geprüft. `// ^?` unter einem Bezeichner zeigt den abgeleiteten Typ als eigene Zeile, erwartete Fehler stehen als `// @errors: 2322` (Codes durch Leerzeichen getrennt) und erscheinen mit dem echten Meldungstext unter der Zeile. Pro Block zählt nur **eine** `// @errors:`-Zeile (alle Codes dort sammeln), und sie darf nicht eingerückt in einer Funktion stehen. Twoslash behandelt jede Datei als Modul; für globale Skripte `// @moduleDetection: auto`. Fehlercodes können zwischen 6.0 und 7.0 abweichen, je nach Fall (in structural-typing meldet 7.0 für eine fehlende Eigenschaft im Argument direkt TS2741, 6.0 TS2345 mit TS2741 als Detail; in intersection-types melden beide TS2345). Wenn der Code wichtig ist, jeden Fall mit tsc 7 prüfen und Abweichungen nennen.
 - Ein **nicht angekündigter Fehler bricht den Build ab.** Genau das ist gewollt.
 - Compileroptionen pro Block: `// @strictNullChecks: false`, `// @noUncheckedIndexedAccess`, `// @target: es2015` usw. Mehrere Dateien: `// @filename: user.ts`. Vorbereitender Code, der nicht angezeigt werden soll, steht vor `// ---cut---`.
 - Ohne `twoslash` wird ein `ts`-Block normal angezeigt. Twoslash-Anweisungen darin werden entfernt, der Code wird aber trotzdem geprüft (siehe Prüfskript).

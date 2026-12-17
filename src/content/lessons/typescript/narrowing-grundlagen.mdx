@@ -1,0 +1,1207 @@
+---
+title: Grundlagen des Type Narrowings
+navTitle: Narrowing-Grundlagen
+topic: typescript
+group: narrowing
+summary: 'Vom Versanddatum, das als `Date`, als String oder als `null` kommt, zum Type Narrowing: wie der Compiler den Kontrollfluss liest (Control Flow Analysis), was `typeof`, `instanceof`, `in`, Vergleiche und Truthiness-Prüfungen aus einer Union herausnehmen, warum Early Returns den Rest der Funktion eng machen und wo es Fallen gibt (`typeof null`, `0` ist falsy, Narrowing in Callbacks). Mit ausgelagerten Bedingungen (neu in 4.4), `in` bei unbekannten Objekten (neu in 4.9) und Closures nach der letzten Zuweisung (neu in 5.4). Geprüft Dezember 2026, TypeScript 7.0.'
+level: Grundlagen
+tags: [Narrowing, Control Flow Analysis, typeof, instanceof, in-Operator, Truthiness, Early Return]
+cheatsheet:
+  - '**Narrowing:** Eine Prüfung im Code schließt Fälle aus, und TypeScript grenzt den Typ an den folgenden Stellen ein. Der deklarierte Typ bleibt gleich, nur der Typ an dieser Stelle wird enger.'
+  - 'Interview: **Control Flow Analysis** heißt, der Compiler verfolgt jeden möglichen Weg durch die Funktion (`if`, `return`, `throw`, Zuweisungen). Wo Wege zusammenlaufen, ist der Typ die Union der Typen, die dort ankommen.'
+  - '`typeof` für primitive Typen (`string`, `number`, `boolean` …). Falle: `typeof null` ist `''object''`, also lässt `typeof x === ''object''` das `null` im Typ.'
+  - '`instanceof` für Instanzen von Klassen wie `Date` oder `Error`. Mit Interfaces und Type Aliases geht es nicht, sie existieren zur Laufzeit nicht (TS2693).'
+  - '`in` für Objekt-Unions: Nach `''message'' in result` bleiben die Mitglieder, die `message` haben. Ein Mitglied mit **optionaler** Eigenschaft landet in beiden Zweigen.'
+  - 'Gleichheit: `=== null`, `=== ''cancelled''` und `switch` nehmen Literal-Werte heraus. `== null` fängt `null` und `undefined` zugleich.'
+  - 'Interview: Truthiness (`if (x)`) schließt `null` und `undefined` aus, aber auch `0`, `''''` und `NaN`. Der Compiler warnt nicht: Bei `number | undefined` ist der Typ danach in beiden Varianten `number`.'
+  - '**Early Return:** Sonderfälle zuerst mit `return` abfangen. Danach ist der Typ für den ganzen Rest der Funktion eng, ohne Verschachtelung.'
+  - 'Interview: Narrowing ist Wissen beim Build, das aus echten Laufzeitprüfungen kommt. Die Prüfungen bleiben im JavaScript, die Typen verschwinden. `as` grenzt nichts ein, es behauptet nur.'
+terms:
+  - { term: 'Narrowing', definition: 'Das Eingrenzen eines Typs an einer bestimmten Stelle im Code. Eine Prüfung wie `shippedAt === null` nimmt Mitglieder aus der Union heraus.' }
+  - { term: 'Control Flow Analysis', definition: 'Die Analyse, mit der TypeScript jeden möglichen Weg durch den Code verfolgt (Verzweigungen, `return`, Zuweisungen) und an jeder Stelle den passenden Typ bestimmt.' }
+  - { term: 'Type Guard', definition: 'Ein Ausdruck, an dem TypeScript den Typ eingrenzt, etwa `typeof x === ''string''`, `x instanceof Date` oder `''id'' in x`. Eigene Type Guards sind Funktionen mit `x is T`.' }
+  - { term: 'Deklarierter Typ', definition: 'Der Typ, den du bei der Variablen oder dem Parameter angibst. Er bestimmt, was zugewiesen werden darf. Der Typ an einer Stelle kann enger sein.' }
+  - { term: 'Early Return', definition: 'Ein `return` am Anfang einer Funktion für einen Sonderfall. Weil dieser Weg dort endet, ist der Fall im Rest der Funktion ausgeschlossen.' }
+  - { term: 'Falsy', definition: 'Werte, die in einer Bedingung als `false` gelten: `false`, `0`, `-0`, `0n`, `''''`, `null`, `undefined`, `NaN` (und `document.all`). Alle anderen sind truthy.' }
+  - { term: 'Zusammenführung', definition: 'Die Stelle nach einer Verzweigung, an der zwei Wege wieder zusammenlaufen. Der Typ dort ist die Union der Typen aus beiden Wegen.' }
+related:
+  - typescript/union-types
+  - typescript/besondere-typen
+  - typescript/discriminated-unions
+  - typescript/type-guards
+  - typescript/assertion-nullability
+  - typescript/type-assertions
+  - typescript/runtime-safety
+  - typescript/keyof-typeof
+interview:
+  - question: 'Was ist Type Narrowing, und woher weiß TypeScript, welcher Typ an einer Stelle gilt?'
+    level: leicht
+    kind: Definition
+    short: |
+      Narrowing ist das Eingrenzen eines Union-Typs durch eine Prüfung im Code. Schreibe ich `if (shippedAt === null) return`, weiß der Compiler, dass `shippedAt` danach nicht mehr `null` ist. Dafür verfolgt er jeden möglichen Weg durch die Funktion, das heißt Control Flow Analysis.
+    detail: |
+      TypeScript erkennt bestimmte JavaScript-Ausdrücke als Type Guards: `typeof`, `instanceof`, `in`, Vergleiche mit `===`, `!==`, `==`, `!=` und Truthiness-Prüfungen. In jedem Zweig nimmt der Compiler die Mitglieder heraus, die dort nicht möglich sind. Endet ein Zweig mit `return` oder `throw`, gilt der Rest der Funktion nur noch für den anderen Zweig.
+
+      Wo zwei Wege zusammenlaufen, etwa nach einem `if` ohne `else`, ist der Typ die Union der Typen aus beiden Wegen.
+    pitfalls:
+      - 'Narrowing mit `as` zu verwechseln. `as` prüft nichts, es behauptet nur.'
+      - 'Zu glauben, der deklarierte Typ ändere sich. Er bleibt, nur der Typ an der Stelle wird enger.'
+    followups:
+      - 'Was bleibt davon im JavaScript? Die Prüfungen selbst, denn sie sind normales JavaScript. Die Typen werden gelöscht.'
+      - 'Was passiert, wenn alle Mitglieder ausgeschlossen sind? Dann ist der Typ `never`. Darauf baut Exhaustiveness Checking auf.'
+  - question: 'Warum meldet TypeScript hier „possibly null“, obwohl `typeof shippedAt === ''object''` geprüft wird?'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        // @errors: 18047
+        function formatShippedAt(shippedAt: Date | string | null): string {
+          if (typeof shippedAt === 'object') {
+            return shippedAt.toLocaleDateString('de-DE');
+          }
+          return new Date(shippedAt).toLocaleDateString('de-DE');
+        }
+    short: |
+      Weil in JavaScript `typeof null` auch `'object'` ist. Im Ja-Zweig bleibt deshalb `Date | null`. Der Compiler bildet hier nur das echte Laufzeitverhalten ab. Richtig ist `shippedAt instanceof Date` oder vorher `shippedAt === null` abfangen.
+    detail: |
+      Das Handbuch nennt diesen Fall ausdrücklich: `typeof` liefert für `null` den String `'object'`, ein historischer Fehler von JavaScript, der aus Kompatibilitätsgründen bleibt. TypeScript weiß das und lässt `null` im Zweig.
+
+      `instanceof Date` prüft die Prototypkette. `null` hat keine, also landet es im Nein-Zweig.
+    example:
+      lang: ts
+      twoslash: true
+      code: |
+        function formatShippedAt(shippedAt: Date | string | null): string {
+          if (shippedAt instanceof Date) {
+            return shippedAt.toLocaleDateString('de-DE');
+          }
+          if (shippedAt === null) return 'noch nicht versandt';
+          return new Date(shippedAt).toLocaleDateString('de-DE');
+        }
+    pitfalls:
+      - 'Den Fehler mit `shippedAt!` zu „lösen“. Bei `null` wirft der Aufruf zur Laufzeit einen `TypeError`.'
+    followups:
+      - 'Wann ist `typeof x === ''object''` trotzdem sinnvoll? Bei `unknown`, zusammen mit `x !== null`, bevor du mit `in` Eigenschaften prüfst.'
+  - question: '`typeof`, `instanceof` oder `in`: Wann nimmst du welche Prüfung?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `typeof` für primitive Typen wie `string` oder `number`. `instanceof` für Instanzen von Klassen, also `Date`, `Error` oder eigene Klassen. `in` für einfache Objekte aus JSON, die keine Klasse haben, etwa `'message' in result`. Für Objekt-Unions, die ich selbst entwerfe, nehme ich am liebsten eine Diskriminante wie `status` oder `kind`.
+    detail: |
+      Alle drei sind JavaScript-Operatoren, die zur Laufzeit wirklich prüfen. TypeScript leitet aus ihrem Ergebnis den Typ ab.
+
+      Die Grenzen: `typeof` liefert für alle Objekte und für `null` nur `'object'`. `instanceof` braucht einen Wert zur Laufzeit, also eine Klasse oder Konstruktorfunktion. Interfaces und Type Aliases gibt es dann nicht mehr. `in` prüft nur, ob eine Eigenschaft da ist, nicht ihren Typ, und optionale Eigenschaften landen in beiden Zweigen.
+    pitfalls:
+      - '`instanceof` mit einem Interface zu versuchen (TS2693).'
+      - '`in` mit einer optionalen Eigenschaft zu prüfen und zu erwarten, dass das Mitglied im Nein-Zweig fehlt.'
+    followups:
+      - 'Was ist mit JSON-Daten von der API? Die sind nie Instanzen deiner Klassen, `instanceof` greift dort nicht. Dafür `in`, eine Diskriminante oder Validierung.'
+  - question: 'Fangfrage: Nach `if (typeof shippedAt === ''string'') shippedAt = new Date(shippedAt);` ist `shippedAt` ein `Date`. Darf man danach noch einen String zuweisen?'
+    level: schwer
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        function normalize(shippedAt: Date | string) {
+          if (typeof shippedAt === 'string') {
+            shippedAt = new Date(shippedAt);
+          }
+          shippedAt = '2026-12-01';
+        }
+    short: |
+      Ja. Narrowing ändert nur den Typ an einer Stelle, nicht den deklarierten Typ. Zuweisungen prüft TypeScript immer gegen den deklarierten Typ `Date | string`, und ein String passt hinein. Nach der Zuweisung ist der Typ an dieser Stelle wieder `string`.
+    detail: |
+      Das Handbuch sagt es so: Bei einer Zuweisung schaut TypeScript auf die rechte Seite und grenzt die linke Seite entsprechend ein. Die Zuweisbarkeit wird aber immer gegen den deklarierten Typ geprüft.
+
+      Deshalb kann eine Variable im Lauf einer Funktion mehrmals ihren Typ an der Stelle wechseln, ohne dass ihr deklarierter Typ sich ändert.
+    pitfalls:
+      - 'Zu glauben, Narrowing sei eine Art Typumwandlung der Variablen.'
+    followups:
+      - 'Und bei `const`? Da gibt es keine Zuweisung mehr. Eine `const` behält den Typ an der Stelle, auch in Callbacks.'
+  - question: 'Nach `if (order.note)` ist `order.note` ein `string`. Warum meldet der Compiler im Callback trotzdem „possibly undefined“?'
+    level: schwer
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        // @errors: 18048
+        interface Order { id: number; note?: string }
+        declare const recipients: string[];
+
+        function sendNote(order: Order) {
+          if (order.note) {
+            recipients.forEach((email) => console.log(email, order.note.trim()));
+          }
+        }
+    short: |
+      Weil der Callback eine eigene Funktion ist, die der Compiler nicht als „läuft sofort“ kennt. Bis sie läuft, könnte jemand `order.note` geändert haben. Deshalb gilt das Narrowing der Eigenschaft im Callback nicht. Die Lösung: den Wert vorher in eine `const` kopieren, die kann sich nicht ändern.
+    detail: |
+      Für TypeScript ist `forEach` ein normaler Funktionsaufruf, der den Callback irgendwann aufruft. Eine Eigenschaft eines Objekts kann sich bis dahin ändern, also verwirft der Compiler das Narrowing im Callback.
+
+      Eine `const`-Variable kann sich nicht ändern, ihr Narrowing gilt auch in Closures. Seit 5.4 gilt das auch für `let`-Variablen und Parameter, wenn die Closure nach der letzten Zuweisung entsteht. Für Eigenschaften wie `order.note` gilt es nicht.
+    example:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Order { id: number; note?: string }
+        declare const recipients: string[];
+        // ---cut---
+        function sendNote(order: Order) {
+          const note = order.note;
+          if (note) {
+            recipients.forEach((email) => console.log(email, note.trim()));
+          }
+        }
+    pitfalls:
+      - 'Mit `order.note!` zu antworten. Das schaltet nur die Prüfung ab.'
+    followups:
+      - 'Hilft eine `for…of`-Schleife? Ja, dort gibt es keinen Callback, das Narrowing bleibt erhalten.'
+  - question: 'Eine Funktion hat drei Sonderfälle. Wie baust du sie, damit Narrowing dir hilft?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Mit Early Returns: Jeden Sonderfall oben mit einer Prüfung und `return` abfangen, zum Beispiel „lädt noch“, „Fehler“, „storniert“. Danach ist der Typ für den Rest der Funktion eng, und der Normalfall steht ohne Verschachtelung unten.
+    detail: |
+      Die Control Flow Analysis nimmt nach jedem `return` den abgefangenen Fall aus dem Typ. Die Funktion liest sich wie eine Liste von Ausschlüssen, und jeder Zugriff weiter unten ist geprüft.
+
+      Verschachtelte `if`-Blöcke funktionieren für den Compiler genauso, sind aber schwerer zu lesen. Und der Normalfall steht dann tief eingerückt in der Mitte.
+    pitfalls:
+      - 'Early Returns mit Truthiness zu schreiben (`if (!quantity) return`) und dabei `0` mit abzufangen.'
+    followups:
+      - 'Und wenn es viele Fälle eines Status gibt? Dann ein `switch` über den Status, bei Objekten über eine Diskriminante.'
+exercises:
+  - title: 'Vorhersage: Welcher Typ bleibt übrig?'
+    difficulty: Grundlagen
+    task: |
+      Die Suche im Dashboard bekommt eine Bestellnummer als Zahl, als Text oder gar nicht. Sag für `a`, `b` und `c` voraus, welchen Typ sie haben. Erst dann die Lösung öffnen.
+    start:
+      lang: ts
+      code: |
+        function normalizeId(id: number | string | undefined): number | null {
+          if (id === undefined) return null;
+          const a = id;
+          if (typeof id === 'number') return id;
+          const b = id;
+          const c = id.trim();
+          return Number(c);
+        }
+    goal: |
+      Du kannst nach jeder Prüfung sagen, welche Mitglieder übrig sind.
+    hint: |
+      Geh von oben nach unten und streiche nach jedem `return` den Fall, der dort endet.
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        function normalizeId(id: number | string | undefined): number | null {
+          if (id === undefined) return null;
+          const a = id;
+          //    ^?
+          if (typeof id === 'number') return id;
+          const b = id;
+          //    ^?
+          const c = id.trim();
+          //    ^?
+          return Number(c);
+        }
+    explanation: |
+      **Schritte:**
+
+      1. Am Anfang ist `id` vom Typ `string | number | undefined`.
+      2. Zeile 2 endet für `undefined`. Danach bleibt `string | number`, das ist der Typ von `a`.
+      3. Zeile 4 endet für Zahlen. Danach bleibt `string`, also ist `b` ein `string`, und `trim()` ist erlaubt.
+
+      **Konzepte:** Equality Narrowing, `typeof`, Early Returns.
+
+      **Typischer Fehler:** bei `a` noch `undefined` zu erwarten. Der Fall ist durch das `return` in Zeile 2 für den Rest der Funktion weg.
+  - title: 'Fehler beheben: Das Versanddatum mit typeof'
+    difficulty: Grundlagen
+    task: |
+      Eine Kollegin hat das Versanddatum mit `typeof` geprüft. Der Compiler meldet TS18047. Erkläre die Meldung und repariere die Funktion so, dass `null` als „noch nicht versandt“ angezeigt wird.
+    start:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 18047
+        function formatShippedAt(shippedAt: Date | string | null): string {
+          if (typeof shippedAt === 'object') {
+            return shippedAt.toLocaleDateString('de-DE');
+          }
+          return new Date(shippedAt).toLocaleDateString('de-DE');
+        }
+    goal: |
+      Die Funktion kompiliert ohne `!` und ohne `as` und liefert für `null` den Text „noch nicht versandt“.
+    hint: |
+      Was liefert `typeof null`? Welche Prüfung erkennt nur echte `Date`-Objekte?
+    solution:
+      lang: ts
+      code: |
+        function formatShippedAt(shippedAt: Date | string | null): string {
+          if (shippedAt === null) return 'noch nicht versandt';
+          const date = shippedAt instanceof Date ? shippedAt : new Date(shippedAt);
+          return date.toLocaleDateString('de-DE');
+        }
+    explanation: |
+      **Warum der Fehler:** `typeof null` ist in JavaScript `'object'`. Im Ja-Zweig bleibt deshalb `Date | null`, und auf `null` gibt es keine Methoden.
+
+      **Warum die Lösung geht:** Zeile 2 fängt `null` mit einem Early Return ab. Danach ist `shippedAt` vom Typ `string | Date`. `instanceof Date` trennt die beiden sauber: Im Ja-Zweig `Date`, im Nein-Zweig `string`.
+
+      **Typische Fehler:** `shippedAt!.toLocaleDateString(…)`. Das kompiliert, wirft aber bei `null` zur Laufzeit einen `TypeError`.
+
+      **Alternative:** `typeof shippedAt === 'object'` behalten und vorher `null` abfangen. Das geht auch, `instanceof Date` sagt aber genauer, was gemeint ist.
+  - title: 'Fehler finden: Nur Gratisartikel'
+    difficulty: Fortgeschritten
+    task: |
+      Im Produktfilter des Dashboards kann man einen Höchstpreis in Cent eingeben. Die Testerin wählt „nur Gratisartikel“ (`maxPrice: 0`) und sieht alle Produkte. Der Code kompiliert ohne Fehler. Finde den Fehler und sag, warum der Compiler ihn nicht meldet.
+    start:
+      lang: ts
+      code: |
+        interface Product { id: number; name: string; price: number }
+        interface ProductFilter { maxPrice?: number }
+
+        function applyFilter(products: Product[], filter: ProductFilter): Product[] {
+          const maxPrice = filter.maxPrice;
+          if (!maxPrice) return products;
+          return products.filter((product) => product.price <= maxPrice);
+        }
+    goal: |
+      `maxPrice: 0` liefert nur Produkte mit Preis 0. Ohne Höchstpreis kommen weiter alle Produkte zurück.
+    hint: |
+      Welche Werte sind in JavaScript falsy? Ist `0` ein sinnvoller Höchstpreis?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Product { id: number; name: string; price: number }
+        interface ProductFilter { maxPrice?: number }
+        // ---cut---
+        function applyFilter(products: Product[], filter: ProductFilter): Product[] {
+          const maxPrice = filter.maxPrice;
+          if (maxPrice === undefined) return products;
+          return products.filter((product) => product.price <= maxPrice);
+          //                                                    ^?
+        }
+    explanation: |
+      **Der Fehler:** `!maxPrice` ist auch für `0` wahr, weil `0` falsy ist. Bei „nur Gratisartikel“ kehrt die Funktion deshalb früh zurück und filtert gar nicht.
+
+      **Warum der Compiler schweigt:** Nach `!maxPrice` und nach `maxPrice === undefined` ist `maxPrice` im Callback jeweils eine `number`. Für den Typ macht es keinen Unterschied, ob `0` mit ausgeschlossen wurde. Der Fehler liegt im Laufzeitverhalten.
+
+      **Warum die Lösung geht:** `=== undefined` schließt genau den Fall „kein Höchstpreis“ aus. `0` bleibt ein gültiger Wert.
+
+      **Konzepte:** Truthiness Narrowing, Equality Narrowing, `const` im Callback.
+
+      **Alternative:** `maxPrice == null` fängt `null` und `undefined`, falls der Wert auch als `null` aus einem Formular kommen kann.
+  - title: 'Selbst bauen: Fehlermeldung aus unknown'
+    difficulty: Herausforderung
+    task: |
+      Beim Laden einer Bestellung kann alles Mögliche geworfen werden. Schreib `errorMessage(error: unknown): string`. Sie soll liefern: bei einem `Error` dessen `message`, bei einem String den String selbst, bei einem Objekt mit `message`-Eigenschaft vom Typ `string` diese, sonst `'Unbekannter Fehler'`. Ohne `as` und ohne `any`.
+    start:
+      lang: ts
+      code: |
+        // @noErrors
+        function errorMessage(error: unknown): string {
+          // dein Code
+        }
+    goal: |
+      Jeder Fall wird mit einer echten Laufzeitprüfung erkannt, und jeder Zugriff ist für den Compiler geprüft.
+    hint: |
+      Reihenfolge: `instanceof Error`, dann `typeof … === 'string'`. Für das Objekt brauchst du drei Prüfungen hintereinander: Objekt, nicht `null`, hat `message`. Den Typ von `message` prüfst du zuletzt.
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        function errorMessage(error: unknown): string {
+          if (error instanceof Error) return error.message;
+          if (typeof error === 'string') return error;
+          if (typeof error === 'object' && error !== null && 'message' in error) {
+          //                                                              ^?
+            if (typeof error.message === 'string') return error.message;
+          }
+          return 'Unbekannter Fehler';
+        }
+    explanation: |
+      **Schritte:**
+
+      1. Zeile 2: `instanceof Error` erkennt echte Fehlerobjekte, auch Unterklassen wie `TypeError`.
+      2. Zeile 3: `typeof` erkennt Strings, etwa aus `throw 'Timeout'`.
+      3. Zeile 4: `typeof … === 'object'` lässt `null` drin, deshalb `error !== null`. Danach grenzt `'message' in error` auf `object & Record<"message", unknown>` ein (neu in 4.9).
+      4. Zeile 5: `message` ist noch `unknown`. Erst `typeof` macht daraus einen `string`.
+
+      **Warum diese Lösung:** Jede Prüfung läuft wirklich, keine Behauptung mit `as`. Was nicht passt, landet im letzten `return`.
+
+      **Typische Fehler:** `error !== null` vergessen (TS18047 bei `in`), oder nach dem `in` direkt `error.message` zurückgeben. Das ist `unknown` und passt nicht in `string` (TS2322).
+
+      **Alternative:** Für viele solcher Prüfungen lohnt ein eigener Type Guard, siehe [Benutzerdefinierte Type Guards](/typescript/type-guards/), oder ein Schema mit Zod, siehe [Runtime Safety](/typescript/runtime-safety/).
+quiz:
+  - question: 'Welchen Typ hat `shippedAt` im Ja-Zweig?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        declare const shippedAt: Date | string | null;
+        if (typeof shippedAt === 'object') {
+          shippedAt;
+        }
+    options:
+      - '`Date`'
+      - '`Date | null`'
+      - '`object`'
+      - '`Date | string | null`'
+    answer: 1
+    explanation: |
+      `typeof null` ist in JavaScript `'object'`. TypeScript bildet das ab und lässt `null` im Zweig: `Date | null`. Wer `Date` wählt, vergisst diese JavaScript-Eigenheit. `object` wäre der Typ bei `unknown`, hier gibt es aber eine Union, aus der nur Mitglieder herausfallen. Die letzte Option übersieht, dass `string` sehr wohl ausgeschlossen wird.
+  - question: 'Welche Zeile meldet einen Fehler?'
+    kind: Compilerfehler
+    code:
+      lang: ts
+      code: |
+        // @errors: 2693
+        interface ApiError { message: string; statusCode: number }
+        class ApiRequestError extends Error {}
+
+        function report(error: unknown) {
+          if (error instanceof Error) error.message;             // (1)
+          if (error instanceof ApiRequestError) error.message;   // (2)
+          if (error instanceof ApiError) console.log('API');     // (3)
+          if (typeof error === 'string') error.length;           // (4)
+        }
+    options:
+      - '(1)'
+      - '(2)'
+      - '(3)'
+      - '(4)'
+    answer: 2
+    explanation: |
+      `ApiError` ist ein Interface. Interfaces gibt es nur beim Build, zur Laufzeit existiert kein Wert namens `ApiError`, gegen den `instanceof` prüfen könnte: TS2693 „only refers to a type, but is being used as a value here“. Klassen wie `Error` und `ApiRequestError` gibt es zur Laufzeit, deshalb gehen (1) und (2). (4) ist ein normales `typeof`-Narrowing.
+  - question: 'Was liefert `changeQuantity(item, 0)` für `item = { productId: 7, quantity: 2 }`?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        interface CartItem { productId: number; quantity: number }
+
+        function changeQuantity(item: CartItem, newQuantity: number | undefined): CartItem {
+          if (!newQuantity) return item;
+          return { ...item, quantity: newQuantity };
+        }
+    options:
+      - '`{ productId: 7, quantity: 2 }`'
+      - '`{ productId: 7, quantity: 0 }`'
+      - 'Einen Compilerfehler, weil `0` nicht zu `number | undefined` passt'
+      - 'Einen Laufzeitfehler'
+    answer: 0
+    explanation: |
+      `0` ist falsy, also ist `!newQuantity` wahr, und die Funktion gibt die Position unverändert zurück. Das Stornieren mit Menge 0 geht still verloren. Der Compiler meldet nichts: `0` ist eine gültige `number`, und nach der Prüfung ist der Typ in beiden Varianten `number`. Richtig wäre `newQuantity === undefined`.
+  - question: 'Nach dem Kompilieren steht `typeof shippedAt === ''string''` noch im JavaScript.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 0
+    explanation: |
+      Richtig. `typeof` ist ein JavaScript-Operator und läuft zur Laufzeit. Gelöscht werden nur Typannotationen wie `: Date | string | null`. Genau deshalb ist Narrowing sicher: Der Compiler leitet den Typ aus einer Prüfung ab, die wirklich stattfindet. Das Missverständnis hinter „Falsch“: Narrowing sei eine reine Typ-Operation wie `as`.
+  - question: 'Welchen Typ hat `order.status` in der letzten Zeile?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface Order { id: number; status: OrderStatus }
+
+        function statusLabel(order: Order): string {
+          if (order.status === 'cancelled') return 'storniert';
+          return order.status;
+        }
+    options:
+      - '`OrderStatus`'
+      - '`"open" | "paid" | "shipped"`'
+      - '`string`'
+      - '`"cancelled"`'
+    answer: 1
+    explanation: |
+      Der Vergleich mit `'cancelled'` und das `return` nehmen dieses Mitglied für den Rest der Funktion heraus. Es bleiben drei Literale. Narrowing wirkt auch auf Eigenschaften wie `order.status`, nicht nur auf Variablen. `string` wäre der breitere Rückgabetyp, nicht der Typ des Ausdrucks. `"cancelled"` ist der Typ im Ja-Zweig.
+  - question: 'Nach welchen Prüfungen ist `null` im Ja-Zweig sicher ausgeschlossen? (Mehrere Antworten)'
+    code:
+      lang: ts
+      code: |
+        declare const shippedAt: Date | string | null;
+    options:
+      - '`if (shippedAt !== null)`'
+      - '`if (shippedAt)`'
+      - '`if (typeof shippedAt === ''object'')`'
+      - '`if (shippedAt instanceof Date)`'
+    answer: [0, 1, 3]
+    explanation: |
+      `!== null` schließt `null` direkt aus. `if (shippedAt)` auch, denn `null` ist falsy (dafür fällt zusätzlich der leere String in den Nein-Zweig). `instanceof Date` lässt nur Date-Objekte durch. Nur `typeof … === 'object'` lässt `null` drin, weil `typeof null` `'object'` ist.
+  - question: 'Welchen Typ hat `result` im Nein-Zweig?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        interface Order { id: number; note?: string }
+        interface ApiError { message: string; statusCode: number }
+
+        function show(result: Order | ApiError) {
+          if ('note' in result) {
+            // Ja-Zweig
+          } else {
+            result;
+          }
+        }
+    options:
+      - '`ApiError`'
+      - '`ApiError | Order`'
+      - '`Order`'
+      - '`never`'
+    answer: 1
+    explanation: |
+      `note` ist in `Order` optional. Eine Bestellung ohne Notiz hat die Eigenschaft gar nicht, dann ist `'note' in result` falsch. Deshalb steht `Order` auch im Nein-Zweig, laut Handbuch landen optionale Eigenschaften „auf beiden Seiten“. Wer `ApiError` wählt, behandelt `note` wie eine Pflicht-Eigenschaft. Besser prüft man eine Eigenschaft, die nur ein Mitglied hat und dort Pflicht ist, etwa `'message' in result`.
+sources:
+  - { title: 'TypeScript Handbook: Narrowing', url: 'https://www.typescriptlang.org/docs/handbook/2/narrowing.html' }
+  - { title: 'TypeScript 4.4 Release Notes (Control Flow Analysis of Aliased Conditions and Discriminants)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-4.html' }
+  - { title: 'TypeScript 4.9 Release Notes (Unlisted Property Narrowing with the in Operator)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-9.html' }
+  - { title: 'TypeScript 5.4 Release Notes (Preserved Narrowing in Closures Following Last Assignments)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-4.html' }
+  - { title: 'Announcing TypeScript 7.0', url: 'https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/' }
+  - { title: 'MDN: typeof', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/typeof' }
+  - { title: 'MDN: instanceof', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/instanceof' }
+  - { title: 'MDN: in operator', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/in' }
+  - { title: 'MDN: Falsy', url: 'https://developer.mozilla.org/en-US/docs/Glossary/Falsy' }
+  - { title: 'MDN: Equality (==)', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Equality' }
+---
+
+import Callout from '@/components/site/Callout';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { TsPlayground } from '@/components/react/TsPlayground';
+import { KontrollflussPlayground, PruefungPlayground, TruthinessPlayground } from '@/components/react/demos/typescript/NarrowingGrundlagenPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Ein Wert kann oft mehrere Typen haben: `Date | string | null`. Benutzen willst du ihn aber als genau einen davon. **Type Narrowing** (Eingrenzen) heißt: Du prüfst im Code, welcher Fall vorliegt, und TypeScript kennt danach den engeren Typ. Ohne Narrowing wären Union Types kaum zu gebrauchen.
+
+Nach dieser Lektion kannst du:
+
+- erklären, wie TypeScript den Kontrollfluss liest und an jeder Stelle den Typ bestimmt,
+- `typeof`, `instanceof`, `in`, Vergleiche und Truthiness-Prüfungen gezielt einsetzen,
+- vorhersagen, welche Mitglieder einer Union nach einer Prüfung übrig bleiben,
+- Funktionen mit Early Returns so bauen, dass der Rest der Funktion eng typisiert ist,
+- typische Fallen erkennen: `typeof null`, `0` ist falsy, Narrowing in Callbacks.
+
+Das durchgehende Beispiel ist die **Bestelldetail-Ansicht im Admin-Dashboard**: erst das Versanddatum, dann das Ladeergebnis, dann Status und Kundennotiz. Was Union Types sind und warum man auf ihnen nur Gemeinsames benutzen darf, steht in [Union Types](/typescript/union-types/).
+
+## Schritt 1: Das Versanddatum anzeigen
+
+Jede Bestellung hat ein Versanddatum. Es kommt in drei Formen: als ISO-String aus der API, als `Date` aus dem Zwischenspeicher der Seite, oder als `null`, solange nichts versandt ist. Die Anzeige soll es als deutsches Datum formatieren:
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 18047 2551
+function formatShippedAt(shippedAt: Date | string | null): string {
+  return shippedAt.toLocaleDateString('de-DE');
+}
+```
+
+</div>
+
+- **Zeile 1:** Der Parameter ist eine Union aus drei Mitgliedern.
+- **Zeile 2, erste Meldung:** `shippedAt` könnte `null` sein. Auf `null` gibt es keine Methoden.
+- **Zeile 2, zweite Meldung:** `toLocaleDateString` gibt es nur auf `Date`, nicht auf `string`. Der Compiler schlägt sogar `toLocaleString` vor, das beide haben.
+
+Der schnelle Ausweg ist eine Behauptung mit `as`:
+
+```ts twoslash
+function formatShippedAt(shippedAt: Date | string | null): string {
+  return (shippedAt as Date).toLocaleDateString('de-DE'); // kompiliert
+}
+```
+
+Der Compiler ist still, aber nichts ist geprüft. Kommt zur Laufzeit ein String oder `null`, wirft der Aufruf einen `TypeError`. `as` löst das Problem nicht, es versteckt es (mehr in [Type Assertions](/typescript/type-assertions/)). Wir brauchen eine echte Prüfung.
+
+## Das Modell: Prüfungen schneiden Mitglieder weg
+
+Der Compiler liest deine Funktion wie einen Ablaufplan. Er verfolgt jeden möglichen Weg von oben nach unten. An jeder Prüfung teilt sich der Weg, und in jedem Zweig nimmt er die Mitglieder heraus, die dort nicht mehr möglich sind:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 304" role="img" aria-labelledby="tsnar-flow-title">
+    <title id="tsnar-flow-title">{'Ablaufplan von formatShippedAt. Oben der Typ string | Date | null. Erste Prüfung: shippedAt === null. Ja-Zweig: null, return, der Weg endet. Nein-Zweig: string | Date. Zweite Prüfung: typeof shippedAt === string. Ja-Zweig: string, dann Zuweisung new Date, danach Date. Nein-Zweig: Date. Beide Wege laufen zusammen: Date. Danach ist toLocaleDateString erlaubt.'}</title>
+    <defs>
+      <marker id="tsnar-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a66" />
+      </marker>
+    </defs>
+    <g fontFamily="ui-monospace, monospace" fontSize="12" fill="#1e1226">
+      <rect x="0" y="0" width="360" height="304" rx="12" fill="#fdf8fb" />
+      <rect x="130" y="8" width="170" height="28" rx="8" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="215" y="27" textAnchor="middle" fontWeight="700">string | Date | null</text>
+      <line x1="215" y1="36" x2="215" y2="52" stroke="#5b4a66" strokeWidth="1.4" markerEnd="url(#tsnar-arrow)" />
+      <rect x="140" y="54" width="150" height="28" rx="14" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.4" />
+      <text x="215" y="73" textAnchor="middle">=== null ?</text>
+      <line x1="140" y1="68" x2="118" y2="68" stroke="#5b4a66" strokeWidth="1.4" markerEnd="url(#tsnar-arrow)" />
+      <text x="129" y="62" textAnchor="middle" fontSize="10" fontFamily="system-ui, sans-serif">ja</text>
+      <rect x="8" y="54" width="108" height="28" rx="8" fill="#ffffff" stroke="#a8380b" strokeWidth="1.4" strokeDasharray="5 3" />
+      <text x="62" y="73" textAnchor="middle">null → return</text>
+      <line x1="215" y1="82" x2="215" y2="98" stroke="#5b4a66" strokeWidth="1.4" markerEnd="url(#tsnar-arrow)" />
+      <text x="224" y="94" fontSize="10" fontFamily="system-ui, sans-serif">nein</text>
+      <rect x="150" y="100" width="130" height="28" rx="8" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="215" y="119" textAnchor="middle" fontWeight="700">string | Date</text>
+      <line x1="215" y1="128" x2="215" y2="144" stroke="#5b4a66" strokeWidth="1.4" markerEnd="url(#tsnar-arrow)" />
+      <rect x="120" y="146" width="190" height="28" rx="14" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.4" />
+      <text x="215" y="165" textAnchor="middle">typeof === 'string' ?</text>
+      <polyline points="120,160 62,160 62,188" fill="none" stroke="#5b4a66" strokeWidth="1.4" markerEnd="url(#tsnar-arrow)" />
+      <text x="92" y="154" textAnchor="middle" fontSize="10" fontFamily="system-ui, sans-serif">ja</text>
+      <rect x="8" y="190" width="108" height="44" rx="8" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="62" y="208" textAnchor="middle">string</text>
+      <text x="62" y="225" textAnchor="middle" fontSize="10.5">= new Date(…)</text>
+      <polyline points="62,234 62,258 168,258" fill="none" stroke="#5b4a66" strokeWidth="1.4" markerEnd="url(#tsnar-arrow)" />
+      <text x="100" y="252" textAnchor="middle" fontSize="10.5">Date</text>
+      <line x1="215" y1="174" x2="215" y2="242" stroke="#5b4a66" strokeWidth="1.4" markerEnd="url(#tsnar-arrow)" />
+      <text x="224" y="200" fontSize="10" fontFamily="system-ui, sans-serif">nein</text>
+      <text x="224" y="216" fontSize="10.5">Date</text>
+      <rect x="170" y="244" width="90" height="28" rx="8" fill="#e4f3ee" stroke="#0e5c4b" strokeWidth="1.6" />
+      <text x="215" y="263" textAnchor="middle" fontWeight="700">Date</text>
+      <text x="215" y="292" textAnchor="middle" fontSize="11.5">toLocaleDateString ✓</text>
+    </g>
+  </svg>
+  <figcaption>Jede Prüfung teilt den Weg. Ein `return` beendet einen Weg, wo Wege zusammenlaufen, vereinigt der Compiler die Typen.</figcaption>
+</figure>
+
+Zwei Begriffe gehören dazu. Der **deklarierte Typ** ist das, was am Parameter steht: `Date | string | null`. Er ändert sich nie. Der **Typ an einer Stelle** ist das, was nach allen Prüfungen davor noch möglich ist. Nur dieser wird enger. Das Verfolgen der Wege heißt **Control Flow Analysis**, die Prüfungen, die der Compiler versteht, heißen **Type Guards**.
+
+## Schritt 2: null zuerst abfangen
+
+Der erste Fall ist der einfachste: Noch nicht versandt. Ein Vergleich mit `===` und ein `return`:
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 2551
+function formatShippedAt(shippedAt: Date | string | null): string {
+  if (shippedAt === null) {
+    return 'noch nicht versandt';
+  }
+  return shippedAt.toLocaleDateString('de-DE');
+  //     ^?
+}
+```
+
+</div>
+
+- **Zeile 2:** `=== null` ist eine echte Prüfung zur Laufzeit. TypeScript erkennt sie als Type Guard.
+- **Zeile 3:** Im Ja-Zweig ist `shippedAt` genau `null`. Das `return` beendet diesen Weg.
+- **Zeile 5:** Hier kommt nur noch der Nein-Weg an. `null` ist aus dem Typ verschwunden. Die Meldung „possibly null“ ist weg, die zu `string` bleibt.
+
+Dieses Muster heißt **Early Return**: Sonderfall oben abfangen und die Funktion verlassen. Für den ganzen Rest der Funktion ist der Fall ausgeschlossen, ohne dass der Normalfall in einem `else` stecken muss.
+
+## Schritt 3: Strings mit typeof umwandeln
+
+Bleibt `string | Date`. Ein String soll in ein `Date` umgewandelt werden. Für primitive Typen wie `string` ist `typeof` die passende Prüfung:
+
+<div className="code-num">
+
+```ts twoslash
+function formatShippedAt(shippedAt: Date | string | null): string {
+  if (shippedAt === null) {
+    return 'noch nicht versandt';
+  }
+  if (typeof shippedAt === 'string') {
+    shippedAt = new Date(shippedAt); // neu
+    //                   ^?
+  }
+  return shippedAt.toLocaleDateString('de-DE');
+  //     ^?
+}
+```
+
+</div>
+
+- **Zeile 5:** `typeof` ist der JavaScript-Operator, der zur Laufzeit einen String wie `'string'`, `'number'` oder `'object'` liefert. Der Vergleich ist ein Type Guard.
+- **Zeile 6, rechts:** Im Ja-Zweig ist `shippedAt` ein `string`. `new Date` bekommt den ISO-String.
+- **Zeile 6, links:** Die Zuweisung ändert den Typ an der Stelle. Ab hier steckt ein `Date` in `shippedAt`. Erlaubt ist sie, weil `Date` zum **deklarierten** Typ passt.
+- **Zeile 8:** Zwei Wege kommen an: aus dem `if` mit `Date` und am `if` vorbei, wo ohnehin nur `Date` übrig war. Zusammen: `Date`. Jetzt kompiliert alles.
+
+`typeof` liefert genau acht mögliche Strings: `'string'`, `'number'`, `'bigint'`, `'boolean'`, `'symbol'`, `'undefined'`, `'object'` und `'function'`. Für alle Objekte, Arrays, `Date` und auch `null` heißt es `'object'`. Das wird in Schritt 4 wichtig.
+
+<Callout type="interview" title="Im Interview: Was ist Narrowing?">
+„TypeScript verfolgt den Kontrollfluss einer Funktion. Nach einer Prüfung wie `typeof x === 'string'` oder einem Early Return kennt es in jedem Zweig nur noch die Mitglieder der Union, die dort möglich sind. Das heißt Control Flow Analysis. Die Prüfung ist echtes JavaScript, deshalb ist das Ergebnis sicher.“
+</Callout>
+
+Probier aus, wie sich die Typen ändern. Ersetze zum Beispiel die erste Prüfung durch `typeof shippedAt === 'object'` oder lösch sie ganz:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TsPlayground
+    title="Narrowing live prüfen"
+    libs="none"
+    code={`
+      function formatShippedAt(shippedAt: Date | string | null) {
+        if (shippedAt === null) return 'noch nicht versandt';
+        //  ^?
+        if (typeof shippedAt === 'string') {
+          shippedAt = new Date(shippedAt);
+        }
+        return shippedAt.toLocaleDateString('de-DE');
+        //     ^?
+      }
+    `}
+  />
+</div>
+
+## Schritt 4: instanceof für Date
+
+Statt Strings umzuwandeln, kannst du auch umgekehrt fragen: Ist es schon ein `Date`? `typeof` hilft dabei nicht, es liefert für `Date` nur `'object'`. Dafür gibt es `instanceof`:
+
+<div className="code-num">
+
+```ts twoslash
+function formatShippedAt(shippedAt: Date | string | null): string {
+  if (shippedAt === null) return 'noch nicht versandt';
+  const date = shippedAt instanceof Date ? shippedAt : new Date(shippedAt);
+  //    ^?
+  return date.toLocaleDateString('de-DE');
+}
+```
+
+</div>
+
+- **Zeile 2:** Der Early Return aus Schritt 2, kürzer geschrieben.
+- **Zeile 3, links vom `:`:** `instanceof` prüft zur Laufzeit, ob `Date.prototype` in der Prototypkette des Werts liegt. Im Ja-Zweig ist `shippedAt` ein `Date`.
+- **Zeile 3, rechts vom `:`:** Im Nein-Zweig bleibt `string`, `new Date` bekommt einen String.
+- **Zeile 3, Ergebnis:** Beide Zweige liefern `Date`, also ist `date` ein `Date`. Die Variante kommt ohne Zuweisung an den Parameter aus.
+
+`instanceof` funktioniert mit allem, was zur Laufzeit einen Konstruktor hat: eingebaute Klassen wie `Date`, `Error`, `Map` und eigene Klassen. Mit Interfaces geht es nicht, siehe [Typische Fehler](#instanceof-mit-einem-interface).
+
+Warum nicht einfach `typeof shippedAt === 'object'`? Ohne die Prüfung auf `null` davor bleibt `null` im Ja-Zweig, weil `typeof null` in JavaScript `'object'` ist:
+
+```ts twoslash
+// @errors: 18047
+function formatShippedAt(shippedAt: Date | string | null): string {
+  if (typeof shippedAt === 'object') {
+    return shippedAt.toLocaleDateString('de-DE');
+  }
+  return new Date(shippedAt).toLocaleDateString('de-DE');
+}
+```
+
+Der Compiler kennt diese JavaScript-Eigenheit und lässt dich nicht in die Falle laufen.
+
+## Schritt 5: Ladeergebnis oder Fehler
+
+Die Detailansicht lädt die Bestellung vom Server. Zurück kommt entweder die Bestellung oder ein Fehlerobjekt. Beide sind einfache Objekte aus JSON, `typeof` liefert für beide `'object'`, und `instanceof` geht nicht, weil es keine Klassen sind. Hier hilft der `in`-Operator. Er prüft zur Laufzeit, ob ein Objekt eine Eigenschaft hat:
+
+<div className="code-num">
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+// ---cut---
+interface Order { id: number; status: OrderStatus; shippedAt: Date | string | null }
+interface ApiError { message: string; statusCode: number }
+
+function orderPanel(result: Order | ApiError): string {
+  if ('message' in result) {
+    return `Fehler ${result.statusCode}: ${result.message}`;
+    //               ^?
+  }
+  return `Bestellung #${result.id}`;
+  //                    ^?
+}
+```
+
+</div>
+
+- **Zeile 1–2:** Zwei Objekttypen ohne gemeinsame Eigenschaft (Fehler vom Server kommen in diesem Shop so zurück).
+- **Zeile 5:** `'message' in result` ist wahr, wenn das Objekt eine Eigenschaft `message` hat. Nur `ApiError` deklariert sie.
+- **Zeile 6:** Im Ja-Zweig ist `result` ein `ApiError`, `statusCode` ist lesbar.
+- **Zeile 8:** Danach bleibt `Order`.
+
+Wähle für `in` eine Eigenschaft, die nur ein Mitglied hat, und zwar als Pflichtfeld. Eine **optionale** Eigenschaft hilft weniger: Ein Objekt ohne sie landet im Nein-Zweig, also steht das Mitglied dann in beiden Zweigen.
+
+<Deeper title="in mit einer optionalen Eigenschaft">
+Bekommt `Order` eine optionale Kundennotiz `note?: string`, teilt `'note' in result` die Union so:
+
+```ts twoslash
+interface ApiError { message: string; statusCode: number }
+// ---cut---
+interface Order { id: number; note?: string }
+
+function show(result: Order | ApiError) {
+  if ('note' in result) {
+    result;
+    //^?
+  } else {
+    result;
+    //^?
+  }
+}
+```
+
+Eine Bestellung ohne Notiz hat die Eigenschaft gar nicht. Das Handbuch sagt es so: Optionale Eigenschaften existieren für das Narrowing auf beiden Seiten.
+</Deeper>
+
+Für Objekt-Unions, die du selbst entwirfst, gibt es eine noch robustere Lösung: eine gemeinsame Eigenschaft mit eigenem Literal-Wert je Mitglied. Das ist eine [Discriminated Union](/typescript/discriminated-unions/).
+
+<Stufe nr={2} />
+
+## Control Flow Analysis Schritt für Schritt
+
+Was der Compiler in Schritt 3 gemacht hat, kannst du Zeile für Zeile nachgehen. Achte auf drei Stellen: das `return` in Zeile 3, die Zuweisung in Zeile 6 und die Zusammenführung in Zeile 7.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <KontrollflussPlayground />
+</div>
+
+Daraus ergeben sich die Regeln, nach denen TypeScript vorgeht:
+
+- **Verzweigung:** Bei `if`, `else`, `? :`, `&&`, `||` und `switch` bekommt jeder Zweig seinen eigenen Typ.
+- **Ende eines Wegs:** Nach `return`, `throw`, `break` oder `continue` kommt der Weg an der nächsten Stelle nicht an. Das Handbuch nennt solchen Code für diesen Fall *unreachable*.
+- **Zuweisung:** Sie setzt den Typ an der Stelle auf den Typ der rechten Seite. Ob sie erlaubt ist, entscheidet der deklarierte Typ.
+- **Zusammenführung:** Wo Wege zusammenlaufen, ist der Typ die Union aus allen ankommenden Wegen.
+- **Alles ausgeschlossen:** Passt kein Mitglied mehr, ist der Typ `never`. Darauf baut die Vollständigkeitsprüfung auf, siehe [Discriminated Unions](/typescript/discriminated-unions/).
+
+Die Zuweisung zeigt den Unterschied zwischen deklariertem Typ und Typ an der Stelle am deutlichsten. Nach Zeile 6 ist `shippedAt` ein `Date`, und trotzdem darfst du wieder einen String hineinschreiben, weil `Date | string | null` ihn erlaubt. Das ist dasselbe Verhalten wie bei `let id: string | number = 7` in [Union Types](/typescript/union-types/).
+
+## Was zur Laufzeit bleibt
+
+Narrowing ist Wissen des Compilers. Woher hat er es? Aus Prüfungen, die echtes JavaScript sind und deshalb im kompilierten Code stehen bleiben:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">TypeScript <span>was der Compiler sieht</span></p>
+
+```ts
+function formatShippedAt(shippedAt: Date | string | null): string {
+  if (shippedAt === null) {
+    return 'noch nicht versandt';
+  }
+  if (typeof shippedAt === 'string') {
+    shippedAt = new Date(shippedAt);
+  }
+  return shippedAt.toLocaleDateString('de-DE');
+}
+```
+
+</div>
+<div>
+<p className="pair-label">JavaScript <span>Ausgabe von tsc 7.0</span></p>
+
+```js
+function formatShippedAt(shippedAt) {
+    if (shippedAt === null) {
+        return 'noch nicht versandt';
+    }
+    if (typeof shippedAt === 'string') {
+        shippedAt = new Date(shippedAt);
+    }
+    return shippedAt.toLocaleDateString('de-DE');
+}
+```
+
+</div>
+</div>
+
+Die Zeile `"use strict";`, die tsc hier voranstellt, ist weggelassen. Gelöscht wurden nur die Typannotationen. Daraus folgt:
+
+- **Beim Build** nutzt der Compiler die Prüfungen, um an jeder Stelle den Typ zu kennen. Er ändert dafür keinen Code.
+- **Zur Laufzeit** laufen genau dieselben Prüfungen. Deshalb stimmt das Wissen des Compilers mit dem überein, was wirklich passiert.
+- **`as` dagegen** verschwindet beim Kompilieren spurlos. Es ist eine Behauptung ohne Prüfung, kein Narrowing.
+
+<Callout type="interview" title="Im Interview: Ist Narrowing sicher?">
+„Ja, solange es aus echten Prüfungen kommt. `typeof`, `instanceof`, `in` und Vergleiche bleiben im JavaScript und laufen zur Laufzeit. Der Compiler zieht nur Schlüsse daraus. Eine Assertion mit `as` dagegen prüft nichts und wird gelöscht.“
+</Callout>
+
+## Schritt 6: Status und Vergleiche
+
+Die Detailansicht zeigt auch den Status. Stornierte Bestellungen bekommen einen eigenen Hinweis, die anderen ein Label. Vergleiche mit `===` und `switch` grenzen Literal Unions ein, auch auf Eigenschaften wie `order.status`:
+
+<div className="code-num">
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface Order { id: number; status: OrderStatus }
+// ---cut---
+function statusLabel(order: Order): string {
+  if (order.status === 'cancelled') return 'storniert';
+  switch (order.status) {
+    //          ^?
+    case 'open':
+      return 'offen';
+    case 'paid':
+      return 'bezahlt';
+  }
+  return `versandt (#${order.id}, ${order.status})`;
+  //                                      ^?
+}
+```
+
+</div>
+
+- **Zeile 2:** Vergleich mit einem Literal und Early Return. `'cancelled'` ist danach aus dem Typ.
+- **Zeile 3:** Der `switch` sieht nur noch drei Werte.
+- **Zeile 4–7:** Jeder `case` ist ein Vergleich mit `===` und beendet seinen Weg mit `return`.
+- **Zeile 9:** Übrig bleibt `'shipped'`. Der Compiler hat jeden Fall einzeln herausgenommen.
+
+Für Werte, die `null` **oder** `undefined` sein können, gibt es eine Abkürzung. Das lockere `==` mit `null` trifft beide, laut Handbuch und MDN:
+
+<div className="code-num">
+
+```ts twoslash
+function noteText(note: string | null | undefined): string {
+  if (note == null) {
+    return `keine Notiz (${note})`;
+    //                     ^?
+  }
+  return note.trim();
+  //     ^?
+}
+```
+
+</div>
+
+- **Zeile 2:** `note == null` ist wahr für `null` und für `undefined`.
+- **Zeile 3:** Im Ja-Zweig bleibt `null | undefined`. Im Text erscheint der Wert als „null“ oder „undefined“.
+- **Zeile 5:** Danach bleibt nur `string`, `trim()` ist erlaubt.
+
+Sonst ist `===` die bessere Wahl, weil es keine Umwandlung macht. `== null` ist die eine verbreitete Ausnahme. Auch zwei Variablen kann man vergleichen: Nach `a === b` haben beide im Ja-Zweig den Typ, den sie gemeinsam haben können.
+
+## Schritt 7: Truthiness und die Kundennotiz
+
+Kunden können eine Notiz zur Bestellung schreiben. Sie ist optional, und eine leere Notiz soll auch nicht angezeigt werden. Hier passt die kürzeste Prüfung, die es gibt: der Wert selbst als Bedingung.
+
+<div className="code-num">
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+// ---cut---
+interface Order { id: number; status: OrderStatus; note?: string }
+
+function noteLine(order: Order): string | null {
+  if (order.note) {
+    return `Notiz: ${order.note.trim()}`;
+    //                     ^?
+  }
+  return null;
+}
+```
+
+</div>
+
+- **Zeile 1:** `note?: string` heißt: Die Eigenschaft fehlt oder ist ein String. Lesend ist ihr Typ `string | undefined`.
+- **Zeile 4:** `if (order.note)` wandelt den Wert in einen Wahrheitswert um. `undefined` ist **falsy**, gilt also als `false`.
+- **Zeile 5:** Im Ja-Zweig bleibt `string`. Der Editor zeigt beim Hovern die Deklaration `note?: string`, ohne `undefined`.
+
+Falsy sind in JavaScript `false`, `0`, `-0`, `0n`, `''`, `null`, `undefined` und `NaN`. Alles andere ist truthy. Bei der Notiz ist das genau richtig: Ein leerer String soll wie „keine Notiz“ behandelt werden. Bei Zahlen ist es oft falsch, das zeigt [Typische Fehler](#0-ist-auch-falsy).
+
+Jetzt kennst du alle Prüfungen. Vergleiche, wie sie dieselbe Union teilen:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <PruefungPlayground />
+</div>
+
+Die Truthiness-Prüfung `if (shippedAt)` ist ein guter Test für dein Verständnis: `string` steht in beiden Zweigen, weil ein leerer String falsy ist. Der Compiler bildet das ehrlich ab.
+
+<Stufe nr={3} />
+
+## Schritt 8: Die ganze Detailansicht mit Early Returns
+
+Jetzt kommt alles zusammen. Die Ansicht bekommt `undefined`, solange die Daten laden, dann die Bestellung oder einen Fehler. Daraus werden die Zeilen der Anzeige. Links die Fassung mit verschachtelten `if`-Blöcken, rechts dieselbe Logik mit Early Returns:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Verschachtelt <span>funktioniert, liest sich schwer</span></p>
+
+```ts
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface Order { id: number; status: OrderStatus; shippedAt: Date | string | null; note?: string }
+interface ApiError { message: string; statusCode: number }
+declare function formatShippedAt(shippedAt: Date | string | null): string;
+// ---cut---
+function orderPanel(result: Order | ApiError | undefined): string[] {
+  if (result !== undefined) {
+    if (!('message' in result)) {
+      const lines = [`Bestellung #${result.id}`];
+      if (result.status !== 'cancelled') {
+        lines.push(formatShippedAt(result.shippedAt));
+        if (result.note) lines.push(result.note);
+      } else {
+        lines.push('storniert');
+      }
+      return lines;
+    } else {
+      return [`Fehler ${result.statusCode}`];
+    }
+  }
+  return ['Lädt …'];
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Early Returns <span>Sonderfälle zuerst</span></p>
+
+```ts
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface Order { id: number; status: OrderStatus; shippedAt: Date | string | null; note?: string }
+interface ApiError { message: string; statusCode: number }
+declare function formatShippedAt(shippedAt: Date | string | null): string;
+// ---cut---
+function orderPanel(result: Order | ApiError | undefined): string[] {
+  if (result === undefined) return ['Lädt …'];
+  if ('message' in result) return [`Fehler ${result.statusCode}`];
+
+  const lines = [`Bestellung #${result.id}`];
+  if (result.status === 'cancelled') return [...lines, 'storniert'];
+
+  lines.push(formatShippedAt(result.shippedAt));
+  if (result.note) lines.push(result.note);
+  return lines;
+}
+```
+
+</div>
+</div>
+
+Beide Fassungen kompilieren, der Compiler grenzt in beiden gleich ein. Der Unterschied ist die Lesbarkeit. Die rechte Fassung im Detail:
+
+<div className="code-num">
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface Order { id: number; status: OrderStatus; shippedAt: Date | string | null; note?: string }
+interface ApiError { message: string; statusCode: number }
+declare function formatShippedAt(shippedAt: Date | string | null): string;
+// ---cut---
+function orderPanel(result: Order | ApiError | undefined): string[] {
+  if (result === undefined) return ['Lädt …'];
+  if ('message' in result) return [`Fehler ${result.statusCode}`];
+  //                                         ^?
+
+  const lines = [`Bestellung #${result.id}`];
+  //                            ^?
+  if (result.status === 'cancelled') return [...lines, 'storniert'];
+
+  lines.push(formatShippedAt(result.shippedAt));
+  if (result.note) lines.push(result.note);
+  return lines;
+}
+```
+
+</div>
+
+- **Zeile 2:** Ladezustand abfangen. Danach ist `result` vom Typ `Order | ApiError`.
+- **Zeile 3:** Fehler abfangen (Schritt 5). Im Ja-Zweig ist `result` ein `ApiError`.
+- **Zeile 5:** Ab hier ist `result` eine `Order`, für den ganzen Rest der Funktion.
+- **Zeile 6:** Stornierte Bestellungen bekommen keinen Versand- und Notizteil (Schritt 6).
+- **Zeile 8:** `formatShippedAt` aus Schritt 4 grenzt das Versanddatum selbst ein.
+- **Zeile 9:** Die Notiz nur, wenn sie nicht leer ist (Schritt 7).
+
+Die Funktion liest sich wie eine Liste: lädt noch? Fehler? storniert? Danach kommt der Normalfall, ohne Einrückung. Jede Zeile weiter unten kann sich auf die Ausschlüsse darüber verlassen.
+
+<Callout type="interview" title="Im Interview: Warum Early Returns?">
+„Jeder Sonderfall wird oben abgefangen und verlässt die Funktion. Die Control Flow Analysis nimmt ihn dann für den Rest aus dem Typ. Der Normalfall steht unverschachtelt unten, und jeder Zugriff dort ist geprüft.“
+</Callout>
+
+## Welche Prüfung wann?
+
+| Prüfung | Typischer Fall | Grenzt ein auf | Falle |
+|---|---|---|---|
+| `typeof x === 'string'` | primitive Typen | das passende primitive Mitglied | `typeof null` ist `'object'` |
+| `x instanceof Date` | Instanzen von Klassen (`Date`, `Error`, eigene Klassen) | die Klasse und ihre Unterklassen | nicht für Interfaces, nicht für JSON-Daten |
+| `'message' in x` | Objekt-Unions ohne Klasse, etwa JSON | Mitglieder mit dieser Eigenschaft | optionale Eigenschaften landen in beiden Zweigen |
+| `x === null`, `x === 'paid'`, `switch` | einzelne Werte, Literal Unions | den verglichenen Wert | keine |
+| `x == null` | `null` und `undefined` zugleich | `null \| undefined` und den Rest | nur mit `null` oder `undefined` verwenden |
+| `if (x)` | optionale Strings, Objekte | ohne `null` und `undefined` | `0`, `''` und `NaN` fallen mit heraus |
+
+**Wann reicht das alles nicht?** Wenn die Prüfung komplizierter ist oder an mehreren Stellen gebraucht wird, verpackst du sie in eine Funktion. Damit der Compiler ihr Ergebnis versteht, bekommt sie einen Rückgabetyp wie `value is Order`. Das ist eine eigene Lektion: [Benutzerdefinierte Type Guards](/typescript/type-guards/). Für Werte, die eigentlich nie `null` sein dürfen, gibt es Assertion Functions, siehe [Assertion Functions und Nullability](/typescript/assertion-nullability/).
+
+## Typische Fehler
+
+### typeof x === 'object' lässt null drin
+
+Das Beispiel steht schon in Schritt 4: `typeof shippedAt === 'object'` grenzt auf `Date | null` ein, nicht auf `Date`. **Warum falsch:** `typeof null` ist in JavaScript `'object'`. **Folge:** TS18047 „possibly null“. Wer den Fehler mit `!` wegdrückt, bekommt bei `null` einen `TypeError` zur Laufzeit. **Richtig:** `instanceof Date` oder `null` vorher mit `=== null` abfangen. **Warum es geht:** Beide Prüfungen trennen `null` sauber ab.
+
+### 0 ist auch falsy
+
+Im Bestell-Panel kann die Admin-Mitarbeiterin die Menge einer Position ändern. Ein leeres Feld heißt „nichts ändern“, `0` heißt „Position stornieren“:
+
+```ts twoslash
+interface CartItem { productId: number; quantity: number }
+// ---cut---
+function changeQuantity(item: CartItem, newQuantity: number | undefined): CartItem {
+  if (!newQuantity) return item; // Feld leer: nichts ändern
+  return { ...item, quantity: newQuantity };
+  //                          ^?
+}
+```
+
+**Warum falsch:** `!newQuantity` ist für `undefined` wahr, aber auch für `0`. **Folge:** Das Stornieren geht still verloren, die Position bleibt unverändert. Der Compiler meldet nichts, denn nach der Prüfung ist `newQuantity` eine `number`, und das wäre sie auch mit der richtigen Prüfung. Probier beide Prüfungen aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TruthinessPlayground />
+</div>
+
+**Richtig:**
+
+```ts twoslash
+interface CartItem { productId: number; quantity: number }
+// ---cut---
+function changeQuantity(item: CartItem, newQuantity: number | undefined): CartItem {
+  if (newQuantity === undefined) return item;
+  return { ...item, quantity: newQuantity };
+  //                          ^?
+}
+```
+
+**Warum es geht:** `=== undefined` schließt genau den Fall „Feld leer“ aus. `0` bleibt ein gültiger Wert. Faustregel: Truthiness für optionale Objekte und Strings, bei denen leer „nichts“ bedeutet. Bei Zahlen und Booleans lieber genau vergleichen.
+
+### instanceof mit einem Interface
+
+```ts twoslash
+// @errors: 2693
+interface Order { id: number; subtotal: number }
+interface ApiError { message: string; statusCode: number }
+// ---cut---
+function orderPanel(result: Order | ApiError): string {
+  if (result instanceof Order) return 'Bestellung';
+  return 'Fehler';
+}
+```
+
+**Warum falsch:** `instanceof` braucht rechts einen Wert, der zur Laufzeit existiert, also eine Klasse oder Konstruktorfunktion. Interfaces werden beim Kompilieren gelöscht. **Folge:** TS2693. Und selbst mit einer Klasse `Order` wäre JSON von der API nie eine Instanz davon, die Prüfung wäre immer falsch. **Richtig:** `'message' in result` wie in Schritt 5. **Warum es geht:** `in` prüft die Daten selbst, nicht ihre Herkunft.
+
+### Narrowing einer Eigenschaft geht im Callback verloren
+
+Die Notiz soll an mehrere Mitarbeiter gehen:
+
+```ts twoslash
+// @errors: 18048
+interface Order { id: number; note?: string }
+declare const recipients: string[];
+// ---cut---
+function sendNote(order: Order) {
+  if (order.note) {
+    recipients.forEach((email) => console.log(email, order.note.trim()));
+  }
+}
+```
+
+**Warum falsch:** Der Callback ist eine eigene Funktion. Der Compiler weiß nicht, wann `forEach` sie aufruft, und bis dahin könnte `order.note` geändert worden sein. **Folge:** TS18048, obwohl die Prüfung direkt darüber steht. **Richtig:** den Wert vorher in eine `const` legen.
+
+```ts twoslash
+interface Order { id: number; note?: string }
+declare const recipients: string[];
+// ---cut---
+function sendNote(order: Order) {
+  const note = order.note;
+  if (note) {
+    recipients.forEach((email) => console.log(email, note.trim()));
+    //                                               ^?
+  }
+}
+```
+
+**Warum es geht:** Eine `const` kann sich nicht mehr ändern. Ihr Narrowing gilt deshalb auch in Callbacks. Für `let`-Variablen und Parameter hat TypeScript 5.4 die Regeln gelockert, siehe Stufe 4.
+
+<Stufe nr={4} />
+
+## Ausgelagerte Bedingungen (neu in 4.4)
+
+Lange Bedingungen legt man gern in eine Variable mit sprechendem Namen. Seit TypeScript 4.4 funktioniert Narrowing auch dann:
+
+<div className="code-num">
+
+```ts twoslash
+function shippedInfo(shippedAt: Date | string | null): string {
+  const isShipped = shippedAt !== null;
+  if (isShipped) {
+    return `versandt: ${shippedAt.toString()}`;
+    //                  ^?
+  }
+  return 'noch nicht versandt';
+}
+```
+
+</div>
+
+- **Zeile 2:** Die Prüfung steht in einer `const`.
+- **Zeile 3–4:** Der Compiler folgt der Variablen zurück zur Prüfung und grenzt `shippedAt` ein.
+
+Laut Release Notes gilt das, wenn die Prüfung auf eine `const`, eine `readonly`-Eigenschaft oder einen Parameter wirkt, der in der Funktion nicht verändert wird. Wird `shippedAt` irgendwo in der Funktion neu zugewiesen, wie in Schritt 3, gibt es kein Narrowing. Dasselbe gilt, wenn die Bedingung selbst in einem `let` steht. Ketten aus mehreren solchen Konstanten verfolgt der Compiler auch, aber nur bis zu einer gewissen Tiefe.
+
+## in bei unbekannten Objekten (neu in 4.9)
+
+Kommt ein Fehlerkörper ungeprüft von der API, ist er `unknown`. Vor TypeScript 4.9 half `'message' in body` dann nicht weiter, weil kein Typ die Eigenschaft deklarierte. Seit 4.9 schneidet der Compiler den Typ mit `Record<"message", unknown>`:
+
+<div className="code-num">
+
+```ts twoslash
+async function readError(response: Response): Promise<string> {
+  const body: unknown = await response.json();
+  if (typeof body === 'object' && body !== null && 'message' in body) {
+    if (typeof body.message === 'string') return body.message;
+    //         ^?
+  }
+  return 'Unbekannter Fehler';
+}
+```
+
+</div>
+
+- **Zeile 3:** Drei Prüfungen hintereinander: ein Objekt, nicht `null` (wegen `typeof null`), mit Eigenschaft `message`.
+- **Zeile 4:** `body` ist jetzt `object & Record<"message", unknown>`. Die Eigenschaft ist lesbar, ihr Wert aber `unknown`. Erst `typeof` macht daraus einen `string`.
+
+Das `&` ist eine Schnittmenge von Typen, siehe [Intersection Types](/typescript/intersection-types/). Für ganze Objekte aus der API wird das schnell mühsam. Dafür gibt es Validierung, siehe [Runtime Safety](/typescript/runtime-safety/).
+
+## Narrowing in Closures nach der letzten Zuweisung (neu in 5.4)
+
+Die Detailansicht zeigt das Versanddatum für mehrere Bestellungen einer Sendung. Der Parameter wird erst umgewandelt, dann in einem Callback benutzt:
+
+<div className="code-num">
+
+```ts twoslash
+interface Order { id: number }
+// ---cut---
+function shipmentLabels(orders: Order[], shippedAt: Date | string): string[] {
+  if (typeof shippedAt === 'string') {
+    shippedAt = new Date(shippedAt);
+  }
+  return orders.map((order) => `#${order.id}: ${shippedAt.toLocaleDateString('de-DE')}`);
+  //                                             ^?
+}
+```
+
+</div>
+
+- **Zeile 3:** Die letzte Zuweisung an `shippedAt`.
+- **Zeile 5:** Der Callback entsteht erst danach. Seit 5.4 erkennt der Compiler das und behält das Narrowing auf `Date`. Vorher meldete er hier, dass `toLocaleDateString` auf `string | Date` nicht existiert.
+
+Laut Release Notes gilt das für Parameter und `let`-Variablen in Funktionen, die nicht gehoistet werden (etwa Pfeilfunktionen). Es gilt nicht, wenn die Variable nach dem Callback noch einmal zugewiesen wird oder irgendwo in einer inneren Funktion. Für Eigenschaften wie `order.note` gilt es nie, dort bleibt die `const` aus den Typischen Fehlern die Lösung.
+
+<Deeper title="Grenze: Funktionsaufrufe setzen Narrowing nicht zurück">
+Die Control Flow Analysis ist an einer Stelle bewusst optimistisch. Nach einem Funktionsaufruf behält TypeScript das Narrowing von Eigenschaften, auch wenn die Funktion das Objekt verändern könnte:
+
+```ts twoslash
+interface Order { id: number; note?: string }
+declare function clearNote(order: Order): void;
+// ---cut---
+function sendNote(order: Order) {
+  if (order.note) {
+    clearNote(order); // könnte order.note löschen
+    order.note.trim(); // kein Fehler beim Build
+  }
+}
+```
+
+Würde der Compiler nach jedem Aufruf alles vergessen, müsste man fast überall neu prüfen. Deshalb nimmt er an, dass Aufrufe nichts verändern. Wenn eine Funktion wirklich verändert, prüfst du danach selbst noch einmal. Unveränderliche Daten vermeiden das Problem ganz.
+</Deeper>
+
+## Wie es weitergeht
+
+Narrowing ist die Grundlage für die nächsten Lektionen:
+
+- [Discriminated Unions](/typescript/discriminated-unions/): Objekt-Unions mit einer Eigenschaft je Fall, `switch` darüber und die Prüfung, ob alle Fälle behandelt sind.
+- [Benutzerdefinierte Type Guards](/typescript/type-guards/): eigene Prüffunktionen mit `value is Order`, auch für `filter`.
+- [Assertion Functions und Nullability](/typescript/assertion-nullability/): `asserts`, Optional Chaining und `??` für fehlende Werte.
+
+`typeof` gibt es übrigens auch auf Typebene, dort liest es den Typ einer Variablen aus. Das ist ein anderes Werkzeug mit demselben Namen, siehe [keyof und typeof](/typescript/keyof-typeof/).

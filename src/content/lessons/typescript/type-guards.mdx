@@ -1,0 +1,1219 @@
+---
+title: Benutzerdefinierte Type Guards
+navTitle: Type Guards
+topic: typescript
+group: narrowing
+summary: 'Von der API-Antwort vom Typ `unknown` zu eigenen Type Guards: warum eine ausgelagerte Prüfung mit `: boolean` nichts eingrenzt, wie das Type Predicate `value is User` beide Zweige steuert, Guards für verschachtelte Objekte wie `Order`, Guards in `filter`, `find` und `every`, inferierte Type Predicates (neu in 5.5) und fehlerhafte Guards, denen der Compiler blind glaubt. Geprüft Dezember 2026, TypeScript 7.0.'
+level: Fortgeschritten
+tags: [Type Guards, Type Predicates, Narrowing, unknown, Array-Methoden, API-Daten]
+cheatsheet:
+  - 'Ein Type Guard ist eine Funktion, die zur Laufzeit prüft und dem Compiler mit `value is User` sagt, was das Ergebnis bedeutet. Ohne Predicate (`: boolean`) bleibt der Wert nach dem Aufruf `unknown` (TS18046).'
+  - 'Interview: `value is User` heißt: Gibt die Funktion `true` zurück, ist `value` ein `User`. Gibt sie `false` zurück, ist er **keiner**. Im `else`-Zweig entfernt der Compiler deshalb `User` aus der Union, bei `unknown` bleibt `unknown`.'
+  - 'Interview: Der Compiler prüft den Rumpf eines Guards nicht gegen das Predicate. Ein Guard, der zu wenig prüft, ist so unsicher wie `as`. Die Release Notes zu 5.5 sagen das ausdrücklich.'
+  - 'Komplexe Objekte prüfst du Feld für Feld, verschachtelte über kleine Guards, die sich kombinieren: `isRecord`, `isOrderStatus`, `isCartItem` → `isOrder`. Arrays mit `Array.isArray(x) && x.every(isCartItem)`.'
+  - '`filter(isOrder)` liefert `Order[]`, `find(isUser)` `User | undefined`, `every(isOrder)` grenzt das ganze Array ein. `some` liefert nur `boolean`.'
+  - 'Interview: Seit 5.5 leitet TypeScript Type Predicates selbst ab, etwa bei `filter((order) => order !== undefined)`. Bedingungen: kein Rückgabetyp annotiert, genau ein `return`, Parameter nicht verändert, `boolean`-Ausdruck, der den Parameter eingrenzt.'
+  - '`!!d` bei `number | undefined` wird kein Predicate, weil auch `0` herausfällt. `filter(Boolean)` grenzt nie ein. Für fehlende Werte `!== undefined` schreiben.'
+  - 'Ein Guard, dessen `false` nicht „ist kein T“ bedeutet (etwa `isAdmin`), macht den `else`-Zweig falsch. Dann das Predicate enger fassen (`hit is User & { role: ''admin'' }`) oder `boolean` zurückgeben.'
+terms:
+  - { term: 'Type Guard', definition: 'Eine Prüfung, nach der TypeScript den Typ eines Werts eingrenzt. Eingebaut sind `typeof`, `instanceof`, `in` und Vergleiche. Ein benutzerdefinierter Type Guard ist eine eigene Funktion mit Type Predicate.' }
+  - { term: 'Type Predicate', definition: 'Der Rückgabetyp `parameter is Typ`, etwa `value is User`. Zur Laufzeit gibt die Funktion ein `boolean` zurück, beim Build steuert das Predicate das Narrowing in beiden Zweigen.' }
+  - { term: 'Inferiertes Type Predicate', definition: 'Neu in TypeScript 5.5: Der Compiler leitet `x is T` aus dem Rumpf einer Funktion ab, wenn sie unter anderem genau ein `return` hat und dieses den Parameter eingrenzt. Beispiel: `(order) => order !== undefined`.' }
+  - { term: 'Narrowing', definition: 'Das Eingrenzen eines Typs durch eine Prüfung im Kontrollfluss. Nach `if (isUser(data))` kennt TypeScript `data` im Zweig als `User`.' }
+  - { term: 'unknown', definition: 'Der sichere Typ für Werte, über die nichts bekannt ist, etwa geparstes JSON. Erlaubt keinen Zugriff, bevor eine Prüfung den Typ eingrenzt.' }
+  - { term: '„Genau dann, wenn“', definition: 'Die Bedeutung eines Type Predicates: `true` heißt „ist `T`“, `false` heißt „ist nicht `T`“. Verletzt ein Guard die zweite Hälfte, ist der `else`-Zweig falsch typisiert.' }
+related:
+  - typescript/narrowing-grundlagen
+  - typescript/assertion-nullability
+  - typescript/besondere-typen
+  - typescript/union-types
+  - typescript/discriminated-unions
+  - typescript/intersection-types
+  - typescript/type-assertions
+  - typescript/runtime-safety
+  - typescript/api-kommunikation
+interview:
+  - question: 'Was ist ein benutzerdefinierter Type Guard, und warum reicht eine Funktion mit Rückgabetyp `boolean` nicht?'
+    level: leicht
+    kind: Definition
+    short: |
+      Ein Type Guard ist eine Funktion, die zur Laufzeit prüft, ob ein Wert einen bestimmten Typ hat, und als Rückgabetyp ein Type Predicate wie `value is User` trägt. Mit `: boolean` weiß der Compiler nur „ja oder nein“, aber nicht, worauf sich das bezieht. Erst das Predicate verbindet das Ergebnis mit dem Parameter, und dann grenzt `if (isUser(data))` den Typ ein.
+    detail: |
+      Narrowing funktioniert innerhalb einer Funktion von selbst: Nach `typeof data.fullName === 'string'` kennt TypeScript den Typ. Lagerst du die Prüfung in eine Funktion aus, endet diese Analyse an der Funktionsgrenze. Der Aufrufer sieht nur die Signatur.
+
+      `value is User` ist Teil der Signatur. Zur Laufzeit bleibt ein normales `boolean`, das Predicate wird beim Kompilieren gelöscht.
+    pitfalls:
+      - 'Zu glauben, TypeScript schaue in den Rumpf einer Funktion mit `: boolean` und grenze trotzdem ein.'
+      - 'Das Predicate mit einer Laufzeitprüfung zu verwechseln. Prüfen muss der Rumpf, das Predicate ist nur die Behauptung.'
+    followups:
+      - 'Und ohne Rückgabetyp? Seit 5.5 leitet TypeScript manchmal ein Predicate ab, aber nur aus dem, was der Rumpf wirklich prüft. Aus `''email'' in value` wird `value is object & Record<"email", unknown>`, nie `value is User`.'
+      - 'Muss der Parametername stimmen? Ja. `data is User` bei einem Parameter `value` meldet TS1225 „Cannot find parameter ''data''“.'
+  - question: 'Was ist der Unterschied zwischen `isUser(data)` und `data as User`?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `as User` ist eine reine Behauptung ohne Prüfung, sie verschwindet beim Kompilieren. Ein Type Guard führt zur Laufzeit echten Code aus und grenzt den Typ nur in dem Zweig ein, in dem die Prüfung bestanden ist. Für den anderen Fall muss ich mir überlegen, was passiert. Aber: Wie gut der Guard ist, hängt allein von seinem Rumpf ab.
+    detail: |
+      Beide Wege sagen dem Compiler „das ist ein `User`“. Bei `as` gilt das ab sofort und überall. Beim Guard gilt es nur nach `true`, und der Rumpf entscheidet zur Laufzeit.
+
+      Die Release Notes zu 5.5 sagen: Explizite Type Predicates sind nicht sicherer als eine Type Assertion. Der Compiler prüft nicht, ob der Rumpf zum Predicate passt. Ein Guard, der nur `'id' in value` prüft, ist praktisch ein `as` mit Umweg.
+    pitfalls:
+      - 'Zu glauben, ein Type Guard sei automatisch sicher.'
+      - 'Für Daten von außen `as` zu nehmen, weil „die API ja dokumentiert ist“.'
+    followups:
+      - 'Wann ist `as` trotzdem in Ordnung? Wenn du mehr weißt als der Compiler und das nicht prüfen kannst oder musst, zum Beispiel bei einem DOM-Element, das du selbst angelegt hast. Siehe Type Assertions.'
+  - question: 'Warum hat `orders` hier den Typ `unknown[]` und nicht `Order[]`?'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+        declare function isOrder(value: unknown): value is Order;
+        declare const rows: unknown[];
+
+        const orders = rows.filter((row) => {
+          if (isOrder(row)) return true;
+          return false;
+        });
+    short: |
+      Weil der Callback zwei `return`-Anweisungen hat. TypeScript leitet seit 5.5 nur dann ein Type Predicate ab, wenn es genau ein `return` gibt. So ist der Callback ein normales `(row: unknown) => boolean`, und `filter` liefert wieder `unknown[]`. Die Lösung ist `rows.filter(isOrder)` oder `rows.filter((row) => isOrder(row))`.
+    detail: |
+      `filter` hat zwei Signaturen. Die eine nimmt einen Callback mit Type Predicate `value is S` und liefert `S[]`. Die andere nimmt einen Callback, der irgendetwas zurückgibt, und liefert das Array unverändert.
+
+      Ein Predicate hat der Callback, wenn du es annotierst oder TypeScript es ableitet. Die Bedingungen aus den Release Notes: kein Rückgabetyp annotiert, ein einziges `return` ohne implizite Rückgaben, der Parameter wird nicht verändert, der Rückgabewert ist ein `boolean`-Ausdruck, der den Parameter eingrenzt.
+    example:
+      lang: ts
+      twoslash: true
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+        declare function isOrder(value: unknown): value is Order;
+        declare const rows: unknown[];
+        // ---cut---
+        const orders = rows.filter(isOrder);
+        //    ^?
+        const same = rows.filter((row) => isOrder(row));
+        //    ^?
+    pitfalls:
+      - 'Den Rückgabetyp des Callbacks als `: boolean` zu annotieren. Auch das verhindert die Ableitung.'
+      - 'Zu glauben, vor 5.5 hätte `(row) => isOrder(row)` funktioniert. Damals lieferte nur `filter(isOrder)` direkt `Order[]`.'
+    followups:
+      - 'Was ist mit `find`? Gleiches Prinzip: `rows.find(isOrder)` liefert `Order | undefined`.'
+  - question: 'Fangfrage: Meldet TypeScript einen Fehler, wenn mein Type Guard immer `true` zurückgibt?'
+    level: schwer
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+
+        function isUser(value: unknown): value is User {
+          return true;
+        }
+    short: |
+      Nein. Der Compiler prüft nur, dass der Rumpf ein `boolean` liefert und dass `User` zum Parametertyp passt. Ob die Prüfung das Predicate wirklich rechtfertigt, prüft er nicht. Jeder Aufruf gilt dann als `User`, und zur Laufzeit kracht es beim ersten fehlenden Feld.
+    detail: |
+      Zwei Dinge prüft TypeScript an einem Predicate: Der Parametername muss existieren (sonst TS1225), und der Typ im Predicate muss zum Parametertyp passen (sonst TS2677 „A type predicate's type must be assignable to its parameter's type.“). Der Inhalt der Prüfung ist deine Verantwortung.
+
+      Deshalb gehören Guards für Daten von außen getestet, oder man erzeugt sie aus einem Schema (zum Beispiel mit Zod), damit Typ und Prüfung nicht auseinanderlaufen.
+    pitfalls:
+      - 'Zu erwarten, TypeScript vergleiche den Rumpf mit dem Interface.'
+      - 'Zu glauben, ein abgeleitetes Predicate (5.5) und ein geschriebenes würden gleich streng geprüft. Abgeleitet wird nur, was der Rumpf beweist; Geschriebenes wird geglaubt.'
+    followups:
+      - 'Wie verhinderst du das? Kleine, getestete Guards, Feld für Feld geprüft, oder Schema-Validierung.'
+  - question: 'Warum stürzt `label` bei einem normalen Kunden ab, obwohl alles kompiliert?'
+    level: schwer
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+
+        function isAdmin(hit: User | Order): hit is User {
+          return 'role' in hit && hit.role === 'admin';
+        }
+
+        function label(hit: User | Order): string {
+          if (isAdmin(hit)) return `Admin ${hit.fullName}`;
+          return `Bestellung #${hit.id}: ${hit.subtotal.toFixed(0)} Cent`;
+        }
+    short: |
+      Das Predicate `hit is User` verspricht: `false` heißt „kein `User`“. Aber `isAdmin` gibt auch für Kunden `false` zurück. Im zweiten Zweig hält der Compiler `hit` deshalb für eine `Order`, zur Laufzeit ist es ein Kunde ohne `subtotal`, und `toFixed` wirft einen `TypeError`. Richtig wäre `hit is User & { role: 'admin' }`.
+    detail: |
+      Type Predicates haben laut Release Notes zu 5.5 eine „genau dann, wenn“-Bedeutung. Der Compiler nutzt beide Hälften: im `if`-Zweig die Union-Mitglieder, die zu `User` passen, im `else`-Zweig den Rest.
+
+      Mit `hit is User & { role: 'admin' }` bleibt im `else`-Zweig `Order | User`, weil ein `User` ja auch Kunde sein kann. Ein Hinweis: TypeScript leitet für diesen Rumpf selbst kein Predicate ab, die Funktion ohne Rückgabetyp hat nur `boolean`. Das ist ein Zeichen, dass ein einfaches `hit is User` hier nicht stimmt.
+    example:
+      lang: ts
+      twoslash: true
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+        // ---cut---
+        function isAdmin(hit: User | Order): hit is User & { role: 'admin' } {
+          return 'role' in hit && hit.role === 'admin';
+        }
+
+        function label(hit: User | Order): string {
+          if (isAdmin(hit)) return `Admin ${hit.fullName}`;
+          hit;
+        //^?
+          return 'email' in hit ? hit.fullName : `Bestellung #${hit.id}`;
+        }
+    pitfalls:
+      - 'Nur an den `if`-Zweig zu denken. Der `else`-Zweig wird genauso aus dem Predicate berechnet.'
+    followups:
+      - 'Gibt es eine Alternative ohne Predicate? Ja: `boolean` zurückgeben und im Aufrufer erst `''email'' in hit` prüfen, oder eine Diskriminante `kind` einführen.'
+  - question: 'Für die Antworten eurer API: Type Guards von Hand schreiben oder eine Schema-Bibliothek wie Zod nehmen?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Für ein paar kleine, stabile Typen reichen handgeschriebene Guards: keine Abhängigkeit, gut lesbar. Je mehr und je verschachtelter die Typen werden, desto eher laufen Interface und Guard auseinander, weil der Compiler den Guard nicht gegen das Interface prüft. Dann nehme ich ein Schema, aus dem Typ und Prüfung gemeinsam entstehen, und bekomme dazu Fehlermeldungen pro Feld.
+    detail: |
+      Ein Guard sagt nur `true` oder `false`. Für ein Formular oder ein Log willst du oft wissen, **welches** Feld falsch war. Schema-Bibliotheken liefern das mit. Der Preis ist eine Abhängigkeit und Bundle-Größe.
+
+      Wichtig ist in beiden Fällen dieselbe Stelle: an der Grenze zum Netzwerk prüfen, danach im Code mit den echten Typen arbeiten. Mehr dazu in Runtime Safety.
+    pitfalls:
+      - 'Daten aus dem eigenen Backend für sicher zu halten. Versionen, Fehlerseiten und Proxys liefern auch mal etwas anderes.'
+      - 'Guards ohne Tests zu schreiben und das Interface später zu erweitern, den Guard aber nicht.'
+    followups:
+      - 'Und `asserts`? Eine Assertion Function wirft statt `false` zu liefern. Praktisch, wenn ein falsches Format ein Fehler ist, siehe Assertion Functions.'
+exercises:
+  - title: 'Vorhersage: Was liefern die Array-Methoden?'
+    difficulty: Grundlagen
+    task: |
+      `rows` sind die Zeilen einer API-Antwort. Sag für jede Variable den Typ voraus, bevor du die Lösung öffnest.
+    start:
+      lang: ts
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+        declare function isUser(value: unknown): value is User;
+        declare function isOrder(value: unknown): value is Order;
+        declare const rows: unknown[];
+
+        const a = rows.filter(isOrder);
+        const b = rows.find(isUser);
+        const c = rows.some(isUser);
+        const d = rows.filter((row): boolean => isOrder(row));
+    goal: |
+      Du kannst für jede Zeile sagen, ob die Methode ein Type Predicate nutzt und was dabei herauskommt.
+    hint: |
+      `filter`, `find` und `every` haben eine eigene Signatur für Callbacks mit `value is S`. `some` hat keine. Was macht die Annotation `: boolean` mit dem Callback?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+        declare function isUser(value: unknown): value is User;
+        declare function isOrder(value: unknown): value is Order;
+        declare const rows: unknown[];
+        // ---cut---
+        const a = rows.filter(isOrder);
+        //    ^?
+        const b = rows.find(isUser);
+        //    ^?
+        const c = rows.some(isUser);
+        //    ^?
+        const d = rows.filter((row): boolean => isOrder(row));
+        //    ^?
+    explanation: |
+      **Schritte:**
+
+      - `a`: `filter` mit Type Guard nimmt die Signatur `filter<S>(predicate: (value) => value is S): S[]`. Ergebnis `Order[]`.
+      - `b`: `find` hat dieselbe Art Signatur. Es kann sein, dass nichts passt, darum `User | undefined`.
+      - `c`: `some` sagt nur, ob mindestens ein Element passt. Über das Array lässt sich daraus nichts ableiten: `boolean`.
+      - `d`: Der Callback ist ausdrücklich `boolean`. Damit ist das Predicate weg, und `filter` liefert `unknown[]`.
+
+      **Konzepte:** Type Predicates in Array-Methoden, Überladungen von `filter`.
+
+      **Typischer Fehler:** bei `d` `Order[]` zu erwarten, weil im Callback ja `isOrder` steht. Entscheidend ist der Typ des Callbacks, nicht was er aufruft.
+  - title: 'Fehler beheben: Der Produkt-Check grenzt nichts ein'
+    difficulty: Grundlagen
+    task: |
+      Die Produktseite lädt ein Produkt und will den Namen anzeigen. Die Prüfung ist in eine Funktion ausgelagert, trotzdem meldet der Compiler einen Fehler. Erkläre ihn und repariere die Funktion, ohne `as` zu verwenden.
+    start:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 18046
+        interface Product { id: number; name: string; price: number }
+        // ---cut---
+        function isProduct(value: unknown): boolean {
+          return typeof value === 'object' && value !== null &&
+            'name' in value && typeof value.name === 'string' &&
+            'price' in value && typeof value.price === 'number';
+        }
+
+        declare const data: unknown;
+        if (isProduct(data)) {
+          console.log(data.name);
+        }
+    goal: |
+      `data.name` kompiliert im `if`-Zweig, und `data` ist dort ein `Product`.
+    hint: |
+      Was weiß der Aufrufer über `isProduct`? Nur die Signatur. Wie sagst du in der Signatur, worauf sich `true` bezieht?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Product { id: number; name: string; price: number }
+        // ---cut---
+        function isProduct(value: unknown): value is Product {
+          return typeof value === 'object' && value !== null &&
+            'id' in value && typeof value.id === 'number' &&
+            'name' in value && typeof value.name === 'string' &&
+            'price' in value && typeof value.price === 'number';
+        }
+
+        declare const data: unknown;
+        if (isProduct(data)) {
+          console.log(data.name);
+          //               ^?
+        }
+    explanation: |
+      **Warum der Fehler:** Narrowing endet an der Funktionsgrenze. Der Aufrufer sieht nur `(value: unknown) => boolean`. Dass `true` etwas über `data` aussagt, steht nirgends. Also bleibt `data` im Zweig `unknown` (TS18046).
+
+      **Warum die Lösung geht:** `value is Product` verbindet das Ergebnis mit dem Parameter. Nach `true` ist `data` ein `Product`.
+
+      **Zweite Korrektur:** Die alte Prüfung ließ `id` aus. Mit dem Predicate verspricht die Funktion ein ganzes `Product`, also prüft sie jetzt jedes Pflichtfeld. Der Compiler hätte das nicht bemerkt.
+
+      **Typischer Fehler:** den Rückgabetyp einfach zu löschen und auf die Ableitung aus 5.5 zu hoffen. Für diesen Rumpf leitet TypeScript kein Predicate ab, `isProduct` bleibt `(value: unknown) => boolean`: Aus `false` folgt nichts Eindeutiges über `value`. Und ein abgeleitetes Predicate hieße nie „ist ein `Product`“, sondern nur, was der Rumpf wirklich prüft.
+  - title: 'Unsicheren Code typsicher machen: die Bestellliste'
+    difficulty: Fortgeschritten
+    task: |
+      Die Bestellliste im Dashboard lädt Daten so. Was passiert, wenn der Server eine Fehlerseite als JSON liefert oder eine Zeile ohne `items`? Schreib die Funktion so um, dass nur geprüfte Bestellungen weitergehen. Die Guards `isRecord`, `isOrderStatus` und `isCartItem` gibt es schon.
+    start:
+      lang: ts
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface CartItem { productId: number; quantity: number }
+        interface Order { id: number; userId: number; items: CartItem[]; subtotal: number; shipping: number; status: OrderStatus }
+
+        async function loadOrders(): Promise<Order[]> {
+          const response = await fetch('/api/orders');
+          return (await response.json()) as Order[];
+        }
+    goal: |
+      Ein Guard `isOrder` prüft jedes Feld, auch die Positionen. `loadOrders` liefert `Order[]` ohne `as`.
+    hint: |
+      Erst die Antwort als `unknown` annehmen, dann mit `Array.isArray` prüfen, ob es überhaupt ein Array ist. Für die Elemente: `filter` mit deinem Guard.
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface CartItem { productId: number; quantity: number }
+        interface Order { id: number; userId: number; items: CartItem[]; subtotal: number; shipping: number; status: OrderStatus }
+        declare function isRecord(value: unknown): value is Record<string, unknown>;
+        declare function isOrderStatus(value: unknown): value is OrderStatus;
+        declare function isCartItem(value: unknown): value is CartItem;
+        // ---cut---
+        function isOrder(value: unknown): value is Order {
+          return (
+            isRecord(value) &&
+            typeof value.id === 'number' &&
+            typeof value.userId === 'number' &&
+            Array.isArray(value.items) && value.items.every(isCartItem) &&
+            typeof value.subtotal === 'number' &&
+            typeof value.shipping === 'number' &&
+            isOrderStatus(value.status)
+          );
+        }
+
+        async function loadOrders(): Promise<Order[]> {
+          const response = await fetch('/api/orders');
+          const data: unknown = await response.json();
+          if (!Array.isArray(data)) throw new Error('Antwort ist keine Liste');
+          return data.filter(isOrder);
+        }
+    explanation: |
+      **Schritte:**
+
+      1. `response.json()` liefert `any`. Mit `const data: unknown` zwingst du dich, vor jedem Zugriff zu prüfen.
+      2. `isOrder` prüft jedes Pflichtfeld. Die Positionen sind ein Array von Objekten, dafür `Array.isArray(...) && ...every(isCartItem)`. Den Status prüft `isOrderStatus`.
+      3. `filter(isOrder)` behält nur gültige Bestellungen und liefert `Order[]`.
+
+      **Warum:** `as Order[]` wäre beim Build still, aber eine Zeile ohne `items` würde erst beim Rendern der Positionen abstürzen, weit weg von der Ursache.
+
+      **Konzepte:** `unknown` an der Grenze, Guards kombinieren, Type Guards in `filter`.
+
+      **Typische Fehler:** `Array.isArray(data)` allein für genug halten. Danach ist `data` ein `any[]`, die Elemente sind ungeprüft.
+
+      **Alternative:** Statt ungültige Zeilen still zu verwerfen, mit `data.every(isOrder)` die ganze Antwort ablehnen und den Fehler melden. Was besser ist, hängt davon ab, ob eine halbe Liste sinnvoll ist.
+  - title: 'Fehler finden: der Guard für bezahlte Bestellungen'
+    difficulty: Herausforderung
+    task: |
+      Der Versand soll nur bezahlte Bestellungen bekommen. Der Code kompiliert. Finde den Denkfehler im Guard: Welchen Typ hat `order` im markierten Zweig laut Compiler, und was kann dort zur Laufzeit wirklich ankommen?
+    start:
+      lang: ts
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+
+        function isPaidOrder(order: Order | undefined): order is Order {
+          return order?.status === 'paid';
+        }
+
+        function nextStep(order: Order | undefined): string {
+          if (isPaidOrder(order)) return 'Versand vorbereiten';
+          // markierter Zweig
+          return 'Keine Bestellung gefunden';
+        }
+    goal: |
+      Du kannst erklären, warum der Compiler im markierten Zweig falsch liegt, und schreibst ein Predicate, bei dem beide Zweige stimmen.
+    hint: |
+      Ein Type Predicate bedeutet „genau dann, wenn“. Gibt `isPaidOrder` nur für fehlende Bestellungen `false` zurück?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+        // ---cut---
+        function isPaidOrder(order: Order | undefined): order is Order & { status: 'paid' } {
+          return order?.status === 'paid';
+        }
+
+        function nextStep(order: Order | undefined): string {
+          if (isPaidOrder(order)) return 'Versand vorbereiten';
+          order;
+        //^?
+          return order === undefined ? 'Keine Bestellung gefunden' : `Status: ${order.status}`;
+        }
+    explanation: |
+      **Der Denkfehler:** Mit `order is Order` ist im markierten Zweig `order: undefined`. Zur Laufzeit kommen dort aber auch offene, versendete und stornierte Bestellungen an. Der Text „Keine Bestellung gefunden“ ist für sie falsch, und jeder Zugriff wie `order.status` würde der Compiler sogar verbieten.
+
+      **Warum die Lösung geht:** `Order & { status: 'paid' }` beschreibt genau, was `true` bedeutet. Im anderen Zweig bleibt `Order | undefined`, weil eine `Order` ja unbezahlt sein kann. Im `if`-Zweig ist `order.status` jetzt `'paid'`.
+
+      **Konzepte:** „genau dann, wenn“-Bedeutung von Predicates, Narrowing im `else`-Zweig, Intersection Types.
+
+      **Typischer Fehler:** nur den `if`-Zweig zu testen. Der Fehler zeigt sich erst bei einer unbezahlten Bestellung.
+
+      **Alternative:** `isPaidOrder` gibt `boolean` zurück, und der Aufrufer prüft `order !== undefined` selbst. Oder du nutzt den Status direkt als Diskriminante, siehe Discriminated Unions.
+quiz:
+  - question: 'Welchen Typ hat `data` in Zeile (2)?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+        declare function isUser(value: unknown): value is User;
+        declare const data: unknown;
+
+        if (isUser(data)) {
+          data; // (1)
+        } else {
+          data; // (2)
+        }
+    options:
+      - '`unknown`'
+      - '`never`'
+      - '`Exclude<unknown, User>`'
+      - '`object`'
+    answer: 0
+    explanation: |
+      Im `else`-Zweig entfernt TypeScript die Mitglieder, die zu `User` passen. `unknown` ist aber keine Union, aus der man etwas herausnehmen könnte, also bleibt `unknown`. `never` wäre es nur, wenn `data` vorher schon `User` gewesen wäre. `Exclude` ist ein Utility Type, den der Compiler beim Narrowing nicht anzeigt.
+  - question: 'Welchen Typ hat `hit` in der markierten Zeile?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+        declare function isUser(value: unknown): value is User;
+
+        function hitLabel(hit: User | Order | null) {
+          if (isUser(hit)) return hit.fullName;
+          return hit; // markierte Zeile
+        }
+    options:
+      - '`Order | null`'
+      - '`Order`'
+      - '`User | Order | null`'
+      - '`unknown`'
+    answer: 0
+    explanation: |
+      Nach `false` entfernt der Compiler `User` aus der Union, `null` bleibt. Option 2 vergisst `null`: Der Guard sagt nichts darüber, ob `hit` überhaupt da ist. Option 3 wäre richtig, wenn `isUser` nur `boolean` zurückgäbe. `unknown` steht im Parameter des Guards, nicht in dem von `hitLabel`.
+  - question: 'Welche Zeile meldet einen Fehler?'
+    kind: Compilerfehler
+    code:
+      lang: ts
+      code: |
+        // @errors: 18046
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+
+        function hasName(value: unknown): boolean {          // (1)
+          return typeof value === 'object' && value !== null
+            && 'fullName' in value && typeof value.fullName === 'string'; // (2)
+        }
+
+        declare const data: unknown;
+        if (hasName(data)) {
+          console.log(data.fullName);                         // (3)
+        }
+    options:
+      - '(1)'
+      - '(2)'
+      - '(3)'
+      - 'Keine'
+    answer: 2
+    explanation: |
+      `hasName` gibt nur `boolean` zurück. Der Aufrufer erfährt nicht, dass `true` etwas über `data` sagt, `data` bleibt `unknown` (TS18046). In Zeile (2) ist der Zugriff erlaubt, weil `in` und `typeof` **innerhalb** derselben Funktion eingrenzen. Das Missverständnis: Narrowing wirke über Funktionsgrenzen hinweg.
+  - question: 'Welchen Typ hat `withDiscount`?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        declare const discounts: (number | undefined)[]; // Rabatt in Cent
+
+        const withDiscount = discounts.filter((d) => !!d);
+    options:
+      - '`(number | undefined)[]`'
+      - '`number[]`'
+      - '`boolean[]`'
+      - '`(number | null)[]`'
+    answer: 0
+    explanation: |
+      `!!d` ist auch für `0` falsch. Aus `false` folgt also nicht „`d` ist `undefined`“, und ein Type Predicate muss in beide Richtungen stimmen. TypeScript leitet deshalb keines ab, und `filter` liefert das Array unverändert. Mit `(d) => d !== undefined` käme `number[]` heraus. Nebenbei filtert `!!d` den Rabatt `0` heraus, ein echter Fehler.
+  - question: 'Seit TypeScript 5.5 prüft der Compiler, ob der Rumpf eines selbst geschriebenen Type Guards zum Predicate `value is User` passt.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. 5.5 **leitet** Predicates ab, wenn keins geschrieben ist. Geschriebene Predicates werden wie vorher geglaubt. Die Release Notes sagen ausdrücklich, dass TypeScript nicht prüft, ob es dasselbe Predicate ableiten würde, und dass explizite Predicates nicht sicherer sind als `as`.
+  - question: 'Bei welchen Aufrufen ist das Ergebnis vom Typ `Order[]`? (Mehrere Antworten)'
+    code:
+      lang: ts
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+        declare const found: (Order | undefined)[];
+
+        const a = found.filter((order) => order !== undefined);
+        const b = found.filter((order) => !!order);
+        const c = found.filter(Boolean);
+        const d = found.filter((order) => order);
+    options:
+      - '`a`'
+      - '`b`'
+      - '`c`'
+      - '`d`'
+    answer: [0, 1]
+    explanation: |
+      `a` und `b` sind `boolean`-Ausdrücke, die den Parameter eingrenzen, mit einem einzigen `return`. Seit 5.5 wird daraus `order is Order`. Bei Objekten ist `!!order` eindeutig, weil jedes Objekt wahr ist. `c`: `Boolean` ist als Funktion nur `(value?) => boolean` typisiert, ohne Predicate. `d` gibt `Order | undefined` zurück, kein `boolean`: Auch das wird kein Predicate. Beide liefern `(Order | undefined)[]`.
+  - question: 'Was passiert bei diesem Code?'
+    kind: Codeverständnis
+    code:
+      lang: ts
+      code: |
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+
+        function isUser(value: unknown): value is User {
+          return typeof value === 'object' && value !== null && 'id' in value;
+        }
+
+        const data: unknown = JSON.parse('{"id": 1042, "subtotal": 4999}');
+        if (isUser(data)) {
+          console.log(data.fullName.toUpperCase());
+        }
+    options:
+      - 'Kompiliert ohne Fehler, wirft aber zur Laufzeit einen `TypeError`'
+      - 'TS2339, weil `fullName` nicht geprüft wurde'
+      - 'Kompiliert, der `if`-Zweig wird zur Laufzeit übersprungen'
+      - 'TS2677, weil das Predicate nicht zum Rumpf passt'
+    answer: 0
+    explanation: |
+      Der Guard prüft nur `id`. Das Objekt hat `id`, also kommt `true` heraus, und der Compiler hält `data` für einen `User`, wie das Predicate es sagt. `data.fullName` ist zur Laufzeit `undefined`, `toUpperCase()` darauf wirft einen `TypeError`. Den Rumpf prüft der Compiler nicht (Option 2 und 4). TS2677 gibt es nur, wenn der Typ im Predicate nicht zum Parametertyp passt.
+sources:
+  - { title: 'TypeScript Handbook: Narrowing (Using type predicates)', url: 'https://www.typescriptlang.org/docs/handbook/2/narrowing.html#using-type-predicates' }
+  - { title: 'TypeScript 5.5 Release Notes (Inferred Type Predicates)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-5.html' }
+  - { title: 'TypeScript 4.9 Release Notes (Unlisted Property Narrowing with the in Operator)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-9.html' }
+  - { title: 'TypeScript Handbook: Classes (this-based type guards)', url: 'https://www.typescriptlang.org/docs/handbook/2/classes.html#this-based-type-guards' }
+  - { title: 'Announcing TypeScript 7.0', url: 'https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/' }
+  - { title: 'MDN: Response.json()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Response/json' }
+  - { title: 'MDN: Array.isArray()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/isArray' }
+  - { title: 'MDN: Array.prototype.filter()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/filter' }
+---
+
+import Callout from '@/components/site/Callout';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { TsPlayground } from '@/components/react/TsPlayground';
+import { ZweigePlayground, FilterPlayground, GuardLaufzeitPlayground } from '@/components/react/demos/typescript/TypeGuardsPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Das Admin-Dashboard des Shops lädt Kunden und Bestellungen vom Server. Was dort ankommt, weiß TypeScript nicht: Für den Compiler ist die Antwort `unknown` (oder schlimmer `any`). Bevor du damit arbeitest, musst du prüfen, ob die Daten die erwartete Form haben. Diese Prüfung willst du einmal schreiben und überall benutzen. Genau dafür gibt es **benutzerdefinierte Type Guards**: Funktionen, die zur Laufzeit prüfen und dem Compiler sagen, was das Ergebnis bedeutet.
+
+Nach dieser Lektion kannst du:
+
+- erklären, warum eine ausgelagerte Prüfung mit Rückgabetyp `boolean` den Typ nicht eingrenzt,
+- Type Guards mit einem Type Predicate wie `value is User` schreiben und vorhersagen, welcher Typ in beiden Zweigen übrig bleibt,
+- Guards für verschachtelte Objekte aus kleinen Guards zusammensetzen,
+- Type Guards in `filter`, `find` und `every` einsetzen und wissen, wann TypeScript ein Predicate selbst ableitet (neu in 5.5),
+- fehlerhafte Guards erkennen, denen der Compiler blind glaubt.
+
+Das durchgehende Beispiel ist **die API-Antwort im Admin-Dashboard**: erst ein Kunde, dann eine Bestellung mit Positionen, dann ganze Listen. Die eingebauten Prüfungen `typeof`, `in` und `instanceof` erklärt [Grundlagen des Type Narrowings](/typescript/narrowing-grundlagen/), hier setzen wir sie nur ein.
+
+## Schritt 1: Die Antwort ist unknown
+
+So lädt das Dashboard einen Kunden. `User` kennst du aus den vorherigen Lektionen:
+
+<div className="code-num">
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+async function loadUser(id: number) {
+  const response = await fetch(`/api/users/${id}`);
+  const data: unknown = await response.json();
+
+  const user = data as User;
+  return user.fullName.toUpperCase();
+}
+```
+
+</div>
+
+- **Zeile 3:** `response.json()` ist in den Typen des Browsers als `Promise<any>` deklariert. Mit der Annotation `unknown` verbietest du dir selbst jeden ungeprüften Zugriff (mehr dazu in [besondere Typen](/typescript/besondere-typen/)).
+- **Zeile 5:** `as User` ist nur eine Behauptung. Sie prüft nichts und verschwindet beim Kompilieren.
+- **Zeile 6:** Kompiliert. Antwortet der Server aber mit `{ "error": "not found" }`, ist `user.fullName` zur Laufzeit `undefined`, und `toUpperCase()` wirft einen `TypeError`.
+
+Die ehrliche Lösung ist eine echte Prüfung. Innerhalb der Funktion versteht TypeScript sie sofort:
+
+```ts twoslash
+async function loadUser(id: number) {
+  const response = await fetch(`/api/users/${id}`);
+  const data: unknown = await response.json();
+
+  if (typeof data === 'object' && data !== null &&
+      'fullName' in data && typeof data.fullName === 'string') {
+    return data.fullName.toUpperCase();
+  }
+  throw new Error('Unerwartete Antwort vom Server');
+}
+```
+
+Das funktioniert, ist aber lang. Und die Bestellliste, die Kundensuche und das Profil brauchen dieselbe Prüfung. Also lagern wir sie aus.
+
+## Schritt 2: Die Prüfung auslagern, und der Typ geht verloren
+
+Der naheliegende erste Versuch: eine Funktion, die `true` oder `false` zurückgibt.
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 18046
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+function isUser(value: unknown): boolean {
+  return typeof value === 'object' && value !== null &&
+    'fullName' in value && typeof value.fullName === 'string';
+}
+
+declare const data: unknown; // die Antwort aus response.json()
+if (isUser(data)) {
+  data.fullName.toUpperCase();
+}
+```
+
+</div>
+
+- **Zeile 1:** Der Rückgabetyp `boolean` sagt nur „ja oder nein“. Worauf sich das bezieht, steht nirgends.
+- **Zeile 2–3:** Innerhalb der Funktion grenzt TypeScript `value` Schritt für Schritt ein, wie in Schritt 1.
+- **Zeile 7–8:** Im Aufrufer ist `data` trotzdem `unknown`. Der Compiler sieht von `isUser` nur die Signatur, nicht den Rumpf.
+
+Das ist der Kern des Problems: **Narrowing endet an der Funktionsgrenze.** Du brauchst eine Möglichkeit, in die Signatur zu schreiben, was `true` bedeutet.
+
+## Das Modell: eine Prüfung mit Versprechen
+
+Ein Type Guard hat zwei Seiten. Zur Laufzeit ist er eine ganz normale Funktion, die ein `boolean` liefert. Beim Build trägt er ein **Versprechen** an den Compiler: „Wenn ich `true` sage, ist der Wert ein `User`. Wenn ich `false` sage, ist er keiner.“ Aus diesem Versprechen berechnet der Compiler den Typ in beiden Zweigen.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 230" role="img" aria-labelledby="tsg-model-title">
+    <title id="tsg-model-title">{'Modell eines Type Guards. Oben der Aufruf isUser(data) mit data vom Typ unknown. Zur Laufzeit läuft der Rumpf der Funktion und liefert true oder false. Beim Build liest der Compiler nur das Versprechen value is User. Pfeil true führt in den if-Zweig, dort ist data ein User. Pfeil false führt in den else-Zweig, dort bleibt data unknown.'}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="70" y="6" width="220" height="44" rx="10" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5" />
+      <text x="180" y="25" fontSize="13" fontWeight="700" fontFamily="ui-monospace, monospace" textAnchor="middle">isUser(data)</text>
+      <text x="180" y="42" fontSize="11" textAnchor="middle">data: unknown</text>
+      <rect x="6" y="66" width="168" height="52" rx="8" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.3" />
+      <text x="16" y="84" fontSize="11" fontWeight="700">Zur Laufzeit</text>
+      <text x="16" y="101" fontSize="11">der Rumpf prüft echt,</text>
+      <text x="16" y="113" fontSize="11">Ergebnis: true / false</text>
+      <rect x="186" y="66" width="168" height="52" rx="8" fill="#ffffff" stroke="#5b4a63" strokeWidth="1.3" strokeDasharray="5 3" />
+      <text x="196" y="84" fontSize="11" fontWeight="700">Beim Build</text>
+      <text x="196" y="101" fontSize="11">der Compiler liest nur</text>
+      <text x="196" y="113" fontSize="11" fontFamily="ui-monospace, monospace">value is User</text>
+      <path d="M120 122 L80 158" stroke="#0e5c4b" strokeWidth="1.6" fill="none" markerEnd="url(#tsg-arrow-good)" />
+      <path d="M240 122 L280 158" stroke="#a8380b" strokeWidth="1.6" fill="none" markerEnd="url(#tsg-arrow-bad)" />
+      <text x="72" y="142" fontSize="11" fontWeight="700" fill="#0e5c4b">true</text>
+      <text x="262" y="142" fontSize="11" fontWeight="700" fill="#a8380b">false</text>
+      <rect x="6" y="164" width="168" height="58" rx="8" fill="#e3f4ee" stroke="#0e5c4b" strokeWidth="1.3" />
+      <text x="16" y="183" fontSize="11" fontWeight="700">if-Zweig</text>
+      <text x="16" y="203" fontSize="12" fontFamily="ui-monospace, monospace">data: User</text>
+      <rect x="186" y="164" width="168" height="58" rx="8" fill="#fdeee6" stroke="#a8380b" strokeWidth="1.3" />
+      <text x="196" y="183" fontSize="11" fontWeight="700">else-Zweig</text>
+      <text x="196" y="203" fontSize="12" fontFamily="ui-monospace, monospace">data: unknown</text>
+      <defs>
+        <marker id="tsg-arrow-good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" /></marker>
+        <marker id="tsg-arrow-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#a8380b" /></marker>
+      </defs>
+    </g>
+  </svg>
+  <figcaption>Die Laufzeit entscheidet, welcher Zweig läuft. Der Compiler entscheidet nur aus dem Versprechen, welcher Typ in welchem Zweig gilt.</figcaption>
+</figure>
+
+Merke dir beide Seiten. Ob das Versprechen stimmt, hängt allein davon ab, was der Rumpf prüft. Darum geht es in Stufe 3.
+
+## Schritt 3: Das Type Predicate value is User
+
+Im Beispiel ändert sich nur der Rückgabetyp in Zeile 1:
+
+<div className="code-num">
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+function isUser(value: unknown): value is User {
+  return typeof value === 'object' && value !== null &&
+    'fullName' in value && typeof value.fullName === 'string';
+}
+
+declare const data: unknown; // die Antwort aus response.json()
+if (isUser(data)) {
+  data.fullName.toUpperCase();
+  data;
+//^?
+} else {
+  data;
+//^?
+}
+```
+
+</div>
+
+- **Zeile 1:** `value is User` heißt **Type Predicate**. Links steht der Name eines Parameters der Funktion, rechts der Typ, den `true` verspricht. Zur Laufzeit gibt die Funktion weiter ein `boolean` zurück.
+- **Zeile 2–3:** Der Rumpf ist unverändert. Vorerst prüft er nur `fullName`, in Schritt 4 wird er vollständig.
+- **Zeile 7–9:** Nach `true` ist `data` ein `User`, der Zugriff kompiliert.
+- **Zeile 10–11:** Nach `false` bleibt `data` `unknown`. Aus `unknown` kann der Compiler nichts herausnehmen.
+
+Eine Funktion mit Type Predicate heißt **benutzerdefinierter Type Guard**. Zwei Regeln prüft der Compiler an ihr: Der Name links muss ein Parameter sein (sonst TS1225 „Cannot find parameter“), und der Rumpf muss ein `boolean` liefern.
+
+Probier es mit dem echten Compiler aus. Ersetze `value is User` durch `boolean` und sieh, was im Aufrufer passiert:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TsPlayground
+    title="boolean oder value is User?"
+    libs="none"
+    showJs
+    code={`
+      interface User { id: number; fullName: string }
+
+      // Probier: boolean statt value is User
+      function isUser(value: unknown): value is User {
+        return typeof value === 'object' && value !== null &&
+          'fullName' in value && typeof value.fullName === 'string';
+      }
+
+      const data: unknown = JSON.parse('{"id": 1, "fullName": "Ada Lovelace"}');
+      if (isUser(data)) {
+        const name = data.fullName;
+      }
+    `}
+  />
+</div>
+
+<Callout type="interview" title="Im Interview: Was ist ein Type Predicate?">
+„Ein Rückgabetyp der Form `value is User`. Die Funktion liefert zur Laufzeit ein `boolean`, und der Compiler weiß dadurch, dass `true` sich auf genau diesen Parameter bezieht. Ohne Predicate endet das Narrowing an der Funktionsgrenze.“
+</Callout>
+
+<Stufe nr={2} />
+
+## Was der Compiler sieht und was zur Laufzeit bleibt
+
+Das Type Predicate ist reiner Typ. Beim Kompilieren wird es gelöscht, wie jede Annotation (Type Erasure, siehe [Compiler und Typinferenz](/typescript/compiler-inferenz/)). Der Rumpf bleibt, denn er ist JavaScript:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">TypeScript <span>was der Compiler sieht</span></p>
+
+```ts
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+function isUser(value: unknown): value is User {
+  return typeof value === 'object' && value !== null &&
+    'fullName' in value && typeof value.fullName === 'string';
+}
+
+const data: unknown = JSON.parse('{}');
+if (isUser(data)) {
+  console.log(data.fullName);
+}
+```
+
+</div>
+<div>
+<p className="pair-label">JavaScript <span>Ausgabe von tsc 7.0</span></p>
+
+```js
+function isUser(value) {
+    return typeof value === 'object' && value !== null &&
+        'fullName' in value && typeof value.fullName === 'string';
+}
+const data = JSON.parse('{}');
+if (isUser(data)) {
+    console.log(data.fullName);
+}
+```
+
+</div>
+</div>
+
+Die Zeile `export {};`, die tsc bei Modulen anhängt, ist weggelassen. Daraus folgt:
+
+- **Zur Laufzeit** ist ein Type Guard eine gewöhnliche Funktion. Kein Framework, keine Magie, keine zusätzlichen Kosten.
+- **Der Compiler** liest nur die Signatur. Den Rumpf vergleicht er **nicht** mit dem Predicate.
+
+Der zweite Punkt ist wichtig. Dieser Guard kompiliert ohne jede Meldung:
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+function isUser(value: unknown): value is User {
+  return true; // prüft nichts, kompiliert trotzdem
+}
+```
+
+Die Release Notes zu TypeScript 5.5 sagen es deutlich: Explizite Type Predicates sind nicht sicherer als eine Type Assertion mit `as`. Der Compiler vertraut dir. Was das in der Praxis bedeutet, zeigt [Typische Fehler](#der-guard-prüft-weniger-als-er-verspricht).
+
+## Was im else-Zweig übrig bleibt
+
+Bei `unknown` bleibt nach `false` nur `unknown`. Interessanter wird es, wenn der Wert schon eine Union ist. Die Kundensuche liefert Kunden, Bestellungen oder gar nichts:
+
+<div className="code-num">
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+declare function isUser(value: unknown): value is User;
+// ---cut---
+function hitLabel(hit: User | Order | null): string {
+  if (isUser(hit)) return hit.fullName;
+  hit;
+//^?
+  return hit === null ? 'Kein Treffer' : `Bestellung #${hit.id}`;
+}
+```
+
+</div>
+
+- **Zeile 2:** Nach `true` bleiben die Mitglieder, die zu `User` passen: `User`.
+- **Zeile 3:** Nach `false` entfernt der Compiler `User` aus der Union. Übrig sind `Order | null`.
+- **Zeile 4:** `null` musst du trotzdem selbst behandeln. Der Guard sagt darüber nichts.
+
+Das Handbuch und die Release Notes beschreiben ein Predicate als „genau dann, wenn“: `true` heißt „ist `User`“, `false` heißt „ist **kein** `User`“. Der Compiler nutzt beide Hälften. Probier verschiedene Eingangstypen und Guards aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ZweigePlayground />
+</div>
+
+<Deeper title="Wenn kein Mitglied passt">
+Rufst du `isUser` mit einem Wert vom Typ `Order | Product` auf, passt kein Mitglied zu `User`. Der Compiler meldet keinen Fehler, sondern bildet im `if`-Zweig eine Schnittmenge: `(Order | Product) & User`. Er nimmt an, dass ein Wert beides sein könnte. Im `else`-Zweig bleibt `Order | Product`. Schnittmengen von Typen erklärt [Intersection Types](/typescript/intersection-types/).
+
+Anders ist es, wenn du den Guard selbst so deklarierst, dass sein Predicate nicht zum Parametertyp passt:
+
+```ts twoslash
+// @errors: 2677
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+interface Product { id: number; name: string; price: number }
+// ---cut---
+function isUser(hit: Order | Product): hit is User {
+  return 'email' in hit;
+}
+```
+
+Der Typ rechts von `is` muss in den Parametertyp passen. Ein `User` ist weder `Order` noch `Product`.
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 4: Ein vollständiger Guard für User
+
+Bisher prüft `isUser` nur `fullName`, verspricht aber einen ganzen `User`. Das holen wir nach. Weil jeder Guard mit „ist es überhaupt ein Objekt?“ beginnt, bekommt diese Prüfung einen eigenen kleinen Guard:
+
+<div className="code-num">
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isUser(value: unknown): value is User {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'number' &&
+    typeof value.fullName === 'string' &&
+    typeof value.email === 'string' &&
+    (value.role === 'admin' || value.role === 'customer')
+  );
+}
+```
+
+</div>
+
+- **Zeile 1:** `Record<string, unknown>` heißt: ein Objekt mit beliebigen Schlüsseln, deren Werte unbekannt sind. Danach darfst du jede Eigenschaft lesen, sie ist `unknown`.
+- **Zeile 2:** `typeof null` ist in JavaScript `'object'`, darum der zweite Vergleich. Arrays lässt diese Prüfung durch, für `isUser` ist das egal, weil danach die Felder geprüft werden.
+- **Zeile 7:** Guards lassen sich kombinieren. Nach `isRecord(value) &&` ist `value` für den Rest des Ausdrucks ein `Record<string, unknown>`.
+- **Zeile 8–10:** Jedes Pflichtfeld mit seinem Typ.
+- **Zeile 11:** Die Rolle ist eine Literal Union, also vergleichst du mit jedem erlaubten Wert.
+
+Der Guard prüft jetzt alles, was das Interface verlangt. Zusätzliche Felder in der Antwort stören nicht, Objekttypen sind offen (siehe [Structural Typing](/typescript/structural-typing/)).
+
+<Deeper title="Ohne Hilfsfunktion: der in-Operator (seit 4.9)">
+Statt `isRecord` geht auch `in`. Seit TypeScript 4.9 grenzt `'id' in value` ein Objekt, dessen Typ `id` nicht kennt, auf `object & Record<"id", unknown>` ein:
+
+```ts twoslash
+function check(value: unknown) {
+  if (typeof value === 'object' && value !== null && 'id' in value) {
+    value;
+  //^?
+  }
+}
+```
+
+Für einen vollständigen Guard schreibst du dann vor jedes Feld ein `'feld' in value &&`. Das ist länger, braucht aber keine Hilfsfunktion. Details zu `in` in [Grundlagen des Type Narrowings](/typescript/narrowing-grundlagen/).
+</Deeper>
+
+## Schritt 5: Verschachtelte Daten: die Bestellung
+
+Eine Bestellung ist komplexer: Sie hat einen Status aus vier Werten und eine Liste von Positionen. Für jeden Teil schreiben wir einen kleinen Guard und setzen sie zusammen:
+
+<div className="code-num">
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface CartItem { productId: number; quantity: number }
+interface Order { id: number; userId: number; items: CartItem[]; subtotal: number; shipping: number; status: OrderStatus }
+declare function isRecord(value: unknown): value is Record<string, unknown>;
+// ---cut---
+const ORDER_STATUSES = ['open', 'paid', 'shipped', 'cancelled'] as const;
+
+function isOrderStatus(value: unknown): value is OrderStatus {
+  return typeof value === 'string' && ORDER_STATUSES.some((s) => s === value);
+}
+
+function isCartItem(value: unknown): value is CartItem {
+  return isRecord(value) &&
+    typeof value.productId === 'number' && typeof value.quantity === 'number';
+}
+
+function isOrder(value: unknown): value is Order {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'number' &&
+    typeof value.userId === 'number' &&
+    Array.isArray(value.items) && value.items.every(isCartItem) &&
+    typeof value.subtotal === 'number' &&
+    typeof value.shipping === 'number' &&
+    isOrderStatus(value.status)
+  );
+}
+```
+
+</div>
+
+- **Zeile 1:** Die erlaubten Status als Array, das zur Laufzeit existiert. Der Typ `OrderStatus` allein wäre nach dem Kompilieren weg.
+- **Zeile 4:** Ist der Wert ein String, und kommt er in der Liste vor?
+- **Zeile 7–10:** Ein Guard für eine Position, gebaut wie `isUser`.
+- **Zeile 17:** Positionen sind ein Array von Objekten. `Array.isArray` prüft das Array, `every(isCartItem)` jedes Element.
+- **Zeile 20:** Der Status-Guard wird wiederverwendet.
+
+So bleibt jeder Guard kurz und einzeln testbar. Ändert sich `CartItem`, änderst du genau eine Funktion.
+
+<Deeper title="Warum nicht ORDER_STATUSES.includes(value)?">
+Naheliegend wäre `ORDER_STATUSES.includes(value)`. Das kompiliert nicht:
+
+```ts twoslash
+// @errors: 2345
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+const ORDER_STATUSES = ['open', 'paid', 'shipped', 'cancelled'] as const;
+// ---cut---
+function isOrderStatus(value: unknown): value is OrderStatus {
+  return ORDER_STATUSES.includes(value);
+}
+```
+
+`includes` auf einem Array von Literalen nimmt nur diese Literale als Argument an. `some((s) => s === value)` vergleicht stattdessen jedes Element mit dem Wert, das ist erlaubt.
+</Deeper>
+
+## Schritt 6: Type Guards in Array-Methoden
+
+Die Bestellliste lädt viele Bestellungen auf einmal. Die Antwort sollte ein Array sein, aber auch das prüfen wir:
+
+<div className="code-num">
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+declare function isUser(value: unknown): value is User;
+declare function isOrder(value: unknown): value is Order;
+// ---cut---
+declare const data: unknown; // Antwort von /api/orders
+const rows: unknown[] = Array.isArray(data) ? data : [];
+
+const orders = rows.filter(isOrder);
+//    ^?
+const firstUser = rows.find(isUser);
+//    ^?
+const hasUser = rows.some(isUser);
+//    ^?
+if (rows.every(isOrder)) {
+  rows;
+//^?
+}
+```
+
+</div>
+
+- **Zeile 2:** `Array.isArray` grenzt `unknown` auf `any[]` ein. Mit der Annotation `unknown[]` bleiben die Elemente ungeprüft und damit unbenutzbar, bis ein Guard sie prüft.
+- **Zeile 4:** `filter` hat eine eigene Signatur für Callbacks mit Type Predicate. Du übergibst den Guard direkt und bekommst `Order[]`.
+- **Zeile 5:** `find` genauso, mit `undefined`, falls nichts passt.
+- **Zeile 6:** `some` hat keine solche Signatur. Dass **ein** Element passt, sagt nichts über das Array.
+- **Zeile 7–8:** `every` grenzt das ganze Array ein: Passt jedes Element, ist `rows` ein `Order[]`.
+
+Eine Entscheidung bleibt dir: `filter(isOrder)` verwirft kaputte Zeilen still. Soll eine fehlerhafte Antwort auffallen, prüfst du mit `every` und meldest den Fehler. Was passt, hängt davon ab, ob eine halbe Liste sinnvoll ist.
+
+## Schritt 7: Inferierte Type Predicates (neu in 5.5)
+
+Im Dashboard markiert eine Mitarbeiterin Bestellungen, die Seite holt sie aus einer `Map`. `Map.get` liefert `undefined`, wenn eine Nummer fehlt:
+
+<div className="code-num">
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+// ---cut---
+declare const ordersById: Map<number, Order>;
+declare const selectedIds: number[];
+
+const found = selectedIds.map((id) => ordersById.get(id));
+//    ^?
+const selected = found.filter((order) => order !== undefined);
+//    ^?
+```
+
+</div>
+
+- **Zeile 4:** Das Array enthält Bestellungen und Lücken.
+- **Zeile 5:** Der Callback hat kein Predicate geschrieben bekommen. Trotzdem ist das Ergebnis `Order[]`.
+
+Seit TypeScript 5.5 leitet der Compiler aus `(order) => order !== undefined` selbst das Predicate `order is Order` ab. Vorher hatte der Callback den Rückgabetyp `boolean`, und `selected` blieb `(Order | undefined)[]`. Laut Release Notes passiert das, wenn alle vier Bedingungen gelten:
+
+1. Die Funktion hat keinen annotierten Rückgabetyp und kein geschriebenes Predicate.
+2. Sie hat genau eine `return`-Anweisung und keine impliziten Rückgaben.
+3. Sie verändert ihren Parameter nicht.
+4. Sie gibt einen `boolean`-Ausdruck zurück, der den Parameter eingrenzt.
+
+Bedingung 4 hat einen Haken, und der hängt wieder an „genau dann, wenn“. Rabatte in Cent sind `number | undefined`, und `0` ist ein gültiger Rabatt:
+
+<div className="code-num">
+
+```ts twoslash
+declare const discounts: (number | undefined)[]; // Rabatt in Cent, 0 = kein Rabatt
+
+const a = discounts.filter((d) => !!d);
+//    ^?
+const b = discounts.filter((d) => d !== undefined);
+//    ^?
+```
+
+</div>
+
+- **Zeile 3:** `!!d` ist auch für `0` falsch. Aus `false` folgt also nicht „`d` ist `undefined`“. TypeScript leitet kein Predicate ab, zu Recht: Der Filter wirft die Rabatte von `0` mit weg.
+- **Zeile 4:** `!== undefined` trennt genau die fehlenden Werte ab. Ergebnis `number[]`.
+
+Bei Objekten wie `Order` ist `!!order` dagegen eindeutig, weil jedes Objekt wahr ist. Probier die Varianten aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <FilterPlayground />
+</div>
+
+<Callout type="interview" title="Im Interview: Warum liefert filter mal Order[] und mal nicht?">
+„`filter` hat eine Überladung für Callbacks mit Type Predicate. Seit 5.5 leitet TypeScript das Predicate auch selbst ab, wenn der Callback genau ein `return` hat und einen `boolean`-Ausdruck liefert, der den Parameter eindeutig eingrenzt. `filter(Boolean)` oder `!!x` bei Zahlen erfüllen das nicht.“
+</Callout>
+
+## Welche Lösung wann?
+
+| Kriterium | Prüfung direkt im Code | Type Guard | Assertion Function | `as` | Schema (z. B. Zod) |
+|---|---|---|---|---|---|
+| Typischer Fall | eine Stelle, kurze Prüfung | dieselbe Prüfung an mehreren Stellen | falsche Daten sind ein Fehler, der abbrechen soll | du weißt mehr als der Compiler und kannst es nicht prüfen | viele oder verschachtelte API-Typen |
+| Prüft zur Laufzeit | ja | ja, so gut wie der Rumpf | ja, so gut wie der Rumpf | nein | ja |
+| Typsicherheit | hoch, der Compiler sieht jede Prüfung | Rumpf ungeprüft | Rumpf ungeprüft | keine | Typ und Prüfung aus einer Quelle |
+| Ergebnis bei falschen Daten | eigener Zweig | `false`, du entscheidest | wirft eine Exception | später ein Absturz | Fehler mit Details je Feld |
+| Aufwand | keiner | eine Funktion je Typ | eine Funktion je Typ | keiner | Abhängigkeit, Schema je Typ |
+
+**Wann reicht weniger?** Für eine einzelne Stelle ist die direkte Prüfung am klarsten. Einen Guard lohnt erst die Wiederholung. Werden die Typen zahlreich und tief, laufen handgeschriebene Guards und Interfaces leicht auseinander, dann ist ein Schema die bessere Wahl (siehe [Runtime Safety](/typescript/runtime-safety/)). Assertion Functions mit `asserts value is User` stehen in [Assertion Functions und Nullability](/typescript/assertion-nullability/).
+
+## Typische Fehler
+
+### Der Guard prüft weniger, als er verspricht
+
+<div className="code-num">
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+function isUser(value: unknown): value is User {
+  return typeof value === 'object' && value !== null && 'id' in value;
+}
+
+const data: unknown = JSON.parse('{"id": 1042, "subtotal": 4999}');
+if (isUser(data)) {
+  console.log(data.fullName.toUpperCase());
+}
+```
+
+</div>
+
+**Warum falsch:** Der Rumpf prüft nur `id`, das Predicate verspricht einen ganzen `User`. Eine Bestellung hat auch eine `id`. **Folge:** Der Compiler meldet nichts, zur Laufzeit ist `data.fullName` `undefined`, und Zeile 7 wirft einen `TypeError`. Spiel es durch. Die Demo führt Guard und Zugriff wirklich aus, auf festen Beispieldaten:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <GuardLaufzeitPlayground />
+</div>
+
+**Richtig:** jedes Pflichtfeld prüfen wie in [Schritt 4](#schritt-4-ein-vollständiger-guard-für-user). **Warum es geht:** Dann ist `true` nur möglich, wenn die Daten wirklich die Form von `User` haben.
+
+### Der false-Zweig lügt
+
+Die Suche hebt Administratoren hervor. Der Guard soll Admins erkennen:
+
+<div className="code-num">
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+// ---cut---
+function isAdmin(hit: User | Order): hit is User {
+  return 'role' in hit && hit.role === 'admin';
+}
+
+function label(hit: User | Order): string {
+  if (isAdmin(hit)) return `Admin ${hit.fullName}`;
+  return `Bestellung #${hit.id}: ${hit.subtotal} Cent`;
+  //                                ^?
+}
+```
+
+</div>
+
+**Warum falsch:** `hit is User` verspricht auch: `false` heißt „kein `User`“. Aber für Kunden liefert `isAdmin` ebenfalls `false`. **Folge:** In Zeile 7 hält der Compiler `hit` für eine `Order`. Bei einem Kunden steht dort zur Laufzeit „Bestellung #3: undefined Cent“. **Richtig:**
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+// ---cut---
+function isAdmin(hit: User | Order): hit is User & { role: 'admin' } {
+  return 'role' in hit && hit.role === 'admin';
+}
+
+function label(hit: User | Order): string {
+  if (isAdmin(hit)) return `Admin ${hit.fullName}`;
+  hit;
+//^?
+  return 'email' in hit ? hit.fullName : `Bestellung #${hit.id}: ${hit.subtotal} Cent`;
+}
+```
+
+**Warum es geht:** Das Predicate beschreibt jetzt genau, was `true` bedeutet. Weil ein `User` auch Kunde sein kann, bleibt er im anderen Zweig erhalten. Ein Hinweis auf solche Fehler: Ohne Rückgabetyp leitet TypeScript für diesen Rumpf kein Predicate ab, sondern nur `boolean`. Der Compiler „traut“ dieser Prüfung kein `hit is User` zu.
+
+### Ein Wrapper verliert das Predicate
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+declare function isOrder(value: unknown): value is Order;
+declare const rows: unknown[];
+// ---cut---
+const orders = rows.filter((row) => {
+  if (isOrder(row)) return true;
+  return false;
+});
+orders;
+//^?
+```
+
+**Warum falsch:** Zwei `return`-Anweisungen. Damit ist Bedingung 2 aus Schritt 7 verletzt, der Callback ist ein normales `boolean`. Dasselbe passiert mit einem annotierten `(row): boolean => isOrder(row)`. **Folge:** `orders` bleibt `unknown[]`, jeder Zugriff scheitert, und man greift schnell zu `as`. **Richtig:** `rows.filter(isOrder)` oder `rows.filter((row) => isOrder(row))`. **Warum es geht:** Der Guard selbst hat ein Predicate, und ein Einzeiler mit einem `return` gibt es seit 5.5 weiter.
+
+<Stufe nr={4} />
+
+## this is: Guards als Methoden
+
+Ein Predicate kann sich auch auf `this` beziehen. Das ist nützlich in Klassen, etwa für eine Ansicht einer Bestellung, die erst nach dem Versand eine Sendungsnummer hat:
+
+<div className="code-num">
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+// ---cut---
+class OrderView {
+  constructor(public status: OrderStatus, public trackingNumber?: string) {}
+
+  isShipped(): this is { trackingNumber: string } {
+    return this.status === 'shipped' && this.trackingNumber !== undefined;
+  }
+}
+
+declare const view: OrderView;
+if (view.isShipped()) {
+  view.trackingNumber;
+  //   ^?
+}
+```
+
+</div>
+
+- **Zeile 4:** `this is …` grenzt das Objekt ein, auf dem die Methode aufgerufen wird.
+- **Zeile 11:** Nach `true` ist `trackingNumber` kein optionales Feld mehr, sondern `string`.
+
+Das Handbuch nennt das „this-based type guards“. Klassen selbst behandelt [Klassen](/typescript/klassen/).
+
+## Generische Guards
+
+Manche Guards brauchen keinen festen Typ. Ein Guard, der `null` und `undefined` aussortiert, passt für jedes Array. Seit 5.5 leitet TypeScript das Predicate sogar generisch ab:
+
+```ts twoslash
+const isPresent = <T,>(value: T) => value != null;
+//    ^?
+declare const couponCodes: (string | null)[];
+const codes = couponCodes.filter(isPresent);
+//    ^?
+```
+
+`NonNullable<T>` entfernt `null` und `undefined` aus `T`, siehe [Utility Types für Unions](/typescript/utility-unions/). Das Komma in `<T,>` braucht man nur in `.tsx`-Dateien, wo `<T>` sonst als JSX gelesen würde. Generics erklärt [Generics: Einführung](/typescript/generics-einfuehrung/).
+
+## Ausblick: werfen statt false, Schema statt Handarbeit
+
+- **Assertion Functions** sind die Schwester der Type Guards: `function assertUser(value: unknown): asserts value is User` wirft bei falschen Daten, statt `false` zu liefern. Danach ist der Wert im ganzen restlichen Code eingegrenzt, ohne `if`. Ausführlich in [Assertion Functions und Nullability](/typescript/assertion-nullability/).
+- **Schema-Validierung** mit Bibliotheken wie Zod erzeugt Typ und Prüfung aus einer Beschreibung. Dann kann der Guard nicht mehr vom Interface abweichen. Das kommt in [Runtime Safety](/typescript/runtime-safety/), der ganze API-Client in [API-Kommunikation](/typescript/api-kommunikation/).

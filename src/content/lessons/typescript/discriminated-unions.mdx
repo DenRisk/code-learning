@@ -1,0 +1,1316 @@
+---
+title: Discriminated Unions
+navTitle: Discriminated Unions
+topic: typescript
+group: union-intersection
+summary: 'Vom Ladezustand mit `isLoading`, `error?` und `orders?`, der widersprüchliche Kombinationen erlaubt, zur Discriminated Union: eine gemeinsame Eigenschaft `status` mit eigenem Literal je Variante, Narrowing mit `switch`, Exhaustiveness Checking mit `never` und `assertNever`, typsichere Übergänge wie in einer State Machine und wie du ungültige Zustände gar nicht erst darstellbar machst. Mit Result-Typen, destrukturierten Diskriminanten (neu in 4.6) und `satisfies never` (neu in 4.9). Geprüft Dezember 2026, TypeScript 7.0.'
+level: Fortgeschritten
+tags: [Discriminated Unions, Exhaustiveness Checking, assertNever, State Machine, Zustände modellieren]
+cheatsheet:
+  - 'Eine Discriminated Union ist eine Union aus Objekttypen, die alle eine gemeinsame Eigenschaft mit **eigenem Literal-Wert** haben, die Diskriminante: `{ status: ''idle'' } | { status: ''success''; orders: Order[] } | …`.'
+  - 'Interview: Ein Vergleich wie `state.status === ''success''` oder ein `case` im `switch` grenzt die Union auf das passende Mitglied ein. Danach sind dessen Felder ohne `?` und ohne `!` lesbar.'
+  - 'Die Diskriminante ist eine echte JavaScript-Eigenschaft. Der Typ wird gelöscht, der Wert `status: ''success''` bleibt im Objekt. Darum funktioniert die Unterscheidung auch zur Laufzeit.'
+  - 'Interview: „Make invalid states unrepresentable“: Statt drei unabhängiger Felder (8 Kombinationen, 4 davon sinnvoll) gibt es genau die vier gültigen Varianten, jede nur mit ihren Feldern.'
+  - 'Exhaustiveness Checking: Sind alle Fälle behandelt, ist der Typ im `default`-Zweig `never`. Kommt ein Zustand dazu, meldet `const x: never = state` (TS2322) oder `assertNever(state)` (TS2345) genau diesen vergessenen Fall.'
+  - 'Interview: `assertNever(value: never): never` prüft beim Build **und** wirft zur Laufzeit, falls doch ein unbekannter Wert ankommt (etwa ein neuer Status vom Server). `default: return ''''` dagegen schluckt neue Fälle still.'
+  - 'State Machine: Übergangsfunktionen nehmen nur die erlaubten Ausgangszustände an, etwa `succeed(state: Loading, …): Success`. Ein Aufruf aus dem falschen Zustand ist ein Compilerfehler (TS2345).'
+  - 'Grenzen: Die Diskriminante muss ein Literal-Typ sein (`kind: string` grenzt nicht ein). Überzählige Felder meldet TypeScript nur bei frischen Objektliteralen (TS2353), und ein Objekt in einer Variablen ohne Annotation hat `status: string`.'
+terms:
+  - { term: 'Discriminated Union', definition: 'Auch Tagged Union. Eine Union aus Objekttypen mit einer gemeinsamen Eigenschaft, die in jedem Mitglied einen anderen Literal-Typ hat. TypeScript grenzt sie über diese Eigenschaft ein.' }
+  - { term: 'Diskriminante', definition: 'Die gemeinsame Eigenschaft mit Literal-Typen, hier `status`. Das Handbuch nennt sie „discriminant property“. Auch Tag genannt.' }
+  - { term: 'Variante', definition: 'Ein Mitglied der Discriminated Union, zum Beispiel `{ status: ''error''; message: string }`. Jede Variante hat genau die Felder, die in diesem Zustand Sinn ergeben.' }
+  - { term: 'Exhaustiveness Checking', definition: 'Prüfung, ob alle Mitglieder einer Union behandelt sind. Technisch: Im `default`-Zweig muss der Typ `never` sein, sonst meldet der Compiler den übrig gebliebenen Fall.' }
+  - { term: 'assertNever', definition: 'Eine kleine Hilfsfunktion `(value: never) => never`, die im `default`-Zweig aufgerufen wird. Beim Build meldet sie vergessene Fälle, zur Laufzeit wirft sie einen Fehler. Keine eingebaute Funktion, du schreibst sie selbst.' }
+  - { term: 'State Machine (Zustandsautomat)', definition: 'Modell aus festen Zuständen und erlaubten Übergängen zwischen ihnen. In TypeScript: Zustände als Discriminated Union, Übergänge als Funktionen, deren Parametertyp nur die erlaubten Ausgangszustände annimmt.' }
+related:
+  - typescript/union-types
+  - typescript/intersection-types
+  - typescript/narrowing-grundlagen
+  - typescript/type-guards
+  - typescript/besondere-typen
+  - typescript/as-const-satisfies
+  - typescript/api-kommunikation
+  - typescript/state-management
+interview:
+  - question: 'Was ist eine Discriminated Union, und wozu brauchst du die Diskriminante?'
+    level: leicht
+    kind: Definition
+    short: |
+      Eine Union aus Objekttypen, die alle eine gemeinsame Eigenschaft mit einem eigenen Literal-Wert haben, zum Beispiel `status: 'idle' | 'loading' | 'success' | 'error'`. Prüfe ich diese Eigenschaft mit `===` oder im `switch`, weiß TypeScript im Zweig genau, welche Variante vorliegt, und ich kann ihre Felder ohne `?` oder `!` lesen. Die Diskriminante ist eine echte Eigenschaft, also funktioniert die Unterscheidung auch zur Laufzeit.
+    detail: |
+      Das Handbuch sagt: Wenn jeder Typ in einer Union eine gemeinsame Eigenschaft mit Literal-Typen hat, betrachtet TypeScript sie als Discriminated Union und kann die Mitglieder eingrenzen. Seit TypeScript 2.0 (dort „tagged union types“).
+
+      Ohne Diskriminante ist eine Objekt-Union nicht exklusiv: Ein Objekt darf Felder aus mehreren Mitgliedern haben, und die Unterscheidung mit `in` hängt davon ab, welche Felder zufällig da sind.
+    pitfalls:
+      - 'Zu glauben, der Name `kind` oder `type` sei vorgeschrieben. Jede gemeinsame Eigenschaft mit Literal-Typen geht, auch `ok: true | false` oder `code: 200 | 404`.'
+      - 'Die Diskriminante als `string` zu typisieren. Dann grenzt ein Vergleich nicht mehr ein.'
+    followups:
+      - 'Welche Typen gehen als Diskriminante? String-, Zahl- und Boolean-Literale, auch `null` und `undefined`.'
+      - 'Warum nicht einfach `in`? `in` prüft nur, ob ein Feld da ist. Teilen sich zwei Varianten ein Feld, unterscheidet es sie nicht mehr.'
+  - question: 'Warum kompiliert `setState(next)` nicht, obwohl `next` wie ein gültiger Zustand aussieht?'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        // @errors: 2345
+        interface Order { id: number; subtotal: number }
+        type OrderListState =
+          | { status: 'idle' }
+          | { status: 'loading' }
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string };
+        declare function setState(next: OrderListState): void;
+
+        const next = { status: 'loading' };
+        setState(next);
+    short: |
+      Weil `next` ohne Annotation den Typ `{ status: string }` bekommt. TypeScript weitet das Literal `'loading'` bei Objekteigenschaften zu `string` auf, denn die Eigenschaft könnte später geändert werden. `string` passt zu keiner Diskriminante. Die Lösung: `const next: OrderListState = { status: 'loading' }` oder das Objekt direkt übergeben.
+    detail: |
+      Die Meldung führt in die Irre: Ihre zweite Zeile greift ein einzelnes Mitglied heraus und sagt „Property 'message' is missing in type '{ status: string; }' but required in type '{ status: "error"; message: string; }'“. Das eigentliche Problem ist `status: string`.
+
+      Weitere Lösungen: `{ status: 'loading' } as const` (macht das Objekt readonly) oder `satisfies OrderListState`, siehe [as const und satisfies](/typescript/as-const-satisfies/).
+    pitfalls:
+      - 'Die Meldung wörtlich zu nehmen und `message` zu ergänzen.'
+      - '`as OrderListState` zu schreiben. Das behauptet nur und prüft nichts.'
+    followups:
+      - 'Warum passiert das bei `const`? Weil `const` nur die Variable festhält, nicht die Eigenschaften des Objekts.'
+  - question: 'Optionale Felder oder Discriminated Union: Wie modellierst du den Ladezustand einer Liste?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Mit `isLoading: boolean; error?: string; orders?: Order[]` sind acht Kombinationen möglich, aber nur vier ergeben Sinn. Der Compiler erlaubt auch „lädt und Fehler gleichzeitig“, und überall muss ich `orders` auf `undefined` prüfen. Mit einer Discriminated Union gibt es genau die vier gültigen Zustände, und nach der Prüfung des Status sind die Felder sicher da.
+    detail: |
+      Das Prinzip heißt oft „make invalid states unrepresentable“: Der Typ lässt nur Werte zu, die fachlich gültig sind. Dann muss kein Code Kombinationen behandeln, die es nicht geben darf.
+
+      Optionale Felder sind richtig, wenn die Felder wirklich unabhängig voneinander sind, etwa `note?: string` an einer Bestellung. Hängt ein Feld an einem Zustand, gehört es in die Variante dieses Zustands.
+    pitfalls:
+      - 'Eine Discriminated Union zu bauen und die Felder darin trotzdem optional zu lassen (`orders?: Order[]` in der Variante `success`).'
+    followups:
+      - 'Was ist mit den alten Daten beim Neuladen? Dann gibt es einen eigenen Zustand, etwa `{ status: ''refreshing''; orders: Order[] }`.'
+  - question: 'Wie stellst du sicher, dass beim Hinzufügen eines neuen Status alle `switch`-Anweisungen angepasst werden?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Mit Exhaustiveness Checking: Im `default`-Zweig rufe ich `assertNever(state)` auf, eine Funktion mit Parameter `never`. Sind alle Fälle behandelt, ist `state` dort `never`, und es kompiliert. Kommt ein Status dazu, ist `state` im `default` genau dieser neue Typ, und der Compiler meldet TS2345 an jeder Stelle, die ihn vergisst. Zur Laufzeit wirft `assertNever`, falls doch ein unbekannter Wert ankommt.
+    detail: |
+      Alternativen: `const unreachable: never = state` (TS2322, kein Laufzeitfehler, wenn man nicht selbst wirft), `state satisfies never` (TS1360, neu in 4.9) oder ein expliziter Rückgabetyp ohne `default`. Letzteres liefert nur TS2366 „Function lacks ending return statement …“ am Rückgabetyp und nennt den Fall nicht. Ohne Rückgabetyp gibt es gar keinen Fehler, der Rückgabetyp wird einfach `string | undefined`.
+
+      `default: return ''` ist das Gegenteil: Es fängt alle künftigen Fälle still ab.
+    pitfalls:
+      - 'Einen `default`-Zweig mit Standardwert als „sicher“ zu betrachten.'
+      - 'Zu vergessen, dass Daten vom Server zur Laufzeit trotzdem einen unbekannten Status haben können. Der Typ prüft keine JSON-Antworten.'
+    followups:
+      - 'Was gibt `assertNever` zurück? Nichts, Rückgabetyp `never`: Die Funktion wirft immer. Darum darf `return assertNever(state)` in einer Funktion mit Rückgabetyp `string` stehen.'
+      - 'Gibt es dafür eine Compileroption? `noFallthroughCasesInSwitch` meldet nur durchfallende `case`-Zweige, keine fehlenden Fälle.'
+  - question: 'Fangfrage: Verhindert die Discriminated Union, dass ein Fehlerzustand zusätzlich `orders` enthält?'
+    level: schwer
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // @errors: 2353
+        interface Order { id: number; subtotal: number }
+        type OrderListState =
+          | { status: 'idle' }
+          | { status: 'loading' }
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string };
+
+        const a: OrderListState = { status: 'error', message: 'Timeout', orders: [] };
+
+        const raw = { status: 'error' as const, message: 'Timeout', orders: [] };
+        const b: OrderListState = raw;
+    short: |
+      Nur beim frischen Objektliteral. Bei `a` wählt TypeScript über `status: 'error'` die Variante und meldet `orders` als überzählig (TS2353). Bei `b` kommt das Objekt aus einer Variablen. Dann gilt normales Structural Typing: Mehr Felder sind erlaubt, solange die nötigen da sind. Kompiliert.
+    detail: |
+      Die Prüfung auf überzählige Eigenschaften ist eine Zusatzregel nur für Objektliterale, die direkt zugewiesen werden (siehe [Structural Typing](/typescript/structural-typing/)). Die Diskriminante macht diese Prüfung genauer, weil sie das passende Mitglied bestimmt, aber sie macht Typen nicht „geschlossen“.
+
+      Für den Code, der den Zustand liest, ist das meist egal: Nach `status === 'error'` gibt es kein `state.orders`, das Feld ist im Typ unbekannt.
+    pitfalls:
+      - 'Discriminated Unions mit exakten Typen zu verwechseln. TypeScript hat keine exakten Objekttypen.'
+    followups:
+      - 'Wie prüfst du Daten vom Server wirklich? Zur Laufzeit validieren, etwa mit Zod, siehe Runtime Safety.'
+  - question: 'Wie verhinderst du mit Typen, dass die Bestellliste aus dem Zustand `idle` direkt in `success` springt?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Ich schreibe für jeden Übergang eine Funktion, deren Parameter nur die erlaubten Ausgangszustände annimmt: `succeed(state: Loading, orders: Order[]): Success`. Mit einem `Idle` aufgerufen meldet der Compiler TS2345. Damit wird die Zustandsmaschine Teil der Typen: Wer `succeed` aufrufen will, muss vorher prüfen, dass der Zustand `loading` ist.
+    detail: |
+      Die Rückgabetypen sorgen für die andere Hälfte: `succeed` muss ein vollständiges `Success` liefern, ein fehlendes `orders` ist TS2741.
+
+      In einem Reducer mit Ereignissen (`{ type: 'resolve'; orders }`) verbindest du beides: `switch` über das Ereignis, dann Prüfung des Zustands, dann Aufruf der passenden Übergangsfunktion. Mehr dazu in [State Management](/typescript/state-management/).
+    pitfalls:
+      - 'Eine einzige Funktion `setStatus(status: string)` anzubieten. Dann ist jeder Sprung erlaubt.'
+    followups:
+      - 'Braucht man dafür eine Bibliothek? Für wenige Zustände nicht. Bibliotheken wie XState lohnen sich bei vielen Zuständen, Verschachtelung und Nebenwirkungen.'
+exercises:
+  - title: 'Vorhersage: Welche Zustände sind gültig?'
+    difficulty: Grundlagen
+    task: |
+      Sag für jede Zeile voraus, ob sie kompiliert. Wenn nicht: Welche Variante wählt TypeScript, und was stört? Erst dann die Lösung öffnen.
+    start:
+      lang: ts
+      code: |
+        // @errors: 2322 2353
+        interface Order { id: number; subtotal: number }
+        type OrderListState =
+          | { status: 'idle' }
+          | { status: 'loading' }
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string };
+
+        const s1: OrderListState = { status: 'loading' };
+        const s2: OrderListState = { status: 'success' };
+        const s3: OrderListState = { status: 'error', message: 'Timeout' };
+        const s4: OrderListState = { status: 'loading', message: 'Bitte warten' };
+        const s5: OrderListState = { status: 'loaded', orders: [] };
+    goal: |
+      Du kannst für jede Zeile sagen, welche Variante die Diskriminante auswählt und welche Regel greift.
+    hint: |
+      Lies zuerst nur `status`. Welche Variante gehört dazu? Dann vergleiche die übrigen Felder mit genau dieser Variante.
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2322 2353
+        interface Order { id: number; subtotal: number }
+        type OrderListState =
+          | { status: 'idle' }
+          | { status: 'loading' }
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string };
+        // ---cut---
+        const s1: OrderListState = { status: 'loading' };
+        const s2: OrderListState = { status: 'success' };
+        const s3: OrderListState = { status: 'error', message: 'Timeout' };
+        const s4: OrderListState = { status: 'loading', message: 'Bitte warten' };
+        const s5: OrderListState = { status: 'loaded', orders: [] };
+    explanation: |
+      **Schritte:**
+
+      - `s1`: Variante `loading`, keine weiteren Felder nötig. Kompiliert.
+      - `s2`: Variante `success`, aber `orders` fehlt (TS2322 mit dem Hinweis auf das fehlende Feld).
+      - `s3`: Variante `error` mit `message`. Kompiliert.
+      - `s4`: Variante `loading` hat kein `message`. Weil es ein frisches Objektliteral ist, meldet TypeScript das Feld als überzählig (TS2353).
+      - `s5`: `'loaded'` passt zu keiner Variante. Die Meldung zählt die erlaubten Werte der Diskriminante auf.
+
+      **Konzepte:** Diskriminante wählt die Variante, Prüfung auf überzählige Eigenschaften.
+
+      **Typischer Fehler:** bei `s4` „kompiliert“ zu sagen, weil `message` ja in einer anderen Variante vorkommt. Ohne Diskriminante wäre das so (siehe [Union Types](/typescript/union-types/)), mit Diskriminante prüft TypeScript gegen genau eine Variante.
+  - title: 'Fehler finden: Die Liste bleibt beim Neuladen leer'
+    difficulty: Grundlagen
+    task: |
+      Das Team hat den Zustand `refreshing` ergänzt: Die Liste lädt neu und zeigt so lange die alten Bestellungen. Seitdem ist die Liste beim Neuladen leer. Der Code kompiliert ohne Fehler. Finde die Ursache und sorge dafür, dass der Compiler solche Fälle künftig meldet.
+    start:
+      lang: ts
+      code: |
+        interface Order { id: number; subtotal: number }
+        type OrderListState =
+          | { status: 'idle' }
+          | { status: 'loading' }
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string }
+          | { status: 'refreshing'; orders: Order[] };
+
+        function render(state: OrderListState): string {
+          switch (state.status) {
+            case 'idle': return 'Noch nichts geladen';
+            case 'loading': return 'Lädt …';
+            case 'success': return `${state.orders.length} Bestellungen`;
+            case 'error': return `Fehler: ${state.message}`;
+            default: return '';
+          }
+        }
+    goal: |
+      Mit dem Fehler im Code meldet der Compiler den vergessenen Fall. Nach deiner Korrektur kompiliert der Code wieder und zeigt beim Neuladen die alten Bestellungen.
+    hint: |
+      Welchen Typ hat `state` im `default`-Zweig? Was müsste dort stehen, damit der Compiler bei einem übrig gebliebenen Typ protestiert?
+    solution:
+      lang: ts
+      code: |
+        interface Order { id: number; subtotal: number }
+        type OrderListState =
+          | { status: 'idle' }
+          | { status: 'loading' }
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string }
+          | { status: 'refreshing'; orders: Order[] };
+
+        function assertNever(value: never): never {
+          throw new Error(`Unbehandelter Zustand: ${JSON.stringify(value)}`);
+        }
+
+        function render(state: OrderListState): string {
+          switch (state.status) {
+            case 'idle': return 'Noch nichts geladen';
+            case 'loading': return 'Lädt …';
+            case 'success':
+            case 'refreshing':
+              return `${state.orders.length} Bestellungen`;
+            case 'error': return `Fehler: ${state.message}`;
+            default: return assertNever(state);
+          }
+        }
+    explanation: |
+      **Ursache:** `default: return ''` fängt alles ab, was keinen eigenen `case` hat. Der neue Zustand landet dort, und die Liste zeigt einen leeren Text. Der Compiler hat keinen Grund zu klagen.
+
+      **Schritte:**
+
+      1. `assertNever` schreiben und `default: return assertNever(state)` einsetzen. Jetzt meldet der Compiler TS2345: „Argument of type '{ status: "refreshing"; orders: Order[]; }' is not assignable to parameter of type 'never'.“
+      2. Den Fall behandeln. `success` und `refreshing` haben beide `orders`, darum dürfen sie sich einen Zweig teilen: Nach zwei `case`-Marken ist `state` die Union beider Varianten, und `state.orders` ist lesbar.
+
+      **Warum es geht:** Sind alle Fälle behandelt, ist `state` im `default` vom Typ `never`, und der Aufruf passt.
+
+      **Typischer Fehler:** `assertNever` als eingebaute Funktion zu suchen. Du schreibst sie selbst, sie ist drei Zeilen lang.
+  - title: 'Refaktorieren: Der Lebenszyklus einer Bestellung'
+    difficulty: Fortgeschritten
+    task: |
+      Eine Bestellung hat heute optionale Felder, die nur in bestimmten Status gelten: `paidAt` ab „bezahlt“, `trackingNumber` nur bei „versandt“, `cancelReason` nur bei „storniert“. Baue daraus eine Discriminated Union, sodass `trackingLink` ohne `!` und ohne `?` auskommt.
+    start:
+      lang: ts
+      code: |
+        // @errors: 2345
+        interface CartItem { productId: number; quantity: number }
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface Order {
+          id: number;
+          items: CartItem[];
+          status: OrderStatus;
+          paidAt?: string;
+          trackingNumber?: string;
+          cancelReason?: string;
+        }
+
+        function trackingLink(order: Order): string | null {
+          if (order.status !== 'shipped') return null;
+          return 'https://track.example.com/' + encodeURIComponent(order.trackingNumber);
+        }
+    goal: |
+      Ein `Order` mit `status: 'shipped'` ohne `trackingNumber` kompiliert nicht mehr, und `trackingLink` liest `trackingNumber` ohne Assertion.
+    hint: |
+      Ein gemeinsamer Basistyp mit `id` und `items`, dann eine Variante je Status. Welche Felder hat eine versandte Bestellung zwingend?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2322
+        interface CartItem { productId: number; quantity: number }
+        // ---cut---
+        interface OrderBase { id: number; items: CartItem[] }
+
+        type Order =
+          | (OrderBase & { status: 'open' })
+          | (OrderBase & { status: 'paid'; paidAt: string })
+          | (OrderBase & { status: 'shipped'; paidAt: string; trackingNumber: string })
+          | (OrderBase & { status: 'cancelled'; cancelReason: string });
+
+        function trackingLink(order: Order): string | null {
+          if (order.status !== 'shipped') return null;
+          return 'https://track.example.com/' + encodeURIComponent(order.trackingNumber);
+          //                                                              ^?
+        }
+
+        const broken: Order = { id: 1042, items: [], status: 'shipped', paidAt: '2026-12-01' };
+    explanation: |
+      **Schritte:**
+
+      1. Gemeinsame Felder in `OrderBase`. Die Kombination mit `&` erklärt [Intersection Types](/typescript/intersection-types/). Mit `interface PaidOrder extends OrderBase { … }` geht es genauso.
+      2. Je Status eine Variante mit genau den Feldern, die dort gelten, alle **Pflicht**.
+      3. In `trackingLink` scheidet `order.status !== 'shipped'` alle anderen Varianten aus. Danach ist `order.trackingNumber` ein `string`.
+
+      **Warum diese Lösung:** Vorher meldete der Compiler TS2345, weil `trackingNumber` trotz Statusprüfung `string | undefined` war: Status und Feld hatten im Typ nichts miteinander zu tun. Jetzt hängt das Feld an der Variante. Eine versandte Bestellung ohne Sendungsnummer ist nicht mehr darstellbar.
+
+      **Typische Fehler:** Die Felder in den Varianten optional zu lassen. Oder `status: OrderStatus` im Basistyp stehen zu lassen: Dann wäre `status` in jeder Variante die Schnittmenge aus `OrderStatus` und dem Literal, das funktioniert zwar, ist aber doppelt.
+
+      **Alternative:** Für `'open'` und `'cancelled'` eigene benannte Typen (`OpenOrder`, …). Das lohnt sich, sobald Funktionen genau eine Variante erwarten (nächste Übung).
+  - title: 'Herausforderung: Erlaubte Übergänge im Typ'
+    difficulty: Herausforderung
+    task: |
+      Mit der Union aus der vorigen Übung gibt es benannte Varianten `OpenOrder`, `PaidOrder`, `ShippedOrder` und `CancelledOrder`. Eine Bestellung darf nur aus `open` bezahlt, nur aus `paid` versendet und nur aus `open` oder `paid` storniert werden. Entwirf die Signaturen von `pay`, `ship` und `cancel`. Sag dann voraus, welche der vier Aufrufe unten kompilieren.
+    start:
+      lang: ts
+      code: |
+        // @noErrors
+        declare const order: Order;       // irgendeine Bestellung
+        declare const shipped: ShippedOrder;
+
+        ship(order, 'DHL-1');                                  // (1)
+        if (order.status === 'paid') ship(order, 'DHL-1');      // (2)
+        cancel(shipped, 'Kunde hat storniert');                // (3)
+        if (order.status !== 'shipped') cancel(order, 'x');     // (4)
+    goal: |
+      Drei Signaturen, deren Parametertyp genau die erlaubten Ausgangszustände beschreibt, und eine begründete Vorhersage für (1) bis (4).
+    hint: |
+      Der Parameter beschreibt, **woher** man kommen darf, der Rückgabetyp, **wohin** es geht. Für (4): Welche Varianten bleiben nach `!== 'shipped'` übrig?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2345
+        interface CartItem { productId: number; quantity: number }
+        interface OrderBase { id: number; items: CartItem[] }
+        type OpenOrder = OrderBase & { status: 'open' };
+        type PaidOrder = OrderBase & { status: 'paid'; paidAt: string };
+        type ShippedOrder = OrderBase & { status: 'shipped'; paidAt: string; trackingNumber: string };
+        type CancelledOrder = OrderBase & { status: 'cancelled'; cancelReason: string };
+        type Order = OpenOrder | PaidOrder | ShippedOrder | CancelledOrder;
+        declare const order: Order;
+        declare const shipped: ShippedOrder;
+        // ---cut---
+        declare function pay(order: OpenOrder, paidAt: string): PaidOrder;
+        declare function ship(order: PaidOrder, trackingNumber: string): ShippedOrder;
+        declare function cancel(order: OpenOrder | PaidOrder, reason: string): CancelledOrder;
+
+        ship(order, 'DHL-1');
+        if (order.status === 'paid') ship(order, 'DHL-1');
+        cancel(shipped, 'Kunde hat storniert');
+        if (order.status !== 'shipped') cancel(order, 'x');
+    explanation: |
+      **Vorhersage:**
+
+      - (1) Fehler TS2345: `order` kann jede Variante sein, `ship` will eine `PaidOrder`.
+      - (2) Kompiliert: Nach der Prüfung ist `order` eine `PaidOrder`.
+      - (3) Fehler TS2345: Eine versandte Bestellung lässt sich nicht stornieren.
+      - (4) Fehler TS2345: Nach `!== 'shipped'` bleiben `open`, `paid` **und** `cancelled` übrig. Eine schon stornierte Bestellung erneut zu stornieren, ist im Typ nicht vorgesehen. Richtig wäre `order.status === 'open' || order.status === 'paid'`.
+
+      **Warum es geht:** Parametertypen beschreiben die erlaubten Ausgangszustände, Rückgabetypen die Zielzustände. Jeder Aufrufer muss den Zustand vorher prüfen, und der Compiler kontrolliert das.
+
+      **Typischer Fehler:** (4) für richtig zu halten, weil man nur an „nicht versandt“ denkt. Negative Prüfungen lassen oft mehr übrig als gedacht.
+
+      **Alternative:** Eine einzige Funktion `transition(order, event)` mit `switch`, wie der Reducer in der Lektion. Die Übergangsfunktionen kannst du darin wiederverwenden.
+quiz:
+  - question: 'Welchen Typ hat `state` in der letzten Zeile?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        interface Order { id: number; subtotal: number }
+        type Idle = { status: 'idle' };
+        type Loading = { status: 'loading' };
+        type Success = { status: 'success'; orders: Order[] };
+        type Failure = { status: 'error'; message: string };
+        type OrderListState = Idle | Loading | Success | Failure;
+
+        function render(state: OrderListState) {
+          if (state.status === 'success') return state.orders.length;
+          state;
+        }
+    options:
+      - '`Failure | Idle | Loading`'
+      - '`OrderListState`'
+      - '`Success`'
+      - '`never`'
+    answer: 0
+    explanation: |
+      Nach dem `return` im `if` weiß TypeScript: Wer hier ankommt, hat keinen Status `'success'`. Übrig bleiben die drei anderen Varianten (die Reihenfolge in der Anzeige legt der Compiler fest). `OrderListState` wäre richtig, wenn der Compiler den Kontrollfluss nicht verfolgen würde. `never` entsteht erst, wenn alle vier Fälle ausgeschlossen sind.
+  - question: 'Welche Zeile meldet einen Fehler?'
+    kind: Compilerfehler
+    code:
+      lang: ts
+      code: |
+        // @errors: 2353
+        interface Order { id: number; subtotal: number }
+        type OrderListState =
+          | { status: 'idle' }
+          | { status: 'loading' }
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string };
+
+        const a: OrderListState = { status: 'idle' };                                // (1)
+        const b: OrderListState = { status: 'success', orders: [] };                 // (2)
+        const c: OrderListState = { status: 'error', message: 'Timeout', orders: [] }; // (3)
+        const d: OrderListState = { status: 'loading' };                             // (4)
+    options:
+      - '(1)'
+      - '(2)'
+      - '(3)'
+      - '(4)'
+    answer: 2
+    explanation: |
+      Die Diskriminante `status: 'error'` wählt die Variante mit `message`. Gegen genau diese prüft TypeScript das frische Objektliteral, und `orders` ist dort überzählig (TS2353). Ein leeres Array in (2) ist ein gültiges `Order[]`. Das Missverständnis hinter „keine“: Bei einer Union **ohne** Diskriminante würde `orders` nicht auffallen, weil es in einem anderen Mitglied vorkommt.
+  - question: 'Bei welchen Typen grenzt der Vergleich `x.tag === …` auf ein einzelnes Mitglied ein? (Mehrere Antworten)'
+    options:
+      - '`{ tag: ''card''; last4: string } | { tag: ''invoice''; number: string }`'
+      - '`{ tag: true; orders: Order[] } | { tag: false; message: string }`'
+      - '`{ tag: 200; body: string } | { tag: 404 }`'
+      - '`{ tag: string; value: number } | { tag: ''error''; message: string }`'
+    answer: [0, 1, 2]
+    explanation: |
+      String-, Boolean- und Zahl-Literale funktionieren als Diskriminante. In der letzten Option ist `tag` im ersten Mitglied ein beliebiger `string`, und der könnte auch `'error'` sein. Nach `x.tag === 'error'` bleiben deshalb beide Mitglieder übrig. Das Missverständnis: „Hauptsache, die Eigenschaft heißt in allen Mitgliedern gleich.“ Es braucht in jedem Mitglied einen Literal-Typ.
+  - question: 'Die Diskriminante `status` wird beim Kompilieren gelöscht, genau wie die Typen.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Gelöscht werden Typen und Annotationen. `status: 'success'` ist aber ein echtes Feld im Objekt, das dein Code selbst setzt. Es steht im JavaScript, und der Vergleich `state.status === 'success'` läuft zur Laufzeit wirklich. Genau deshalb sind Discriminated Unions so verlässlich: Typprüfung und Laufzeitprüfung benutzen dasselbe Feld.
+  - question: 'Was passiert bei diesem Code?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // @errors: 2345
+        type OrderListState = { status: 'idle' } | { status: 'loading' };
+        declare function setState(next: OrderListState): void;
+
+        const next = { status: 'loading' };
+        setState(next);
+    options:
+      - 'Kompiliert ohne Fehler'
+      - 'TS2345, weil `next.status` den Typ `string` hat'
+      - 'TS2353, weil `next` überzählige Eigenschaften hat'
+      - 'Kompiliert, wirft aber zur Laufzeit einen Fehler'
+    answer: 1
+    explanation: |
+      Eigenschaften eines Objektliterals werden aufgeweitet: `status` wird `string`, weil man das Feld später ändern dürfte. `string` passt zu keiner Diskriminante. Option 1 wäre richtig mit `const next: OrderListState = …` oder beim direkten Übergeben von `{ status: 'loading' }`. Überzählige Felder hat `next` nicht, und zur Laufzeit passiert gar nichts Besonderes.
+  - question: 'Der Server liefert plötzlich `{ status: ''archived'' }`, einen Status, den der Typ nicht kennt. `render` endet mit `default: return assertNever(state)`. Was passiert?'
+    kind: Codeverständnis
+    options:
+      - '`render` wirft zur Laufzeit einen Fehler aus `assertNever`.'
+      - 'Der Compiler meldet den neuen Status beim nächsten Build.'
+      - '`render` liefert `undefined`.'
+      - 'TypeScript prüft die Antwort und lehnt sie ab.'
+    answer: 0
+    explanation: |
+      Zur Laufzeit gibt es keine Typen. Der unbekannte Status trifft keinen `case`, landet im `default`, und `assertNever` wirft. Der Compiler sieht die Serverantwort nie, deshalb meldet er nichts (Option 2 und 4). `undefined` käme ohne `default`-Zweig heraus. Der Fehler aus `assertNever` ist hier gewollt: Er macht das Problem sichtbar, statt still eine leere Liste zu zeigen.
+  - question: 'Welche Zeile meldet einen Fehler?'
+    kind: Compilerfehler
+    code:
+      lang: ts
+      code: |
+        // @errors: 2345
+        interface Order { id: number; subtotal: number }
+        type Idle = { status: 'idle' };
+        type Loading = { status: 'loading' };
+        type Success = { status: 'success'; orders: Order[] };
+        type Failure = { status: 'error'; message: string };
+        type OrderListState = Idle | Loading | Success | Failure;
+        declare function succeed(state: Loading, orders: Order[]): Success;
+        declare function reset(state: Success | Failure): Idle;
+        declare const current: OrderListState;
+        declare const orders: Order[];
+
+        if (current.status === 'loading') succeed(current, orders);  // (1)
+        if (current.status === 'error') reset(current);              // (2)
+        succeed(current, orders);                                    // (3)
+        reset({ status: 'error', message: 'Timeout' });              // (4)
+    options:
+      - '(1)'
+      - '(2)'
+      - '(3)'
+      - '(4)'
+    answer: 2
+    explanation: |
+      In (3) ist `current` nicht eingegrenzt, also jeder der vier Zustände. `succeed` nimmt nur `Loading` an. In (1) und (2) grenzt die Prüfung vorher passend ein, und (4) übergibt direkt eine gültige `Failure`. Das Missverständnis: zu glauben, der Compiler wisse, in welchem Zustand die App gerade „wirklich“ ist. Er kennt nur, was der Code geprüft hat.
+sources:
+  - { title: 'TypeScript Handbook: Narrowing (Discriminated unions, Exhaustiveness checking)', url: 'https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions' }
+  - { title: 'TypeScript 2.0 Release Notes (Tagged union types, never)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-2-0.html' }
+  - { title: 'TypeScript 4.4 Release Notes (Control Flow Analysis of Aliased Conditions and Discriminants)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-4.html' }
+  - { title: 'TypeScript 4.6 Release Notes (Control-Flow Analysis for Destructured Discriminated Unions)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-6.html' }
+  - { title: 'TypeScript 4.9 Release Notes (The satisfies Operator)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-9.html' }
+  - { title: 'TypeScript Handbook: Object Types (Excess Property Checks)', url: 'https://www.typescriptlang.org/docs/handbook/2/objects.html' }
+  - { title: 'TSConfig Reference: noFallthroughCasesInSwitch', url: 'https://www.typescriptlang.org/tsconfig/#noFallthroughCasesInSwitch' }
+  - { title: 'Announcing TypeScript 7.0', url: 'https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/' }
+  - { title: 'MDN: switch', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/switch' }
+---
+
+import Callout from '@/components/site/Callout';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { TsPlayground } from '@/components/react/TsPlayground';
+import { ZweigPlayground, VollstaendigkeitPlayground, ZustandsautomatPlayground } from '@/components/react/demos/typescript/DiscriminatedUnionsPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Die Bestellliste im Admin-Dashboard lädt ihre Daten vom Server. Dabei ist sie in genau einem von vier Zuständen: noch nichts geladen, lädt gerade, geladen mit Bestellungen oder fehlgeschlagen mit Meldung. Eine **Discriminated Union** beschreibt genau diese vier Fälle, jeden mit seinen eigenen Feldern, und unterscheidet sie über eine gemeinsame Eigenschaft wie `status`.
+
+Nach dieser Lektion kannst du:
+
+- erklären, was eine Diskriminante ist und warum sie eine Objekt-Union eindeutig macht,
+- Zustände so modellieren, dass widersprüchliche Kombinationen gar nicht erst kompilieren,
+- mit `switch` über die Diskriminante eingrenzen und vorhersagen, welcher Typ in jedem Zweig gilt,
+- mit `never` und `assertNever` dafür sorgen, dass der Compiler vergessene Fälle meldet,
+- Übergänge zwischen Zuständen typsicher machen, wie in einer kleinen State Machine.
+
+Das durchgehende Beispiel ist der **Ladezustand der Bestellliste**: erst mit Flags, dann als Discriminated Union, dann mit einem neuen Zustand und zuletzt mit typsicheren Übergängen. In [Union Types](/typescript/union-types/) hast du gesehen, dass eine Objekt-Union nicht exklusiv ist. Hier kommt die Lösung dafür.
+
+## Schritt 1: Der Ladezustand mit Flags
+
+So sieht der Zustand in vielen Projekten am Anfang aus: ein Flag fürs Laden und zwei optionale Felder.
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 18048
+interface Order { id: number; subtotal: number }
+// ---cut---
+interface OrderListState {
+  isLoading: boolean;
+  error?: string;
+  orders?: Order[];
+}
+
+function render(state: OrderListState): string {
+  if (state.isLoading) return 'Lädt …';
+  if (state.error) return `Fehler: ${state.error}`;
+  return `${state.orders.length} Bestellungen`;
+}
+
+const odd: OrderListState = { isLoading: true, error: 'Timeout', orders: [] };
+```
+
+</div>
+
+- **Zeile 2–4:** Drei Felder, die nichts voneinander wissen. Der Typ sagt nicht, dass `orders` nur nach erfolgreichem Laden da ist.
+- **Zeile 10:** Obwohl die Funktion Laden und Fehler schon abgefangen hat, ist `orders` für den Compiler noch `Order[] | undefined`. Er kennt keinen Zusammenhang zwischen den Feldern.
+- **Zeile 13:** Lädt, ist fehlgeschlagen **und** hat Bestellungen? Fachlich unsinnig, für den Compiler völlig in Ordnung.
+
+Der übliche Ausweg ist `state.orders!.length`. Das `!` schaltet die Prüfung ab ([Type Assertions](/typescript/type-assertions/)). Geht beim Setzen des Zustands etwas schief, steht zur Laufzeit `undefined.length` da und die Seite wirft einen `TypeError`.
+
+## Das Modell: Acht Kombinationen, vier Zustände
+
+Drei unabhängige Felder ergeben 2 × 2 × 2 = 8 Kombinationen (Flag an oder aus, Feld da oder nicht). Nur vier davon beschreiben einen echten Zustand. Eine Discriminated Union lässt nur diese vier zu:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 214" role="img" aria-labelledby="tsdu-model-title">
+    <title id="tsdu-model-title">{'Links: Die Flags isLoading, error und orders ergeben acht Kombinationen. Vier sind sinnvoll: nichts gesetzt (idle), nur isLoading (loading), nur orders (success), nur error (error). Vier sind widersprüchlich, zum Beispiel isLoading mit error. Rechts: Die Discriminated Union hat genau vier Varianten: idle mit status, loading mit status, success mit status und orders, error mit status und message.'}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="6" y="16" fontSize="12.5" fontWeight="700">Flags: 8 Kombinationen</text>
+      <text x="6" y="32" fontSize="10.5" fontFamily="ui-monospace, monospace">L = isLoading, E = error, O = orders</text>
+      <g fontSize="11" fontFamily="ui-monospace, monospace">
+        <rect x="6" y="42" width="76" height="26" rx="6" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.4" />
+        <text x="14" y="59">– – –  ✓</text>
+        <rect x="90" y="42" width="76" height="26" rx="6" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.4" />
+        <text x="98" y="59">L – –  ✓</text>
+        <rect x="6" y="74" width="76" height="26" rx="6" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.4" />
+        <text x="14" y="91">– – O  ✓</text>
+        <rect x="90" y="74" width="76" height="26" rx="6" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.4" />
+        <text x="98" y="91">– E –  ✓</text>
+        <rect x="6" y="110" width="76" height="26" rx="6" fill="#fbe9e2" stroke="#a8380b" strokeWidth="1.2" strokeDasharray="4 3" />
+        <text x="14" y="127" fill="#a8380b">L E –  ✗</text>
+        <rect x="90" y="110" width="76" height="26" rx="6" fill="#fbe9e2" stroke="#a8380b" strokeWidth="1.2" strokeDasharray="4 3" />
+        <text x="98" y="127" fill="#a8380b">L – O  ✗</text>
+        <rect x="6" y="142" width="76" height="26" rx="6" fill="#fbe9e2" stroke="#a8380b" strokeWidth="1.2" strokeDasharray="4 3" />
+        <text x="14" y="159" fill="#a8380b">– E O  ✗</text>
+        <rect x="90" y="142" width="76" height="26" rx="6" fill="#fbe9e2" stroke="#a8380b" strokeWidth="1.2" strokeDasharray="4 3" />
+        <text x="98" y="159" fill="#a8380b">L E O  ✗</text>
+      </g>
+      <text x="6" y="190" fontSize="10.5">✓ sinnvoll</text>
+      <text x="6" y="205" fontSize="10.5" fill="#a8380b">✗ widersprüchlich, kompiliert trotzdem</text>
+      <line x1="182" y1="8" x2="182" y2="176" stroke="#c9b8d1" strokeWidth="1" />
+      <text x="194" y="16" fontSize="12.5" fontWeight="700">Union: 4 Varianten</text>
+      <text x="194" y="32" fontSize="10.5">jede nur mit ihren Feldern</text>
+      <g fontSize="11" fontFamily="ui-monospace, monospace">
+        <rect x="194" y="42" width="160" height="26" rx="6" fill="#ffffff" stroke="#c21366" strokeWidth="1.4" />
+        <text x="202" y="59">status: 'idle'</text>
+        <rect x="194" y="74" width="160" height="26" rx="6" fill="#ffffff" stroke="#c21366" strokeWidth="1.4" />
+        <text x="202" y="91">status: 'loading'</text>
+        <rect x="194" y="106" width="160" height="30" rx="6" fill="#ffffff" stroke="#c21366" strokeWidth="1.4" />
+        <text x="202" y="119">status: 'success'</text>
+        <text x="202" y="131" fontSize="10">orders: Order[]</text>
+        <rect x="194" y="142" width="160" height="30" rx="6" fill="#ffffff" stroke="#c21366" strokeWidth="1.4" />
+        <text x="202" y="155">status: 'error'</text>
+        <text x="202" y="167" fontSize="10">message: string</text>
+      </g>
+      <text x="194" y="190" fontSize="10.5">Andere Kombinationen</text>
+      <text x="194" y="205" fontSize="10.5">sind nicht darstellbar.</text>
+    </g>
+  </svg>
+  <figcaption>Links erlaubt der Typ jede Kombination. Rechts gibt es nur die vier gültigen Zustände.</figcaption>
+</figure>
+
+Diese Idee hat einen Namen, den du in Code-Reviews und Interviews hörst: **ungültige Zustände nicht darstellbar machen** („make invalid states unrepresentable“). Was der Typ nicht zulässt, muss kein Code behandeln.
+
+## Schritt 2: Vier Varianten mit einer Diskriminante
+
+Jeder Zustand wird ein eigener Objekttyp. Alle haben die Eigenschaft `status`, jeder mit einem anderen Literal:
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 2322
+interface Order { id: number; subtotal: number }
+// ---cut---
+type Idle = { status: 'idle' };
+type Loading = { status: 'loading' };
+type Success = { status: 'success'; orders: Order[] };
+type Failure = { status: 'error'; message: string };
+type OrderListState = Idle | Loading | Success | Failure;
+
+const ok: OrderListState = { status: 'success', orders: [] };
+const typo: OrderListState = { status: 'loaded', orders: [] };
+```
+
+</div>
+
+- **Zeile 1–4:** Vier **Varianten**. `orders` gibt es nur bei `success`, `message` nur bei `error`, beide als Pflichtfeld.
+- **Zeile 5:** Die Union der vier Varianten. Weil alle eine gemeinsame Eigenschaft mit Literal-Typen haben, ist das eine **Discriminated Union**, und `status` ist ihre **Diskriminante**.
+- **Zeile 8:** Ein Tippfehler im Status passt zu keiner Variante. Die Meldung zählt die vier erlaubten Werte auf.
+
+Die Namen `Idle`, `Loading` und so weiter sind nicht nötig, eine Union aus vier Objekttypen direkt hinter `=` geht genauso. Mit Namen lesen sich Meldungen und Funktionssignaturen aber leichter, das zahlt sich in Schritt 7 aus.
+
+## Schritt 3: Den Status prüfen
+
+Jetzt die Anzeige. Zuerst nur der Erfolgsfall:
+
+<div className="code-num">
+
+```ts twoslash
+interface Order { id: number; subtotal: number }
+type Idle = { status: 'idle' };
+type Loading = { status: 'loading' };
+type Success = { status: 'success'; orders: Order[] };
+type Failure = { status: 'error'; message: string };
+type OrderListState = Idle | Loading | Success | Failure;
+// ---cut---
+function render(state: OrderListState): string {
+  if (state.status === 'success') {
+    return `${state.orders.length} Bestellungen`;
+    //        ^?
+  }
+  return 'Noch keine Daten';
+}
+```
+
+</div>
+
+- **Zeile 2:** Ein ganz normaler JavaScript-Vergleich. Zur Laufzeit liest er das Feld `status` aus dem Objekt.
+- **Zeile 3:** Im `if`-Zweig ist `state` vom Typ `Success`. TypeScript hat alle Varianten weggelassen, deren `status` nicht `'success'` sein kann. `orders` ist ohne `?` und ohne `!` lesbar.
+
+Das Handbuch beschreibt es so: Die Prüfung der Diskriminante entfernt jedes Mitglied, das nicht zum geprüften Wert passt. Das allgemeine Prinzip heißt **Narrowing**. Andere Prüfungen (`typeof`, `in`, `instanceof`, Truthiness) erklärt [Grundlagen des Type Narrowings](/typescript/narrowing-grundlagen/).
+
+<Callout type="interview" title="Im Interview: Was ist eine Discriminated Union?">
+„Eine Union aus Objekttypen mit einer gemeinsamen Eigenschaft, die in jedem Mitglied einen anderen Literal-Wert hat, zum Beispiel `status`. Prüfe ich diese Eigenschaft, grenzt TypeScript auf die passende Variante ein, und ich kann ihre Felder sicher lesen. Weil die Eigenschaft echt im Objekt steht, funktioniert das auch zur Laufzeit.“
+</Callout>
+
+## Schritt 4: Alle Zustände mit switch
+
+Bei vier Zuständen ist ein `switch` über die Diskriminante übersichtlicher als eine Kette von `if`:
+
+<div className="code-num">
+
+```ts twoslash
+interface Order { id: number; subtotal: number }
+type Idle = { status: 'idle' };
+type Loading = { status: 'loading' };
+type Success = { status: 'success'; orders: Order[] };
+type Failure = { status: 'error'; message: string };
+type OrderListState = Idle | Loading | Success | Failure;
+// ---cut---
+function render(state: OrderListState): string {
+  switch (state.status) {
+    case 'idle':
+      return 'Noch nichts geladen';
+    case 'loading':
+      return 'Lädt …';
+    case 'success':
+      return `${state.orders.length} Bestellungen`;
+    case 'error':
+      return `Fehler: ${state.message}`;
+  }
+}
+```
+
+</div>
+
+- **Zeile 2:** `switch` vergleicht `state.status` mit jedem `case` per `===` (laut MDN dieselbe strikte Gleichheit).
+- **Zeile 7–8:** In diesem Zweig ist `state` ein `Success`, darum ist `orders` da.
+- **Zeile 9–10:** Hier ist `state` ein `Failure`, nur hier gibt es `message`.
+- **Zeile 11–12:** Die Funktion hat den Rückgabetyp `string`, aber nach dem `switch` kein `return`. Trotzdem kein Fehler: TypeScript erkennt, dass alle vier Fälle zurückkehren und das Ende nie erreicht wird.
+
+Wähle im Modell einen Zweig und sieh, welche Varianten übrig bleiben:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ZweigPlayground />
+</div>
+
+Im `default`-Zweig bleibt nichts übrig. Dieser leere Typ heißt `never` (siehe [besondere Typen](/typescript/besondere-typen/)), und er ist der Schlüssel für Stufe 2.
+
+<Stufe nr={2} />
+
+## Was der Compiler sieht und was zur Laufzeit bleibt
+
+Beim Kompilieren verschwinden alle Typen (Type Erasure, siehe [Compiler und Typinferenz](/typescript/compiler-inferenz/)). Die Diskriminante bleibt, denn sie ist ein Feld, das dein Code selbst in jedes Objekt schreibt:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">TypeScript <span>was der Compiler sieht</span></p>
+
+```ts
+interface Order { id: number; subtotal: number }
+// ---cut---
+type OrderListState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'success'; orders: Order[] }
+  | { status: 'error'; message: string };
+
+function render(state: OrderListState): string {
+  if (state.status === 'success') {
+    return `${state.orders.length} Bestellungen`;
+  }
+  return state.status === 'error' ? state.message : 'Lädt …';
+}
+
+let state: OrderListState = { status: 'loading' };
+```
+
+</div>
+<div>
+<p className="pair-label">JavaScript <span>Ausgabe von tsc 7.0</span></p>
+
+```js
+function render(state) {
+    if (state.status === 'success') {
+        return `${state.orders.length} Bestellungen`;
+    }
+    return state.status === 'error' ? state.message : 'Lädt …';
+}
+let state = { status: 'loading' };
+```
+
+</div>
+</div>
+
+Die Zeile `export {};`, die tsc bei Modulen anhängt, ist weggelassen. Daraus folgt:
+
+- **Der Compiler** kennt die vier Varianten. Er grenzt nach jedem Vergleich ein und prüft jeden Zugriff auf `orders` und `message`.
+- **Zur Laufzeit** stehen dieselben Vergleiche im Code und lesen dasselbe Feld. Typprüfung und Laufzeitprüfung benutzen also **eine** Information. Bei `in` oder optionalen Feldern ist das nicht so eindeutig.
+- **Was niemand prüft:** ob ein Objekt vom Server wirklich zu einer Variante passt. Kommt `{ status: 'archived' }` als JSON an, sieht das nur dein Code zur Laufzeit, siehe [Runtime Safety](/typescript/runtime-safety/).
+
+## Was eine Diskriminante ausmacht
+
+| Begriff | Bedeutung im Beispiel |
+|---|---|
+| Discriminated Union | `OrderListState`: Union aus vier Objekttypen |
+| Variante | ein Mitglied, etwa `Failure` = `{ status: 'error'; message: string }` |
+| Diskriminante | die gemeinsame Eigenschaft `status` |
+| Literal-Wert der Variante | `'error'`: daran erkennt man die Variante |
+| Narrowing | `state.status === 'error'` → `state` ist im Zweig ein `Failure` |
+
+Zwei Bedingungen machen eine Eigenschaft zur Diskriminante: Sie steht in **jedem** Mitglied, und sie hat dort einen **Literal-Typ**. Das können Strings sein, aber auch Zahlen, Booleans, `null` oder `undefined`:
+
+<div className="code-num">
+
+```ts twoslash
+interface Order { id: number; subtotal: number }
+// ---cut---
+type LoadResult =
+  | { ok: true; orders: Order[] }
+  | { ok: false; message: string };
+
+function count(result: LoadResult): number {
+  if (result.ok) return result.orders.length;
+  //                     ^?
+  return 0;
+}
+```
+
+</div>
+
+- **Zeile 2–3:** Die Diskriminante ist `ok` mit den Literalen `true` und `false`. Dieses Muster heißt oft **Result-Typ** und kommt in [API-Kommunikation](/typescript/api-kommunikation/) wieder.
+- **Zeile 6:** `if (result.ok)` reicht als Prüfung, auch das grenzt ein.
+
+Die Diskriminante macht auch die Prüfung auf überzählige Eigenschaften genauer. Bei einem frischen Objektliteral wählt TypeScript über `status` die Variante und prüft nur gegen sie:
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 2353 2322
+interface Order { id: number; subtotal: number }
+type Idle = { status: 'idle' };
+type Loading = { status: 'loading' };
+type Success = { status: 'success'; orders: Order[] };
+type Failure = { status: 'error'; message: string };
+type OrderListState = Idle | Loading | Success | Failure;
+// ---cut---
+const a: OrderListState = { status: 'error', message: 'Timeout', orders: [] };
+const b: OrderListState = { status: 'success' };
+```
+
+</div>
+
+- **Zeile 1:** Ohne Diskriminante wäre `orders` erlaubt, weil es in einem anderen Mitglied vorkommt ([Union Types, Schritt 8](/typescript/union-types/)). Hier nennt die Meldung genau die Variante `Failure`.
+- **Zeile 2:** Die Meldung erklärt, dass `orders` in `Success` Pflicht ist.
+
+Das gilt nur für Objektliterale, die direkt zugewiesen werden. Ein Objekt aus einer Variablen darf weiterhin zusätzliche Felder haben ([Structural Typing](/typescript/structural-typing/)).
+
+<Deeper title="Wenn ein Mitglied keinen Literal-Typ hat">
+Ist die Eigenschaft in einem Mitglied ein beliebiger `string`, grenzt ein Vergleich dieses Mitglied nicht aus, denn `string` könnte auch `'error'` sein:
+
+```ts twoslash
+type Message = { kind: string; text: string } | { kind: 'error'; code: number };
+
+function show(m: Message) {
+  if (m.kind === 'error') {
+    m;
+//  ^?
+  }
+}
+```
+
+Beide Mitglieder bleiben übrig. Gib deshalb jeder Variante ein eigenes Literal, auch der „sonstigen“.
+</Deeper>
+
+## Schritt 5: Ein neuer Zustand kommt dazu
+
+Die Liste soll beim Neuladen die alten Bestellungen weiter zeigen, statt kurz leer zu werden. Dafür gibt es einen fünften Zustand. Die Funktion `render` bleibt unverändert:
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 2366
+interface Order { id: number; subtotal: number }
+type Idle = { status: 'idle' };
+type Loading = { status: 'loading' };
+type Success = { status: 'success'; orders: Order[] };
+type Failure = { status: 'error'; message: string };
+// ---cut---
+type Refreshing = { status: 'refreshing'; orders: Order[] }; // neu
+type OrderListState = Idle | Loading | Success | Failure | Refreshing;
+
+function render(state: OrderListState): string {
+  switch (state.status) {
+    case 'idle': return 'Noch nichts geladen';
+    case 'loading': return 'Lädt …';
+    case 'success': return `${state.orders.length} Bestellungen`;
+    case 'error': return `Fehler: ${state.message}`;
+  }
+}
+```
+
+</div>
+
+- **Zeile 1–2:** Der neue Zustand und die erweiterte Union.
+- **Zeile 4:** Jetzt kann der `switch` durchfallen: Bei `refreshing` trifft kein `case`, und die Funktion erreicht ihr Ende ohne `return`. Die Meldung steht am Rückgabetyp `string`.
+
+Das Problem: Die Meldung sagt nicht, **welcher** Fall fehlt. Und ohne den Rückgabetyp `string` gäbe es gar keinen Fehler, die Funktion lieferte dann `string | undefined`. In einem großen Projekt mit zehn solchen `switch`-Anweisungen willst du eine Meldung genau an der Stelle, mit dem Namen des vergessenen Falls.
+
+## Exhaustiveness Checking mit never
+
+Der Trick steckt im `default`-Zweig. Sind alle Fälle behandelt, ist `state` dort `never` (wie im Modell oben). Und `never` hat eine besondere Regel, laut Handbuch: `never` passt in jeden Typ, aber **kein** Typ passt in `never`. Also weisen wir `state` einer Variablen vom Typ `never` zu:
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 2322
+interface Order { id: number; subtotal: number }
+type Idle = { status: 'idle' };
+type Loading = { status: 'loading' };
+type Success = { status: 'success'; orders: Order[] };
+type Failure = { status: 'error'; message: string };
+type Refreshing = { status: 'refreshing'; orders: Order[] };
+type OrderListState = Idle | Loading | Success | Failure | Refreshing;
+// ---cut---
+function render(state: OrderListState): string {
+  switch (state.status) {
+    case 'idle': return 'Noch nichts geladen';
+    case 'loading': return 'Lädt …';
+    case 'success': return `${state.orders.length} Bestellungen`;
+    case 'error': return `Fehler: ${state.message}`;
+    default:
+      const unreachable: never = state;
+      return unreachable;
+  }
+}
+```
+
+</div>
+
+- **Zeile 8:** Im `default` ist `state` jetzt nicht `never`, sondern `Refreshing`, der einzige Fall ohne `case`. `Refreshing` passt nicht in `never`, und die Meldung nennt ihn beim Namen.
+- **Zeile 9:** Das `return` ist nur nötig, damit die Funktion formal einen `string` liefert. `never` passt in `string`.
+
+Dieses Muster heißt **Exhaustiveness Checking**: prüfen, ob alle Fälle erschöpfend behandelt sind. Ergänzt du `case 'refreshing'`, verschwindet der Fehler.
+
+<Callout type="interview" title="Im Interview: Wie findet der Compiler vergessene Fälle?">
+„Ich lasse im `default`-Zweig nur `never` zu. Sind alle Varianten behandelt, ist der Typ dort `never` und es kompiliert. Kommt eine neue Variante dazu, bleibt genau sie im `default` übrig, und der Compiler meldet sie an jeder Stelle, die sie vergisst.“
+</Callout>
+
+## Schritt 6: assertNever
+
+Die Variable `unreachable` funktioniert, ist aber Platz für Missverständnisse: Was passiert zur Laufzeit, wenn doch ein unbekannter Status ankommt, etwa weil der Server einen neuen kennt? Dann gibt `render` stillschweigend das Objekt zurück. Üblich ist deshalb eine kleine Hilfsfunktion, die beides erledigt:
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 2345
+interface Order { id: number; subtotal: number }
+type Idle = { status: 'idle' };
+type Loading = { status: 'loading' };
+type Success = { status: 'success'; orders: Order[] };
+type Failure = { status: 'error'; message: string };
+type Refreshing = { status: 'refreshing'; orders: Order[] };
+type OrderListState = Idle | Loading | Success | Failure | Refreshing;
+// ---cut---
+function assertNever(value: never): never {
+  throw new Error(`Unbehandelter Zustand: ${JSON.stringify(value)}`);
+}
+
+function render(state: OrderListState): string {
+  switch (state.status) {
+    case 'idle': return 'Noch nichts geladen';
+    case 'loading': return 'Lädt …';
+    case 'success': return `${state.orders.length} Bestellungen`;
+    case 'error': return `Fehler: ${state.message}`;
+    default: return assertNever(state);
+  }
+}
+```
+
+</div>
+
+- **Zeile 1:** Der Parameter hat den Typ `never`. Aufrufen lässt sich die Funktion also nur mit einem Wert, den es laut Typ nicht geben kann.
+- **Zeile 2:** Zur Laufzeit wirft sie. Der Rückgabetyp `never` sagt: Diese Funktion kehrt nie normal zurück.
+- **Zeile 11:** Beim Build meldet der Aufruf den vergessenen Fall (TS2345 mit `Refreshing`). Weil `assertNever` den Rückgabetyp `never` hat, passt `return assertNever(state)` zum Rückgabetyp `string`.
+
+`assertNever` ist keine eingebaute Funktion. Du schreibst sie einmal, meist in eine Datei mit Hilfsfunktionen, und benutzt sie in jedem `switch` über eine Discriminated Union.
+
+Vergleiche die drei Varianten im Modell, mit und ohne den neuen Zustand:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <VollstaendigkeitPlayground />
+</div>
+
+Und mit dem echten Compiler: Ergänze den fehlenden Zustand in der Union und lies die Meldung. Dann ergänze den passenden `case`.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TsPlayground
+    title="Vergessene Fälle finden"
+    libs="none"
+    code={`
+      type OrderListState =
+        | { status: 'idle' }
+        | { status: 'error'; message: string };
+      // Ergänze: | { status: 'loading' }
+
+      function render(state: OrderListState): string {
+        switch (state.status) {
+          case 'idle': return 'Noch nichts geladen';
+          case 'error': return state.message;
+          default: return assertNever(state);
+        }
+      }
+      declare function assertNever(value: never): never;
+    `}
+  />
+</div>
+
+<Stufe nr={3} />
+
+## Schritt 7: Typsichere Übergänge
+
+Die Bestellliste wechselt nicht beliebig zwischen Zuständen. Aus `idle` geht es nur ins Laden, aus `loading` nur zu Erfolg oder Fehler, und nach Erfolg oder Fehler kann man neu laden oder zurücksetzen. So ein Modell aus Zuständen und erlaubten Übergängen heißt **State Machine** (Zustandsautomat). Vereinfacht ohne `refreshing` sieht es so aus:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="tsdu-sm-title">
+    <title id="tsdu-sm-title">{'Zustandsautomat der Bestellliste. idle geht mit startLoading nach loading. loading geht mit succeed nach success oder mit fail nach error. success und error gehen mit startLoading zurück nach loading oder mit reset nach idle.'}</title>
+    <defs>
+      <marker id="tsdu-sm-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L8,4 L0,8 z" fill="#6b5a75" />
+      </marker>
+    </defs>
+    <g fontFamily="ui-monospace, monospace" fill="#1e1226" fontSize="11">
+      <line x1="76" y1="75" x2="130" y2="75" stroke="#6b5a75" strokeWidth="1.4" markerEnd="url(#tsdu-sm-arrow)" />
+      <text x="103" y="68" textAnchor="middle" fontSize="9.5">start…</text>
+      <line x1="200" y1="62" x2="262" y2="34" stroke="#6b5a75" strokeWidth="1.4" markerEnd="url(#tsdu-sm-arrow)" />
+      <text x="218" y="40" textAnchor="middle" fontSize="9.5">succeed</text>
+      <line x1="200" y1="88" x2="262" y2="116" stroke="#6b5a75" strokeWidth="1.4" markerEnd="url(#tsdu-sm-arrow)" />
+      <text x="218" y="120" textAnchor="middle" fontSize="9.5">fail</text>
+      <line x1="270" y1="44" x2="208" y2="72" stroke="#6b5a75" strokeWidth="1.2" strokeDasharray="4 3" markerEnd="url(#tsdu-sm-arrow)" />
+      <line x1="270" y1="106" x2="208" y2="78" stroke="#6b5a75" strokeWidth="1.2" strokeDasharray="4 3" markerEnd="url(#tsdu-sm-arrow)" />
+      <path d="M268,14 C170,-2 70,10 42,58" fill="none" stroke="#6b5a75" strokeWidth="1.2" strokeDasharray="2 3" markerEnd="url(#tsdu-sm-arrow)" />
+      <path d="M268,136 C170,152 70,140 42,92" fill="none" stroke="#6b5a75" strokeWidth="1.2" strokeDasharray="2 3" markerEnd="url(#tsdu-sm-arrow)" />
+      <text x="150" y="12" textAnchor="middle" fontSize="9.5">reset</text>
+      <text x="150" y="146" textAnchor="middle" fontSize="9.5">reset</text>
+      <rect x="8" y="60" width="68" height="30" rx="8" fill="#ffffff" stroke="#6b5a75" strokeWidth="1.5" />
+      <text x="42" y="79" textAnchor="middle">idle</text>
+      <rect x="132" y="60" width="72" height="30" rx="8" fill="#ffffff" stroke="#6b5a75" strokeWidth="1.5" />
+      <text x="168" y="79" textAnchor="middle">loading</text>
+      <rect x="264" y="10" width="78" height="30" rx="8" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="303" y="29" textAnchor="middle">success</text>
+      <rect x="264" y="110" width="78" height="30" rx="8" fill="#ffffff" stroke="#a8380b" strokeWidth="1.5" />
+      <text x="303" y="129" textAnchor="middle">error</text>
+    </g>
+  </svg>
+  <figcaption>Durchgezogen: laden und Ergebnis. Gestrichelt: neu laden (startLoading). Gepunktet: zurücksetzen (reset).</figcaption>
+</figure>
+
+Mit einer einzigen Funktion `setState(next: OrderListState)` wäre jeder Sprung erlaubt, auch von `idle` direkt nach `success`. Besser: eine Funktion je Übergang, deren **Parametertyp** nur die erlaubten Ausgangszustände annimmt:
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 2345
+interface Order { id: number; subtotal: number }
+type Idle = { status: 'idle' };
+type Loading = { status: 'loading' };
+type Success = { status: 'success'; orders: Order[] };
+type Failure = { status: 'error'; message: string };
+type OrderListState = Idle | Loading | Success | Failure;
+declare const orders: Order[];
+// ---cut---
+function startLoading(state: Idle | Success | Failure): Loading {
+  return { status: 'loading' };
+}
+function succeed(state: Loading, orders: Order[]): Success {
+  return { status: 'success', orders };
+}
+function fail(state: Loading, message: string): Failure {
+  return { status: 'error', message };
+}
+function reset(state: Success | Failure): Idle {
+  return { status: 'idle' };
+}
+
+declare const current: OrderListState;
+succeed(current, orders);
+if (current.status === 'loading') succeed(current, orders);
+```
+
+</div>
+
+- **Zeile 1, 4, 7, 10:** Der Parametertyp beschreibt, **woher** ein Übergang kommen darf, der Rückgabetyp, **wohin** er führt. Der Parameter `state` wird im Rumpf nicht gebraucht. Er ist nur da, damit der Aufrufer beweisen muss, in welchem Zustand er ist.
+- **Zeile 15:** `current` kann jeder der vier Zustände sein. `succeed` will einen `Loading`, also TS2345.
+- **Zeile 16:** Nach der Prüfung ist `current` ein `Loading`, und der Aufruf kompiliert.
+
+Auch der Rückgabetyp prüft mit: Würde `succeed` nur `{ status: 'success' }` zurückgeben, meldete der Compiler das fehlende `orders` (TS2741). Probier die Übergänge aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ZustandsautomatPlayground />
+</div>
+
+## Schritt 8: Ereignisse als zweite Discriminated Union
+
+In der echten Anwendung lösen Ereignisse die Übergänge aus: Klick auf „Laden“, Antwort vom Server, Fehler, Zurücksetzen. Auch die Ereignisse sind eine Discriminated Union, diesmal mit der Diskriminante `type`. Ein **Reducer** verbindet beides: aktueller Zustand plus Ereignis ergibt den nächsten Zustand.
+
+<div className="code-num">
+
+```ts twoslash
+interface Order { id: number; subtotal: number }
+type Idle = { status: 'idle' };
+type Loading = { status: 'loading' };
+type Success = { status: 'success'; orders: Order[] };
+type Failure = { status: 'error'; message: string };
+type OrderListState = Idle | Loading | Success | Failure;
+declare function startLoading(state: Idle | Success | Failure): Loading;
+declare function succeed(state: Loading, orders: Order[]): Success;
+declare function fail(state: Loading, message: string): Failure;
+declare function reset(state: Success | Failure): Idle;
+// ---cut---
+type OrderListEvent =
+  | { type: 'fetch' }
+  | { type: 'resolve'; orders: Order[] }
+  | { type: 'reject'; message: string }
+  | { type: 'reset' };
+
+function reduce(state: OrderListState, event: OrderListEvent): OrderListState {
+  switch (event.type) {
+    case 'fetch':
+      return state.status === 'loading' ? state : startLoading(state);
+    case 'resolve':
+      return state.status === 'loading' ? succeed(state, event.orders) : state;
+    case 'reject':
+      return state.status === 'loading' ? fail(state, event.message) : state;
+    case 'reset':
+      return state.status === 'success' || state.status === 'error' ? reset(state) : state;
+  }
+}
+```
+
+</div>
+
+- **Zeile 1–5:** Vier Ereignisse. Nur `resolve` trägt Bestellungen, nur `reject` eine Meldung.
+- **Zeile 8:** `switch` über die Diskriminante des **Ereignisses**.
+- **Zeile 10:** Im Zweig nach dem `:` ist `state` alles außer `Loading`, genau der Parametertyp von `startLoading`. Ein doppelter Klick auf „Laden“ ändert nichts.
+- **Zeile 12:** Hier sind zwei Discriminated Unions gleichzeitig eingegrenzt: `event` ist das `resolve`-Ereignis (mit `orders`), `state` ist `Loading`. Eine späte Antwort nach einem `reset` wird ignoriert.
+- **Zeile 16:** Zwei Vergleiche mit `||` lassen `Success | Failure` übrig, wieder genau der Parametertyp.
+
+Weil der Reducer nur über die Übergangsfunktionen neue Zustände erzeugt, kann er keinen verbotenen Sprung machen. Wie man solche Reducer in einer ganzen Anwendung einsetzt, zeigt [State Management](/typescript/state-management/).
+
+<Callout type="interview" title="Im Interview: Ungültige Zustände vermeiden">
+„Ich modelliere Zustände als Discriminated Union, jede Variante nur mit ihren Feldern. Dann sind widersprüchliche Kombinationen nicht darstellbar. Übergänge schreibe ich als Funktionen, deren Parametertyp nur die erlaubten Ausgangszustände annimmt. So prüft der Compiler auch die State Machine.“
+</Callout>
+
+## Welche Modellierung wann?
+
+| Kriterium | Flags und optionale Felder | Discriminated Union | Union ohne Diskriminante (`in`) | Klassen mit `instanceof` |
+|---|---|---|---|---|
+| Typischer Fall | wirklich unabhängige Felder (`note?: string`) | Zustände, Ergebnisse, Ereignisse, Nachrichten | Daten aus fremden Quellen ohne gemeinsames Feld | Objekte mit Verhalten, Fehlerklassen |
+| Widersprüchliche Kombinationen | möglich | nicht darstellbar | möglich (nicht exklusiv) | je nach Klasse |
+| Eingrenzen | jedes Feld einzeln, oft mit `!` | ein Vergleich, sehr klar | über vorhandene Felder, bricht bei geteilten Feldern | `instanceof`, nur mit echten Instanzen |
+| Vergessene Fälle | fallen nicht auf | mit `assertNever` beim Build | schwer prüfbar | schwer prüfbar |
+| Serialisierbar (JSON) | ja | ja, die Diskriminante ist ein normales Feld | ja | nein, Instanzen gehen verloren |
+| Aufwand | gering | eine Eigenschaft je Variante | gering | Klassen und Konstruktoren |
+
+**Wann reicht weniger?** Ein einzelnes `isOpen: boolean` für einen Dialog braucht keine Union. Die Discriminated Union lohnt sich, sobald Felder **an einem Zustand hängen** oder mehr als zwei Zustände sich gegenseitig ausschließen. Eine Bibliothek für State Machines lohnt sich erst bei vielen Zuständen, Verschachtelung oder zeitgesteuerten Übergängen.
+
+## Typische Fehler
+
+### Die Diskriminante wird zu string
+
+Der Zustand wird erst in einer Variablen gebaut und dann gesetzt:
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 2345
+interface Order { id: number; subtotal: number }
+type OrderListState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'success'; orders: Order[] }
+  | { status: 'error'; message: string };
+declare function setState(next: OrderListState): void;
+// ---cut---
+const next = { status: 'loading' };
+//    ^?
+setState(next);
+```
+
+</div>
+
+**Warum falsch:** Ohne Annotation weitet TypeScript Eigenschaften eines Objektliterals auf. Aus `'loading'` wird `string`, denn `next.status` dürfte später geändert werden. **Folge:** `string` passt zu keiner Diskriminante. Die Meldung führt in die Irre: Ihre zweite Zeile greift die Variante `error` heraus und bemängelt ein fehlendes `message`. **Richtig:**
+
+```ts twoslash
+interface Order { id: number; subtotal: number }
+type OrderListState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | { status: 'success'; orders: Order[] }
+  | { status: 'error'; message: string };
+declare function setState(next: OrderListState): void;
+// ---cut---
+const next: OrderListState = { status: 'loading' };
+setState(next);
+setState({ status: 'loading' });
+```
+
+**Warum es geht:** Mit der Annotation (oder beim direkten Übergeben) hat das Objektliteral einen erwarteten Typ, und `'loading'` bleibt ein Literal. Weitere Wege (`as const`, `satisfies`) zeigt [as const und satisfies](/typescript/as-const-satisfies/).
+
+### Halbe Union: optionale Felder in der Variante
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 18048
+interface Order { id: number; subtotal: number }
+// ---cut---
+type OrderListState =
+  | { status: 'loading' }
+  | { status: 'success'; orders?: Order[] };
+
+function count(state: OrderListState): number {
+  return state.status === 'success' ? state.orders.length : 0;
+}
+```
+
+</div>
+
+**Warum falsch:** `orders` ist auch in der Variante `success` optional. Die Diskriminante grenzt korrekt auf diese Variante ein, aber die Variante selbst erlaubt „Erfolg ohne Daten“. **Folge:** Der Fehler aus Schritt 1 ist zurück, und wieder lockt `!`. **Richtig:** `orders: Order[]` als Pflichtfeld. Bedeutet „leer“ etwas anderes als „erfolgreich mit null Bestellungen“, wird es eine eigene Variante (`{ status: 'empty' }`).
+
+**Warum es geht:** Jedes Feld, das an einem Zustand hängt, ist in dessen Variante Pflicht. Optional bleibt nur, was auch innerhalb des Zustands fehlen darf.
+
+### default schluckt neue Zustände
+
+`default: return ''` sieht vorsichtig aus, verhindert aber genau die Prüfung aus Schritt 6: Neue Varianten landen still im `default`. Wenn ein `default` nötig ist, dann mit `assertNever` (Übung 2 zeigt den Fall).
+
+<Stufe nr={4} />
+
+## Diskriminante auslagern und destrukturieren (neu in 4.4 und 4.6)
+
+Das Narrowing funktioniert auch, wenn die Prüfung in einer Konstanten steht (neu in 4.4) oder die Diskriminante per Destrukturierung herausgezogen wurde (neu in 4.6):
+
+<div className="code-num">
+
+```ts twoslash
+interface Order { id: number; subtotal: number }
+type Idle = { status: 'idle' };
+type Loading = { status: 'loading' };
+type Success = { status: 'success'; orders: Order[] };
+type Failure = { status: 'error'; message: string };
+type Refreshing = { status: 'refreshing'; orders: Order[] };
+type OrderListState = Idle | Loading | Success | Failure | Refreshing;
+// ---cut---
+function summary(state: OrderListState): string {
+  const { status } = state;
+  if (status === 'error') return state.message;
+
+  const hasOrders = state.status === 'success' || state.status === 'refreshing';
+  if (hasOrders) return `${state.orders.length} Bestellungen`;
+  return '';
+}
+```
+
+</div>
+
+- **Zeile 2–3:** `status` ist eine Kopie der Diskriminante. Der Vergleich grenzt trotzdem `state` ein.
+- **Zeile 5–6:** Die Bedingung steht in `hasOrders`. TypeScript schaut in die Konstante hinein und grenzt `state` auf `Success | Refreshing` ein.
+
+Laut Release Notes gilt das nur unter Bedingungen: Die Prüfung muss in einem `const` stehen und sich auf ein `const`, eine `readonly`-Eigenschaft oder einen Parameter beziehen, der nicht neu zugewiesen wird. Destrukturierte Variablen müssen `const` sein oder aus einem Parameter stammen, der nie neu zugewiesen wird. Mit `let { status } = state` geht die Verbindung verloren, und `state.message` ist wieder TS2339. Die Analyse geht auch nicht beliebig tief.
+
+## satisfies never statt assertNever (neu in 4.9)
+
+Seit TypeScript 4.9 gibt es den Operator `satisfies`. Er prüft einen Ausdruck gegen einen Typ, ohne ihn zu verändern. Im `default` geht damit eine Exhaustiveness-Prüfung ohne Hilfsfunktion:
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 1360
+interface Order { id: number; subtotal: number }
+type Idle = { status: 'idle' };
+type Loading = { status: 'loading' };
+type Success = { status: 'success'; orders: Order[] };
+type Failure = { status: 'error'; message: string };
+type Refreshing = { status: 'refreshing'; orders: Order[] };
+type OrderListState = Idle | Loading | Success | Failure | Refreshing;
+// ---cut---
+function render(state: OrderListState): string {
+  switch (state.status) {
+    case 'idle': return 'Noch nichts geladen';
+    case 'loading': return 'Lädt …';
+    case 'success': return `${state.orders.length} Bestellungen`;
+    case 'error': return `Fehler: ${state.message}`;
+    default:
+      state satisfies never;
+      throw new Error(`Unbehandelter Zustand: ${JSON.stringify(state)}`);
+  }
+}
+```
+
+</div>
+
+- **Zeile 8:** Meldet den übrigen Fall `Refreshing` mit TS1360. Zur Laufzeit bleibt davon nur der Ausdruck `state;` übrig.
+- **Zeile 9:** Den Laufzeitfehler musst du hier selbst werfen. `assertNever` bündelt Prüfung und Laufzeitfehler in einem Aufruf.
+
+## Exklusiv ohne Diskriminante: optionale never-Felder
+
+Manchmal kannst du keine Diskriminante einführen, etwa weil das Format einer API feststeht. Für die Abfrage aus [Union Types](/typescript/union-types/) gibt es einen Kniff: Jedes Mitglied verbietet die Felder der anderen mit `?: never`.
+
+<div className="code-num">
+
+```ts twoslash
+// @errors: 2322
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+// ---cut---
+type OrderQuery =
+  | { status: OrderStatus; userId?: never }
+  | { userId: number; status?: never };
+
+const byStatus: OrderQuery = { status: 'open' };
+const both: OrderQuery = { status: 'open', userId: 7 };
+```
+
+</div>
+
+- **Zeile 2–3:** Ein optionales Feld vom Typ `never` darf nur fehlen oder `undefined` sein (Letzteres nur ohne `exactOptionalPropertyTypes`).
+- **Zeile 6:** Beide Felder zugleich passen zu keinem Mitglied mehr.
+
+Das macht die Union exklusiv, ist aber umständlicher zu lesen und wächst mit jedem Feld. Wo du das Format bestimmst, ist eine echte Diskriminante klarer.
+
+## Ausblick
+
+Discriminated Unions lassen sich auf Typebene weiterverarbeiten. `Extract<OrderListState, { status: 'success' }>` holt eine Variante heraus, `OrderListState['status']` liefert die Union aller Status-Werte. Das kommt in [Utility Types für Unions](/typescript/utility-unions/) und [Indexed Access Types](/typescript/indexed-access/). Eigene Prüffunktionen wie `isLoaded(state): state is Success | Refreshing` zeigt [Benutzerdefinierte Type Guards](/typescript/type-guards/), und `asserts`-Funktionen sind Thema in [Assertion Functions und Nullability](/typescript/assertion-nullability/).

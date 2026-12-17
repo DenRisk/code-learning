@@ -192,6 +192,8 @@ Infrastruktur (17.12.2026):
 
 Veröffentlicht (5 von 48, Thema aktiv seit 17.12.2026): einfuehrung, compiler-inferenz, primitive-literal-types, besondere-typen, arrays-tuples. Geprüft auf dem Build: 188 Codeblöcke mit dem Compiler ohne Fehler, axe 0 und kein Überlauf bei 375 hell und 1280 dunkel, Live-Prüfer aktiviert 620 px hoch bei 375. Gemeinsame Beispiel-Domäne (englische Bezeichner und Werte) in docs/TYPESCRIPT.md. Nutzer 17.12.2026: nach den ersten fünf Lektionen Pause. Am 17.12.2026 auf Wunsch des Nutzers mit aktivem Thema veröffentlicht; weiter ab objekte-typisieren.
 
+Veröffentlicht am 17.12.2026 (Lektionen 06–20): objekte-typisieren, interfaces, type-vs-interface, structural-typing, union-types, intersection-types, discriminated-unions, narrowing-grundlagen, type-guards, assertion-nullability, funktionen-typisieren, funktionen-fortgeschritten, async-funktionen, generics-einfuehrung, generische-typen. Geprüft auf dem Build: alle 20 TS-Lektionen zusammen 788 Codeblöcke mit dem Compiler ohne Fehler, tsc ok, axe 0, kein Überlauf und Demo-Höhen ok bei 375 hell und 1280 dunkel. Offen: arrays-tuples nutzt noch deutsche Bezeichner (`menge`, `preis`), entgegen der Domänen-Regel. Nächste Lektionen: generic-constraints, generics-praxis, keyof-typeof, indexed-access, utility-objekte.
+
 ## Thema Performance
 
 Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 32 Lektionen). **Komplett: 32 von 32.** Die Gruppen „Daten und gefühlte Performance“ und „Praxis und Interview“ sind im neuen, verständlichen Stil geschrieben. Brief für Agents: Scratchpad `brief-performance.md`.
