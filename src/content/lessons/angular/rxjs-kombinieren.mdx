@@ -1,0 +1,1293 @@
+---
+title: 'combineLatest, forkJoin, zip, merge und withLatestFrom'
+navTitle: Streams kombinieren
+topic: angular
+group: rxjs
+summary: 'Mehrere Observables zu einem machen, Schritt für Schritt an einer Smart-City-Abfahrtsanzeige: vom naiven Doppel-Abo über combineLatest und startWith, withLatestFrom für einen Klick, forkJoin für Stammdaten und merge für mehrere Auslöser bis zu zip. Dann was jeder Operator sich merkt, was bei complete und error einer Quelle passiert und warum combineLatest Zwischenstände (Glitches) zeigen kann, Signals aber nicht. In der Praxis Route, Formular und HTTP in einer Komponente, dieselbe Ansicht mit httpResource(), eine Entscheidungstabelle und die typischen Fehler. Zum Schluss Objekt-Form, pipeable Varianten, veraltete Schreibweisen, race, concat und partition. Geprüft Dezember 2026, RxJS 7.8.2 und Angular 22.3.'
+level: Fortgeschritten
+tags: [combineLatest, withLatestFrom, forkJoin, zip, merge, Glitch]
+cheatsheet:
+  - 'Die Frage, die die Operatoren trennt: Wann soll ein Ergebnis entstehen, und aus welchen Werten?'
+  - 'Interview: `combineLatest` = bei jedem neuen Wert irgendeiner Quelle, aus den letzten Werten aller. Erst, wenn jede Quelle einmal gesendet hat. Quellen ohne Startwert (`valueChanges`) brauchen `startWith()`.'
+  - '`withLatestFrom` = nur die Hauptquelle löst aus (Klick), die anderen werden nur gelesen. Werte der Hauptquelle, bevor die anderen einen Wert haben, gehen verloren.'
+  - 'Interview: `forkJoin` = einmal, wenn alle Quellen fertig sind, mit ihren letzten Werten. Passt zu HTTP. Mit einer Quelle, die nie endet (`valueChanges`, `interval`), gibt es nie etwas aus.'
+  - '`merge` = jeder Wert jeder Quelle, sofort und unverändert. Für mehrere Auslöser derselben Aktion. `zip` = Paare nach Position, puffert jeden Wert; in Apps selten.'
+  - 'Interview: Ein `error` in einer Quelle beendet jede Kombination sofort und meldet die anderen ab. Fehler darum innen abfangen. `complete` einer Quelle wirkt je nach Operator verschieden.'
+  - 'Interview: Glitch = kurz falscher Zwischenstand. `combineLatest` über zwei Wege derselben Quelle gibt erst [neu, alt] aus. `computed()` ist glitch-frei. Gegenmittel in RxJS: aus einer Quelle ableiten.'
+  - 'Sind die Quellen Signals, brauchst du keinen Kombinator: `computed()` für Werte, `httpResource()` für Laden, im Klick-Handler einfach `filter()` lesen.'
+  - 'RxJS 7: Array- oder Objekt-Form nutzen, `combineLatest(a$, b$)` und `forkJoin(a$, b$)` sind deprecated. Operator-Formen `combineLatest`, `zip`, `merge`, `race`, `concat` heißen jetzt `…With`.'
+terms:
+  - { term: 'Kombinationsoperator', definition: 'Eine Funktion, die mehrere Observables zu einem verbindet, zum Beispiel `combineLatest`, `forkJoin`, `zip`, `merge` oder `withLatestFrom`. Sie unterscheiden sich darin, wann ein Ergebnis entsteht und aus welchen Werten.' }
+  - { term: 'Quelle', definition: 'Eines der Observables, die ein Kombinationsoperator abonniert, zum Beispiel `filter$` oder `departures$`.' }
+  - { term: 'Creation Function und pipeable Operator', definition: 'Eine Creation Function erzeugt ein neues Observable aus mehreren (`combineLatest([a$, b$])`). Ein pipeable Operator steht in `.pipe()` und hängt an einer Hauptquelle (`a$.pipe(withLatestFrom(b$))`).' }
+  - { term: 'Hauptquelle', definition: 'Bei `withLatestFrom` die Quelle, an deren `pipe()` der Operator hängt. Nur ihre Werte lösen ein Ergebnis aus.' }
+  - { term: 'Marble-Diagramm', definition: 'Zeichnung eines Stroms als Zeitachse: Kugeln sind Werte, ein senkrechter Strich ist `complete`, ein Kreuz ist `error`.' }
+  - { term: 'Glitch', definition: 'Ein kurzer, falscher Zwischenstand, weil ein abgeleiteter Wert noch nicht nachgezogen hat. Bei `combineLatest` über zwei Wege derselben Quelle möglich, bei Angular-Signals nicht.' }
+  - { term: 'Diamant (Diamond)', definition: 'Abhängigkeiten in Rautenform: Eine Quelle speist zwei Wege, die wieder zusammenlaufen. Die typische Ursache für Glitches.' }
+  - { term: 'startWith', definition: 'Operator, der beim Abonnieren zuerst einen festen Wert sendet und danach die Werte der Quelle. Gibt Quellen ohne Startwert einen ersten Wert.' }
+related:
+  - angular/rxjs-grundlagen
+  - angular/subjects
+  - angular/rxjs-operatoren
+  - angular/higher-order-mapping
+  - angular/rxjs-fehler-cleanup
+  - angular/signals-und-rxjs
+  - angular/signals-grundlagen
+  - angular/resource
+  - angular/reactive-forms
+  - angular/route-daten
+  - angular/httpclient
+interview:
+  - question: 'Was ist der Unterschied zwischen combineLatest und forkJoin?'
+    level: leicht
+    kind: Vergleich
+    short: |
+      `combineLatest` gibt bei jedem neuen Wert irgendeiner Quelle ein Ergebnis aus den letzten Werten aller Quellen aus, sobald jede einmal gesendet hat. Es läuft, solange die Quellen laufen. `forkJoin` gibt genau einmal aus, wenn alle Quellen fertig sind, mit ihren letzten Werten. Darum nehme ich `forkJoin` für mehrere HTTP-Requests, die ich zusammen brauche, und `combineLatest` für Werte, die sich ändern, wie Filter und Live-Daten.
+    detail: |
+      Beide warten, bis jede Quelle einen Wert hat, und beide liefern die Werte in der Reihenfolge der Quellen (oder als Objekt mit denselben Schlüsseln). Der Unterschied ist das Signal zum Ausgeben: bei `combineLatest` jedes `next`, bei `forkJoin` das letzte `complete`.
+
+      Folgen:
+
+      - Eine Quelle, die nie endet (`valueChanges`, `interval`, WebSocket), lässt `forkJoin` nie ausgeben.
+      - Eine Quelle, die ohne Wert endet, lässt `forkJoin` sofort enden, ohne Ausgabe. `combineLatest` gibt dann ebenfalls nie etwas aus.
+      - Ein `error` in einer Quelle beendet beide sofort, die anderen Quellen werden abgemeldet. Bei HttpClient bricht das laufende Requests ab.
+    pitfalls:
+      - '`forkJoin` für eine Formular-Quelle oder einen Timer zu nehmen.'
+      - 'Zu glauben, `combineLatest` gebe aus, sobald irgendeine Quelle sendet, auch wenn andere noch keinen Wert haben.'
+  - question: 'Was gibt dieser Code aus?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        combineLatest([of(1, 2, 3), of('a', 'b')])
+          .subscribe((v) => console.log(v));
+    short: |
+      `[3, 'a']` und `[3, 'b']`. `combineLatest` abonniert die Quellen der Reihe nach. `of(1, 2, 3)` sendet alles synchron, noch bevor `of('a', 'b')` abonniert ist. Als die zweite Quelle sendet, ist von der ersten nur noch die `3` übrig.
+    detail: |
+      Laut Quelltext (RxJS 7.8.2) speichert `combineLatest` je Quelle nur den letzten Wert. Ausgegeben wird erst, wenn jede Quelle mindestens einmal gesendet hat. Die `1` und die `2` kommen an, solange die zweite Quelle noch keinen Wert hat, und werden nur überschrieben.
+
+      Mit asynchronen Quellen wie HTTP hängt das Ergebnis vom Timing ab, nicht von der Reihenfolge im Array.
+    pitfalls:
+      - '`[1, a]`, `[2, a]`, `[3, a]`, `[3, b]` erwarten, weil man an zeitgleiche Werte denkt.'
+      - 'Paare wie bei `zip` erwarten: `[1, a]`, `[2, b]`.'
+  - question: 'Was ist hier falsch? Die Abfahrtsliste bleibt leer, obwohl der Server antwortet.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        readonly board = toSignal(
+          combineLatest([this.filterControl.valueChanges, this.departures$]).pipe(
+            map(([filter, list]) => list.filter((d) => filter === 'alle' || d.type === filter)),
+          ),
+          { initialValue: [] },
+        );
+    short: |
+      `valueChanges` sendet nur bei einer Änderung, nicht den Startwert. `combineLatest` wartet aber, bis jede Quelle einmal gesendet hat. Bis jemand den Filter ändert, kommt nichts an, und die Liste bleibt beim `initialValue`. Lösung: `valueChanges.pipe(startWith(this.filterControl.value))`.
+    detail: |
+      Der Fehler fällt im Test leicht nicht auf, wenn man den Filter einmal umschaltet. Dieselbe Falle gibt es mit jedem `Subject` und mit Router-Ereignissen, die erst bei der nächsten Navigation senden.
+
+      Quellen, die schon einen aktuellen Wert haben, sind sicher: `BehaviorSubject`, `toObservable(signal)`, `startWith()`. Mit Signal Forms (stabil seit v22) ist der Filter ohnehin ein Signal, dann reicht `computed()`.
+    pitfalls:
+      - 'Den Fehler beim Server zu suchen, weil im Netzwerk-Tab eine Antwort zu sehen ist.'
+  - question: 'Wann nimmst du withLatestFrom statt combineLatest?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Wenn nur eine Quelle etwas auslösen soll und die anderen nur gelesen werden, typisch bei Aktionen: Ein Klick auf „Speichern“ nimmt den aktuellen Filter mit. Mit `combineLatest` würde jede spätere Filteränderung erneut speichern, weil der letzte Klick als Wert gespeichert bleibt.
+    detail: |
+      `a$.pipe(withLatestFrom(b$))` gibt nur aus, wenn `a$` sendet, mit `[a, letzter Wert von b]`. Werte von `b$` werden gemerkt, lösen aber nichts aus. Ein `complete` von `b$` stört nicht, ein `error` von `b$` beendet das Ergebnis.
+
+      Achtung: Sendet `a$`, bevor `b$` einen Wert hat, geht dieser Wert verloren. Nichts wird nachgeholt.
+
+      Mit Signals brauchst du den Operator nicht: Im Klick-Handler liest du einfach `this.filter()`.
+    pitfalls:
+      - 'Zu glauben, `withLatestFrom` warte, bis die andere Quelle sendet, und hole den Klick dann nach.'
+  - question: 'Was ist ein Glitch bei combineLatest, und wie vermeiden Signals das?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Ein Glitch ist ein kurzer, falscher Zwischenstand. Hängen zwei Quellen von derselben Quelle ab und laufen in `combineLatest` zusammen, meldet die Quelle ihre Abonnenten nacheinander. `combineLatest` gibt dann zuerst neuen Wert plus alten abgeleiteten Wert aus, danach das richtige Paar. Signals arbeiten push-pull: Eine Änderung markiert nur, gerechnet wird beim Lesen. `computed()` sieht darum nie einen halben Stand.
+    detail: |
+      Beispiel: `departure$ = stop$.pipe(map(nextDeparture))` und `combineLatest([stop$, departure$])`. Bei `stop$.next('Hafen')` kommt `['Hafen', 'Bus 5']` (falsch) und danach `['Hafen', 'Fähre 62']`. Grund: `stop$` ruft seine Abonnenten synchron in Abo-Reihenfolge auf, und `combineLatest` abonniert `stop$` direkt vor `departure$`.
+
+      Gegenmittel in RxJS: alles aus einer Quelle ableiten (ein `map`). `debounceTime(0)` verdeckt den Zwischenstand nur und macht die Ausgabe asynchron. Mit Signals: `computed(() => …)` über beide, das ist laut Angular-Quelltext glitch-frei.
+    pitfalls:
+      - 'Zu glauben, der Zwischenstand sei harmlos, weil er „nur kurz“ ist. Er kann einen Request oder einen Effect auslösen.'
+  - question: 'Die Abfahrtsanzeige braucht die Haltestelle aus der Route, einen Filter und Daten vom Server. Wie baust du das in einer neuen Angular-22-Komponente?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Mit Signals: Die Haltestelle kommt per Input Binding als `input()`, der Filter ist ein Signal, und `httpResource()` liest beide. Ändert sich einer, lädt die Ressource neu und bricht den alten Request ab. Einen Kombinator brauche ich nicht. Sind die Quellen Observables, etwa aus einem bestehenden Service, nehme ich `combineLatest` mit `startWith`, dann `switchMap` und am Ende `toSignal()`.
+    detail: |
+      Für einen Takt oder „neu laden, wenn der Tab sichtbar wird“ bleibt RxJS stark: `merge()` mehrerer Auslöser, dann `switchMap`. Mit `httpResource()` rufst du dafür `reload()` auf.
+
+      Abwägung: Die Signal-Variante ist kürzer, synchron lesbar, glitch-frei und räumt selbst auf. Die RxJS-Variante kann jeden Operator einsetzen (`debounceTime`, `retry`, `distinctUntilChanged`) und passt zu bestehenden Observable-APIs.
+    pitfalls:
+      - 'Signals erst in Observables umzuwandeln, nur um sie mit `combineLatest` zu verbinden.'
+      - '`forkJoin` für Werte zu nehmen, die sich ändern.'
+exercises:
+  - title: 'Ausgabe vorhersagen'
+    task: |
+      Schreib für jeden Schritt auf, was `combineLatest` und was `withLatestFrom` ausgibt.
+    start:
+      lang: ts
+      code: |
+        const click$ = new Subject<string>();
+        const filter$ = new Subject<string>();
+
+        combineLatest([click$, filter$]).subscribe((v) => console.log('CL', v));
+        click$.pipe(withLatestFrom(filter$)).subscribe((v) => console.log('WLF', v));
+
+        click$.next('K1');     // Schritt 1
+        filter$.next('Bus');   // Schritt 2
+        filter$.next('Tram');  // Schritt 3
+        click$.next('K2');     // Schritt 4
+    goal: |
+      Für jeden Schritt steht fest, welche Zeilen erscheinen.
+    hint: |
+      `combineLatest` wartet auf einen ersten Wert jeder Quelle. `withLatestFrom` reagiert nur auf `click$` und holt nichts nach.
+    solution:
+      lang: text
+      code: |
+        Schritt 1: nichts
+        Schritt 2: CL ['K1', 'Bus']
+        Schritt 3: CL ['K1', 'Tram']
+        Schritt 4: CL ['K2', 'Tram']
+                   WLF ['K2', 'Tram']
+    explanation: |
+      Schritt 1: `filter$` hat noch keinen Wert. `combineLatest` merkt sich `K1`, `withLatestFrom` verwirft ihn. Schritt 2 und 3: `combineLatest` gibt bei jedem Filterwert aus, mit dem gemerkten `K1`. `withLatestFrom` merkt sich nur den Filter. Schritt 4: Beide geben aus. Wer bei Schritt 2 auch `WLF` erwartet, glaubt, der verlorene Klick werde nachgeholt.
+  - title: 'Kaputte Kopfzeile reparieren'
+    task: |
+      Die Kopfzeile der Abfahrtsanzeige erscheint nie. Finde den Fehler und repariere ihn so, dass sie mit dem aktuellen Filter erscheint.
+    start:
+      lang: ts
+      code: |
+        readonly header = toSignal(
+          forkJoin({
+            stop: this.api.stop(this.stopId),
+            lines: this.api.lines(this.stopId),
+            filter: this.filterControl.valueChanges,
+          }),
+        );
+    goal: |
+      Die Kopfzeile erscheint, sobald beide Requests da sind, und zeigt den aktuellen Filter.
+    hint: |
+      Wann gibt `forkJoin` aus? Und endet `valueChanges` je?
+    solution:
+      lang: ts
+      code: |
+        private readonly master$ = forkJoin({
+          stop: this.api.stop(this.stopId),
+          lines: this.api.lines(this.stopId),
+        });
+
+        readonly header = toSignal(
+          combineLatest({
+            master: this.master$,
+            filter: this.filterControl.valueChanges.pipe(startWith(this.filterControl.value)),
+          }),
+        );
+    explanation: |
+      `forkJoin` gibt erst aus, wenn jede Quelle fertig ist. `valueChanges` endet nie, also wartet `forkJoin` für immer. Die Lösung trennt die beiden Arten von Quellen: `forkJoin` für die zwei Requests, die je einen Wert liefern und enden. `combineLatest` verbindet dieses Ergebnis mit dem Filter, der sich ändern darf. `startWith` liefert den aktuellen Filter, sonst würde `combineLatest` auf die erste Änderung warten. Braucht die Kopfzeile den Filter gar nicht live, reicht `this.filterControl.value` direkt.
+  - title: 'Speichern ohne Klick verhindern'
+    task: |
+      Nach dem ersten Klick auf „Als Favorit speichern“ speichert die App bei jeder Filteränderung erneut. Ändere eine Zeile.
+    start:
+      lang: ts
+      code: |
+        combineLatest([this.saveClick$, this.filter$])
+          .pipe(
+            concatMap(([, filter]) => this.api.saveFavorite(filter)),
+            takeUntilDestroyed(),
+          )
+          .subscribe();
+    goal: |
+      Nur ein Klick speichert, und zwar mit dem Filter, der beim Klick eingestellt ist.
+    solution:
+      lang: ts
+      code: |
+        this.saveClick$
+          .pipe(
+            withLatestFrom(this.filter$),
+            concatMap(([, filter]) => this.api.saveFavorite(filter)),
+            takeUntilDestroyed(),
+          )
+          .subscribe();
+    explanation: |
+      `combineLatest` behandelt alle Quellen gleich: Jeder neue Filterwert erzeugt ein Ergebnis mit dem gespeicherten letzten Klick. `withLatestFrom` macht `saveClick$` zur Hauptquelle. Der Filter wird nur gelesen. Damit ein Klick direkt nach dem Laden nicht verloren geht, braucht `filter$` einen Startwert (`startWith`).
+  - title: 'Entscheiden: welcher Operator?'
+    task: |
+      Wähle für jeden Fall den passenden Weg und begründe in einem Satz.
+
+      - a) Beim Öffnen der Ansicht Haltestelle, Linien und Störungen laden, erst anzeigen, wenn alles da ist.
+      - b) Neu laden bei Klick auf „Aktualisieren“, alle 30 Sekunden und wenn der Tab wieder sichtbar wird.
+      - c) Filter und Abfahrten sind schon Signals. Die Anzeige soll die gefilterte Liste zeigen.
+      - d) Filter aus `valueChanges` und Abfahrten aus einem Observable-Service. Die Liste soll sich bei jeder Änderung anpassen.
+    goal: |
+      Vier Entscheidungen mit Begründung.
+    solution:
+      lang: text
+      code: |
+        a) forkJoin
+        b) merge, danach switchMap
+        c) computed(), kein Kombinator
+        d) combineLatest mit startWith für den Filter
+    explanation: |
+      a) Drei Requests, je ein Wert, alle nötig: genau die Frage „einmal, wenn alle fertig sind“. b) Drei Auslöser für dieselbe Aktion, der Wert ist egal: `merge`. `switchMap` bricht einen laufenden Request ab, wenn ein neuer Auslöser kommt. c) Werte aus Zustand ableiten ist der Fall für `computed()`: synchron, glitch-frei, kein Abo. d) Zwei Observables, die sich ändern: `combineLatest`. `valueChanges` hat keinen Startwert, darum `startWith`.
+quiz:
+  - question: '`forkJoin([http.get(a), filterControl.valueChanges])`. Der Request antwortet, der Nutzer ändert den Filter dreimal. Was kommt an?'
+    kind: Vorhersage
+    options:
+      - 'Ein Ergebnis nach der ersten Filteränderung.'
+      - 'Drei Ergebnisse, eins je Filteränderung.'
+      - 'Nichts, solange die Komponente lebt.'
+      - 'Ein Fehler, weil valueChanges nicht erlaubt ist.'
+    answer: 2
+    explanation: |
+      `forkJoin` gibt erst aus, wenn jede Quelle `complete` gemeldet hat. `valueChanges` endet nie. Option 1 und 2 beschreiben `combineLatest`. Einen Fehler gibt es nicht, `forkJoin` wartet einfach still, darum ist der Bug schwer zu finden.
+  - question: 'Richtig oder falsch: combineLatest gibt aus, sobald irgendeine seiner Quellen einen Wert sendet.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Erst wenn jede Quelle mindestens einmal gesendet hat. Davor merkt sich `combineLatest` nur die Werte. Danach stimmt der Satz: Jeder neue Wert irgendeiner Quelle erzeugt ein Ergebnis. Das Missverständnis ist die Ursache für Listen, die leer bleiben, weil eine Quelle (`valueChanges`) noch nie gesendet hat.
+  - question: 'Was gibt `zip([a$, b$])` aus?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        a$.next(1); a$.next(2); a$.next(3);
+        b$.next('x');
+        b$.next('y');
+    options:
+      - "[1, 'x'], [2, 'y']"
+      - "[3, 'x'], [3, 'y']"
+      - "[1, 'x'], [2, 'y'], [3, 'y']"
+      - "[3, 'y']"
+    answer: 0
+    explanation: |
+      `zip` bildet Paare nach Position: erster Wert mit erstem, zweiter mit zweitem. Die `3` wartet im Puffer auf einen dritten Wert von `b$`. Option 2 ist das Verhalten von `combineLatest`. Option 3 nimmt an, `zip` verwende einen Wert zweimal.
+  - question: 'Welcher Operator passt für „neu laden bei Klick, alle 30 Sekunden und wenn der Tab sichtbar wird“?'
+    options:
+      - 'combineLatest'
+      - 'forkJoin'
+      - 'merge'
+      - 'zip'
+    answer: 2
+    explanation: |
+      Jeder Auslöser soll sofort wirken, egal was die anderen tun, und der Wert ist egal. `merge` reicht jeden Wert jeder Quelle unverändert weiter. `combineLatest` würde warten, bis jede Quelle einmal gesendet hat, also bis der Tab einmal sichtbar wurde und einmal geklickt wurde. `forkJoin` gäbe nie aus, weil der Timer nicht endet.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        combineLatest([this.filter$, this.stopId$]).pipe(
+          switchMap(([stopId, filter]) => this.api.departures(stopId, filter)),
+        );
+    options:
+      - 'Nichts.'
+      - 'Die Reihenfolge im Destructuring passt nicht zum Array. Weil beide Strings sind, meldet TypeScript keinen Fehler.'
+      - 'switchMap darf nicht nach combineLatest stehen.'
+      - 'combineLatest braucht mindestens drei Quellen.'
+    answer: 1
+    explanation: |
+      Die Werte kommen in der Reihenfolge des Arrays: zuerst der Filter, dann die Haltestelle. Der Request geht an `/api/stops/bus/…`. TypeScript prüft nur die Typen, und beide sind `string`. Die Objekt-Form `combineLatest({ stopId: …, filter: … })` macht solche Fehler unmöglich.
+  - question: 'In `combineLatest([filter$, departures$])` meldet `departures$` einen error. Was passiert?'
+    options:
+      - 'Das Ergebnis läuft weiter, nur ohne neue Abfahrten.'
+      - 'Das Ergebnis meldet error, filter$ wird abgemeldet.'
+      - 'Das Ergebnis meldet complete.'
+      - 'combineLatest wartet, bis departures$ wieder sendet.'
+    answer: 1
+    explanation: |
+      Ein `error` in einer Quelle beendet die Kombination sofort, und RxJS meldet die anderen Quellen ab. Nach einem `error` sendet ein Observable laut Vertrag nie wieder. Wer die Anzeige am Leben halten will, fängt den Fehler innen ab, also im Request innerhalb von `switchMap`.
+  - question: 'Richtig oder falsch: `combineLatest(a$, b$)` ohne Array ist in RxJS 7 deprecated.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 0
+    explanation: |
+      Die Schreibweise mit einzelnen Argumenten (rest parameters) ist in RxJS 7 deprecated, die Entfernung ist für v8 angekündigt. Dasselbe gilt für `forkJoin(a$, b$)`. `merge(a$, b$)` und `zip(a$, b$)` sind dagegen nicht deprecated. Geprüft am Quelltext von RxJS 7.8.2.
+  - question: '`forkJoin(ids.map((id) => api.stop(id)))` mit `ids = []`. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Es sendet ein leeres Array und endet.'
+      - 'Es endet sofort, ohne einen Wert zu senden.'
+      - 'Es wartet für immer.'
+      - 'Es wirft einen Fehler.'
+    answer: 1
+    explanation: |
+      Ohne Quellen meldet `forkJoin` sofort `complete`, ohne `next`. Ein `next`-Callback läuft nie, eine Ladeanzeige bleibt womöglich stehen. `Promise.all([])` dagegen liefert `[]`. Abhilfe: `defaultIfEmpty([])` anhängen oder den leeren Fall vorher abfangen.
+sources:
+  - { title: 'RxJS: combineLatest (API)', url: 'https://rxjs.dev/api/index/function/combineLatest' }
+  - { title: 'RxJS: withLatestFrom (API)', url: 'https://rxjs.dev/api/index/function/withLatestFrom' }
+  - { title: 'RxJS: forkJoin (API)', url: 'https://rxjs.dev/api/index/function/forkJoin' }
+  - { title: 'RxJS: zip (API)', url: 'https://rxjs.dev/api/index/function/zip' }
+  - { title: 'RxJS: merge (API)', url: 'https://rxjs.dev/api/index/function/merge' }
+  - { title: 'RxJS: race (API)', url: 'https://rxjs.dev/api/index/function/race' }
+  - { title: 'RxJS: concat (API)', url: 'https://rxjs.dev/api/index/function/concat' }
+  - { title: 'RxJS: partition (API)', url: 'https://rxjs.dev/api/index/function/partition' }
+  - { title: 'RxJS: combineLatestWith (API)', url: 'https://rxjs.dev/api/index/function/combineLatestWith' }
+  - { title: 'RxJS: startWith (API)', url: 'https://rxjs.dev/api/index/function/startWith' }
+  - { title: 'RxJS: Deprecation Array-Argument', url: 'https://rxjs.dev/deprecations/array-argument' }
+  - { title: 'RxJS: Deprecation Scheduler-Argument', url: 'https://rxjs.dev/deprecations/scheduler-argument' }
+  - { title: 'RxJS 7.8.2: Quelltext der Kombinationsoperatoren (GitHub)', url: 'https://github.com/ReactiveX/rxjs/tree/7.8.2/src/internal/observable' }
+  - { title: 'MDN: Promise.all()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/all' }
+  - { title: 'Angular: RxJS interop with Angular signals', url: 'https://angular.dev/ecosystem/rxjs-interop' }
+  - { title: 'Angular: Reactive data fetching with httpResource', url: 'https://angular.dev/guide/http/http-resource' }
+  - { title: 'Angular: AbstractControl (valueChanges)', url: 'https://angular.dev/api/forms/AbstractControl' }
+  - { title: 'Angular: ActivatedRoute (API)', url: 'https://angular.dev/api/router/ActivatedRoute' }
+  - { title: 'Angular: withComponentInputBinding (API)', url: 'https://angular.dev/api/router/withComponentInputBinding' }
+  - { title: 'Angular-Repository: Signals-Implementierung (README, Glitch-free)', url: 'https://github.com/angular/angular/blob/main/packages/core/primitives/signals/README.md' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { WerGibtWannPlayground, ForkJoinWartetPlayground, GlitchPlayground } from '@/components/react/demos/angular/RxjsKombinierenPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Eine Ansicht braucht selten nur **eine** Quelle. Eine Abfahrtsanzeige zum Beispiel zeigt Live-Daten vom Server, gefiltert nach einer Auswahl des Nutzers, und reagiert auf Klicks. Jede dieser Quellen ist ein eigenes Observable. Du brauchst ein Observable, das aus mehreren eins macht.
+
+Dafür hat RxJS **Kombinationsoperatoren**: `combineLatest`, `withLatestFrom`, `forkJoin`, `zip` und `merge`. Sie sehen ähnlich aus, beantworten aber eine Frage verschieden:
+
+**Wann soll ein Ergebnis entstehen, und aus welchen Werten?**
+
+| Operator | Ein Ergebnis entsteht … | aus … | im Beispiel |
+|---|---|---|---|
+| `combineLatest` | bei jedem neuen Wert irgendeiner Quelle, sobald jede einmal gesendet hat | den letzten Werten aller Quellen | Filter + Abfahrten → Liste |
+| `withLatestFrom` | nur, wenn die Hauptquelle sendet | ihrem Wert und den letzten Werten der anderen | ein Klick nimmt den aktuellen Filter mit |
+| `forkJoin` | genau einmal, wenn alle Quellen fertig sind | den letzten Werten aller Quellen | Stammdaten beim Öffnen laden |
+| `merge` | bei jedem Wert jeder Quelle | genau diesem einen Wert | Klick, Takt, Tab sichtbar → neu laden |
+| `zip` | wenn von jeder Quelle der n-te Wert da ist | den n-ten Werten | Abfahrt n mit Gleis n (selten) |
+
+Wenn du dir aus dieser Lektion eine Sache merkst, dann diese Frage. Sie entscheidet in jedem echten Fall, welcher Operator passt.
+
+Das Beispiel dieser Lektion ist die **Abfahrtsanzeige** für die Haltestelle „Rathaus“ in derselben Smart-City-App wie die Parkhaus-Anzeige aus [Observables](/angular/rxjs-grundlagen/). Jeder Schritt bringt eine Quelle oder eine Anforderung dazu.
+
+## Schritt 1: Zwei Quellen, der naive Weg
+
+Die Anzeige hat zwei Quellen (vereinfacht, echte Angular-Quellen kommen in Schritt 8):
+
+- `filter$` sendet die Auswahl im Filterfeld: `'alle'`, `'bus'` oder `'tram'`.
+- `departures$` sendet alle 30 Sekunden die aktuelle Abfahrtsliste vom Server, gebaut wie der Takt in [Observables, Schritt 10](/angular/rxjs-grundlagen/).
+
+Der erste Gedanke: beide abonnieren und die Werte in Variablen sammeln.
+
+<div className="code-num">
+
+```ts
+let filter: LineType = 'alle';
+let departures: Departure[] = [];
+
+filter$.subscribe((f) => {
+  filter = f;
+  render();
+});
+departures$.subscribe((list) => {
+  departures = list;
+  render();
+});
+
+function render() {
+  show(departures.filter((d) => filter === 'alle' || d.type === filter));
+}
+```
+
+</div>
+
+- **Zeile 1–2:** Zwei Variablen merken sich den letzten Wert jeder Quelle. Die Startwerte sind geraten: Ist `[]` „noch nicht geladen“ oder „keine Abfahrten“?
+- **Zeile 4 und 8:** Zwei Abos. Beide musst du später beenden.
+- **Zeile 6 und 10:** Jede Quelle ruft `render()` auf. Die Regel „wann neu rechnen“ steckt verteilt in zwei Callbacks.
+- **Zeile 14:** `render()` liest beide Variablen und filtert die Liste.
+
+Das funktioniert, hat aber Lücken. Die Anzeige rendert schon, bevor die erste Liste da ist, und zeigt dann „keine Abfahrten“. Meldet `departures$` einen Fehler, läuft das Filter-Abo einfach weiter. Und bei drei, vier Quellen wird der Code schnell unübersichtlich.
+
+## Schritt 2: combineLatest
+
+`combineLatest` übernimmt genau das, was die Variablen und `render()` taten: Es merkt sich den letzten Wert jeder Quelle und liefert bei jeder Änderung alle zusammen.
+
+<div className="code-num">
+
+```ts
+import { combineLatest, map } from 'rxjs';
+
+const board$ = combineLatest([filter$, departures$]).pipe(
+  map(([filter, list]) =>
+    list.filter((d) => filter === 'alle' || d.type === filter),
+  ),
+);
+
+const sub = board$.subscribe((list) => show(list));
+```
+
+</div>
+
+- **Zeile 1:** `combineLatest` ist eine **Creation Function**: Sie erzeugt ein neues Observable aus mehreren. Status: **stabil**, Array- und Objekt-Form (geprüft Dezember 2026, RxJS 7.8.2).
+- **Zeile 3:** Du gibst ein Array von Observables hinein und bekommst ein Observable von Arrays: `[letzter Filter, letzte Liste]`, in derselben Reihenfolge wie die Quellen.
+- **Zeile 4:** Das Destructuring holt Position 0 und 1 heraus. `map` rechnet daraus die gefilterte Liste. Operatoren wie `map` erklärt [Operatoren und Marble-Diagramme](/angular/rxjs-operatoren/).
+- **Zeile 9:** Ein Abo statt zwei. Erst jetzt abonniert `combineLatest` intern beide Quellen. Ein `sub.unsubscribe()` beendet beide.
+
+**Wann kommt ein Ergebnis?** Zwei Regeln:
+
+1. `combineLatest` **wartet**, bis jede Quelle mindestens einmal gesendet hat. Davor merkt es sich nur.
+2. Danach erzeugt **jeder** neue Wert irgendeiner Quelle ein Ergebnis, zusammen mit dem letzten Wert der anderen.
+
+Ändert der Nutzer den Filter, rechnet die Anzeige mit der zuletzt geladenen Liste neu. Es geht kein neuer Request raus, denn `departures$` hat nichts gesendet.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="ngrk-f1-title">
+    <title id="ngrk-f1-title">Marble-Diagramm von combineLatest. Zeitachse filter$: zuerst alle, später Bus. Zeitachse departures$: zuerst Liste L1, später L2. Ergebnis: Beim ersten Filterwert passiert nichts, weil departures$ noch keinen Wert hat. Mit L1 kommt alle und L1, mit Bus kommt Bus und L1, mit L2 kommt Bus und L2.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5">
+        <text x="4" y="30">filter$</text>
+        <text x="4" y="68">departures$</text>
+        <text x="4" y="128" fontWeight="700" fill="#0e6b52">Ergebnis</text>
+      </g>
+      <g stroke="#8c7799" strokeWidth="1.2">
+        <path d="M80 26 H350" markerEnd="url(#ngrk-f1-arr)" />
+        <path d="M80 64 H350" markerEnd="url(#ngrk-f1-arr)" />
+        <path d="M80 124 H350" markerEnd="url(#ngrk-f1-arr)" />
+      </g>
+      <rect x="80" y="83" width="262" height="16" rx="4" fill="#efeaf1" />
+      <text x="211" y="95" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">combineLatest([filter$, departures$])</text>
+      <g stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3">
+        <path d="M160 74 V112" />
+        <path d="M246 36 V112" />
+        <path d="M304 74 V112" />
+      </g>
+      <g fontSize="10" fontFamily="ui-monospace, monospace" textAnchor="middle">
+        <rect x="88" y="16" width="32" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.5" />
+        <text x="104" y="30">alle</text>
+        <rect x="232" y="16" width="28" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.5" />
+        <text x="246" y="30">Bus</text>
+        <circle cx="160" cy="64" r="10" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+        <text x="160" y="68">L1</text>
+        <circle cx="304" cy="64" r="10" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+        <text x="304" y="68">L2</text>
+        <rect x="136" y="114" width="48" height="20" rx="10" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="160" y="128">alle·L1</text>
+        <rect x="224" y="114" width="44" height="20" rx="10" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="246" y="128">Bus·L1</text>
+        <rect x="282" y="114" width="44" height="20" rx="10" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="304" y="128">Bus·L2</text>
+      </g>
+      <text x="104" y="128" textAnchor="middle" fontSize="10" fill="#4a3a55">wartet</text>
+    </g>
+    <defs>
+      <marker id="ngrk-f1-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#8c7799" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>combineLatest: erst warten, dann bei jedem neuen Wert ein Ergebnis aus den letzten Werten. Zeit läuft nach rechts.</figcaption>
+</figure>
+
+## Schritt 3: Jede Quelle braucht einen ersten Wert
+
+Im echten Formular kommt der Filter aus einem `FormControl`. Das Observable dafür heißt `valueChanges`:
+
+```ts
+const filterControl = new FormControl<LineType>('alle', { nonNullable: true });
+const filter$ = filterControl.valueChanges; // sendet erst bei einer Änderung
+```
+
+Jetzt passiert etwas Überraschendes: Die Liste vom Server kommt an, aber die Anzeige bleibt leer. `valueChanges` sendet nur, wenn sich der Wert **ändert**, nicht den Startwert `'alle'`. Nach Regel 1 wartet `combineLatest`, bis jede Quelle einmal gesendet hat. Bis der Nutzer den Filter anfasst, kommt nichts.
+
+Die Lösung ist ein Startwert. Neu ist Zeile 3:
+
+<div className="code-num">
+
+```ts
+const filterControl = new FormControl<LineType>('alle', { nonNullable: true });
+const filter$ = filterControl.valueChanges.pipe(
+  startWith(filterControl.value), // neu
+);
+```
+
+</div>
+
+- **Zeile 1:** Das Feld startet mit `'alle'`. Diesen Wert kennt das Control, aber `valueChanges` sendet ihn nicht.
+- **Zeile 2:** `valueChanges` sendet bei jeder späteren Änderung im Feld oder per `setValue()`. Mehr zu Formularen in [Reactive Forms](/angular/reactive-forms/).
+- **Zeile 3:** `startWith(x)` sendet beim Abonnieren zuerst `x`, synchron, danach alle Werte der Quelle. Damit hat `filter$` sofort einen Wert, und `combineLatest` kann ausgeben, sobald die Liste da ist.
+
+Merksatz: **Jede Quelle in `combineLatest` braucht einen ersten Wert.** Quellen, die schon einen haben: ein `BehaviorSubject` (siehe [Subjects](/angular/subjects/)), `toObservable(signal)` (siehe [Signals im Einsatz](/angular/signals-und-rxjs/)) oder alles mit `startWith`.
+
+## Schritt 4: withLatestFrom, ein Klick nimmt den Filter mit
+
+Neue Anforderung: Ein Button „Als Favorit speichern“ schickt den aktuell eingestellten Filter an den Server. Klicks sind auch eine Quelle: ein `Subject`, das bei jedem Klick sendet.
+
+Mit dem Werkzeug aus Schritt 2 sähe das so aus, daneben der neue Operator:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>combineLatest: jede Quelle löst aus</span></p>
+
+```ts
+combineLatest([saveClick$, filter$]).pipe(
+  concatMap(([, f]) => api.saveFavorite(f)),
+)
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>withLatestFrom: nur der Klick löst aus</span></p>
+
+```ts
+saveClick$.pipe(
+  withLatestFrom(filter$),
+  concatMap(([, f]) => api.saveFavorite(f)),
+)
+```
+
+</div>
+</div>
+
+Links speichert der erste Klick richtig. Danach bleibt der Klick als „letzter Wert“ gespeichert, und **jede Filteränderung speichert erneut**, ohne dass jemand klickt. Rechts ist `saveClick$` die **Hauptquelle**: Nur ihre Werte lösen etwas aus. Den Filter liest `withLatestFrom` nur mit.
+
+Gemeinsam haben beide: Sie merken sich den letzten Filter, und das Ergebnis ist ein Array. Der Unterschied ist, **wer auslösen darf**: bei `combineLatest` jede Quelle, bei `withLatestFrom` nur die Hauptquelle.
+
+<div className="code-num">
+
+```ts
+import { Subject, concatMap, withLatestFrom } from 'rxjs';
+
+const saveClick$ = new Subject<void>();
+
+saveClick$
+  .pipe(
+    withLatestFrom(filter$),
+    concatMap(([, filter]) => api.saveFavorite(filter)),
+  )
+  .subscribe();
+
+// Template: <button (click)="saveClick$.next()">Als Favorit speichern</button>
+```
+
+</div>
+
+- **Zeile 3:** Ein `Subject` macht aus Klicks einen Strom. Der Button ruft in Zeile 12 `next()` auf.
+- **Zeile 7:** `withLatestFrom` ist keine Creation Function wie `combineLatest`, sondern ein **pipeable Operator**: Er hängt in `pipe()` an der Hauptquelle. Er abonniert `filter$`, sobald das Ergebnis abonniert wird, und merkt sich dessen letzten Wert.
+- **Zeile 8:** Das Ergebnis ist `[Klick, Filter]`. `[, filter]` überspringt den Klick, der keinen Wert trägt. `concatMap` speichert die Klicks nacheinander, Details in [switchMap, mergeMap, concatMap und exhaustMap](/angular/higher-order-mapping/).
+- **Wenn `filter$` noch keinen Wert hat:** Dann wird der Klick **verworfen**, nicht nachgeholt. Mit `startWith` aus Schritt 3 kann das nicht passieren.
+
+Das Aufräumen fehlt hier noch, es kommt in Schritt 8.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 172" role="img" aria-labelledby="ngrk-f2-title">
+    <title id="ngrk-f2-title">Zwei Ergebnisse für dieselben Eingaben. Eingaben: filter$ sendet alle, dann Bus, dann Tram. saveClick$ sendet einen Klick nach alle und einen nach Tram. combineLatest gibt viermal aus: alle beim ersten Klick, Bus und Tram bei den Filteränderungen, hervorgehoben, weil ohne Klick gespeichert wird, und Tram beim zweiten Klick. withLatestFrom gibt nur zweimal aus: alle beim ersten Klick und Tram beim zweiten.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <g fontFamily="ui-monospace, monospace" fontSize="10">
+        <text x="4" y="28">saveClick$</text>
+        <text x="4" y="62">filter$</text>
+        <text x="4" y="104" fontWeight="700" fill="#0e6b52">combineLatest</text>
+        <text x="4" y="142" fontWeight="700" fill="#0e6b52">withLatest…</text>
+      </g>
+      <g stroke="#8c7799" strokeWidth="1.2">
+        <path d="M96 24 H350" markerEnd="url(#ngrk-f2-arr)" />
+        <path d="M96 58 H350" markerEnd="url(#ngrk-f2-arr)" />
+        <path d="M96 100 H350" markerEnd="url(#ngrk-f2-arr)" />
+        <path d="M96 138 H350" markerEnd="url(#ngrk-f2-arr)" />
+      </g>
+      <path d="M96 79 H350" stroke="#c9bcd2" strokeWidth="1" strokeDasharray="4 3" />
+      <g fontSize="10" fontFamily="ui-monospace, monospace" textAnchor="middle">
+        <circle cx="150" cy="24" r="9" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.5" />
+        <text x="150" y="28">K</text>
+        <circle cx="300" cy="24" r="9" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.5" />
+        <text x="300" y="28">K</text>
+        <rect x="96" y="48" width="32" height="20" rx="10" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+        <text x="112" y="62">alle</text>
+        <rect x="172" y="48" width="28" height="20" rx="10" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+        <text x="186" y="62">Bus</text>
+        <rect x="220" y="48" width="32" height="20" rx="10" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+        <text x="236" y="62">Tram</text>
+
+        <rect x="134" y="90" width="32" height="20" rx="10" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="150" y="104">alle</text>
+        <rect x="172" y="90" width="28" height="20" rx="10" fill="#fdecd9" stroke="#a8380b" strokeWidth="2" />
+        <text x="186" y="104">Bus</text>
+        <rect x="220" y="90" width="32" height="20" rx="10" fill="#fdecd9" stroke="#a8380b" strokeWidth="2" />
+        <text x="236" y="104">Tram</text>
+        <rect x="284" y="90" width="32" height="20" rx="10" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="300" y="104">Tram</text>
+
+        <rect x="134" y="128" width="32" height="20" rx="10" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="150" y="142">alle</text>
+        <rect x="284" y="128" width="32" height="20" rx="10" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="300" y="142">Tram</text>
+      </g>
+      <rect x="96" y="156" width="12" height="10" rx="3" fill="#fdecd9" stroke="#a8380b" strokeWidth="1.5" />
+      <text x="114" y="165" fontSize="10.5" fill="#4a3a55">gespeichert, ohne dass jemand geklickt hat</text>
+    </g>
+    <defs>
+      <marker id="ngrk-f2-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#8c7799" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Dieselben Eingaben, zwei Operatoren. In den Ergebnis-Kugeln steht der Filter, der gespeichert wird.</figcaption>
+</figure>
+
+## Schritt 5: forkJoin, Stammdaten einmal laden
+
+Beim Öffnen braucht die Anzeige eine Kopfzeile: Name und Lage der Haltestelle, die Linien, die dort halten, und aktuelle Hinweise. Das sind drei HTTP-Requests. Die Kopfzeile soll erst erscheinen, wenn alle drei da sind.
+
+Mit Promises kennst du dafür `Promise.all`. Das Gegenstück in RxJS ist `forkJoin`:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Promise.all</span></p>
+
+```ts
+const [stop, lines, notices] = await Promise.all([
+  fetchStop('rathaus'),
+  fetchLines('rathaus'),
+  fetchNotices('rathaus'),
+]);
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>forkJoin</span></p>
+
+```ts
+forkJoin([
+  api.stop('rathaus'),
+  api.lines('rathaus'),
+  api.notices('rathaus'),
+]).subscribe(([stop, lines, notices]) => /* … */);
+```
+
+</div>
+</div>
+
+**Gemeinsam:** Alle drei Anfragen laufen parallel. Das Ergebnis kommt einmal, wenn alle fertig sind, in der Reihenfolge der Eingabe. Beim ersten Fehler gibt es einen Fehler.
+
+**Unterschiede:** `Promise.all` arbeitet mit Promises, die schon laufen. `forkJoin` startet die Requests erst beim `subscribe()`. Bei einem Fehler meldet `forkJoin` die anderen Quellen ab, und HttpClient **bricht deren Requests ab**. Bei `Promise.all` laufen die anderen `fetch`-Aufrufe weiter, eine Promise lässt sich nicht abbrechen. Der Grund ist derselbe wie in [Observables](/angular/rxjs-grundlagen/): Ein Observable ist eine Anleitung mit Teardown, eine Promise das Ergebnis laufender Arbeit.
+
+<div className="code-num">
+
+```ts
+import { forkJoin } from 'rxjs';
+
+const header$ = forkJoin([
+  api.stop('rathaus'),    // je ein http.get():
+  api.lines('rathaus'),   // ein Wert, dann complete
+  api.notices('rathaus'),
+]);
+
+header$.subscribe(([stop, lines, notices]) => showHeader(stop, lines, notices));
+```
+
+</div>
+
+- **Zeile 3:** `forkJoin` ist wie `combineLatest` eine Creation Function mit einem Array. Status: **stabil** (geprüft Dezember 2026, RxJS 7.8.2).
+- **Zeile 4–5:** Ein Observable von HttpClient sendet genau einen Wert und danach `complete`. Genau darauf wartet `forkJoin`: auf das **Ende** jeder Quelle, nicht auf ihren ersten Wert.
+- **Zeile 9:** Das Ergebnis enthält von jeder Quelle den **letzten** Wert. Bei HTTP ist das der einzige.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="ngrk-f3-title">
+    <title id="ngrk-f3-title">Marble-Diagramm von forkJoin. stop$ sendet S und endet. lines$ sendet L und endet später. notices$ sendet N1, dann N2 und endet als letzte Quelle. Erst in diesem Moment gibt forkJoin einmal das Array S, L, N2 aus und endet. N1 ist nicht enthalten, nur der letzte Wert.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5">
+        <text x="4" y="28">stop$</text>
+        <text x="4" y="62">lines$</text>
+        <text x="4" y="96">notices$</text>
+        <text x="4" y="134" fontWeight="700" fill="#0e6b52">forkJoin</text>
+      </g>
+      <g stroke="#8c7799" strokeWidth="1.2">
+        <path d="M84 24 H124" />
+        <path d="M84 58 H204" />
+        <path d="M84 92 H286" />
+        <path d="M84 130 H350" markerEnd="url(#ngrk-f3-arr)" />
+      </g>
+      <g stroke="#1e1226" strokeWidth="2.5">
+        <path d="M124 14 V34" />
+        <path d="M204 48 V68" />
+        <path d="M286 82 V102" />
+        <path d="M330 120 V140" />
+      </g>
+      <path d="M286 104 V118" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <g fontSize="10" fontFamily="ui-monospace, monospace" textAnchor="middle">
+        <circle cx="110" cy="24" r="9" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.5" />
+        <text x="110" y="28">S</text>
+        <circle cx="190" cy="58" r="9" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.5" />
+        <text x="190" y="62">L</text>
+        <circle cx="150" cy="92" r="11" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+        <text x="150" y="96">N1</text>
+        <circle cx="262" cy="92" r="11" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+        <text x="262" y="96">N2</text>
+        <rect x="256" y="120" width="60" height="20" rx="10" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="286" y="134">[S,L,N2]</text>
+      </g>
+      <text x="170" y="134" textAnchor="middle" fontSize="10" fill="#4a3a55">wartet auf das letzte Ende</text>
+    </g>
+    <defs>
+      <marker id="ngrk-f3-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#8c7799" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>forkJoin: ein Ergebnis, wenn die letzte Quelle endet, mit dem jeweils letzten Wert. Senkrechter Strich = complete.</figcaption>
+</figure>
+
+Daraus folgt die wichtigste Falle: **Eine Quelle, die nie endet, lässt `forkJoin` nie ausgeben.** Steckt jemand den Filter aus Schritt 3 mit in das `forkJoin`, bleibt die Kopfzeile für immer leer. Probier es aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ForkJoinWartetPlayground />
+</div>
+
+Mit `take(1)` endet die Filter-Quelle nach dem ersten Wert, dann gibt `forkJoin` aus. Meist ist aber etwas anderes gemeint: Soll die Kopfzeile auf Filteränderungen reagieren, gehört der Filter in ein `combineLatest`. Braucht sie nur den aktuellen Filter, liest du `filterControl.value` direkt.
+
+## Schritt 6: merge, mehrere Auslöser
+
+Die Abfahrten sollen neu laden, wenn der Nutzer auf „Aktualisieren“ klickt, alle 30 Sekunden, und wenn der Browser-Tab wieder sichtbar wird. Drei Auslöser, eine Aktion. Der naive Weg wären drei Event-Listener, die jeweils `load()` aufrufen. Mit RxJS wird daraus ein Strom:
+
+<div className="code-num">
+
+```ts
+import { Subject, filter, fromEvent, merge, switchMap, timer } from 'rxjs';
+
+const refreshClick$ = new Subject<void>();
+const visible$ = fromEvent(document, 'visibilitychange').pipe(
+  filter(() => document.visibilityState === 'visible'),
+);
+
+const refresh$ = merge(refreshClick$, timer(0, 30_000), visible$);
+
+const departures$ = refresh$.pipe(
+  switchMap(() => api.departures('rathaus')),
+);
+```
+
+</div>
+
+- **Zeile 3:** Der Klick als `Subject`, wie in Schritt 4.
+- **Zeile 4–5:** `fromEvent` macht aus dem Browser-Ereignis ein Observable. `filter` lässt nur das Sichtbarwerden durch, nicht das Verstecken.
+- **Zeile 8:** `merge` abonniert alle drei Quellen und reicht **jeden** Wert sofort und unverändert weiter. Es wartet auf nichts und merkt sich nichts. `timer(0, 30_000)` sendet sofort und dann alle 30 Sekunden.
+- **Zeile 10–11:** Die Werte sind verschieden (`undefined`, eine Zahl, ein `Event`), aber egal: Jeder Wert heißt „jetzt laden“. `switchMap` startet einen Request und bricht einen noch laufenden ab, wenn der nächste Auslöser kommt.
+
+`merge` endet erst, wenn **alle** Quellen enden. Der Timer endet nie, also läuft `refresh$`, bis jemand abmeldet.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 140" role="img" aria-labelledby="ngrk-f4-title">
+    <title id="ngrk-f4-title">Marble-Diagramm von merge. refreshClick$ sendet einen Klick K. timer sendet 0 am Anfang und 1 nach 30 Sekunden. visible$ sendet V, als der Tab sichtbar wird. Das Ergebnis enthält alle vier Werte in zeitlicher Reihenfolge: 0, V, K, 1.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5">
+        <text x="4" y="28">refreshClick$</text>
+        <text x="4" y="62">timer</text>
+        <text x="4" y="96">visible$</text>
+        <text x="4" y="128" fontWeight="700" fill="#0e6b52">merge</text>
+      </g>
+      <g stroke="#8c7799" strokeWidth="1.2">
+        <path d="M96 24 H350" markerEnd="url(#ngrk-f4-arr)" />
+        <path d="M96 58 H350" markerEnd="url(#ngrk-f4-arr)" />
+        <path d="M96 92 H350" markerEnd="url(#ngrk-f4-arr)" />
+        <path d="M96 124 H350" markerEnd="url(#ngrk-f4-arr)" />
+      </g>
+      <g stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3">
+        <path d="M110 68 V114" />
+        <path d="M170 102 V114" />
+        <path d="M230 34 V114" />
+        <path d="M300 68 V114" />
+      </g>
+      <g fontSize="10" fontFamily="ui-monospace, monospace" textAnchor="middle">
+        <circle cx="230" cy="24" r="9" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.5" />
+        <text x="230" y="28">K</text>
+        <circle cx="110" cy="58" r="9" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+        <text x="110" y="62">0</text>
+        <circle cx="300" cy="58" r="9" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+        <text x="300" y="62">1</text>
+        <circle cx="170" cy="92" r="9" fill="#fdecd9" stroke="#a8380b" strokeWidth="1.5" />
+        <text x="170" y="96">V</text>
+        <circle cx="110" cy="124" r="9" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="110" y="128">0</text>
+        <circle cx="170" cy="124" r="9" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="170" y="128">V</text>
+        <circle cx="230" cy="124" r="9" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="230" y="128">K</text>
+        <circle cx="300" cy="124" r="9" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+        <text x="300" y="128">1</text>
+      </g>
+    </g>
+    <defs>
+      <marker id="ngrk-f4-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#8c7799" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>merge: Jeder Wert jeder Quelle geht sofort durch. Jede Kugel im Ergebnis löst einen Request aus.</figcaption>
+</figure>
+
+## Schritt 7: zip, Paare nach Reihenfolge
+
+Der Vollständigkeit halber der fünfte Operator, mit einem Fall, der im Beispiel eher künstlich ist: Ein älterer Dienst schickt Abfahrten einzeln (`departure$`), ein zweiter Dienst schickt **in derselben Reihenfolge** zu jeder Abfahrt das Gleis (`platform$`).
+
+<div className="code-num">
+
+```ts
+import { map, zip } from 'rxjs';
+
+const withPlatform$ = zip([departure$, platform$]).pipe(
+  map(([dep, platform]) => ({ ...dep, platform })),
+);
+```
+
+</div>
+
+- **Zeile 3:** `zip` bildet Paare nach **Position**: die erste Abfahrt mit dem ersten Gleis, die zweite mit dem zweiten. Kommen drei Abfahrten, bevor ein Gleis da ist, warten alle drei in einem Puffer.
+- **Zeile 4:** Aus jedem Paar wird ein Objekt.
+
+Das klappt nur, solange beide Dienste wirklich gleich viele Meldungen in gleicher Reihenfolge schicken. Fehlt **eine** Gleismeldung, sind ab da alle Paare falsch, und der Puffer der Abfahrten wächst. Haben die Daten eine ID, führst du sie besser über die ID zusammen. Darum ist `zip` in Angular-Apps selten.
+
+<Stufe nr={2} />
+
+## Was jeder Operator sich merkt
+
+Hinter jedem Kombinationsoperator steckt ein kleiner Speicher. Was er speichert, erklärt sein ganzes Verhalten:
+
+| Operator | merkt sich | gibt aus, wenn | endet, wenn |
+|---|---|---|---|
+| `combineLatest` | den letzten Wert je Quelle | irgendeine Quelle sendet und jede hat schon einen Wert | alle Quellen fertig sind |
+| `withLatestFrom` | den letzten Wert jeder Nebenquelle, nicht die Hauptquelle | die Hauptquelle sendet und jede Nebenquelle hat einen Wert | die Hauptquelle fertig ist |
+| `forkJoin` | den letzten Wert je Quelle | einmal: alle sind fertig und jede hatte einen Wert | alle fertig sind, oder sofort, wenn eine ohne Wert endet |
+| `zip` | eine Warteschlange je Quelle, mit **jedem** Wert | jede Warteschlange mindestens einen Wert hat | eine Quelle fertig und ihre Warteschlange leer ist |
+| `merge` | nichts | irgendeine Quelle sendet | alle Quellen fertig sind |
+
+So liest man die Tabelle am Beispiel `zip`: Weil es jeden Wert puffert, kann es Paare nach Position bilden. Und weil es jeden Wert puffert, wächst der Speicher, wenn eine Quelle schneller ist.
+
+Probier alle fünf mit denselben Eingaben aus. Fülle A und B und schalte dann den Operator um:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <WerGibtWannPlayground />
+</div>
+
+Gute Versuche: `A: next`, `A: next`, `B: next`, `A: next`. Danach `B: complete`, und schau, wer weiterläuft. Zum Schluss `B: error` in einer neuen Runde.
+
+<Deeper title="Interna, Stand RxJS 7.8.2">
+- `combineLatest` abonniert die Quellen in der Reihenfolge des Arrays und gibt bei jeder Ausgabe eine **neue Kopie** seines Werte-Arrays aus (`values.slice()`). Du kannst das Array also ohne Gefahr weiterverwenden.
+- `withLatestFrom` abonniert zuerst die Nebenquellen, dann die Hauptquelle. Laut Kommentar im Quelltext absichtlich: Das Abo selbst kann eine Nebenwirkung sein, darum werden alle abonniert, auch wenn nie etwas ausgegeben wird.
+- `zip` nimmt einen Wert erst aus seinem Puffer, wenn er in ein Paar wandert. Eine endlose schnelle Quelle neben einer langsamen füllt so den Speicher.
+- `forkJoin` prüft beim Ende jeder Quelle, ob sie einen Wert hatte. Hatte sie keinen, endet das Ergebnis sofort ohne Ausgabe, auch wenn andere Quellen noch laufen.
+</Deeper>
+
+## Ende und Fehler einer Quelle
+
+Was passiert mit dem Ergebnis, wenn **eine** Quelle fertig ist oder einen Fehler meldet? Beim Fehler ist die Antwort für alle gleich, beim Ende nicht:
+
+| Operator | eine Quelle meldet `complete` | eine Quelle meldet `error` |
+|---|---|---|
+| `combineLatest` | Ihr letzter Wert gilt weiter. Hatte sie keinen, kommt nie mehr eine Ausgabe. | Ergebnis `error`, die anderen werden abgemeldet |
+| `withLatestFrom` | Hauptquelle: Ergebnis endet. Nebenquelle: egal, ihr letzter Wert gilt weiter. | Ergebnis `error`, egal welche Quelle |
+| `forkJoin` | wartet auf die anderen. Ohne Wert: sofort Ende ohne Ausgabe. | Ergebnis `error`, laufende Requests werden abgebrochen |
+| `zip` | Ende, sobald ihre Warteschlange leer ist | Ergebnis `error` |
+| `merge` | läuft weiter, bis alle fertig sind | Ergebnis `error`, die anderen werden abgemeldet |
+
+Die Fehler-Spalte ist die wichtigste für die Praxis: **Ein Fehler in einer Quelle beendet die ganze Kombination.** Schlägt ein Abfahrten-Request fehl, stirbt mit `departures$` auch die Anzeige, und der Filter wirkt nicht mehr. Nach dem [Vertrag](/angular/rxjs-grundlagen/) `next*(error|complete)?` sendet ein beendetes Observable nie wieder.
+
+Darum fängst du Fehler **innen** ab, dort, wo sie entstehen, im Request innerhalb von `switchMap`:
+
+```ts
+const departures$ = refresh$.pipe(
+  switchMap(() =>
+    api.departures('rathaus').pipe(catchError(() => of([]))), // Fehler bleibt im Request
+  ),
+);
+```
+
+Der äußere Strom `refresh$` merkt vom Fehler nichts und lädt beim nächsten Takt neu. Wie du Fehler sinnvoll anzeigst und wiederholst, steht in [Fehlerbehandlung und Cleanup](/angular/rxjs-fehler-cleanup/).
+
+<Deeper title="Doku und Quelltext weichen bei combineLatest ab">
+Die API-Beschreibung von `combineLatest` auf rxjs.dev sagt: Endet eine Quelle ohne Wert, endet das Ergebnis im selben Moment. Im Quelltext von RxJS 7.8.2 endet das Ergebnis aber erst, wenn **alle** Quellen fertig sind. Die Demo oben zeigt das echte Verhalten (`B: complete` vor jedem B-Wert). Einig sind sich beide in dem, was zählt: Es kommt nie wieder eine Ausgabe.
+</Deeper>
+
+## Synchrone Quellen: wer zuerst abonniert wird
+
+`combineLatest` abonniert seine Quellen der Reihe nach. Sendet eine Quelle **synchron** mehrere Werte, ist sie damit fertig, bevor die nächste überhaupt abonniert wird:
+
+```ts
+combineLatest([of(1, 2, 3), of('a', 'b')]).subscribe(console.log);
+// [3, 'a']
+// [3, 'b']
+```
+
+Die `1` und die `2` kommen an, solange die zweite Quelle noch keinen Wert hat. `combineLatest` überschreibt sie nur. Bei HTTP und Klicks spielt das keine Rolle, weil diese Werte später kommen. Bei `of()`, `startWith()` und Subjects mit Startwert (`BehaviorSubject`) schon. Warum `of()` synchron sendet, steht in [Observables, Schritt 7](/angular/rxjs-grundlagen/).
+
+## Glitches: kurz falsche Zwischenstände
+
+Die Anzeige bekommt eine Überschrift: „Rathaus: nächste Abfahrt Bus 5“. Die Haltestelle kommt aus `stop$`, die nächste Abfahrt wird aus ihr abgeleitet:
+
+```ts
+const departure$ = stop$.pipe(map((stop) => nextDeparture(stop)));
+const heading$ = combineLatest([stop$, departure$]);
+```
+
+Wechselt der Nutzer zur Haltestelle „Hafen“, zeigt die Überschrift kurz **„Hafen: Bus 5“**, also die neue Haltestelle mit der alten Abfahrt, und erst danach „Hafen: Fähre 62“. Einen solchen falschen Zwischenstand nennt man **Glitch**.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 176" role="img" aria-labelledby="ngrk-f5-title">
+    <title id="ngrk-f5-title">Links ein Diamant: stop$ hat zwei Abonnenten. Weg 1 führt direkt zu combineLatest, Weg 2 über map zu departure$ und dann zu combineLatest. Weg 1 wurde zuerst abonniert. Rechts der Ablauf nach stop$.next Hafen: Zuerst meldet Weg 1, combineLatest gibt Hafen mit der alten Abfahrt Bus 5 aus, falsch. Dann meldet Weg 2, combineLatest gibt Hafen mit Fähre 62 aus, richtig.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="44" y="8" width="72" height="26" rx="8" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.5" />
+      <text x="80" y="25" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace">stop$</text>
+      <rect x="92" y="70" width="80" height="26" rx="8" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+      <text x="132" y="87" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">departure$</text>
+      <rect x="14" y="132" width="112" height="26" rx="8" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+      <text x="70" y="149" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">combineLatest</text>
+      <g stroke="#4a3a55" strokeWidth="1.4" fill="none">
+        <path d="M60 34 L44 130" markerEnd="url(#ngrk-f5-arr)" />
+        <path d="M100 34 L124 68" markerEnd="url(#ngrk-f5-arr)" />
+        <path d="M124 96 L96 130" markerEnd="url(#ngrk-f5-arr)" />
+      </g>
+      <text x="6" y="84" fontSize="10.5" fill="#a8380b" fontWeight="700">Weg 1</text>
+      <text x="138" y="54" fontSize="10.5" fill="#4a3a55">Weg 2: map</text>
+
+      <text x="192" y="20" fontSize="10.5" fontFamily="ui-monospace, monospace">stop$.next('Hafen')</text>
+      <rect x="188" y="34" width="168" height="54" rx="8" fill="#fdecd9" stroke="#a8380b" strokeWidth="1.5" />
+      <text x="196" y="52" fontSize="10.5">1. Weg 1 meldet zuerst:</text>
+      <text x="196" y="70" fontSize="11" fontFamily="ui-monospace, monospace" fontWeight="700">Hafen · Bus 5</text>
+      <text x="196" y="83" fontSize="10" fill="#a8380b">falsch: Zwischenstand</text>
+      <rect x="188" y="98" width="168" height="54" rx="8" fill="#ddf5ec" stroke="#0e6b52" strokeWidth="1.5" />
+      <text x="196" y="116" fontSize="10.5">2. dann Weg 2:</text>
+      <text x="196" y="134" fontSize="11" fontFamily="ui-monospace, monospace" fontWeight="700">Hafen · Fähre 62</text>
+      <text x="196" y="147" fontSize="10" fill="#0e6b52">richtig</text>
+      <text x="188" y="170" fontSize="10" fill="#4a3a55">alles synchron, im selben Moment</text>
+    </g>
+    <defs>
+      <marker id="ngrk-f5-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Der Diamant: eine Quelle, zwei Wege, die in combineLatest zusammenlaufen.</figcaption>
+</figure>
+
+**Warum passiert das?** `stop$` hat zwei Abonnenten: `combineLatest` direkt (Weg 1) und `map` hinter `departure$` (Weg 2). Ein neuer Wert geht synchron an einen Abonnenten nach dem anderen, in der Reihenfolge der Abos. `combineLatest` hat `stop$` vor `departure$` abonniert. Also kommt die neue Haltestelle bei ihm an, solange `departure$` noch den alten Wert hat, und `combineLatest` gibt sofort aus. Diese Rautenform heißt **Diamant**.
+
+Probier es aus und schalte dann auf „ein map()“ um:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <GlitchPlayground />
+</div>
+
+Der Zwischenstand ist nicht nur ein Flackern. Hängt hinter der Überschrift ein `switchMap` mit Request, geht ein Request mit falschen Daten raus.
+
+**Gegenmittel in RxJS:** Leite alles aus **einer** Quelle ab, mit einem `map`, wie im zweiten Modus der Demo. Dann gibt es nur einen Weg und eine Ausgabe je Änderung.
+
+**Signals haben das Problem nicht.** Angulars Signals arbeiten push-pull: Eine Änderung markiert abhängige Werte nur als veraltet, gerechnet wird erst beim Lesen. Ein `computed()` sieht darum laut Angular-Quelltext nie einen halben Stand. Details in [Signals-Grundlagen](/angular/signals-grundlagen/).
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>RxJS: Glitch möglich</span></p>
+
+```ts
+departure$ = stop$.pipe(map(nextDeparture));
+heading$ = combineLatest([stop$, departure$]);
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Signals: glitch-frei</span></p>
+
+```ts
+stop = signal('Rathaus');
+departure = computed(() => nextDeparture(this.stop()));
+heading = computed(() => `${this.stop()}: ${this.departure()}`);
+```
+
+</div>
+</div>
+
+Der Grund für den Unterschied: RxJS **schiebt** jeden Wert sofort durch jeden Weg (push). Ein Signal-Graph schiebt nur „ich bin veraltet“ und lässt den Leser die Werte **ziehen** (pull), wenn alle Änderungen schon da sind.
+
+<Deeper>
+- Oft gesehen: `debounceTime(0)` oder `auditTime(0)` hinter `combineLatest`. Das verschluckt den Zwischenstand, weil nur der letzte Wert nach einem Timer durchkommt. Es behebt aber nicht die Ursache und macht die Ausgabe asynchron.
+- Glitches gibt es nur, wenn Quellen **voneinander abhängen**. Filter und Abfahrtsliste aus Schritt 2 sind unabhängig: Jede Änderung ist echt, jedes Ergebnis stimmt.
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 8: Route, Formular und HTTP in der Komponente
+
+Jetzt wird die Anzeige zu einer echten Angular-Komponente. Die Haltestelle kommt aus der URL (`/haltestelle/:id`), der Filter aus einem Formularfeld, die Daten per HTTP. Alles aus den Schritten 2 bis 6 kommt zusammen. Neu ist die **Objekt-Form** von `combineLatest` in Zeile 19:
+
+<div className="code-num">
+
+```ts
+import { Component, inject } from '@angular/core';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { FormControl, ReactiveFormsModule } from '@angular/forms';
+import { ActivatedRoute } from '@angular/router';
+import { Subject, combineLatest, concatMap, map, merge, startWith, switchMap, timer, withLatestFrom } from 'rxjs';
+
+@Component({ selector: 'app-stop-board', imports: [ReactiveFormsModule], templateUrl: './stop-board.html' })
+export class StopBoard {
+  private api = inject(DepartureApi);
+  readonly filterControl = new FormControl<LineType>('alle', { nonNullable: true });
+  readonly refreshClick$ = new Subject<void>();
+  readonly saveClick$ = new Subject<void>();
+
+  private stopId$ = inject(ActivatedRoute).paramMap.pipe(map((p) => p.get('id') ?? ''));
+  private filter$ = this.filterControl.valueChanges.pipe(startWith(this.filterControl.value));
+  private tick$ = merge(this.refreshClick$, timer(0, 30_000));
+
+  readonly departures = toSignal(
+    combineLatest({ stopId: this.stopId$, filter: this.filter$, tick: this.tick$ }).pipe(
+      switchMap(({ stopId, filter }) => this.api.departures(stopId, filter)),
+    ),
+    { initialValue: [] },
+  );
+
+  constructor() {
+    this.saveClick$
+      .pipe(withLatestFrom(this.filter$), concatMap(([, f]) => this.api.saveFavorite(f)), takeUntilDestroyed())
+      .subscribe();
+  }
+}
+```
+
+</div>
+
+- **Zeile 14:** `paramMap` ist ein Observable des Routers. Er liefert die aktuelle ID und bei jeder Navigation auf dieselbe Komponente mit anderer ID die neue. Mehr in [Route-Daten](/angular/route-daten/).
+- **Zeile 15:** Der Filter mit Startwert aus Schritt 3.
+- **Zeile 16:** Die Auslöser aus Schritt 6, hier ohne `visible$`. `timer(0, …)` sendet sofort, also hat auch diese Quelle gleich einen ersten Wert.
+- **Zeile 18:** `toSignal()` abonniert, liefert den letzten Wert als Signal und meldet sich ab, wenn die Komponente zerstört wird. Status: **stabil seit v20** (geprüft Dezember 2026, Angular 22.3). Wie es arbeitet, steht in [Signals im Einsatz](/angular/signals-und-rxjs/).
+- **Zeile 19:** Die **Objekt-Form**: Statt eines Arrays bekommt `combineLatest` ein Objekt, und jedes Ergebnis ist ein Objekt mit denselben Schlüsseln. Neue Haltestelle, neuer Filter oder ein Takt: Jede Änderung erzeugt ein Ergebnis.
+- **Zeile 20:** Die Werte kommen über Namen, nicht über Positionen. `tick` wird nicht gebraucht, es löst nur aus. `switchMap` bricht einen alten Request ab, wenn schon das nächste Ergebnis kommt.
+- **Zeile 22:** Bis die erste Antwort da ist, liefert das Signal `[]`.
+- **Zeile 26–28:** Der Favorit aus Schritt 4. `takeUntilDestroyed()` beendet das Abo mit der Komponente. Ohne diese Zeile liefe es nach dem Verlassen der Seite weiter. Status: **stabil seit v19**.
+
+## Schritt 9: Dieselbe Ansicht mit Signals
+
+In neuem Angular-22-Code sind die Quellen oft schon Signals: Die Haltestelle kommt per Input Binding als `input()` (mit `withComponentInputBinding()` im Router), der Filter ist ein `signal()`. Dann brauchst du gar keinen Kombinationsoperator:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>combineLatest + switchMap + toSignal</span></p>
+
+```ts
+departures = toSignal(
+  combineLatest({
+    stopId: this.stopId$,
+    filter: this.filter$,
+  }).pipe(
+    switchMap(({ stopId, filter }) =>
+      this.api.departures(stopId, filter)),
+  ),
+  { initialValue: [] },
+);
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>httpResource liest beide Signals</span></p>
+
+```ts
+stopId = input.required<string>();
+filter = signal<LineType>('alle');
+
+departures = httpResource<Departure[]>(
+  () => ({
+    url: `/api/stops/${this.stopId()}/departures`,
+    params: { type: this.filter() },
+  }),
+  { defaultValue: [] },
+);
+```
+
+</div>
+</div>
+
+**Gemeinsam:** Ändert sich Haltestelle oder Filter, wird neu geladen, und ein laufender Request wird abgebrochen. Beide räumen mit der Komponente auf.
+
+**Unterschiede:** Rechts übernimmt das Lesen der Signals die Rolle von `combineLatest`. `httpResource()` merkt sich wie `computed()`, welche Signals die Funktion liest, und lädt neu, wenn sich eins ändert. Es gibt kein „wartet auf den ersten Wert“, weil ein Signal immer einen Wert hat, also auch kein `startWith`. Dazu liefert die Ressource `isLoading()` und `error()`. `httpResource()` ist **stabil seit v22.0**, Details in [Asynchrone Daten](/angular/resource/).
+
+**Der Favorit** wird mit Signals am einfachsten: Im Klick-Handler liest du `this.filter()`. Ein Klick-Handler ist kein reaktiver Kontext, das Lesen löst also nichts aus. Ein `withLatestFrom` ist nicht nötig:
+
+```ts
+save() {
+  this.api.saveFavorite(this.filter()).subscribe();
+}
+```
+
+**Wo RxJS stärker bleibt:** beim Takt und bei mehreren Auslösern aus Schritt 6. Mit der Ressource rufst du dafür `departures.reload()` auf, etwa aus einem `timer()` mit `takeUntilDestroyed()`. Wer viel Zeitlogik hat (entprellen, wiederholen, mischen), bleibt oft bei RxJS und wandelt erst am Ende mit `toSignal()` um.
+
+## Welcher Weg wann?
+
+| Situation | Nimm | Warum |
+|---|---|---|
+| Wert aus Signals ableiten (Filter + Liste) | `computed()` | synchron, glitch-frei, kein Abo |
+| Laden abhängig von mehreren Signals | `httpResource()` oder `resource()` | liest alle Signals, bricht alte Requests ab, Status eingebaut |
+| Mehrere Observables, Ergebnis bei jeder Änderung | `combineLatest` (+ `startWith`), am Ende `toSignal()` | letzter Wert jeder Quelle, läuft mit |
+| Aktion (Klick) braucht den aktuellen Zustand | Signals: im Handler lesen. Observables: `withLatestFrom` | nur die Aktion löst aus |
+| Mehrere Requests einmal, alle nötig | `forkJoin` | ein Ergebnis, wenn alle fertig sind, bricht bei Fehler den Rest ab |
+| Mehrere Auslöser für dieselbe Aktion | `merge`, danach `switchMap` | jeder Auslöser wirkt sofort |
+| Paare nach Position aus gleich getakteten Quellen | `zip` | selten, besser über IDs zusammenführen |
+| Die erste Antwort gewinnt | `race` (Stufe 4) | spiegelt die schnellste Quelle |
+
+**Wann reicht weniger?** Ein einzelner Request braucht keinen Kombinator. Zwei Requests, bei denen der zweite den ersten braucht, sind kein Fall für `forkJoin`, sondern für `switchMap` (siehe [Higher-Order Mapping](/angular/higher-order-mapping/)). Und sind alle Quellen Signals, ist RxJS für das Kombinieren nur ein Umweg.
+
+## Typische Fehler
+
+### combineLatest gibt nie etwas aus
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="valueChanges sendet den Startwert nicht. combineLatest wartet auf die erste Änderung."
+  goodNote="startWith liefert den aktuellen Wert sofort"
+  bad={`board$ = combineLatest([
+  this.filterControl.valueChanges,
+  this.departures$,
+]);`}
+  good={`board$ = combineLatest([
+  this.filterControl.valueChanges.pipe(startWith(this.filterControl.value)),
+  this.departures$,
+]);`}
+/>
+
+**Warum falsch:** Eine Quelle hat noch nie gesendet. **Folge:** Die Liste bleibt leer, obwohl die Daten im Netzwerk-Tab zu sehen sind, bis jemand den Filter ändert. **Warum es so geht:** Mit `startWith` hat jede Quelle einen ersten Wert. Dieselbe Falle gibt es mit einem `Subject` statt `BehaviorSubject`.
+
+### forkJoin mit valueChanges oder interval
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="valueChanges endet nie, also gibt forkJoin nie aus"
+  goodNote="forkJoin nur für Quellen, die enden. Was sich ändert, kommt per combineLatest dazu."
+  bad={`header$ = forkJoin([this.api.stop(id), this.filterControl.valueChanges]);`}
+  good={`header$ = combineLatest([
+  forkJoin([this.api.stop(id), this.api.lines(id)]),
+  this.filterControl.valueChanges.pipe(startWith(this.filterControl.value)),
+]);`}
+/>
+
+**Warum falsch:** `forkJoin` wartet auf `complete` jeder Quelle. Formulare, Timer, WebSockets und der Router enden nicht. **Folge:** Keine Ausgabe und kein Fehler, nur Stille. **Warum es so geht:** `forkJoin` bekommt nur die Requests, die enden. Der Filter, der sich ändern darf, kommt mit `combineLatest` dazu.
+
+### combineLatest statt withLatestFrom: Requests ohne Klick
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Nach dem ersten Klick speichert jede Filteränderung"
+  goodNote="Nur der Klick löst aus, der Filter wird gelesen"
+  bad={`combineLatest([this.saveClick$, this.filter$])
+  .pipe(concatMap(([, f]) => this.api.saveFavorite(f)))`}
+  good={`this.saveClick$
+  .pipe(withLatestFrom(this.filter$), concatMap(([, f]) => this.api.saveFavorite(f)))`}
+/>
+
+**Warum falsch:** `combineLatest` behandelt Klick und Filter gleich. Der letzte Klick bleibt gespeichert. **Folge:** POST-Requests, die niemand ausgelöst hat, im schlimmsten Fall Daten, die der Nutzer nur kurz ausprobiert hat. **Warum es so geht:** Bei `withLatestFrom` darf nur die Hauptquelle auslösen.
+
+### Position im Array verwechselt
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Array-Reihenfolge und Destructuring passen nicht. Beide sind string, TypeScript schweigt."
+  goodNote="Objekt-Form: Werte kommen über Namen"
+  bad={`combineLatest([this.filter$, this.stopId$]).pipe(
+  switchMap(([stopId, filter]) => this.api.departures(stopId, filter)),
+)`}
+  good={`combineLatest({ stopId: this.stopId$, filter: this.filter$ }).pipe(
+  switchMap(({ stopId, filter }) => this.api.departures(stopId, filter)),
+)`}
+/>
+
+**Warum falsch:** Die Werte kommen in der Reihenfolge des Arrays, die Namen im Destructuring sind frei gewählt. **Folge:** Der Request geht an `/api/stops/bus/departures`. Das passiert besonders beim Umbauen, wenn jemand eine Quelle vorne einfügt. **Warum es so geht:** Bei der Objekt-Form gehört jeder Wert zu einem Schlüssel. Die Reihenfolge spielt keine Rolle.
+
+### Weitere Fehler im Review
+
+- **Ein Fehler beendet alles:** `catchError` außen an `combineLatest` fängt zwar den Fehler, aber die Kombination ist danach trotzdem zu Ende. Fehler im Request innerhalb von `switchMap` abfangen (siehe oben, „Ende und Fehler einer Quelle“).
+- **`forkJoin` mit leerer Liste:** `forkJoin([])` endet sofort ohne Wert. Siehe Stufe 4.
+- **`zip` mit ungleich schnellen Quellen:** Der Puffer der schnellen Quelle wächst ohne Grenze.
+- **Signals erst in Observables umwandeln,** nur um sie mit `combineLatest` zu verbinden. `computed()` oder `httpResource()` lesen beide direkt.
+- **Veraltete Schreibweisen** wie `combineLatest(a$, b$)`. Siehe Stufe 4.
+
+<Stufe nr={4} />
+
+## Objekt-Form im Detail
+
+`combineLatest` und `forkJoin` nehmen ein Array **oder** ein Objekt (rxjs.dev nennt es „dictionary“). Das Ergebnis hat dieselbe Form:
+
+```ts
+forkJoin({ stop: api.stop(id), lines: api.lines(id) });
+// sendet { stop: …, lines: … }
+
+combineLatest([]);   // endet sofort, ohne Wert
+forkJoin({});        // endet sofort, ohne Wert
+```
+
+TypeScript leitet den Typ des Ergebnisses aus dem Objekt ab: `{ stop: Stop; lines: Line[] }`. `zip`, `merge` und `withLatestFrom` kennen keine Objekt-Form.
+
+## Pipeable Varianten: …With
+
+Jede Creation Function hat ein Gegenstück für `pipe()`, das an einer vorhandenen Quelle hängt:
+
+| Creation Function | in `pipe()` | Ergebnis |
+|---|---|---|
+| `combineLatest([a$, b$])` | `a$.pipe(combineLatestWith(b$))` | `[a, b]` |
+| `zip([a$, b$])` | `a$.pipe(zipWith(b$))` | `[a, b]` |
+| `merge(a$, b$)` | `a$.pipe(mergeWith(b$))` | `a` oder `b` |
+| `concat(a$, b$)` | `a$.pipe(concatWith(b$))` | erst alle `a`, dann alle `b` |
+| `race(a$, b$)` | `a$.pipe(raceWith(b$))` | die schnellere Quelle |
+
+Beide Formen verhalten sich gleich. Die `…With`-Form liest sich besser, wenn du ohnehin schon in einer `pipe()`-Kette bist. `withLatestFrom` gibt es nur als pipeable Operator, weil es eine Hauptquelle braucht.
+
+## Veraltete Schreibweisen
+
+Geprüft am Quelltext von RxJS 7.8.2 (Dezember 2026). „Deprecated“ heißt hier: funktioniert noch, die Entfernung ist für RxJS 8 angekündigt.
+
+| Schreibweise | Status | stattdessen |
+|---|---|---|
+| `combineLatest(a$, b$)`, `forkJoin(a$, b$)` (einzelne Argumente) | **deprecated** | `combineLatest([a$, b$])`, Array oder Objekt |
+| Operator `combineLatest`, `zip`, `merge`, `concat`, `race` in `pipe()` | **deprecated** | `combineLatestWith`, `zipWith`, `mergeWith`, `concatWith`, `raceWith` |
+| Operator `partition` in `pipe()` | **deprecated** | Creation Function `partition()` |
+| `scheduler`-Argument bei `combineLatest` und `merge` | **deprecated** | `scheduled()` mit `combineLatestAll` bzw. `mergeAll` |
+| Funktion am Ende (resultSelector): `combineLatest([a$, b$], (a, b) => …)` | nicht deprecated (Array-Form) | lesbarer: `.pipe(map(([a, b]) => …))` |
+| `merge(a$, b$)`, `zip(a$, b$)`, `race(a$, b$)` | **stabil** | – |
+
+Der Grund für die Array-Pflicht: Mit einzelnen Argumenten war unklar, ob das letzte Argument eine Quelle, ein resultSelector oder ein Scheduler ist. Das machte die Typen kompliziert und Fehler schwer zu finden.
+
+Achtung beim Lesen alter Artikel: Der **Operator** `combineLatest` (in `pipe()`) und die **Creation Function** `combineLatest` haben denselben Namen. Deprecated ist nur der Operator und die Form mit einzelnen Argumenten.
+
+## Eine Liste von Requests
+
+Oft ist die Zahl der Requests erst zur Laufzeit bekannt, zum Beispiel die Details zu allen Lieblingshaltestellen:
+
+<div className="code-num">
+
+```ts
+const details$ = forkJoin(favoriteIds.map((id) => api.stop(id))).pipe(
+  defaultIfEmpty([]),
+);
+```
+
+</div>
+
+- **Zeile 1:** Aus der Liste der IDs wird eine Liste von Observables, `forkJoin` lädt alle parallel.
+- **Zeile 2:** Ist `favoriteIds` leer, endet `forkJoin([])` sofort **ohne** Wert. Ohne `defaultIfEmpty([])` liefe kein `next`-Callback, eine Ladeanzeige bliebe stehen. `Promise.all([])` liefert dagegen `[]`.
+
+Bei sehr vielen IDs starten alle Requests gleichzeitig. Wer das begrenzen will, nimmt `mergeMap` mit Parallelitäts-Grenze, siehe [Higher-Order Mapping](/angular/higher-order-mapping/).
+
+## race, concat und partition
+
+Drei weitere Kombinatoren, die seltener vorkommen:
+
+- **`race([a$, b$])`:** abonniert alle und spiegelt die Quelle, die **zuerst einen Wert** sendet. Die anderen werden abgemeldet. Laut API-Doku: Meldet eine Quelle vorher einen Fehler, gewinnt der Fehler. Beispiel: dieselben Daten von zwei Spiegel-Servern laden, der schnellere gewinnt.
+- **`concat(a$, b$)`:** abonniert `b$` erst, wenn `a$` fertig ist. Beispiel: erst die gespeicherten Abfahrten aus dem Cache (`of(cached)`), dann die frischen vom Server. Endet `a$` nie, kommt `b$` nie dran.
+- **`partition(source$, predicate)`:** das Gegenteil eines Kombinators. Es teilt eine Quelle in zwei Observables: Werte, die die Bedingung erfüllen, und alle anderen.
+
+```ts
+const [onTime$, delayed$] = partition(departureUpdates$, (d) => d.delayMinutes < 5);
+```
+
+`partition` abonniert die Quelle für jede der beiden Hälften einzeln. Ist `departureUpdates$` cold (etwa HTTP), entstehen zwei Ausführungen. Teilen lässt sie sich mit `share()`, siehe [Subjects](/angular/subjects/).

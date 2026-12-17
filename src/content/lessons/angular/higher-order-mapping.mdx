@@ -1,0 +1,1270 @@
+---
+title: switchMap, mergeMap, concatMap und exhaustMap
+navTitle: switchMap & Co.
+topic: angular
+group: rxjs
+summary: 'Ein Wert soll eine asynchrone Aufgabe starten, etwa ein Suchbegriff einen HTTP-Request. Schritt für Schritt an einer Smart-City-App für Parkhäuser: warum subscribe im subscribe bricht, was ein Higher-Order-Observable ist und die eine Frage, die die vier Operatoren trennt. Dann was in den Operatoren passiert (innere Abos, Warteschlange, Parallelität, Fehler, Ende), in der Praxis Suche mit switchMap, Favoriten mit concatMap, Vergleich mit mergeMap und Limit, Buchen mit exhaustMap, die Entscheidung, switchMap gegen httpResource und typische Fehler. Zum Schluss *All-Operatoren, switchScan, veraltete Überladungen und Marble-Tests. Geprüft Dezember 2026, RxJS 7.8 und Angular 22.3.'
+level: Fortgeschritten
+tags: [switchMap, mergeMap, concatMap, exhaustMap, Higher-Order Observable, Marble-Diagramm]
+cheatsheet:
+  - 'Higher-Order Mapping = `map` + abflachen. `map` zu einem Request liefert `Observable<Observable<T>>`, und niemand abonniert die inneren. Die *Map-Operatoren abonnieren sie selbst und reichen ihre Werte in einen Strom.'
+  - 'Interview: Die eine Frage lautet „Was passiert, wenn ein neuer Wert kommt, während der vorige Auftrag noch läuft?“ switchMap bricht den alten ab, mergeMap lässt beide laufen, concatMap stellt den neuen hinten an, exhaustMap ignoriert den neuen.'
+  - 'Interview: switchMap für Lesen, bei dem nur das Neueste zählt (Suche, Details zur Auswahl). concatMap für Schreiben in fester Reihenfolge. mergeMap für unabhängige Aufgaben parallel, mit Limit als zweitem Argument. exhaustMap gegen Doppelklicks (Buchen, Login).'
+  - 'Abbrechen heißt `unsubscribe()` vom inneren Observable. Bei `HttpClient` bricht das laut Angular-Guide den laufenden Request ab. Was der Server schon bekommen hat, macht der Abbruch nicht rückgängig.'
+  - 'concatMap ist mergeMap mit `concurrent = 1`. Werte, die warten, liegen in einem Puffer ohne Grenze. exhaustMap ruft für ignorierte Werte die Projektionsfunktion gar nicht erst auf: kein Request.'
+  - 'Interview: Ein Fehler im inneren Observable beendet den ganzen Strom, danach kommt keine Eingabe mehr an. `catchError` gehört in das innere `pipe`, nicht ans Ende der äußeren Kette.'
+  - 'Das Ergebnis endet erst, wenn die Quelle fertig ist und kein inneres Abo mehr läuft (bei merge und concat auch: Puffer leer). Meldest du dich ab, beendet das alle inneren Abos.'
+  - 'Statt subscribe im subscribe: eine Kette mit einem *Map-Operator, am Ende `toSignal()` oder ein `subscribe()` mit `takeUntilDestroyed()`. Für einfaches Lesen nach Signals reicht `httpResource()`, das sich wie switchMap verhält.'
+  - '`resultSelector`-Überladungen aller vier Operatoren sind seit RxJS 7 deprecated, `flatMap` ist ein deprecated Alias für mergeMap. Stattdessen ein `map` im inneren `pipe`.'
+terms:
+  - { term: 'Äußeres und inneres Observable', definition: 'Das äußere Observable liefert die Werte, die Aufgaben auslösen (Suchbegriffe, Klicks). Für jeden Wert erzeugt die Projektionsfunktion ein inneres Observable, das die Aufgabe ausführt (den Request).' }
+  - { term: 'Higher-Order-Observable', definition: 'Ein Observable, dessen Werte selbst Observables sind, Typ `Observable<Observable<T>>`. Entsteht zum Beispiel durch `map(q => http.get(…))`.' }
+  - { term: 'Abflachen (Flattening)', definition: 'Aus einem Higher-Order-Observable wird ein normales: Der Operator abonniert die inneren Observables und reicht ihre Werte in einen Ausgabestrom weiter.' }
+  - { term: 'Projektionsfunktion (project)', definition: 'Die Funktion, die du dem Operator gibst, zum Beispiel `q => api.search(q)`. Sie bekommt den äußeren Wert und gibt ein inneres Observable (oder eine Promise, ein Array) zurück.' }
+  - { term: 'Race Condition', definition: 'Ein Wettrennen: Mehrere Requests laufen gleichzeitig, und eine ältere Antwort kommt zuletzt an. Sie überschreibt dann das richtige Ergebnis.' }
+  - { term: 'Marble-Diagramm', definition: 'Zeichnung eines Stroms auf einer Zeitachse von links nach rechts. Kreise sind Werte, ein senkrechter Strich ist complete, ein Kreuz ist error oder ein Abbruch.' }
+  - { term: 'concurrent', definition: 'Zweites Argument von mergeMap: wie viele innere Observables höchstens gleichzeitig abonniert sind. Standard ist `Infinity`. Weitere Werte warten im Puffer.' }
+  - { term: 'TestScheduler', definition: 'Werkzeug aus `rxjs/testing`. Lässt Zeit virtuell laufen und vergleicht Ströme mit Marble-Strings wie `-a--b|`.' }
+related:
+  - angular/rxjs-grundlagen
+  - angular/subjects
+  - angular/rxjs-operatoren
+  - angular/signals-und-rxjs
+  - angular/resource
+  - angular/rxjs-kombinieren
+  - angular/rxjs-fehler-cleanup
+  - angular/httpclient
+  - angular/kommunikation-strategien
+  - performance/requests-planen
+interview:
+  - question: 'Was ist ein Higher-Order-Observable, und was machen switchMap und Co. damit?'
+    level: leicht
+    kind: Definition
+    short: |
+      Ein Observable, dessen Werte selbst Observables sind. Das passiert, wenn ich mit `map` aus jedem Suchbegriff einen HTTP-Request mache: Ich bekomme `Observable<Observable<T>>`, und niemand abonniert die Requests. Die *Map-Operatoren mappen und flachen ab: Sie abonnieren jedes innere Observable selbst und reichen dessen Werte in einen einzigen Strom weiter.
+    detail: |
+      Die vier Operatoren unterscheiden sich nur darin, wie sie mit mehreren inneren Observables gleichzeitig umgehen. Technisch ist jeder von ihnen `map` plus ein Abflach-Operator: `switchMap` entspricht `map` + `switchAll`, `mergeMap` = `map` + `mergeAll`, `concatMap` = `map` + `concatAll`, `exhaustMap` = `map` + `exhaustAll`.
+
+      Weil `HttpClient` cold ist, startet ein Request erst beim Abonnieren. Mit `map` allein wird also kein einziger Request geschickt.
+    pitfalls:
+      - 'Zu glauben, `map(q => http.get(…))` schicke schon Requests.'
+      - 'Das Problem mit einem `subscribe` im `subscribe` zu lösen.'
+  - question: 'Was ist der Unterschied zwischen switchMap, mergeMap, concatMap und exhaustMap?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Alle vier starten für jeden Wert ein inneres Observable, zum Beispiel einen Request. Sie unterscheiden sich darin, was passiert, wenn ein neuer Wert kommt, während der vorige noch läuft: switchMap bricht den alten ab und nimmt den neuen, gut für Suche. mergeMap lässt alle parallel laufen, gut für unabhängige Aufgaben. concatMap stellt den neuen hinten an und hält die Reihenfolge, gut fürs Speichern. exhaustMap ignoriert den neuen, bis der alte fertig ist, gut gegen Doppelklicks.
+    detail: |
+      Folgen für die Ausgabe:
+
+      - **switchMap:** nur Ergebnisse des neuesten Auftrags, ältere werden per `unsubscribe()` abgebrochen.
+      - **mergeMap:** alle Ergebnisse, in der Reihenfolge, in der die Aufträge fertig werden. Mit `mergeMap(fn, 3)` höchstens drei gleichzeitig.
+      - **concatMap:** alle Ergebnisse in Eingabe-Reihenfolge. Wartende Werte liegen in einem Puffer ohne Grenze. Es ist `mergeMap` mit `concurrent = 1`.
+      - **exhaustMap:** nur Ergebnisse von Aufträgen, die starten durften. Werte während eines laufenden Auftrags fallen weg, die Projektionsfunktion läuft für sie gar nicht.
+    pitfalls:
+      - 'mergeMap für eine Suche: Die langsamste alte Antwort kann zuletzt ankommen.'
+      - 'switchMap zum Speichern: Ein Abbruch im Browser macht nichts beim Server rückgängig.'
+  - question: 'Warum nimmst du switchMap für eine Suche, aber nicht zum Speichern?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Bei der Suche zählt nur das Ergebnis zum neuesten Begriff. Alte Requests abzubrechen spart Netz und verhindert, dass eine späte alte Antwort das richtige Ergebnis überschreibt. Beim Speichern ist jeder Request ein Auftrag, der ankommen soll. switchMap bricht ihn nur im Browser ab: Hat der Server ihn schon bekommen, wird er trotzdem ausgeführt, und die App weiß nicht, ob. Zum Speichern nehme ich concatMap, gegen Doppelklicks exhaustMap.
+    detail: |
+      Laut Angular-Guide bricht `unsubscribe()` einen laufenden `HttpClient`-Request ab. Das ist ein Abbruch auf der Client-Seite. Ob der Server den Request schon verarbeitet hat, hängt vom Zeitpunkt ab. Bei Lesen ist das egal, bei Schreiben entsteht ein unklarer Zustand.
+
+      Mit concatMap laufen Speichervorgänge nacheinander und in der Reihenfolge der Eingabe. Damit gilt am Ende der letzte Stand.
+    pitfalls:
+      - 'Zu glauben, ein abgebrochener POST sei beim Server nie angekommen.'
+      - 'mergeMap zum Speichern: Parallele Requests kann der Server in anderer Reihenfolge verarbeiten.'
+  - question: 'Was gibt dieser Code aus, und wann?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // Eingabe:  a bei 0 s, b bei 1 s, c bei 3,5 s
+        // Anfrage a dauert 3 s, b und c je 1 s.
+        // Jede Anfrage liefert ihren Buchstaben groß.
+        eingabe$.pipe(concatMap((x) => anfrage(x))).subscribe(console.log);
+    short: |
+      A bei 3 s, B bei 4 s, C bei 5 s. concatMap startet b erst, wenn a fertig ist (3 s), und c erst, wenn b fertig ist (4 s). Die Reihenfolge bleibt a, b, c, auch wenn b für sich schneller wäre.
+    detail: |
+      Zum Vergleich mit derselben Eingabe:
+
+      - **switchMap:** B bei 2 s, C bei 4,5 s. a wird bei 1 s abgebrochen.
+      - **mergeMap:** B bei 2 s, A bei 3 s, C bei 4,5 s.
+      - **exhaustMap:** A bei 3 s, C bei 4,5 s. b kommt, während a läuft, und wird ignoriert. c kommt nach dem Ende von a und darf starten.
+
+      Die Werte sind mit dem echten RxJS 7.8.2 und dem TestScheduler nachgerechnet.
+    pitfalls:
+      - 'Zu glauben, concatMap verwerfe b, weil a noch läuft. Das macht exhaustMap.'
+  - question: 'Nach dem ersten Serverfehler findet die Suche nichts mehr. Was ist falsch?'
+    level: schwer
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        hits = toSignal(
+          this.query$.pipe(
+            debounceTime(300),
+            switchMap((q) => this.api.search(q)),
+            catchError(() => of([])),
+          ),
+          { initialValue: [] },
+        );
+    short: |
+      `catchError` steht in der äußeren Kette. Ein Fehler im Request läuft durch switchMap in den äußeren Strom, und der endet mit dem Fehler. `catchError` ersetzt ihn durch `of([])`, das sofort fertig ist. Die Kette ist damit beendet, neue Suchbegriffe kommen nicht mehr an. Richtig ist `catchError` im inneren `pipe`: `switchMap((q) => this.api.search(q).pipe(catchError(() => of([]))))`.
+    detail: |
+      Ein Fehler eines inneren Observables wird an den Ausgabestrom weitergegeben. Damit endet das Abo auf die Quelle, und alle inneren Abos werden abgemeldet. Im inneren `pipe` fängt `catchError` den Fehler ab, bevor er den Operator erreicht. Nur dieser eine Request endet dann mit `[]`, der äußere Strom lebt weiter.
+
+      Mehr zu Fehlerstrategien wie `retry` in [Fehlerbehandlung und Race Conditions](/angular/rxjs-fehler-cleanup/).
+    pitfalls:
+      - 'Zu glauben, `catchError` repariere den Strom und er laufe danach weiter.'
+  - question: 'Wie verhinderst du, dass ein Doppelklick auf „Stellplatz buchen“ zwei Buchungen erzeugt?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Im Client mit exhaustMap: Klicks in einen Subject, `exhaustMap(() => api.book(id))`. Solange die Buchung läuft, werden weitere Klicks ignoriert, es entsteht kein zweiter POST. Zusätzlich deaktiviere ich den Button, damit der Nutzer sieht, dass es läuft. Gegen zwei Tabs oder ein Netzwerk-Retry hilft nur der Server, zum Beispiel mit einer eindeutigen Buchungs-ID, die er nur einmal annimmt.
+    detail: |
+      Die anderen Operatoren passen nicht: mergeMap schickt jeden Klick als POST, concatMap schickt sie nacheinander, also auch doppelt. switchMap bricht nur das Warten im Browser ab, die POSTs sind trotzdem unterwegs.
+
+      `[disabled]` allein ist eine Anzeige, keine Garantie im Datenfluss: Ein Aufruf aus einem Tastenkürzel oder einem zweiten Button umgeht ihn. exhaustMap sichert den Strom selbst ab.
+    pitfalls:
+      - 'switchMap gegen Doppelklicks zu nehmen.'
+      - 'Sich nur auf den Client zu verlassen.'
+  - question: 'switchMap mit fetch statt HttpClient: Wird der alte Request abgebrochen?'
+    level: schwer
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        query$.pipe(
+          switchMap((q) => fetch(`/api/garages?q=${encodeURIComponent(q)}`).then((r) => r.json())),
+        );
+    short: |
+      Nein. Die Projektionsfunktion gibt eine Promise zurück. switchMap meldet sich zwar ab und ignoriert das alte Ergebnis, also gibt es keine Race Condition. Aber eine Promise lässt sich nicht abbrechen, der Request läuft im Netz weiter. Abbrechen geht nur mit einem Observable, dessen Teardown abbricht, etwa `HttpClient`, oder mit einem `AbortController`.
+    detail: |
+      Die *Map-Operatoren akzeptieren jedes `ObservableInput`: Observable, Promise, Array, Iterable. Eine Promise wird intern in ein Observable umgewandelt. Sein Teardown kann nur das Ergebnis verwerfen, nicht die Arbeit dahinter.
+
+      Wer `fetch` braucht, baut ein Observable mit `new Observable(...)`, das im Teardown `controller.abort()` aufruft. Oder er nimmt `resource()` mit `abortSignal`, siehe [Resource](/angular/resource/).
+    pitfalls:
+      - 'Zu glauben, switchMap breche jede Art von Arbeit ab.'
+exercises:
+  - title: 'Vorhersage: Was kommt aus jedem Operator?'
+    task: |
+      In der Parkhaus-App startet jeder Wert eine Anfrage. Eingabe: `x` bei 0 s, `y` bei 0,5 s, `z` bei 2,5 s. Anfrage `x` dauert 2 s, `y` 1 s, `z` 0,5 s. Jede Anfrage liefert ihren Buchstaben groß.
+
+      Schreib für switchMap, mergeMap, concatMap und exhaustMap auf, welche Werte wann ankommen.
+    goal: |
+      Für jeden Operator die Ausgabe mit Zeitpunkten, und für jeden ignorierten oder abgebrochenen Wert die Begründung.
+    hint: |
+      Zeichne zuerst die Balken der drei Anfragen, als ob sie sofort starten. Frag dann für jeden Operator: Was passiert mit `y` bei 0,5 s, solange `x` läuft? Und läuft bei 2,5 s noch etwas?
+    solution:
+      lang: text
+      code: |
+        switchMap:  Y bei 1,5 s, Z bei 3 s
+                    (x bei 0,5 s abgebrochen)
+        mergeMap:   Y bei 1,5 s, X bei 2 s, Z bei 3 s
+        concatMap:  X bei 2 s, Y bei 3 s, Z bei 3,5 s
+                    (y wartet bis 2 s, z wartet bis 3 s)
+        exhaustMap: X bei 2 s, Z bei 3 s
+                    (y ignoriert, x lief noch)
+    explanation: |
+      switchMap meldet sich bei `y` von `x` ab, `y` läuft 0,5 bis 1,5 s, `z` 2,5 bis 3 s. mergeMap lässt alles laufen, die Ausgabe folgt den Endzeiten: `Y` vor `X`. concatMap startet `y` erst beim Ende von `x` (2 s) und `z` beim Ende von `y` (3 s), obwohl `z` schon bei 2,5 s kam. Bei exhaustMap kommt `y`, während `x` läuft, und fällt weg. `z` kommt nach dem Ende von `x` und darf starten. Nachgerechnet mit dem TestScheduler von RxJS 7.8.2.
+  - title: 'Entscheiden: Welcher Operator passt?'
+    task: |
+      Wähle für jede Aufgabe der Parkhaus-App einen Operator und begründe in einem Satz:
+
+      1. Beim Tippen in der Suche Treffer laden.
+      2. Der Nutzer schaltet Favoriten schnell an und aus, jeder Klick schickt ein PUT.
+      3. Für 12 ausgewählte Parkhäuser die Auslastung laden, höchstens 4 Requests gleichzeitig.
+      4. Der Button „Stellplatz buchen“.
+      5. Beim Klick auf ein Parkhaus in der Liste dessen Details laden.
+      6. Der Button „Aktualisieren“, der die Liste neu lädt. Ein Laden dauert bis zu 3 s.
+    goal: |
+      Sechs Operatoren mit Begründung. Bei 6 gibt es zwei vertretbare Antworten.
+    hint: |
+      Stell bei jeder Aufgabe die eine Frage: Was soll passieren, wenn ein neuer Wert kommt, während der vorige Auftrag noch läuft?
+    solution:
+      lang: text
+      code: |
+        1. switchMap: nur der neueste Begriff zählt.
+        2. concatMap: Reihenfolge der Schreibvorgänge muss bleiben.
+        3. mergeMap(fn, 4): unabhängig, parallel, mit Limit.
+        4. exhaustMap: weitere Klicks ignorieren, solange gebucht wird.
+        5. switchMap: Details zum alten Klick sind wertlos.
+        6. exhaustMap: das laufende Laden reicht, Klicks dazwischen
+           wären doppelte Arbeit.
+           (switchMap ist auch vertretbar, wenn jeder Klick
+           wirklich frisch laden soll.)
+    explanation: |
+      Bei Lesen (1, 5) ist ein altes Ergebnis wertlos, also abbrechen. Bei Schreiben (2) zählt jeder Auftrag und seine Reihenfolge, also anstellen. Unabhängige Aufgaben (3) dürfen parallel laufen, das Limit schützt Server und Browser. Wo ein laufender Auftrag schon genau das liefert, was der neue Klick will (4, 6), ignorieren. Bei 6 entscheidet das Produkt: Will der Nutzer „irgendwann frisch“, reicht exhaustMap. Will er „ab jetzt frisch“, nimmt man switchMap.
+  - title: 'Fehler beheben: Details mit subscribe im subscribe'
+    task: |
+      Die Detailansicht lädt die Auslastung des gewählten Parkhauses. Wechselt der Nutzer schnell zwischen Parkhäusern, zeigt sie manchmal das falsche. Nach dem Verlassen der Seite kommen noch Antworten an. Repariere den Code.
+    start:
+      lang: ts
+      code: |
+        export class GarageDetail {
+          private api = inject(GarageApi);
+          garageId = input.required<string>();
+          occupancy = signal<Occupancy | null>(null);
+
+          constructor() {
+            toObservable(this.garageId).subscribe((id) => {
+              this.api.occupancy(id).subscribe((o) => this.occupancy.set(o));
+            });
+          }
+        }
+    goal: |
+      Eine Kette ohne verschachteltes `subscribe`. Ein Wechsel bricht den alten Request ab, und beim Zerstören der Komponente wird alles abgemeldet.
+    hint: |
+      Welcher Operator verwirft den alten Auftrag? Und welches Werkzeug aus der RxJS-Interop meldet sich beim Zerstören selbst ab?
+    solution:
+      lang: ts
+      code: |
+        export class GarageDetail {
+          private api = inject(GarageApi);
+          garageId = input.required<string>();
+
+          occupancy = toSignal(
+            toObservable(this.garageId).pipe(
+              switchMap((id) => this.api.occupancy(id)),
+            ),
+            { initialValue: null },
+          );
+        }
+    explanation: |
+      Im alten Code startete jede neue ID ein inneres Abo, das niemand beendete. Antworten kamen in beliebiger Reihenfolge an, und die letzte gewann, auch wenn sie zu einer alten ID gehörte. Das äußere Abo lief nach dem Zerstören weiter.
+
+      `switchMap` meldet sich beim Wechsel vom alten Request ab, `HttpClient` bricht ihn ab. `toSignal()` abonniert einmal und meldet sich beim Zerstören der Komponente ab, damit auch vom inneren Request. Mit `httpResource()` und einer URL aus `this.garageId()` ginge es noch kürzer, siehe [Resource](/angular/resource/).
+  - title: 'Code vervollständigen: Vergleich mit Limit'
+    task: |
+      Die Vergleichsansicht bekommt eine Liste von IDs. Lade für jede die Auslastung, höchstens 2 gleichzeitig, und gib nach jeder Antwort die bisher geladene Liste aus. Wählt der Nutzer neue Parkhäuser, soll der alte Vergleich abbrechen.
+    start:
+      lang: ts
+      code: |
+        private compare$ = new Subject<string[]>();
+
+        results = toSignal(
+          this.compare$.pipe(
+            // ???
+          ),
+          { initialValue: [] as Occupancy[] },
+        );
+    goal: |
+      Bei `['a', 'b', 'c']` laufen erst zwei Requests, der dritte startet, sobald einer fertig ist. Eine neue Auswahl bricht alle offenen ab.
+    hint: |
+      Zwei Ebenen, zwei Fragen: Was passiert mit dem alten Vergleich, wenn ein neuer kommt? Und wie laufen die Requests innerhalb eines Vergleichs?
+    solution:
+      lang: ts
+      code: |
+        results = toSignal(
+          this.compare$.pipe(
+            switchMap((ids) =>
+              from(ids).pipe(
+                mergeMap((id) => this.api.occupancy(id), 2),
+                scan((list, o) => [...list, o], [] as Occupancy[]),
+              ),
+            ),
+          ),
+          { initialValue: [] as Occupancy[] },
+        );
+    explanation: |
+      Außen `switchMap`: Ein neuer Vergleich macht den alten wertlos. Das Abmelden vom alten inneren Observable meldet auch alle Requests darin ab. Innen macht `from(ids)` aus dem Array einen Strom von IDs. `mergeMap(…, 2)` abonniert höchstens zwei Requests gleichzeitig, die übrigen IDs warten im Puffer. `scan` sammelt die Antworten in der Reihenfolge, in der sie fertig werden. Wer die Reihenfolge der IDs braucht, sortiert im Template oder nimmt `concatMap`, das aber nichts parallel lädt.
+quiz:
+  - question: 'Eingabe a bei 0 s, b bei 1 s. Anfrage a dauert 3 s, b dauert 1 s. Was liefert switchMap?'
+    kind: Vorhersage
+    options:
+      - 'B bei 2 s'
+      - 'B bei 2 s, A bei 3 s'
+      - 'A bei 3 s, B bei 4 s'
+      - 'A bei 3 s'
+    answer: 0
+    explanation: |
+      Bei b meldet sich switchMap von a ab, a liefert nie etwas. b läuft von 1 bis 2 s. „B, dann A“ ist mergeMap, „A, dann B“ concatMap, „nur A“ exhaustMap. Das Missverständnis: switchMap warte, bis a fertig ist, und schalte dann um.
+  - question: 'Der Nutzer klickt dreimal schnell auf „Buchen“, der Code nutzt `exhaustMap(() => api.book(id))`. Wie oft wird `api.book` aufgerufen?'
+    kind: Vorhersage
+    options:
+      - 'Einmal'
+      - 'Dreimal, zwei Requests werden abgebrochen'
+      - 'Dreimal, zwei Antworten werden verworfen'
+      - 'Zweimal'
+    answer: 0
+    explanation: |
+      Laut Quelltext ruft exhaustMap die Projektionsfunktion nur auf, wenn kein inneres Abo läuft. Für die zwei weiteren Klicks entsteht gar kein Observable, also kein Request. „Abgebrochen“ wäre switchMap, „Antworten verworfen“ ist die Vorstellung, der Operator filtere erst die Ergebnisse.
+  - question: '`concatMap(fn)` verhält sich wie `mergeMap(fn, 1)`.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 0
+    explanation: |
+      Richtig. Laut Doku ist concatMap gleichwertig mit mergeMap und `concurrent = 1`, im Quelltext von RxJS 7.8 ruft concatMap genau das auf. Das Missverständnis: concatMap sei ein eigener Mechanismus. Es ist mergeMap mit Warteschlange und einem Platz.
+  - question: 'Was kann bei einer Suche mit mergeMap passieren?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        hits = toSignal(
+          this.query$.pipe(
+            debounceTime(300),
+            mergeMap((q) => this.api.search(q)),
+          ),
+          { initialValue: [] },
+        );
+    options:
+      - 'Die Treffer zu einem alten Begriff überschreiben die zum neuen'
+      - 'Nichts, debounceTime verhindert parallele Requests'
+      - 'Die Suche findet nach dem ersten Treffer nichts mehr'
+      - 'Jeder Tastendruck schickt sofort einen Request'
+    answer: 0
+    explanation: |
+      `debounceTime` verringert die Zahl der Requests, aber zwei Begriffe mit genug Pause dazwischen laufen trotzdem parallel. mergeMap reicht jede Antwort weiter. Kommt die alte zuletzt an, zeigt die Liste falsche Treffer. Das Missverständnis: Entprellen ersetze das Abbrechen.
+  - question: 'Wann sendet `quelle$.pipe(mergeMap(fn))` complete?'
+    options:
+      - 'Wenn die Quelle fertig ist und alle inneren Observables fertig sind'
+      - 'Sobald die Quelle fertig ist'
+      - 'Sobald das erste innere Observable fertig ist'
+      - 'Nie, abgeflachte Ströme enden nicht'
+    answer: 0
+    explanation: |
+      Im Quelltext prüft mergeMap bei jedem Ende: Quelle fertig, Puffer leer, kein aktives inneres Abo. Erst dann complete. Darum endet `from([1, 2]).pipe(mergeMap(id => http.get(…)))` erst, wenn beide Requests da sind. Das Missverständnis: Das Ende der Quelle beende auch laufende Aufträge.
+  - question: 'Ein Request im inneren Observable von switchMap schlägt fehl, ohne catchError. Was passiert?'
+    options:
+      - 'Der ganze Strom endet mit dem Fehler, weitere Eingaben werden nicht mehr verarbeitet'
+      - 'Nur dieser Request fällt aus, der nächste Begriff funktioniert wieder'
+      - 'switchMap versucht den Request automatisch erneut'
+      - 'Der Fehler wird still ignoriert'
+    answer: 0
+    explanation: |
+      Ein Fehler eines inneren Observables geht an den Ausgabestrom, der damit endet. Der Operator meldet sich von der Quelle ab. Damit nur der eine Request ausfällt, gehört `catchError` in das innere `pipe`. Wiederholen macht nur `retry`, nie der Operator selbst.
+  - question: 'Wird bei `switchMap(q => this.http.get(…))` ein laufender Request im Netz abgebrochen, wenn ein neuer Begriff kommt?'
+    options:
+      - 'Ja, unsubscribe bricht laut Angular-Guide den laufenden Request ab'
+      - 'Nein, nur die Antwort wird verworfen'
+      - 'Nur mit withFetch()'
+      - 'Nur, wenn der Request länger als 300 ms läuft'
+    answer: 0
+    explanation: |
+      Der HTTP-Guide sagt: Unsubscribe bricht den laufenden Request ab. switchMap meldet sich vom alten inneren Observable ab, bevor es das neue abonniert. „Nur verworfen“ stimmt bei einer Promise (`fetch(...)` als Rückgabe), die sich nicht abbrechen lässt.
+  - question: 'Die resultSelector-Überladung, etwa `switchMap(q => api.search(q), (q, hits) => …)`, ist in RxJS 7 deprecated.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 0
+    explanation: |
+      Richtig. Im Quelltext von RxJS 7.8 tragen diese Überladungen bei allen vier Operatoren den Hinweis, dass der Parameter in v8 entfernt wird. Ersatz ist ein `map` im inneren `pipe`, das den äußeren Wert aus der Closure kennt. Sie funktionieren noch, sollten in neuem Code aber nicht mehr stehen.
+sources:
+  - { title: 'RxJS: switchMap (API)', url: 'https://rxjs.dev/api/operators/switchMap' }
+  - { title: 'RxJS: mergeMap (API, concurrent)', url: 'https://rxjs.dev/api/operators/mergeMap' }
+  - { title: 'RxJS: concatMap (API)', url: 'https://rxjs.dev/api/operators/concatMap' }
+  - { title: 'RxJS: exhaustMap (API)', url: 'https://rxjs.dev/api/operators/exhaustMap' }
+  - { title: 'RxJS: switchScan (API)', url: 'https://rxjs.dev/api/operators/switchScan' }
+  - { title: 'RxJS: mergeScan (API)', url: 'https://rxjs.dev/api/operators/mergeScan' }
+  - { title: 'RxJS: exhaustAll (API)', url: 'https://rxjs.dev/api/operators/exhaustAll' }
+  - { title: 'RxJS: Deprecation des resultSelector', url: 'https://rxjs.dev/deprecations/resultSelector' }
+  - { title: 'RxJS: Testing RxJS Code with Marble Diagrams', url: 'https://rxjs.dev/guide/testing/marble-testing' }
+  - { title: 'RxJS-Quelltext 7.8.2: mergeInternals.ts (Puffer, concurrent, complete)', url: 'https://github.com/ReactiveX/rxjs/blob/7.8.2/src/internal/operators/mergeInternals.ts' }
+  - { title: 'RxJS-Quelltext 7.8.2: switchMap.ts', url: 'https://github.com/ReactiveX/rxjs/blob/7.8.2/src/internal/operators/switchMap.ts' }
+  - { title: 'RxJS-Quelltext 7.8.2: exhaustMap.ts', url: 'https://github.com/ReactiveX/rxjs/blob/7.8.2/src/internal/operators/exhaustMap.ts' }
+  - { title: 'Angular: Making HTTP requests (Abbruch beim unsubscribe)', url: 'https://angular.dev/guide/http/making-requests' }
+  - { title: 'Angular: RxJS interop with Angular signals (toSignal, toObservable)', url: 'https://angular.dev/ecosystem/rxjs-interop' }
+  - { title: 'Angular: takeUntilDestroyed (API)', url: 'https://angular.dev/api/core/rxjs-interop/takeUntilDestroyed' }
+  - { title: 'Angular: Reactive data fetching with httpResource', url: 'https://angular.dev/guide/http/http-resource' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { VierOperatorenPlayground, BuchenDoppelklickPlayground } from '@/components/react/demos/angular/HigherOrderMappingPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Oft soll ein Wert eine **asynchrone Aufgabe** starten: Ein Suchbegriff startet einen HTTP-Request, ein Klick eine Buchung, eine ausgewählte ID das Laden von Details. Der Wert kommt aus einem Observable, die Aufgabe ist selbst wieder ein Observable.
+
+RxJS hat dafür vier Operatoren: `switchMap`, `mergeMap`, `concatMap` und `exhaustMap`. Sie sehen fast gleich aus und verhalten sich doch sehr verschieden. Der Unterschied steckt in **einer** Frage, die diese Lektion Schritt für Schritt herleitet.
+
+Das Beispiel: eine **Smart-City-App für Parkhäuser**, wie in [Observables](/angular/rxjs-grundlagen/). Sie bekommt nacheinander eine Suche, Favoriten, einen Vergleich und einen Button zum Buchen. Jede Funktion braucht einen anderen Operator. Was ein Observable und ein Abo sind, setzt diese Lektion voraus.
+
+## Schritt 1: Suchen, der naive Weg
+
+Die App hat ein Suchfeld für Parkhäuser. Ein Service holt die Treffer per HTTP (vereinfacht, wie man Services baut, steht in [HttpClient](/angular/httpclient/)):
+
+```ts
+// garage-api.ts
+@Injectable({ providedIn: 'root' })
+export class GarageApi {
+  private http = inject(HttpClient);
+
+  search(q: string) {
+    return this.http.get<Garage[]>('/api/garages', { params: { q } });
+  }
+}
+```
+
+Die Komponente hat den Suchbegriff als Signal und macht daraus mit `toObservable()` einen Strom (die Brücke erklärt [Signals im Einsatz](/angular/signals-und-rxjs/)). Für jeden Begriff will sie suchen. Der erste Gedanke: im `subscribe` noch ein `subscribe`.
+
+<div className="code-num">
+
+```ts
+export class GarageSearch {
+  private api = inject(GarageApi);
+  query = signal('');                       // aus dem Suchfeld
+  private query$ = toObservable(this.query);
+  hits = signal<Garage[]>([]);
+
+  constructor() {
+    this.query$.subscribe((q) => {
+      this.api.search(q).subscribe((garages) => {
+        this.hits.set(garages);
+      });
+    });
+  }
+}
+```
+
+</div>
+
+- **Zeile 4:** `query$` liefert jeden neuen Suchbegriff. Das ist das **äußere** Observable: Seine Werte lösen Aufgaben aus.
+- **Zeile 8:** Das äußere Abo. Es läuft, solange niemand es beendet, hier also für immer.
+- **Zeile 9:** Für jeden Begriff ein neues Abo auf den Request. Erst dieses `subscribe()` schickt den Request ab, denn `HttpClient` ist cold. Das ist das **innere** Observable.
+- **Zeile 10:** Jede Antwort, die ankommt, landet in der Liste. Egal, zu welchem Begriff sie gehört.
+
+Das sieht harmlos aus. Tippt der Nutzer „H“, „Ha“, „Haf“, laufen drei Requests gleichzeitig. Was dann passieren kann:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="nghm-race-title">
+    <title id="nghm-race-title">Zeitachse von 0 bis 2 Sekunden. Der Nutzer tippt H bei 0, Ha bei 0,3 und Haf bei 0,6 Sekunden. Drei Requests laufen parallel: H braucht 2 Sekunden, Ha 1 Sekunde, Haf 0,4 Sekunden. Die Antworten kommen in der Reihenfolge Haf, Ha, H an. Die Liste zeigt am Ende die Treffer für H, obwohl Haf im Feld steht.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="70" y="12" textAnchor="middle" fontSize="10.5" fill="#4a3a55">0 s</text>
+      <text x="205" y="12" textAnchor="middle" fontSize="10.5" fill="#4a3a55">1 s</text>
+      <text x="340" y="12" textAnchor="middle" fontSize="10.5" fill="#4a3a55">2 s</text>
+      <path d="M70 18 V140 M205 18 V140 M340 18 V140" stroke="#d9cfe0" strokeDasharray="3 3" />
+
+      <text x="4" y="36" fontSize="11" fontWeight="700">Tippen</text>
+      <path d="M62 32 H352" stroke="#8c7799" strokeWidth="1.3" />
+      <rect x="58" y="24" width="24" height="16" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="70" y="36" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">H</text>
+      <rect x="99" y="24" width="24" height="16" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="111" y="36" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">Ha</text>
+      <rect x="136" y="24" width="30" height="16" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="151" y="36" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">Haf</text>
+
+      <text x="4" y="62" fontSize="10.5" fill="#4a3a55">Request H</text>
+      <rect x="70" y="55" width="270" height="8" rx="4" fill="#1d5fa8" />
+      <text x="4" y="80" fontSize="10.5" fill="#4a3a55">Request Ha</text>
+      <rect x="111" y="73" width="135" height="8" rx="4" fill="#1d5fa8" />
+      <text x="4" y="98" fontSize="10.5" fill="#4a3a55">Req. Haf</text>
+      <rect x="151" y="91" width="54" height="8" rx="4" fill="#1d5fa8" />
+
+      <text x="4" y="126" fontSize="11" fontWeight="700">Liste</text>
+      <path d="M62 122 H352" stroke="#8c7799" strokeWidth="1.3" />
+      <rect x="190" y="114" width="30" height="16" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="205" y="126" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">Haf</text>
+      <rect x="234" y="114" width="24" height="16" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="246" y="126" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">Ha</text>
+      <rect x="326" y="114" width="24" height="16" rx="8" fill="#fbe9df" stroke="#a8380b" strokeWidth="1.6" />
+      <text x="338" y="126" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#a8380b">H</text>
+      <text x="338" y="146" textAnchor="end" fontSize="10.5" fill="#a8380b">zuletzt: falsch</text>
+    </g>
+  </svg>
+  <figcaption>Schema mit angenommenen Antwortzeiten. Jede Zeile ist ein Strom auf der Zeitachse (Marble-Diagramm).</figcaption>
+</figure>
+
+Vier Probleme stecken in dem Code:
+
+- **Race Condition:** Die Antworten kommen in beliebiger Reihenfolge. Die letzte gewinnt, auch wenn sie zu „H“ gehört. Der Nutzer sieht falsche Treffer.
+- **Kein Abbruch:** Die Requests für „H“ und „Ha“ sind wertlos, sobald „Haf“ im Feld steht. Sie laufen trotzdem weiter und belasten Netz und Server.
+- **Kein Aufräumen:** Wird die Komponente zerstört, laufen das äußere Abo und alle offenen inneren weiter. Späte Antworten setzen noch Werte (ein Leck).
+- **Verschachtelt:** Jede Ebene braucht ihre eigene Fehlerbehandlung, und eine dritte Ebene macht es noch unübersichtlicher.
+
+## Schritt 2: map liefert Observables von Observables
+
+Statt zu verschachteln, soll eine **Kette** entstehen. Der erste Versuch ist `map`, das du aus [Operatoren](/angular/rxjs-operatoren/) kennst:
+
+<div className="code-num">
+
+```ts
+const requests$ = this.query$.pipe(
+  map((q) => this.api.search(q)),
+);
+// Typ: Observable<Observable<Garage[]>>
+
+requests$.subscribe((r) => console.log(r)); // Observable {…}, kein Request
+```
+
+</div>
+
+- **Zeile 2:** `map` ruft für jeden Begriff `search(q)` auf. Das Ergebnis ist ein Observable für den Request, aber kein Request. Es ist nur die Anleitung dafür.
+- **Zeile 4:** Darum ist der Typ ein **Observable von Observables**. Fachbegriff: **Higher-Order-Observable**.
+- **Zeile 6:** Im `subscribe` kommen Observables an, keine Parkhäuser. Niemand abonniert sie, also schickt `HttpClient` nie einen Request.
+
+Was fehlt, ist ein Schritt, der jedes innere Observable **abonniert** und dessen Werte in **einen** Strom weiterreicht. Das heißt **Abflachen** (Flattening): Aus `Observable<Observable<Garage[]>>` wird `Observable<Garage[]>`.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 232" role="img" aria-labelledby="nghm-ho-title">
+    <title id="nghm-ho-title">Zwei Abläufe. Oben, nur map: Die Suchbegriffe H und Ha werden zu zwei Observable-Kästchen im Ausgabestrom. Sie sind nicht abonniert, es läuft kein Request. Unten, map und abflachen: Der Operator abonniert für H und Ha je ein inneres Observable. Jedes liefert nach seiner Laufzeit eine Trefferliste. Beide Listen kommen in einem einzigen Ausgabestrom an.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="4" y="14" fontSize="11.5" fontWeight="700">A  nur map</text>
+      <text x="4" y="40" fontSize="10.5" fontFamily="ui-monospace, monospace">query$</text>
+      <path d="M70 36 H352" stroke="#8c7799" strokeWidth="1.3" />
+      <circle cx="110" cy="36" r="10" fill="#fbe3ee" stroke="#c21366" />
+      <text x="110" y="40" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">H</text>
+      <circle cx="210" cy="36" r="10" fill="#fbe3ee" stroke="#c21366" />
+      <text x="210" y="40" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">Ha</text>
+      <text x="4" y="82" fontSize="10.5" fontFamily="ui-monospace, monospace">Ausgabe</text>
+      <path d="M70 78 H352" stroke="#8c7799" strokeWidth="1.3" />
+      <path d="M110 47 V64 M210 47 V64" stroke="#4a3a55" strokeWidth="1.3" markerEnd="url(#nghm-a1)" />
+      <rect x="92" y="68" width="36" height="20" rx="4" fill="#ffffff" stroke="#1d5fa8" strokeDasharray="3 2" />
+      <text x="110" y="82" textAnchor="middle" fontSize="9.5" fill="#1d5fa8">Obs.</text>
+      <rect x="192" y="68" width="36" height="20" rx="4" fill="#ffffff" stroke="#1d5fa8" strokeDasharray="3 2" />
+      <text x="210" y="82" textAnchor="middle" fontSize="9.5" fill="#1d5fa8">Obs.</text>
+      <text x="70" y="104" fontSize="10.5" fill="#a8380b">nicht abonniert: kein Request, keine Daten</text>
+
+      <path d="M4 116 H356" stroke="#d9cfe0" />
+      <text x="4" y="134" fontSize="11.5" fontWeight="700">B  map + abflachen</text>
+      <text x="4" y="158" fontSize="10.5" fontFamily="ui-monospace, monospace">query$</text>
+      <path d="M70 154 H352" stroke="#8c7799" strokeWidth="1.3" />
+      <circle cx="110" cy="154" r="10" fill="#fbe3ee" stroke="#c21366" />
+      <text x="110" y="158" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">H</text>
+      <circle cx="210" cy="154" r="10" fill="#fbe3ee" stroke="#c21366" />
+      <text x="210" y="158" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">Ha</text>
+      <text x="4" y="182" fontSize="10" fill="#4a3a55">innen</text>
+      <rect x="110" y="174" width="90" height="8" rx="4" fill="#1d5fa8" />
+      <rect x="210" y="190" width="70" height="8" rx="4" fill="#1d5fa8" />
+      <text x="4" y="220" fontSize="10.5" fontFamily="ui-monospace, monospace">Ausgabe</text>
+      <path d="M70 216 H352" stroke="#8c7799" strokeWidth="1.3" />
+      <path d="M200 184 V203 M280 200 V203" stroke="#0e5c4b" strokeWidth="1.3" markerEnd="url(#nghm-a2)" />
+      <rect x="182" y="206" width="36" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="200" y="220" textAnchor="middle" fontSize="9.5" fontFamily="ui-monospace, monospace">[…]</text>
+      <rect x="262" y="206" width="36" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="280" y="220" textAnchor="middle" fontSize="9.5" fontFamily="ui-monospace, monospace">[…]</text>
+    </g>
+    <defs>
+      <marker id="nghm-a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+      <marker id="nghm-a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Oben ein Higher-Order-Observable, unten abgeflacht. Blaue Balken: laufende innere Observables (Requests).</figcaption>
+</figure>
+
+`switchMap`, `mergeMap`, `concatMap` und `exhaustMap` machen beides in einem Schritt: **mappen und abflachen**. Darum heißen sie zusammen **Higher-Order Mapping**. Die Funktion, die du ihnen gibst (`q => this.api.search(q)`), heißt **Projektionsfunktion**.
+
+## Schritt 3: switchMap für die Suche
+
+Für die Suche nimmst du `switchMap`. Die Komponente wird dadurch kürzer. Neu ist Zeile 6 bis 11:
+
+<div className="code-num">
+
+```ts
+export class GarageSearch {
+  private api = inject(GarageApi);
+  query = signal('');
+  private query$ = toObservable(this.query);
+
+  hits = toSignal(
+    this.query$.pipe(
+      switchMap((q) => this.api.search(q)), // neu
+    ),
+    { initialValue: [] },
+  );
+}
+```
+
+</div>
+
+- **Zeile 8:** Für jeden Begriff ruft `switchMap` die Projektionsfunktion auf und **abonniert** das Ergebnis selbst. Kommt ein neuer Begriff, solange der alte Request läuft, meldet es sich **zuerst** vom alten ab und abonniert dann den neuen.
+- **Was mit dem alten Request passiert:** Laut Angular-Guide bricht das Abmelden einen laufenden `HttpClient`-Request ab. Die alte Antwort kann also nie mehr ankommen. Die Race Condition aus Schritt 1 ist weg.
+- **Zeile 6 und 10:** `toSignal()` abonniert die Kette einmal und macht aus jedem Wert den neuen Signal-Wert. Bis zur ersten Antwort gilt `initialValue`. Wird die Komponente zerstört, meldet sich `toSignal()` ab. Das beendet auch den inneren Request. Stabil seit v20 (geprüft Dezember 2026, Angular 22.3).
+
+Alter und neuer Weg nebeneinander:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>subscribe im subscribe</span></p>
+
+```ts
+query$.subscribe((q) => {
+  api.search(q).subscribe((g) => {
+    hits.set(g);
+  });
+});
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>ein Operator abonniert innen</span></p>
+
+```ts
+hits = toSignal(
+  query$.pipe(
+    switchMap((q) => api.search(q)),
+  ),
+  { initialValue: [] },
+);
+```
+
+</div>
+</div>
+
+Gleich ist: Für jeden Begriff entsteht ein Abo auf einen Request. Anders ist, **wer** dieses innere Abo besitzt. Links gehört es niemandem, keiner beendet es. Rechts gehört es dem Operator: Er beendet es bei einem neuen Begriff und wenn das äußere Abo endet. Darum gibt es rechts weder Race Condition noch Leck.
+
+## Die eine Frage: Was, wenn der vorige Auftrag noch läuft?
+
+`switchMap` ist eine von vier Antworten auf dieselbe Frage. Alle vier Operatoren starten für jeden Wert ein inneres Observable. Sie unterscheiden sich **nur** darin:
+
+> Was passiert, wenn ein neuer Wert kommt, während der vorige Auftrag noch läuft?
+
+| Operator | Antwort | Bild |
+|---|---|---|
+| `switchMap` | den alten **abbrechen**, den neuen starten | umschalten |
+| `mergeMap` | beide **parallel** laufen lassen | zusammenführen |
+| `concatMap` | den neuen **hinten anstellen**, bis der alte fertig ist | aneinanderhängen |
+| `exhaustMap` | den neuen **ignorieren**, bis der alte fertig ist | erst ausschöpfen |
+
+Dieselbe Eingabe, vier Ausgaben. Werte `a` bei 0 s, `b` bei 1 s, `c` bei 3,5 s. Anfrage `a` dauert 3 s, `b` und `c` je 1 s. Jede Anfrage liefert ihren Buchstaben groß.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 266" role="img" aria-labelledby="nghm-four-title">
+    <title id="nghm-four-title">Marble-Diagramm mit Zeitachse 0 bis 5 Sekunden. Eingabe: a bei 0, b bei 1, c bei 3,5 Sekunden. Dauer, wenn sofort gestartet: a 3 Sekunden, b 1 Sekunde, c 1 Sekunde. switchMap gibt B bei 2 und C bei 4,5 Sekunden aus, a wird bei 1 Sekunde abgebrochen. mergeMap gibt B bei 2, A bei 3 und C bei 4,5 Sekunden aus, alle laufen parallel. concatMap gibt A bei 3, B bei 4 und C bei 5 Sekunden aus, b wartet bis 3 Sekunden, c bis 4 Sekunden. exhaustMap gibt A bei 3 und C bei 4,5 Sekunden aus, b wird ignoriert, weil a noch läuft.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <g fontSize="10.5" fill="#4a3a55" textAnchor="middle">
+        <text x="68" y="12">0 s</text>
+        <text x="122" y="12">1</text>
+        <text x="176" y="12">2</text>
+        <text x="230" y="12">3</text>
+        <text x="284" y="12">4</text>
+        <text x="338" y="12">5</text>
+      </g>
+      <path d="M68 18 V258 M122 18 V258 M176 18 V258 M230 18 V258 M284 18 V258 M338 18 V258" stroke="#e6dfeb" strokeDasharray="3 3" />
+
+      <text x="4" y="40" fontSize="11" fontWeight="700">Eingabe</text>
+      <path d="M60 36 H356" stroke="#8c7799" strokeWidth="1.3" />
+      <circle cx="68" cy="36" r="9" fill="#fbe3ee" stroke="#c21366" />
+      <text x="68" y="40" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">a</text>
+      <circle cx="122" cy="36" r="9" fill="#fbe3ee" stroke="#c21366" />
+      <text x="122" y="40" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">b</text>
+      <circle cx="257" cy="36" r="9" fill="#fbe3ee" stroke="#c21366" />
+      <text x="257" y="40" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">c</text>
+
+      <text x="4" y="66" fontSize="10.5" fill="#4a3a55">Dauer</text>
+      <rect x="68" y="54" width="162" height="7" rx="3.5" fill="#1d5fa8" opacity="0.55" />
+      <text x="234" y="61" fontSize="10" fill="#4a3a55">a 3 s</text>
+      <rect x="122" y="66" width="54" height="7" rx="3.5" fill="#1d5fa8" opacity="0.55" />
+      <text x="180" y="73" fontSize="10" fill="#4a3a55">b 1 s</text>
+      <rect x="257" y="78" width="54" height="7" rx="3.5" fill="#1d5fa8" opacity="0.55" />
+      <text x="315" y="85" fontSize="10" fill="#4a3a55">c 1 s</text>
+      <path d="M4 96 H356" stroke="#d9cfe0" />
+
+      <text x="4" y="118" fontSize="10.5" fontWeight="700" fontFamily="ui-monospace, monospace">switchMap</text>
+      <path d="M68 114 H356" stroke="#8c7799" strokeWidth="1.3" />
+      <text x="122" y="118" textAnchor="middle" fontSize="12" fontWeight="700" fill="#a8380b">✕</text>
+      <circle cx="176" cy="114" r="9" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="176" y="118" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">B</text>
+      <circle cx="311" cy="114" r="9" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="311" y="118" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">C</text>
+      <text x="68" y="136" fontSize="10" fill="#a8380b">a bei 1 s abgebrochen</text>
+
+      <text x="4" y="158" fontSize="10.5" fontWeight="700" fontFamily="ui-monospace, monospace">mergeMap</text>
+      <path d="M68 154 H356" stroke="#8c7799" strokeWidth="1.3" />
+      <circle cx="176" cy="154" r="9" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="176" y="158" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">B</text>
+      <circle cx="230" cy="154" r="9" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="230" y="158" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">A</text>
+      <circle cx="311" cy="154" r="9" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="311" y="158" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">C</text>
+      <text x="68" y="176" fontSize="10" fill="#4a3a55">alle parallel, B kommt vor A</text>
+
+      <text x="4" y="198" fontSize="10.5" fontWeight="700" fontFamily="ui-monospace, monospace">concatMap</text>
+      <path d="M68 194 H356" stroke="#8c7799" strokeWidth="1.3" />
+      <circle cx="230" cy="194" r="9" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="230" y="198" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">A</text>
+      <circle cx="284" cy="194" r="9" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="284" y="198" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">B</text>
+      <circle cx="338" cy="194" r="9" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="338" y="198" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">C</text>
+      <text x="68" y="216" fontSize="10" fill="#4a3a55">b wartet bis 3 s, c bis 4 s</text>
+
+      <text x="4" y="238" fontSize="10.5" fontWeight="700" fontFamily="ui-monospace, monospace">exhaustMap</text>
+      <path d="M68 234 H356" stroke="#8c7799" strokeWidth="1.3" />
+      <circle cx="230" cy="234" r="9" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="230" y="238" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">A</text>
+      <circle cx="311" cy="234" r="9" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="311" y="238" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">C</text>
+      <text x="68" y="256" fontSize="10" fill="#4a3a55">b ignoriert (a läuft noch), c darf starten</text>
+    </g>
+  </svg>
+  <figcaption>Ausgaben mit echtem RxJS 7.8.2 und dem TestScheduler nachgerechnet. ✕: Abbruch per unsubscribe.</figcaption>
+</figure>
+
+So liest du das Diagramm: Die Zeit läuft von links nach rechts. Rosa Kreise sind Werte der Eingabe, grüne Kreise Werte der Ausgabe. Die Balken zeigen, wie lange jede Anfrage braucht, **wenn sie sofort startet**. Wie Marble-Diagramme allgemein funktionieren, zeigt [Operatoren und Marble-Diagramme](/angular/rxjs-operatoren/).
+
+Was du daran ablesen kannst:
+
+- **switchMap** liefert nur Ergebnisse zum jeweils **neuesten** Wert. `A` kommt nie.
+- **mergeMap** liefert **alles**, aber in der Reihenfolge, in der die Anfragen **fertig** werden: `B` vor `A`.
+- **concatMap** liefert alles in der Reihenfolge der **Eingabe**. Dafür kommt alles später.
+- **exhaustMap** liefert nur Ergebnisse von Anfragen, die **starten durften**. `b` kam zu früh, `c` nach dem Ende von `a`.
+
+Probier es selbst. „Beispiel“ lädt genau die Eingabe aus der Abbildung. Wechsle dann den Operator: Die Eingabe bleibt, nur die Antwort auf die eine Frage ändert sich.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <VierOperatorenPlayground />
+</div>
+
+Achte auf die Spalte „jetzt“: Bei `concatMap` siehst du gestrichelt, wie lange ein Wert in der Warteschlange stand. Bei `exhaustMap` startet ein ignorierter Wert gar keine Anfrage.
+
+<Stufe nr={2} />
+
+## Was im Operator passiert: innere Abos
+
+Jeder der vier Operatoren abonniert die Quelle genau einmal, sobald du das Ergebnis abonnierst. Für jeden Wert der Quelle entscheidet er dann, ob und wann er die Projektionsfunktion aufruft und das innere Observable abonniert. Das steht so im Quelltext von RxJS 7.8.2 (Interna, können sich ändern; das Verhalten selbst ist dokumentiert):
+
+| Operator | neuer Wert, während ein inneres Abo läuft | Projektionsfunktion läuft … | inneres Abo endet durch … |
+|---|---|---|---|
+| `switchMap` | altes `unsubscribe()`, dann neues abonnieren | sofort | sein complete, den nächsten Wert, das Ende des Ganzen |
+| `mergeMap` | zusätzlich abonnieren (bis zum Limit) | sofort, über dem Limit später | sein complete, das Ende des Ganzen |
+| `concatMap` | Wert in den Puffer | erst, wenn das vorige fertig ist | sein complete, das Ende des Ganzen |
+| `exhaustMap` | Wert verwerfen | nur, wenn gerade keins läuft | sein complete, das Ende des Ganzen |
+
+„Ende des Ganzen“ heißt: Du meldest dich vom Ergebnis ab, oder ein Fehler beendet es. Dann meldet der Operator sich von der Quelle und von **allen** laufenden inneren Observables ab. In Angular übernimmt das `toSignal()` oder `takeUntilDestroyed()`, wenn die Komponente zerstört wird.
+
+Zwei Folgen, die man leicht übersieht:
+
+- **Die Projektionsfunktion läuft nicht immer sofort.** Bei `concatMap` und bei `mergeMap` über dem Limit speichert der Operator den **Wert**, nicht das innere Observable. `this.api.search(q)` wird erst aufgerufen, wenn der Wert an der Reihe ist. Bei `exhaustMap` wird sie für ignorierte Werte nie aufgerufen.
+- **Abbrechen heißt Abmelden.** Was dabei passiert, entscheidet der Teardown des inneren Observables. Bei `HttpClient` bricht er den Request ab. Gibt die Projektionsfunktion eine Promise zurück (zum Beispiel aus `fetch`), kann der Operator das Ergebnis nur noch ignorieren. Die Arbeit läuft weiter.
+
+<Deeper title="Was beim Abbrechen im Netz passiert">
+`HttpClient` bricht den Request im Browser ab. Ob der Server ihn schon bekommen und verarbeitet hat, weiß der Client nicht. Für Lesen ist das egal. Für Schreiben heißt es: Ein abgebrochener POST kann trotzdem gebucht haben. Darum nimmt man zum Schreiben nie `switchMap`, siehe Schritt 5 und 7.
+</Deeper>
+
+## Warteschlange und Parallelität
+
+`concatMap` und `mergeMap` sind im Kern derselbe Code. Laut Doku ist `concatMap` gleichwertig mit `mergeMap` und `concurrent = 1`, im Quelltext von RxJS 7.8 ruft es genau das auf.
+
+<div className="code-num">
+
+```ts
+mergeMap((id) => this.api.occupancy(id))      // concurrent = Infinity
+mergeMap((id) => this.api.occupancy(id), 3)   // höchstens 3 gleichzeitig
+concatMap((id) => this.api.occupancy(id))     // wie mergeMap(…, 1)
+```
+
+</div>
+
+- **Zeile 1:** Ohne zweites Argument abonniert `mergeMap` jedes innere Observable sofort. Der Standard für `concurrent` ist `Infinity`.
+- **Zeile 2:** Laufen schon drei, kommt jeder weitere Wert in einen **Puffer**. Wird eins fertig, holt der Operator den ältesten Wert aus dem Puffer und startet ihn.
+- **Zeile 3:** Ein Platz, also immer nur eins gleichzeitig. Die Reihenfolge der Eingabe bleibt, weil der Puffer der Reihe nach abgearbeitet wird.
+
+Der Puffer hat **keine Obergrenze**. Die Doku von `concatMap` warnt: Kommen Werte endlos und schneller, als die inneren Observables fertig werden, wächst der Puffer immer weiter, bis zu Speicherproblemen. Bei Klicks oder Formularänderungen ist das kein Thema. Bei einem schnellen Live-Strom (Sensordaten, `interval`) schon.
+
+Ein inneres Observable, das **nie** endet, ist bei `concatMap` besonders tückisch: Es belegt den einzigen Platz für immer, alles danach wartet ewig. Das passiert zum Beispiel mit `interval()` oder einem Subject als innerem Observable. HTTP-Requests enden dagegen immer.
+
+## Fehler und Ende
+
+**Fehler:** Meldet ein inneres Observable einen Fehler, gibt der Operator ihn an den Ausgabestrom weiter. Der Strom endet damit. Der Operator meldet sich von der Quelle und von allen anderen inneren Abos ab. Für die Suche heißt das: Ein einziger fehlgeschlagener Request, und danach sucht die App nie wieder.
+
+```ts
+// Fehler bleibt im inneren pipe, der äußere Strom lebt weiter
+switchMap((q) => this.api.search(q).pipe(catchError(() => of([]))))
+```
+
+Mehr zu Fehlerstrategien (`catchError`, `retry`, Fehler anzeigen) in [Fehlerbehandlung und Race Conditions](/angular/rxjs-fehler-cleanup/). Das Beispiel ist Schritt 4.
+
+**Ende:** Ist die Quelle fertig (complete), endet das Ergebnis noch nicht automatisch. Laut Quelltext sendet es complete erst, wenn **zusätzlich** kein inneres Abo mehr läuft, bei `mergeMap` und `concatMap` muss auch der Puffer leer sein. Beispiel: `from(['a', 'b']).pipe(mergeMap((id) => this.api.occupancy(id)))` ist sofort mit dem Senden fertig, endet aber erst, wenn beide Antworten da sind. Darauf baut Schritt 6.
+
+<Stufe nr={3} />
+
+## Schritt 4: Die Suche fertig bauen
+
+Die Suche aus Schritt 3 schickt bei jedem Tastendruck einen Request und stirbt beim ersten Fehler. In der echten App kommen drei Bausteine dazu. Neu ist Zeile 3 bis 8:
+
+<div className="code-num">
+
+```ts
+hits = toSignal(
+  this.query$.pipe(
+    debounceTime(300),                      // neu: erst nach 300 ms Pause
+    map((q) => q.trim()),                   // neu
+    distinctUntilChanged(),                 // neu: gleicher Begriff, kein Request
+    switchMap((q) =>
+      q ? this.api.search(q).pipe(catchError(() => of([]))) : of([]), // neu
+    ),
+  ),
+  { initialValue: [] as Garage[] },
+);
+```
+
+</div>
+
+- **Zeile 3:** `debounceTime(300)` lässt einen Begriff erst durch, wenn 300 ms lang kein neuer kam. Weniger Requests. Abbrechen ersetzt das nicht: Zwei Begriffe mit Pause dazwischen können trotzdem gleichzeitig laufen.
+- **Zeile 5:** „Haf“ → „Hafe“ → „Haf“ innerhalb der Pause ergibt keinen neuen Wert und keinen Request.
+- **Zeile 7:** Ein leerer Begriff liefert sofort eine leere Liste ohne Request. `of([])` ist auch ein Observable, `switchMap` flacht es genauso ab. Und `catchError` steht **im inneren** `pipe`: Ein Fehler ersetzt nur diese eine Antwort durch `[]`.
+- **Was `switchMap` hier weiter leistet:** Kommt nach der Pause ein neuer Begriff, während der alte Request noch läuft, wird der alte abgebrochen.
+
+Die Brücke zwischen Signal und Observable und diese Kette im Detail stehen in [Signals im Einsatz](/angular/signals-und-rxjs/). Hier zählt: Für eine Suche ist `switchMap` richtig, weil nur das Ergebnis zum neuesten Begriff etwas wert ist.
+
+**Mit dem falschen Operator an dieser Stelle:**
+
+- `mergeMap`: Alte Requests laufen weiter. Die langsamste alte Antwort kann zuletzt ankommen und die Liste überschreiben (Race Condition aus Schritt 1).
+- `concatMap`: Keine falschen Treffer, aber jeder alte Begriff wird noch abgearbeitet. Der Nutzer wartet auf Requests, die niemand mehr braucht.
+- `exhaustMap`: Tippt der Nutzer weiter, während ein Request läuft, wird der neue Begriff ignoriert. Am Ende stehen Treffer zu einem **alten** Begriff in der Liste.
+
+## Schritt 5: Favoriten speichern mit concatMap
+
+Neben jedem Treffer gibt es einen Stern. Ein Klick schaltet den Favoriten an oder aus und schickt ein PUT. Der Service bekommt eine Methode dazu:
+
+```ts
+setFavorite(id: string, on: boolean) {
+  return this.http.put<void>(`/api/favorites/${id}`, { on }); // neu im GarageApi
+}
+```
+
+Klicks sind Ereignisse, darum kommen sie in einen Subject (siehe [Subjects](/angular/subjects/)):
+
+<div className="code-num">
+
+```ts
+export class FavoriteStar {
+  private api = inject(GarageApi);
+  private toggles$ = new Subject<{ id: string; on: boolean }>();
+  garage = input.required<Garage>();
+  on = linkedSignal(() => this.garage().favorite);
+
+  constructor() {
+    this.toggles$.pipe(
+      concatMap(({ id, on }) => this.api.setFavorite(id, on)),
+      takeUntilDestroyed(),
+    ).subscribe();
+  }
+
+  toggle() {
+    this.on.update((v) => !v);
+    this.toggles$.next({ id: this.garage().id, on: this.on() });
+  }
+}
+```
+
+</div>
+
+- **Zeile 5:** Der Stern zeigt sofort den neuen Zustand, ohne auf den Server zu warten. `linkedSignal` startet mit dem Wert vom Server und lässt sich lokal ändern ([Effects und linkedSignal](/angular/effects-linked-signal/)).
+- **Zeile 9:** `concatMap` schickt die PUTs **nacheinander**, in der Reihenfolge der Klicks. Ein zweiter Klick wartet, bis das erste PUT fertig ist.
+- **Zeile 10:** `takeUntilDestroyed()` beendet das Abo, wenn die Komponente zerstört wird. Ohne Argument funktioniert es nur im Injection Context, hier im Konstruktor. Stabil seit v19 (geprüft Dezember 2026, Angular 22.3).
+- **Zeile 11:** Ein leeres `subscribe()` reicht. Ohne Abo würde kein PUT gesendet.
+
+Klickt der Nutzer an, aus, an, kommen drei PUTs in genau dieser Reihenfolge beim Server an. Der letzte Stand gilt: an.
+
+**Mit dem falschen Operator an dieser Stelle:**
+
+- `mergeMap`: Alle drei PUTs laufen gleichzeitig. Der Server kann sie in anderer Reihenfolge verarbeiten. Am Ende ist der Favorit vielleicht aus, obwohl der Stern an zeigt.
+- `switchMap`: Ein neuer Klick bricht das laufende PUT im Browser ab. Ob der Server es schon verarbeitet hat, weiß niemand. Der Zustand beim Server ist Zufall.
+- `exhaustMap`: Klicks während eines laufenden PUT werden ignoriert. Der Stern zeigt an, beim Server bleibt aus.
+
+## Schritt 6: Parkhäuser vergleichen mit mergeMap
+
+Der Nutzer wählt mehrere Parkhäuser aus und tippt auf „Vergleichen“. Für jedes soll die Auslastung laden. Die Requests hängen nicht voneinander ab, sie dürfen also **parallel** laufen. Neu im Service ist `occupancy(id)`, ein GET auf `/api/garages/:id/occupancy`.
+
+<div className="code-num">
+
+```ts
+export class GarageCompare {
+  private api = inject(GarageApi);
+  private compare$ = new Subject<string[]>();
+
+  results = toSignal(
+    this.compare$.pipe(
+      switchMap((ids) =>
+        from(ids).pipe(
+          mergeMap((id) => this.api.occupancy(id), 3),
+          scan((list, o) => [...list, o], [] as Occupancy[]),
+        ),
+      ),
+    ),
+    { initialValue: [] as Occupancy[] },
+  );
+
+  compare(ids: string[]) {
+    this.compare$.next(ids);
+  }
+}
+```
+
+</div>
+
+- **Zeile 8:** `from(ids)` macht aus dem Array einen Strom, der jede ID einzeln sendet und dann fertig ist.
+- **Zeile 9:** `mergeMap` startet für jede ID einen Request, **höchstens drei gleichzeitig**. Wählt der Nutzer zehn Parkhäuser, warten sieben im Puffer. Das schont Server und Browser.
+- **Zeile 10:** `scan` sammelt die Antworten zu einer Liste und gibt nach jeder Antwort die bisherige Liste aus. Die Ansicht füllt sich nach und nach. Die Reihenfolge ist die der **Antworten**, nicht die der IDs. Sortiere im Template, wenn sie zählt.
+- **Zeile 7:** Außen steht `switchMap`. Startet der Nutzer einen neuen Vergleich, ist der alte wertlos. Das Abmelden vom alten inneren Observable meldet auch alle Requests darin ab, die laufenden und die wartenden.
+
+Hier arbeiten zwei Operatoren auf zwei Ebenen zusammen. Für jede Ebene stellst du die eine Frage getrennt: neuer Vergleich während eines alten (abbrechen), nächste ID während einer laufenden (parallel).
+
+**Mit dem falschen Operator an dieser Stelle (innen):**
+
+- `concatMap`: Korrekt, aber langsam. Zehn Requests nacheinander statt drei gleichzeitig.
+- `switchMap`: `from(ids)` sendet alle IDs sofort hintereinander. Jede ID bricht den Request der vorigen ab, übrig bleibt nur die **letzte** ID.
+- `exhaustMap`: Die erste ID startet, alle anderen kommen im selben Moment und werden ignoriert. Es lädt nur **ein** Parkhaus.
+
+<Deeper title="Und forkJoin?">
+`forkJoin(ids.map((id) => this.api.occupancy(id)))` startet alle Requests gleichzeitig und liefert **einmal** ein Array in der Reihenfolge der IDs, sobald alle fertig sind. Kein Limit, keine Teil-Ergebnisse, und ein Fehler beendet alles. Für wenige IDs ist das oft die einfachere Wahl. Details in [combineLatest, forkJoin und Co.](/angular/rxjs-kombinieren/).
+</Deeper>
+
+## Schritt 7: Buchen ohne Doppelbuchung mit exhaustMap
+
+Zum Schluss der wichtigste Button der App: „Stellplatz buchen“. Ein POST, das Geld kostet. Ein Doppelklick darf nicht zweimal buchen. Neu im Service ist `book(id)`, ein POST auf `/api/bookings`.
+
+<div className="code-num">
+
+```ts
+export class BookButton {
+  private api = inject(GarageApi);
+  garageId = input.required<string>();
+  protected clicks$ = new Subject<void>();
+  pending = signal(false);
+  booking = signal<Booking | null>(null);
+
+  constructor() {
+    this.clicks$.pipe(
+      exhaustMap(() => {
+        this.pending.set(true);
+        return this.api.book(this.garageId()).pipe(
+          finalize(() => this.pending.set(false)),
+        );
+      }),
+      takeUntilDestroyed(),
+    ).subscribe((b) => this.booking.set(b));
+  }
+}
+```
+
+</div>
+
+```html
+<button type="button" (click)="clicks$.next()" [disabled]="pending()">
+  Stellplatz buchen
+</button>
+```
+
+- **Zeile 10:** `exhaustMap` startet die Buchung nur, wenn gerade keine läuft. Weitere Klicks während des Requests fallen weg. Die Projektionsfunktion läuft für sie gar nicht, es entsteht kein zweiter POST.
+- **Zeile 11 und 13:** `pending` zeigt den Zustand an. `finalize` läuft am Ende des inneren Observables, egal ob mit Antwort, Fehler oder Abbruch.
+- **Template:** `[disabled]` zeigt dem Nutzer, dass es läuft. Die Garantie liegt aber im Strom: Auch Klicks aus anderer Quelle (Tastenkürzel, ein zweiter Button, ein Test) können nicht doppelt buchen.
+- **Fehler:** Hier fehlt noch ein `catchError` im inneren `pipe`. Ohne ihn beendet ein fehlgeschlagener POST den Strom, und der Button bucht nie wieder. Wie man den Fehler anzeigt, zeigt [Fehlerbehandlung und Race Conditions](/angular/rxjs-fehler-cleanup/).
+
+Probier aus, was jeder Operator aus einem Doppelklick macht:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <BuchenDoppelklickPlayground />
+</div>
+
+**Mit dem falschen Operator an dieser Stelle:**
+
+- `mergeMap` und `concatMap`: Jeder Klick ist ein POST. Zwei Klicks, zwei Buchungen. `concatMap` bucht nur später doppelt.
+- `switchMap`: Sieht im Browser richtig aus, weil nur eine Bestätigung ankommt. Aber beide POSTs sind abgeschickt. Der Abbruch stoppt nur das Warten auf die erste Antwort, nicht die Buchung beim Server.
+
+Eine Grenze bleibt: exhaustMap schützt nur **diesen** Strom in **diesem** Tab. Gegen zwei offene Tabs oder einen wiederholten Request nach einem Netzwerkfehler hilft nur der Server, zum Beispiel mit einer eindeutigen Buchungs-ID vom Client, die er nur einmal annimmt.
+
+## Schritt 8: Den richtigen Operator wählen
+
+Die App ist fertig, und jede Funktion hat ihren Operator. Die Entscheidung folgt immer derselben Frage. Als Ablauf:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 290" role="img" aria-labelledby="nghm-flow-title">
+    <title id="nghm-flow-title">Entscheidungsablauf. Ausgangslage: Ein neuer Wert kommt, der vorige Auftrag läuft noch. Frage 1: Ist das alte Ergebnis dann noch etwas wert? Nein: switchMap, zum Beispiel Suche oder Details zur Auswahl. Ja: Frage 2: Darf der neue Wert verfallen, solange der alte läuft? Ja: exhaustMap, zum Beispiel Buchen oder Login. Nein: Frage 3: Muss die Reihenfolge erhalten bleiben? Ja: concatMap, zum Beispiel Speichern. Nein: mergeMap mit Limit, zum Beispiel unabhängige Requests parallel.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="352" height="26" rx="6" fill="#efeaf1" stroke="#8c7799" />
+      <text x="180" y="21" textAnchor="middle" fontSize="11">Neuer Wert kommt, der vorige Auftrag läuft noch.</text>
+
+      <rect x="4" y="42" width="212" height="46" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="61" fontSize="11">Ist das alte Ergebnis dann</text>
+      <text x="14" y="77" fontSize="11">noch etwas wert?</text>
+      <rect x="240" y="42" width="116" height="46" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="250" y="61" fontSize="11.5" fontWeight="700" fontFamily="ui-monospace, monospace">switchMap</text>
+      <text x="250" y="78" fontSize="10">Suche, Details</text>
+      <path d="M216 65 H237" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghm-a3)" />
+      <text x="226" y="59" textAnchor="middle" fontSize="10" fill="#4a3a55">nein</text>
+
+      <path d="M60 88 V112" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghm-a3)" />
+      <text x="66" y="104" fontSize="10" fill="#4a3a55">ja</text>
+
+      <rect x="4" y="116" width="212" height="46" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="135" fontSize="11">Darf der neue Wert verfallen,</text>
+      <text x="14" y="151" fontSize="11">solange der alte läuft?</text>
+      <rect x="240" y="116" width="116" height="46" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="250" y="135" fontSize="11.5" fontWeight="700" fontFamily="ui-monospace, monospace">exhaustMap</text>
+      <text x="250" y="152" fontSize="10">Buchen, Login</text>
+      <path d="M216 139 H237" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghm-a3)" />
+      <text x="226" y="133" textAnchor="middle" fontSize="10" fill="#4a3a55">ja</text>
+
+      <path d="M60 162 V186" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghm-a3)" />
+      <text x="66" y="178" fontSize="10" fill="#4a3a55">nein</text>
+
+      <rect x="4" y="190" width="212" height="46" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="209" fontSize="11">Muss die Reihenfolge</text>
+      <text x="14" y="225" fontSize="11">erhalten bleiben?</text>
+      <rect x="240" y="190" width="116" height="46" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="250" y="209" fontSize="11.5" fontWeight="700" fontFamily="ui-monospace, monospace">concatMap</text>
+      <text x="250" y="226" fontSize="10">Speichern</text>
+      <path d="M216 213 H237" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghm-a3)" />
+      <text x="226" y="207" textAnchor="middle" fontSize="10" fill="#4a3a55">ja</text>
+
+      <path d="M60 236 V252" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghm-a3)" />
+      <text x="66" y="248" fontSize="10" fill="#4a3a55">nein</text>
+      <rect x="4" y="256" width="212" height="30" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="14" y="275" fontSize="11"><tspan fontWeight="700" fontFamily="ui-monospace, monospace">mergeMap</tspan> (mit Limit): parallel</text>
+    </g>
+    <defs>
+      <marker id="nghm-a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Eigene Entscheidungshilfe auf Basis der dokumentierten Semantik.</figcaption>
+</figure>
+
+| Frage | `switchMap` | `mergeMap` | `concatMap` | `exhaustMap` |
+|---|---|---|---|---|
+| Neuer Wert, alter läuft | alten abbrechen | beide laufen | neuen anstellen | neuen ignorieren |
+| Reihenfolge der Ausgabe | nur der neueste | wie sie fertig werden | wie die Eingabe | nur gestartete |
+| Gleichzeitig aktiv | 1 | beliebig (oder Limit) | 1 | 1 |
+| Kann Werte verlieren | ja, alte Ergebnisse | nein | nein | ja, neue Werte |
+| Risiko | Abbruch bei Schreiben | Race Condition, Last | Warteschlange wächst | veraltetes Ergebnis |
+| In der App | Suche, Details | Vergleich | Favoriten | Buchen |
+| Typisch auch | Route-Parameter, Filter | Uploads, Benachrichtigungen | Autosave, Schritte nacheinander | Login, Aktualisieren-Button |
+
+**Wann reicht etwas Einfacheres?** Kommt nur **ein** Wert, etwa ein einmaliges Laden beim Start, ist es egal, welchen Operator du nimmst. Dann reicht `toSignal(this.api.search('Hafen'))` ohne Operator. Ein Klick-Handler, der ein einziges Mal speichert, kommt mit einem `subscribe()` aus. Die Operatoren lohnen sich, sobald **mehrere** Werte **überlappende** Aufträge auslösen können.
+
+## switchMap oder httpResource?
+
+Für das reine **Lesen** abhängig von einem Signal hat Angular seit v22 eine stabile Alternative ohne RxJS: `httpResource()` (geprüft Dezember 2026, Angular 22.3). Dieselbe Suche nebeneinander:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>RxJS-Kette</span></p>
+
+```ts
+hits = toSignal(
+  toObservable(this.query).pipe(
+    switchMap((q) =>
+      this.http.get<Garage[]>('/api/garages',
+        { params: { q } })),
+  ),
+  { initialValue: [] },
+);
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>httpResource</span></p>
+
+```ts
+hits = httpResource<Garage[]>(
+  () => ({
+    url: '/api/garages',
+    params: { q: this.query() },
+  }),
+  { defaultValue: [] },
+);
+```
+
+</div>
+</div>
+
+**Gleich:** Beide laden neu, wenn sich `query` ändert, und beide brechen den alten Request ab. `httpResource()` hat also eingebaute switchMap-Semantik. Darunter arbeitet in beiden Fällen `HttpClient` mit seinen Interceptors.
+
+**Anders:** `httpResource()` bringt Status (`isLoading()`, `error()`) und `reload()` mit, die Kette nicht. Dafür kennt `httpResource()` nur diese eine Antwort auf die eine Frage. Entprellen geht stabil nur mit RxJS (`debounced()` ist experimentell), und mergeMap-, concatMap- oder exhaustMap-Verhalten gibt es nicht. Zum **Schreiben** ist eine Ressource laut Guide ohnehin nicht gedacht.
+
+Die Faustregel daraus: Lesen nach Signals mit `httpResource()`. Zeitlogik, Ereignisse wie Klicks und Schreiben mit `HttpClient` und dem passenden Operator. Wie die Ressource intern abbricht, steht in [Resource](/angular/resource/).
+
+## Typische Fehler
+
+### switchMap zum Speichern
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Ein neuer Wert bricht das laufende PUT im Browser ab, beim Server ist der Stand ungewiss"
+  goodNote="Jedes PUT läuft zu Ende, in der Reihenfolge der Eingabe"
+  bad={`this.toggles$.pipe(
+  switchMap(({ id, on }) => this.api.setFavorite(id, on)),
+  takeUntilDestroyed(),
+).subscribe();`}
+  good={`this.toggles$.pipe(
+  concatMap(({ id, on }) => this.api.setFavorite(id, on)),
+  takeUntilDestroyed(),
+).subscribe();`}
+/>
+
+**Warum falsch:** `switchMap` behandelt das alte Ergebnis als wertlos. Bei Schreiben ist es das nicht. **Folge:** Ein abgebrochenes PUT kann beim Server angekommen sein oder nicht. Die App weiß es nicht, Fehler zeigen sich nur ab und zu. **Warum die Korrektur geht:** `concatMap` bricht nichts ab und hält die Reihenfolge. Der letzte Klick bestimmt den letzten Stand beim Server.
+
+### mergeMap für die Suche
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Alle Requests laufen weiter, die letzte Antwort gewinnt"
+  goodNote="Der alte Request wird abgebrochen"
+  bad={`this.query$.pipe(
+  debounceTime(300),
+  mergeMap((q) => this.api.search(q)),
+)`}
+  good={`this.query$.pipe(
+  debounceTime(300),
+  switchMap((q) => this.api.search(q)),
+)`}
+/>
+
+**Warum falsch:** `mergeMap` reicht jede Antwort weiter, egal zu welchem Begriff. **Folge:** Die Race Condition aus Schritt 1, nur seltener, weil `debounceTime` weniger Requests übrig lässt. Darum fällt der Fehler im Test oft nicht auf. **Warum die Korrektur geht:** `switchMap` meldet sich vom alten Request ab, bevor es den neuen abonniert. Eine alte Antwort kann nicht mehr ankommen.
+
+### exhaustMap für die Suche
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Begriffe, die während eines Requests kommen, gehen verloren"
+  goodNote="Der neueste Begriff gewinnt immer"
+  bad={`this.query$.pipe(
+  debounceTime(300),
+  exhaustMap((q) => this.api.search(q)),
+)`}
+  good={`this.query$.pipe(
+  debounceTime(300),
+  switchMap((q) => this.api.search(q)),
+)`}
+/>
+
+**Warum falsch:** `exhaustMap` hält den ersten Auftrag für den wichtigsten. Bei einer Suche ist es umgekehrt. **Folge:** Tippt der Nutzer „Ha“ und, während der Request läuft, „Hafen“, wird „Hafen“ ignoriert. Kommt danach kein neuer Begriff mehr, bleiben die Treffer für „Ha“ stehen. **Warum die Korrektur geht:** `switchMap` nimmt immer den neuesten Begriff.
+
+### catchError am Ende der äußeren Kette
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Nach dem ersten Fehler endet der ganze Strom"
+  goodNote="Nur der fehlerhafte Request wird ersetzt"
+  bad={`this.query$.pipe(
+  switchMap((q) => this.api.search(q)),
+  catchError(() => of([])),
+)`}
+  good={`this.query$.pipe(
+  switchMap((q) => this.api.search(q).pipe(
+    catchError(() => of([])),
+  )),
+)`}
+/>
+
+**Warum falsch:** Der Fehler des Requests läuft durch `switchMap` in den äußeren Strom. Der ist damit beendet, `catchError` ersetzt ihn nur noch durch `of([])`, das sofort fertig ist. **Folge:** Die Liste ist leer, und jede weitere Eingabe wird ignoriert, bis die Seite neu geladen wird. **Warum die Korrektur geht:** Im inneren `pipe` fängt `catchError` den Fehler ab, bevor er den Operator erreicht. Für `switchMap` ist das innere Observable ganz normal fertig.
+
+**Und das verschachtelte `subscribe`?** Es ist der Ausgangspunkt dieser Lektion (Schritt 1). Den Klassiker mit Route-Parametern zeigt [Observables](/angular/rxjs-grundlagen/) unter „Typische Fehler“. Die Lösung ist immer dieselbe: eine Kette mit einem *Map-Operator und einem einzigen Abo.
+
+<Stufe nr={4} />
+
+## Die Familie: abflachen ohne map
+
+Jeder der vier Operatoren ist `map` plus ein Operator, der nur abflacht. Diese gibt es auch einzeln, für Quellen, die schon Observables liefern:
+
+| mit Projektion | nur abflachen | Status (RxJS 7.8) |
+|---|---|---|
+| `switchMap(fn)` | `switchAll()` | stabil |
+| `mergeMap(fn, n)` | `mergeAll(n)` | stabil |
+| `concatMap(fn)` | `concatAll()` | stabil |
+| `exhaustMap(fn)` | `exhaustAll()` | stabil, früher `exhaust()` (deprecated, Entfernung in v8 angekündigt) |
+
+`this.query$.pipe(map((q) => this.api.search(q)), switchAll())` ist also gleichwertig mit `switchMap`. Im Alltag nimmst du die *Map-Form. Die *All-Form brauchst du, wenn die Observables schon fertig im Strom stehen, zum Beispiel ein Strom von Upload-Observables aus einer Warteschlange.
+
+`mergeMap` heißt in anderen Quellen auch `flatMap`. In RxJS 7 ist `flatMap` ein deprecated Alias für `mergeMap`, die Entfernung in v8 ist angekündigt.
+
+## concurrent im Detail
+
+- Sinnvoll sind Zahlen ab 1 und `Infinity` (Standard). `mergeMap(fn, 1)` ist `concatMap(fn)`.
+- Gezählt werden **aktive** innere Abos. Ein Request, der fertig ist, gibt seinen Platz frei, dann startet der älteste Wert aus dem Puffer.
+- Das Limit wirkt **pro Operator-Instanz**, also pro Abo der Kette. Zwei Komponenten mit derselben Kette haben je drei Plätze.
+- Auch `mergeAll(n)` und `mergeScan(acc, seed, n)` haben ein `concurrent`. `switchMap`, `concatMap` und `exhaustMap` haben keins, bei ihnen ist es fest 1.
+
+## switchScan und mergeScan
+
+Manchmal braucht der nächste Auftrag das **Ergebnis** des vorigen, zum Beispiel beim Nachladen von Seiten: „gib mir die nächsten 20 Parkhäuser nach dem letzten, das ich habe“. Dafür gibt es `scan` mit Observables (Skizze, `page(offset)` ist eine gedachte Methode des Service):
+
+<div className="code-num">
+
+```ts
+loadMore$.pipe(
+  mergeScan(
+    (list, _) => this.api.page(list.length).pipe(map((next) => [...list, ...next])),
+    [] as Garage[],
+    1,
+  ),
+)
+```
+
+</div>
+
+- **Zeile 3:** Die Funktion bekommt den bisherigen Stand (`list`) und gibt ein Observable zurück. Dessen Wert wird der neue Stand.
+- **Zeile 4:** Der Startwert.
+- **Zeile 5:** `concurrent = 1`: Ein zweites „Mehr laden“ wartet, bis die erste Seite da ist. Sonst würden zwei Requests mit derselben Länge starten.
+
+`switchScan(acc, seed)` ist die Variante mit switch-Verhalten: Ein neuer Wert bricht den laufenden Auftrag ab und arbeitet mit dem letzten **fertigen** Stand weiter. Beide sind stabil in RxJS 7, aber selten. Oft ist ein Signal für den Stand plus `concatMap` leichter zu lesen.
+
+## Klassisch: resultSelector und *MapTo
+
+In älterem Code triffst du ein zweites Argument, das den äußeren und inneren Wert verbindet:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="resultSelector: deprecated in RxJS 7, Entfernung in v8 angekündigt"
+  goodNote="map im inneren pipe kennt q aus der Closure"
+  bad={`this.query$.pipe(
+  switchMap(
+    (q) => this.api.search(q),
+    (q, hits) => ({ q, hits }),
+  ),
+)`}
+  good={`this.query$.pipe(
+  switchMap((q) => this.api.search(q).pipe(
+    map((hits) => ({ q, hits })),
+  )),
+)`}
+/>
+
+**Status, geprüft Dezember 2026 im Quelltext von RxJS 7.8.2:** Die Überladungen mit `resultSelector` sind bei allen vier Operatoren **deprecated** mit dem Hinweis „will be removed in v8“. Ebenfalls deprecated: `switchMapTo`, `mergeMapTo` und `concatMapTo` (Ersatz `switchMap(() => x)` usw., Entfernung in v9 angekündigt) sowie `exhaust` und `flatMap` als alte Namen. Sie funktionieren in RxJS 7 weiter.
+
+## Marble-Tests mit dem TestScheduler
+
+Zeitverhalten testest du nicht mit echten Wartezeiten, sondern mit dem `TestScheduler` aus `rxjs/testing`. Er lässt Zeit virtuell laufen. Ströme schreibst du als **Marble-Strings**: `-` ist ein Zeitschritt (in `run()` 1 ms), ein Buchstabe ein Wert, `|` complete, `#` error, `()` gruppiert Ereignisse im selben Schritt. Bei Abos zeigt `^` den Beginn und `!` das Ende.
+
+<div className="code-num">
+
+```ts
+import { TestScheduler } from 'rxjs/testing';
+import { switchMap } from 'rxjs';
+
+it('bricht a ab, wenn b kommt', () => {
+  const ts = new TestScheduler((actual, expected) => expect(actual).toEqual(expected));
+  ts.run(({ cold, hot, expectObservable, expectSubscriptions }) => {
+    const a = cold('------(A|)');
+    const b = cold('--(B|)');
+    const input = hot('a-b-------|');
+    const requests: Record<string, typeof a> = { a, b };
+
+    expectObservable(input.pipe(switchMap((v) => requests[v]))).toBe('----B-----|');
+    expectSubscriptions(a.subscriptions).toBe('^-!');
+  });
+});
+```
+
+</div>
+
+- **Zeile 5:** Der TestScheduler braucht eine Vergleichsfunktion aus deinem Test-Framework (Vitest ist bei `ng new` seit v21 Standard).
+- **Zeile 7 und 8:** `cold` sind die simulierten Requests: `a` liefert nach 6 Schritten `A` und endet im selben Schritt.
+- **Zeile 9:** `hot` ist die Eingabe: `a` bei 0, `b` bei 2, complete bei 10.
+- **Zeile 12:** Erwartet wird nur `B` bei 4 (b startet bei 2 und braucht 2) und complete bei 10.
+- **Zeile 13:** Der Kern: Das Abo auf `a` beginnt bei 0 (`^`) und endet bei 2 (`!`). Genau dort hat switchMap abgebrochen.
+
+Dieser Test läuft so mit RxJS 7.8.2 durch, ebenso die vier Ausgaben aus der großen Abbildung oben. Die vollständige Syntax steht im Marble-Testing-Guide von RxJS.

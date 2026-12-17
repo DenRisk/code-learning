@@ -1,0 +1,1318 @@
+---
+title: 'Fehlerbehandlung, Subscription-Management und Race Conditions'
+navTitle: Fehler und Aufräumen
+topic: angular
+group: rxjs
+summary: 'Was passiert, wenn ein Strom einen Fehler meldet, und wer ihn beendet. Schritt für Schritt an der Parkhaus-Tafel, die den Server pollt: ohne Fehlerbehandlung stirbt das Polling, der error-Callback meldet nur, `catchError` im inneren Observable rettet es. Dann aufräumen mit `takeUntilDestroyed()` und `toSignal()`. Danach, was in der Kette passiert (Fehler nach unten, Abmelden nach oben, `finalize`, unbehandelte Fehler und ErrorHandler). In der Praxis `retry` mit Backoff, Ladeanzeige, Fehlerzustand mit Signals, Service oder Komponente, Race Conditions, alle Aufräum-Techniken im Vergleich und die typischen Fehler. Zum Schluss veraltete Operatoren, globale RxJS-Einstellungen und Lecksuche.'
+level: Fortgeschritten
+tags: [catchError, retry, finalize, takeUntilDestroyed, Memory Leak]
+cheatsheet:
+  - 'Interview: Vertrag `next*(error|complete)?`. Nach `error` ist der Strom tot und das Abo beendet, Timer und Requests werden abgemeldet. Kein Operator macht ihn wieder lebendig, nur ein neues Abo.'
+  - 'Der `error`-Callback in `subscribe()` meldet einen Fehler, er repariert nichts. Wer will, dass es weitergeht, fängt den Fehler mit `catchError` ab, bevor er beim Abonnenten ankommt.'
+  - 'Interview: Bei Polling und Suche gehört `catchError` in das **innere** Observable (in `switchMap`). Außen ersetzt es den Fehler zwar, beendet danach aber den ganzen Strom: Das Polling steht.'
+  - '`catchError` gibt ein Ersatz-Observable zurück: `of(wert)` liefert einen Ersatzwert, `EMPTY` endet sofort ohne Wert, `throwError(() => err)` meldet einen anderen Fehler.'
+  - 'Interview: Wer stoppt den Strom? Die Quelle (`complete`, `error`) oder der Abonnent (`unsubscribe`). Endet keins von beiden, läuft das Abo weiter, auch wenn die Komponente weg ist: ein Leck.'
+  - 'In Komponenten: `toSignal()` oder die `async`-Pipe räumen selbst auf. Bei eigenem `subscribe()` `takeUntilDestroyed()` als letzten Operator. Klassisch: `takeUntil(destroy$)` mit `ngOnDestroy`.'
+  - '`retry({ count, delay })` vor `catchError`, nur für vorübergehende Fehler (Status 0, 5xx) und nur bei Anfragen, die man gefahrlos wiederholen kann (GET, nicht POST).'
+  - '`finalize` läuft genau einmal am Ende: nach `complete`, nach `error` und beim Abmelden. Ideal, um eine Ladeanzeige zurückzusetzen.'
+  - 'Interview: Abmelden wandert nach oben, Werte und Fehler wandern nach unten. `switchMap` meldet den alten Request ab, das bricht ihn ab und verhindert Race Conditions. Neuer Wert gewinnt.'
+terms:
+  - { term: 'Observable-Vertrag', definition: 'Die Regel `next*(error|complete)?`: beliebig viele Werte, danach höchstens ein `error` oder ein `complete`. Danach kommt nichts mehr an.' }
+  - { term: 'catchError', definition: 'Operator, der eine `error`-Benachrichtigung abfängt. Seine Funktion gibt ein Ersatz-Observable zurück, das an Stelle der Quelle abonniert wird.' }
+  - { term: 'retry', definition: 'Operator, der bei einem Fehler die Quelle neu abonniert. Bei HttpClient heißt das: neuer Request. Mit `count` begrenzt, mit `delay` verzögert.' }
+  - { term: 'finalize', definition: 'Operator, dessen Funktion genau einmal läuft, wenn das Abo endet: nach `complete`, nach `error` oder beim Abmelden.' }
+  - { term: 'Teardown', definition: 'Die Aufräumarbeit eines Observables beim Ende des Abos, zum Beispiel Timer stoppen oder Request abbrechen.' }
+  - { term: 'takeUntilDestroyed', definition: 'Angular-Operator aus `@angular/core/rxjs-interop`. Beendet das Observable, wenn die Komponente, Direktive oder der Service zerstört wird. Braucht einen Injection Context oder ein `DestroyRef`.' }
+  - { term: 'DestroyRef', definition: 'Angular-Objekt, bei dem du Aufräum-Funktionen für das Zerstören der Komponente, Direktive oder des Injectors anmeldest.' }
+  - { term: 'Memory Leak (Speicherleck)', definition: 'Speicher, der nicht freigegeben wird, weil noch etwas darauf zeigt. Hier: ein Abo, das nach dem Zerstören weiterläuft und die Komponente festhält.' }
+  - { term: 'Race Condition', definition: 'Das Ergebnis hängt davon ab, welche von mehreren gleichzeitigen Aufgaben zuerst fertig wird. Bei Requests: eine alte Antwort überschreibt eine neuere.' }
+  - { term: 'Unbehandelter Fehler', definition: 'Ein Fehler, den kein `error`-Callback und kein `catchError` abfängt. RxJS meldet ihn asynchron als normalen JavaScript-Fehler.' }
+related:
+  - angular/rxjs-grundlagen
+  - angular/subjects
+  - angular/rxjs-operatoren
+  - angular/higher-order-mapping
+  - angular/signals-und-rxjs
+  - angular/resource
+  - angular/render-hooks-cleanup
+  - angular/lifecycle-hooks
+  - angular/httpclient
+  - angular/interceptors
+  - angular/error-handling
+  - angular/async-tests
+  - performance/speicher-memory-leaks
+interview:
+  - question: 'Was passiert mit einem Observable, nachdem es `error` gemeldet hat?'
+    level: leicht
+    kind: Definition
+    short: |
+      Es ist zu Ende. Laut Vertrag `next*(error|complete)?` kommt nach `error` nichts mehr an. Das Abo wird geschlossen, der Teardown läuft, also stoppen Timer und Requests. Weiter geht es nur, wenn man den Fehler vorher mit `catchError` ersetzt oder mit `retry` neu abonniert.
+    detail: |
+      Ein `error` ist wie `complete` eine Endbenachrichtigung. RxJS schließt den Subscriber und ruft die Teardowns aller Operatoren in der Kette auf. Ein Polling mit `timer()` ist danach abgemeldet, auch wenn der Timer selbst nie einen Fehler hatte.
+
+      `catchError` beendet den Fehler nicht im Nachhinein. Es fängt die Benachrichtigung ab, bevor sie weiter unten ankommt, und abonniert stattdessen ein Ersatz-Observable. `retry` abonniert die Quelle neu, das ist eine neue Ausführung.
+    pitfalls:
+      - 'Glauben, der `error`-Callback in `subscribe()` halte den Strom am Leben.'
+      - 'Glauben, nach einem Fehler komme der nächste Wert einfach wieder an.'
+  - question: 'Die Parkhaus-Tafel lädt nach dem ersten Serverfehler nie wieder. In der Konsole steht kein Fehler. Was ist hier falsch?'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        status = toSignal(
+          timer(0, 10_000).pipe(
+            switchMap(() => this.garages.status('hafen')),
+            catchError(() => of(null)),
+          ),
+        );
+    short: |
+      `catchError` steht außen. Der Fehler des Requests läuft durch `switchMap` in den äußeren Strom. `catchError` ersetzt ihn durch `null`, danach endet `of(null)` mit `complete`, und damit der ganze Strom. Der Timer ist abgemeldet. Richtig: `catchError` in das innere Observable, also in die `pipe` von `status('hafen')`.
+    detail: |
+      `switchMap` reicht Fehler des inneren Observables nach außen weiter. Was danach außen kommt, ersetzt die Quelle komplett. `of(null)` sendet `null` und `complete`. Das `complete` beendet das Abo, alle Teardowns laufen, auch der des Timers. Darum gibt es keinen Fehler in der Konsole, aber auch keine Daten mehr.
+
+      Innen ersetzt `catchError` nur die eine Antwort. Das innere Observable endet mit `complete`, `switchMap` wartet einfach auf den nächsten Takt.
+    example:
+      lang: ts
+      code: |
+        status = toSignal(
+          timer(0, 10_000).pipe(
+            switchMap(() =>
+              this.garages.status('hafen').pipe(catchError(() => of(null))),
+            ),
+          ),
+        );
+    pitfalls:
+      - 'Glauben, „kein Fehler in der Konsole“ heiße „alles in Ordnung“.'
+      - '`retry` außen ergänzen: Das abonniert zwar neu, startet aber auch den Timer neu.'
+  - question: 'Muss man Abos auf HttpClient-Observables abmelden?'
+    level: leicht
+    kind: Zusammenhang
+    short: |
+      Ein Speicherleck entsteht meist nicht, weil das Observable nach der Antwort mit `complete` endet und sich selbst aufräumt. angular.dev empfiehlt trotzdem, beim Zerstören der Komponente abzumelden. Sonst kommt eine späte Antwort noch in einer Komponente an, die es nicht mehr gibt. Mit `toSignal()` oder der `async`-Pipe passiert das automatisch, und der laufende Request wird abgebrochen.
+    detail: |
+      Laut HTTP-Guide auf angular.dev enden HttpClient-Observables nach der Antwort „usually“ mit `complete`, Interceptors können das ändern. Abmelden vor der Antwort bricht den Request ab.
+
+      Anders ist es, sobald etwas Endloses davorsteht: `timer(0, 10_000).pipe(switchMap(() => http.get(...)))` endet nie. Dieses Abo muss man beenden.
+    pitfalls:
+      - 'Jeden `http.get()` pauschal für ein Leck halten.'
+      - 'Glauben, weil der einzelne Request endet, ende auch das Polling drumherum.'
+  - question: 'Was gibt dieser Code aus?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        let n = 0;
+        defer(() => {
+          n++;
+          console.log('Versuch', n);
+          return throwError(() => new Error('503'));
+        })
+          .pipe(
+            retry(2),
+            catchError(() => of('Ersatz')),
+            finalize(() => console.log('fertig')),
+          )
+          .subscribe({
+            next: (v) => console.log(v),
+            complete: () => console.log('complete'),
+          });
+    short: |
+      `Versuch 1`, `Versuch 2`, `Versuch 3`, `Ersatz`, `complete`, `fertig`. `retry(2)` abonniert nach dem ersten Fehler noch zweimal neu, `defer` läuft jedes Mal. Danach fängt `catchError` den dritten Fehler ab. `finalize` läuft erst nach dem `complete`-Callback.
+    detail: |
+      `retry(2)` heißt: höchstens zwei Wiederholungen, also drei Versuche. Weil `retry` vor `catchError` steht, sieht es die Fehler zuerst. Stünde `catchError` davor, gäbe es nie einen Fehler zu wiederholen.
+
+      `finalize` hängt eine Aufräum-Funktion an das Abo. Sie läuft, wenn das Abo schließt, und das passiert nach der Benachrichtigung an den Abonnenten. Geprüft mit RxJS 7.8.2.
+    pitfalls:
+      - 'Zwei statt drei Versuche erwarten.'
+      - '`fertig` vor `complete` erwarten.'
+  - question: 'Welche Wege gibt es, ein Abo in einer Angular-Komponente zu beenden, und welchen nimmst du?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Am liebsten gar kein eigenes `subscribe()`: `toSignal()` oder die `async`-Pipe abonnieren und melden sich beim Zerstören selbst ab. Brauche ich eine Nebenwirkung, dann `subscribe()` mit `takeUntilDestroyed()` als letztem Operator. In älterem Code steht `takeUntil(destroy$)` mit einem Subject, das in `ngOnDestroy` sendet, oder ein manuelles `unsubscribe()` in `ngOnDestroy`.
+    detail: |
+      `takeUntilDestroyed()` (stabil seit v19) holt sich `DestroyRef` per `inject()`. Ohne Argument braucht es einen Injection Context, sonst gibt man `DestroyRef` mit. `toSignal()` meldet sich laut angular.dev ab, wenn die Komponente oder der Service zerstört wird, in dem es aufgerufen wurde.
+
+      Alle Wege tun am Ende dasselbe: Sie rufen `unsubscribe()` auf. Das läuft die Kette hinauf und stoppt Timer und laufende Requests. Sie unterscheiden sich darin, wie viel Code man schreibt und was man vergessen kann.
+    pitfalls:
+      - 'Glauben, `takeUntilDestroyed()` funktioniere in jeder Methode ohne Argument.'
+      - 'Glauben, die `async`-Pipe sei deprecated. Sie ist stabil.'
+  - question: 'Warum soll `takeUntil` der letzte Operator in der `pipe` sein?'
+    level: schwer
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        timer(0, 10_000)
+          .pipe(
+            takeUntil(this.destroy$),
+            switchMap(() => this.live.connect('hafen')),
+          )
+          .subscribe((s) => this.free.set(s));
+    short: |
+      `takeUntil` beendet nur das, was **vor** ihm steht, hier den Timer. `switchMap` bekommt danach `complete`, wartet aber, bis das innere Observable auch fertig ist. Eine Live-Verbindung endet nie, sie läuft also nach dem Zerstören weiter. Steht `takeUntil` am Ende, meldet es die ganze Kette ab, auch das innere Observable.
+    detail: |
+      Ein `complete` von oben beendet `switchMap` nicht sofort. Das Ergebnis von `switchMap` endet erst, wenn die Quelle und das aktive innere Observable beendet sind (geprüft mit RxJS 7.8.2). Ein `unsubscribe` von unten dagegen meldet alles darüber ab.
+
+      Dasselbe Problem gibt es mit `shareReplay`, `combineLatestWith` und anderen Operatoren, die selbst abonnieren. Darum gibt es die Lint-Regel `no-unsafe-takeuntil` (eslint-plugin-rxjs). Für `takeUntilDestroyed()` gilt dieselbe Regel.
+    example:
+      lang: ts
+      code: |
+        timer(0, 10_000)
+          .pipe(
+            switchMap(() => this.live.connect('hafen')),
+            takeUntil(this.destroy$), // am Ende
+          )
+          .subscribe((s) => this.free.set(s));
+    pitfalls:
+      - 'Glauben, `takeUntil` beende die ganze Kette, egal wo es steht.'
+  - question: 'Wo gehört Fehlerbehandlung in einer Angular-App hin?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Dort, wo man entscheiden kann, was passieren soll. Der Service kümmert sich um Technik: vorübergehende Fehler wiederholen, `HttpErrorResponse` in einen fachlichen Fehler übersetzen, aber nichts verschlucken. Die Komponente entscheidet, was der Nutzer sieht, etwa einen Fehlerzustand im Signal. Interceptors erledigen Querschnitt wie Logging oder 401. Der `ErrorHandler` ist nur für unerwartete Fehler da: melden und protokollieren, nicht reparieren.
+    detail: |
+      angular.dev empfiehlt, Fehler dort zu behandeln, wo sie auftreten, mit `try` oder passenden Operatoren. Den `ErrorHandler` beschreibt der Guide als Weg, möglicherweise fatale Fehler an Logging und Fehler-Tracking zu melden.
+
+      Ein Service, der Fehler mit `catchError(() => of(null))` verschluckt, nimmt dem Aufrufer die Entscheidung. Der kann dann „keine Daten“ nicht von „Fehler“ unterscheiden.
+    pitfalls:
+      - 'Alles im `ErrorHandler` behandeln wollen. Er kann den Strom nicht retten.'
+      - 'Im Service Fehler zu `null` machen und so verstecken.'
+exercises:
+  - title: 'Vorhersage: Was zeigt die Tafel?'
+    task: |
+      Takt 1 liefert 87, Takt 2 einen Fehler 503, Takt 3 liefert 92. Was kommt jeweils beim Abonnenten an, a) mit `catchError` außen, b) mit `catchError` innen?
+    start:
+      lang: ts
+      code: |
+        // a) außen
+        timer(0, 10_000).pipe(
+          switchMap(() => status()),
+          catchError(() => of(null)),
+        );
+        // b) innen
+        timer(0, 10_000).pipe(
+          switchMap(() => status().pipe(catchError(() => of(null)))),
+        );
+    goal: |
+      Du kannst für jeden Takt sagen, ob etwas ankommt und ob der Strom danach weiterläuft.
+    hint: |
+      Was macht `of(null)` nach seinem Wert?
+    solution:
+      lang: text
+      code: |
+        a) 87, null, complete. Takt 3 kommt nicht mehr, der Timer ist abgemeldet.
+        b) 87, null, 92. Der Strom läuft weiter.
+    explanation: |
+      `of(null)` sendet `null` und dann `complete`. Außen ersetzt es den ganzen Strom, also endet er. Innen ersetzt es nur das Observable dieses einen Requests. Dessen `complete` beendet nur ihn, `switchMap` wartet auf den nächsten Takt. Wer bei a) „92“ erwartet, hält `catchError` für ein „Fehler überspringen“. Es ist aber ein „ab hier stattdessen das hier“.
+  - title: 'Kaputte Komponente reparieren'
+    task: |
+      Die Tafel zeigt nach dem ersten Fehler nichts mehr, und nach dem Schließen gehen weiter alle 10 Sekunden Requests raus. Repariere beide Fehler, ohne `ngOnDestroy` zu schreiben.
+    start:
+      lang: ts
+      code: |
+        export class GarageBoard {
+          private readonly garages = inject(GarageService);
+          protected readonly free = signal<number | null>(null);
+
+          constructor() {
+            timer(0, 10_000)
+              .pipe(switchMap(() => this.garages.status('hafen')))
+              .subscribe({
+                next: (s) => this.free.set(s.freeSpaces),
+                error: () => this.free.set(null),
+              });
+          }
+        }
+    goal: |
+      Nach einem Fehler lädt der nächste Takt wieder. Nach dem Zerstören laufen weder Timer noch Request.
+    hint: |
+      Ein Operator gehört in die innere `pipe`, einer ans Ende der äußeren.
+    solution:
+      lang: ts
+      code: |
+        constructor() {
+          timer(0, 10_000)
+            .pipe(
+              switchMap(() =>
+                this.garages.status('hafen').pipe(catchError(() => of(null))),
+              ),
+              takeUntilDestroyed(),
+            )
+            .subscribe((s) => this.free.set(s?.freeSpaces ?? null));
+        }
+    explanation: |
+      Der `error`-Callback meldet nur, das Abo ist danach trotzdem zu Ende. `catchError` innen fängt den Fehler pro Request ab, bevor er den äußeren Strom erreicht. `takeUntilDestroyed()` im Konstruktor (Injection Context) beendet das Abo beim Zerstören. Weil es am Ende steht, meldet es auch den laufenden Request ab, nicht nur den Timer. Noch kürzer wäre `toSignal()` ohne eigenes `subscribe()`.
+  - title: 'Nur vorübergehende Fehler wiederholen'
+    task: |
+      Ergänze `retry` so, dass höchstens zweimal wiederholt wird, mit 1 s und dann 2 s Pause. Bei 4xx-Fehlern soll gar nicht wiederholt werden.
+    start:
+      lang: ts
+      code: |
+        this.garages.status('hafen').pipe(
+          // retry hier
+          catchError(() => of(null)),
+        );
+    goal: |
+      Ein 503 wird bis zu zweimal wiederholt, ein 404 sofort an `catchError` gegeben.
+    hint: |
+      `delay` kann eine Funktion `(error, retryCount) => Observable` sein. Was passiert, wenn sie einen Fehler zurückgibt?
+    solution:
+      lang: ts
+      code: |
+        this.garages.status('hafen').pipe(
+          retry({
+            count: 2,
+            delay: (err: HttpErrorResponse, n) =>
+              err.status === 0 || err.status >= 500
+                ? timer(1000 * 2 ** (n - 1))
+                : throwError(() => err),
+          }),
+          catchError(() => of(null)),
+        );
+    explanation: |
+      `retryCount` beginnt bei 1, also wartet der erste Versuch 1 s, der zweite 2 s. Sendet das zurückgegebene Observable einen Wert, abonniert `retry` neu. Meldet es einen Fehler, gibt `retry` diesen Fehler weiter und hört auf. Darum reicht `throwError(() => err)`, um 4xx nicht zu wiederholen. Status 0 steht laut angular.dev für Netzwerk- und Timeout-Fehler.
+  - title: 'Entscheiden: Wie räumst du auf?'
+    task: |
+      Wähle für jeden Fall eine Technik und begründe kurz.
+
+      - a) Die Komponente zeigt einmal die Daten eines Parkhauses per `http.get()`.
+      - b) Die Komponente pollt alle 10 s und zeigt die Zahl im Template.
+      - c) Bei jeder neuen Belegung soll ein Ton abgespielt werden, im Template erscheint nichts.
+      - d) Eine Methode `connect()` startet nach einem Klick einen Live-Kanal.
+    goal: |
+      Für jeden Fall eine Technik mit einem Satz Begründung.
+    solution:
+      lang: text
+      code: |
+        a) toSignal() (oder httpResource())
+        b) toSignal() (oder async-Pipe)
+        c) subscribe() mit takeUntilDestroyed() im Konstruktor
+        d) takeUntilDestroyed(this.destroyRef)
+    explanation: |
+      a) endet von selbst, trotzdem nimmt `toSignal()` die Arbeit ab und bricht den Request beim Zerstören ab. b) zeigt Werte im Template, also ohne eigenes Abo. c) ist eine reine Nebenwirkung, dafür ist `subscribe()` richtig, mit `takeUntilDestroyed()`. d) läuft außerhalb des Injection Contexts. Dort braucht `takeUntilDestroyed` das `DestroyRef` als Argument, sonst wirft es einen Fehler.
+quiz:
+  - question: 'Was gibt dieser Code aus?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        concat(of(1, 2), throwError(() => new Error('x')), of(3))
+          .pipe(catchError(() => EMPTY))
+          .subscribe({
+            next: (v) => console.log(v),
+            error: () => console.log('error'),
+            complete: () => console.log('complete'),
+          });
+    options:
+      - '1, 2, 3, complete'
+      - '1, 2, complete'
+      - '1, 2, error'
+      - '1, 2, 3'
+    answer: 1
+    explanation: |
+      Nach dem Fehler ist die Quelle tot, `of(3)` wird nie abonniert. `catchError` ersetzt den Rest durch `EMPTY`, und `EMPTY` endet sofort mit `complete`. Wer „3“ erwartet, hält `catchError` für „Fehler überspringen und weitermachen“.
+  - question: 'Welche Aussagen über `catchError` stimmen?'
+    options:
+      - 'Seine Funktion muss ein Observable (oder etwas Abonnierbares) zurückgeben.'
+      - 'Im inneren Observable von `switchMap` ersetzt es nur die eine Antwort.'
+      - 'Es setzt den abgebrochenen Strom nach dem Fehler an derselben Stelle fort.'
+      - 'Gibt es `EMPTY` zurück, endet der Strom ab dieser Stelle ohne Wert.'
+    answer: [0, 1, 3]
+    explanation: |
+      `catchError` setzt nichts fort. Es abonniert an Stelle der kaputten Quelle das Ersatz-Observable. Darum ist die Stelle so wichtig: Außen ist der Ersatz das Ende des ganzen Stroms, innen nur das Ende eines Requests.
+  - question: 'Die Tafel ist zerstört, trotzdem kommen noch Live-Daten an. Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        timer(0, 10_000)
+          .pipe(
+            takeUntilDestroyed(),
+            switchMap(() => this.live.connect('hafen')),
+          )
+          .subscribe((s) => this.free.set(s));
+    options:
+      - '`takeUntilDestroyed()` braucht immer ein `DestroyRef` als Argument.'
+      - '`takeUntilDestroyed()` steht vor `switchMap` und stoppt nur den Timer. Das endlose innere Observable läuft weiter.'
+      - '`timer` muss man selbst mit `clearInterval` stoppen.'
+      - 'Nichts, das ist korrekt. Es kommt nur noch der letzte Wert an.'
+    answer: 1
+    explanation: |
+      Ein `complete` von oben beendet `switchMap` erst, wenn auch das innere Observable fertig ist. Eine Live-Verbindung wird nie fertig. Am Ende der `pipe` würde `takeUntilDestroyed()` alles darüber abmelden. Option 1 stimmt nur außerhalb des Injection Contexts, im Konstruktor reicht der Aufruf ohne Argument.
+  - question: 'Richtig oder falsch: Ein Abo auf `http.get()`, das man nicht abmeldet, ist immer ein Speicherleck.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Laut angular.dev enden HttpClient-Observables nach der Antwort in der Regel mit `complete`, dabei räumt sich das Abo selbst auf. Der Guide nennt das Risiko eines Lecks deshalb gering, empfiehlt aber trotzdem aufzuräumen, damit keine späte Antwort in einer zerstörten Komponente ankommt. Ein Leck entsteht, wenn etwas Endloses davorsteht, etwa ein Timer.
+  - question: 'Wo muss `retry` stehen, damit es wirkt?'
+    options:
+      - 'Nach `catchError`, damit erst der Ersatzwert kommt.'
+      - 'Vor `catchError` in derselben `pipe`.'
+      - 'Egal, die Reihenfolge der Operatoren spielt keine Rolle.'
+      - 'Nur im `error`-Callback von `subscribe()`.'
+    answer: 1
+    explanation: |
+      Operatoren arbeiten in der Reihenfolge der `pipe`. Steht `catchError` zuerst, ersetzt es den Fehler, und `retry` sieht nie einen. Das Missverständnis: Man hält die `pipe` für eine Liste von Einstellungen statt für eine Kette von Stationen.
+  - question: 'In welcher Reihenfolge erscheinen die Ausgaben?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        of(87)
+          .pipe(finalize(() => console.log('finalize')))
+          .subscribe({
+            next: (v) => console.log(v),
+            complete: () => console.log('complete'),
+          });
+    options:
+      - 'finalize, 87, complete'
+      - '87, finalize, complete'
+      - '87, complete, finalize'
+      - '87, complete (finalize läuft nur beim Abmelden)'
+    answer: 2
+    explanation: |
+      `finalize` läuft, wenn das Abo geschlossen wird. Das passiert nach der `complete`-Benachrichtigung an den Abonnenten (geprüft mit RxJS 7.8.2). Option 4 verwechselt `finalize` mit einem reinen Abmelde-Hook: Es läuft bei `complete`, `error` und `unsubscribe`.
+  - question: 'Im `next`-Callback wirft dein Code einen Fehler. Was passiert in RxJS 7?'
+    options:
+      - 'Der Fehler geht an den `error`-Callback desselben Abos.'
+      - 'Das Abo endet sofort mit `error`.'
+      - 'RxJS meldet ihn asynchron als unbehandelten Fehler, das Abo läuft weiter.'
+      - 'Der Fehler wird still verschluckt.'
+    answer: 2
+    explanation: |
+      Fehler in deinen Callbacks gehören nicht zum Strom. RxJS 7 fängt sie ab und wirft sie in einem eigenen Task erneut, oder ruft `config.onUnhandledError` auf. Der Strom selbst ist nicht betroffen, weitere Werte kommen an (geprüft mit RxJS 7.8.2).
+  - question: 'Welchen Status hat `retryWhen` in RxJS 7.8?'
+    options:
+      - 'stabil, empfohlen für Backoff'
+      - 'deprecated, Ersatz ist die Option `delay` von `retry`'
+      - 'entfernt seit RxJS 7.0'
+      - 'experimentell'
+    answer: 1
+    explanation: |
+      Laut den Typen von RxJS 7.8.2 ist `retryWhen` deprecated und soll in v9 oder v10 entfallen. `retry({ delay: () => notifier$ })` ersetzt es. Ältere Tutorials zeigen Backoff noch mit `retryWhen`, darum glauben viele, es sei der empfohlene Weg.
+sources:
+  - { title: 'RxJS: Observable (Guide, Vertrag)', url: 'https://rxjs.dev/guide/observable' }
+  - { title: 'RxJS: catchError (API)', url: 'https://rxjs.dev/api/operators/catchError' }
+  - { title: 'RxJS: retry (API)', url: 'https://rxjs.dev/api/operators/retry' }
+  - { title: 'RxJS: retryWhen (API, deprecated)', url: 'https://rxjs.dev/api/operators/retryWhen' }
+  - { title: 'RxJS: finalize (API)', url: 'https://rxjs.dev/api/operators/finalize' }
+  - { title: 'RxJS: takeUntil (API)', url: 'https://rxjs.dev/api/operators/takeUntil' }
+  - { title: 'RxJS: timeout (API)', url: 'https://rxjs.dev/api/operators/timeout' }
+  - { title: 'RxJS: onErrorResumeNextWith (API)', url: 'https://rxjs.dev/api/operators/onErrorResumeNextWith' }
+  - { title: 'RxJS: GlobalConfig (onUnhandledError)', url: 'https://rxjs.dev/api/index/interface/GlobalConfig' }
+  - { title: 'RxJS: Deprecation subscribe-Argumente', url: 'https://rxjs.dev/deprecations/subscribe-arguments' }
+  - { title: 'Angular: takeUntilDestroyed (Guide)', url: 'https://angular.dev/ecosystem/rxjs-interop/take-until-destroyed' }
+  - { title: 'Angular API: takeUntilDestroyed (stabil seit v19)', url: 'https://angular.dev/api/core/rxjs-interop/takeUntilDestroyed' }
+  - { title: 'Angular: RxJS interop with signals (toSignal)', url: 'https://angular.dev/ecosystem/rxjs-interop' }
+  - { title: 'Angular: Making HTTP requests (HTTP Observables, Fehler)', url: 'https://angular.dev/guide/http/making-requests' }
+  - { title: 'Angular: Unhandled errors in Angular', url: 'https://angular.dev/best-practices/error-handling' }
+  - { title: 'Angular API: provideBrowserGlobalErrorListeners', url: 'https://angular.dev/api/core/provideBrowserGlobalErrorListeners' }
+  - { title: 'Angular API: AsyncPipe', url: 'https://angular.dev/api/common/AsyncPipe' }
+  - { title: 'Angular: Reading route state', url: 'https://angular.dev/guide/routing/read-route-state' }
+  - { title: 'npm: rxjs 7.8.2', url: 'https://www.npmjs.com/package/rxjs/v/7.8.2' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import {
+  CatchErrorOrtPlayground,
+  AufraeumenPlayground,
+} from '@/components/react/demos/angular/RxjsFehlerCleanupPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Ein Strom kann auf drei Arten enden: Die Quelle ist fertig (`complete`), die Quelle meldet einen Fehler (`error`), oder der Abonnent meldet sich ab (`unsubscribe`). Diese Lektion beantwortet zwei Fragen dazu:
+
+1. **Was passiert bei einem Fehler?** Laut Vertrag `next*(error|complete)?` aus [Observables](/angular/rxjs-grundlagen/) kommt nach `error` nichts mehr an. Der Strom ist tot. Wie hält man ihn trotzdem am Leben?
+2. **Wer stoppt den Strom?** Endet er weder von selbst noch durch Abmelden, läuft er ewig weiter, auch wenn die Komponente längst weg ist. Das ist ein **Speicherleck**.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="ngrf-wer-title">
+    <title id="ngrf-wer-title">Vier Zeitachsen. Erste: zwei Werte, dann complete, die Quelle ist fertig, etwa HTTP nach der Antwort. Zweite: ein Wert, dann error, die Quelle ist kaputt, danach nichts mehr. Dritte: drei Werte, dann meldet sich der Abonnent mit unsubscribe ab. Vierte: Werte ohne Ende, niemand stoppt den Strom, das ist ein Leck.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <g fill="#1e1226" fontWeight="700">
+        <text x="6" y="24">complete</text>
+        <text x="6" y="64">error</text>
+        <text x="6" y="104">unsubscribe</text>
+        <text x="6" y="144">nie</text>
+      </g>
+      <g fill="#4a3a55" fontSize="10">
+        <text x="6" y="37">Quelle fertig</text>
+        <text x="6" y="77">Quelle kaputt</text>
+        <text x="6" y="117">Abonnent geht</text>
+        <text x="6" y="157">niemand stoppt</text>
+      </g>
+      <path d="M92 20 L240 20" stroke="#8c7799" strokeWidth="1.2" />
+      <path d="M92 60 L240 60" stroke="#8c7799" strokeWidth="1.2" />
+      <path d="M92 100 L240 100" stroke="#8c7799" strokeWidth="1.2" />
+      <path d="M92 140 L346 140" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngrf-wer-arr)" />
+      <g fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5">
+        <circle cx="116" cy="20" r="8" />
+        <circle cx="156" cy="20" r="8" />
+        <circle cx="116" cy="60" r="8" />
+        <circle cx="116" cy="100" r="8" />
+        <circle cx="156" cy="100" r="8" />
+        <circle cx="196" cy="100" r="8" />
+        <circle cx="116" cy="140" r="8" />
+        <circle cx="156" cy="140" r="8" />
+        <circle cx="196" cy="140" r="8" />
+        <circle cx="236" cy="140" r="8" />
+        <circle cx="276" cy="140" r="8" />
+      </g>
+      <path d="M190 8 L190 32" stroke="#1e1226" strokeWidth="3" />
+      <path d="M144 52 L160 68 M144 68 L160 52" stroke="#b91c1c" strokeWidth="3" />
+      <path d="M224 86 L224 114" stroke="#a8380b" strokeWidth="2.6" strokeDasharray="4 3" />
+      <g fill="#4a3a55" fontSize="10.5">
+        <text x="250" y="24">Teardown läuft</text>
+        <text x="250" y="64">Teardown läuft</text>
+        <text x="250" y="104">Teardown läuft</text>
+      </g>
+      <text x="290" y="128" fill="#a8380b" fontWeight="700">Leck</text>
+    </g>
+    <defs>
+      <marker id="ngrf-wer-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Wer beendet den Strom? Drei Wege führen zum Aufräumen, der vierte nicht.</figcaption>
+</figure>
+
+Als Beispiel dient wieder die **Parkhaus-Tafel** aus [Observables](/angular/rxjs-grundlagen/). Sie fragt alle 10 Sekunden den Server, wie viele Plätze im Parkhaus „Hafen“ frei sind. `GarageService.status(id)` liefert dafür ein HttpClient-Observable mit `{ name, freeSpaces }`.
+
+## Schritt 1: Die Tafel pollt, und der Server fällt aus
+
+So sieht die Tafel aus, wenn man nur an den Normalfall denkt. Aufräumen fehlt hier noch, das kommt in Schritt 4.
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-garage-board',
+  template: `<p>Hafen: {{ free() ?? '–' }} frei</p>`,
+})
+export class GarageBoard {
+  private readonly garages = inject(GarageService);
+  protected readonly free = signal<number | null>(null);
+
+  constructor() {
+    timer(0, 10_000)
+      .pipe(switchMap(() => this.garages.status('hafen')))
+      .subscribe((s) => this.free.set(s.freeSpaces));
+  }
+}
+```
+
+</div>
+
+- **Zeile 10:** `timer(0, 10_000)` sendet sofort eine 0 und dann alle 10 Sekunden die nächste Zahl. Er endet nie.
+- **Zeile 11:** `switchMap` macht aus jedem Takt einen Request und abonniert ihn. Das Ergebnis heißt **inneres Observable**, der Timer-Strom **äußeres**. Details in [switchMap, mergeMap, concatMap und exhaustMap](/angular/higher-order-mapping/).
+- **Zeile 12:** Nur ein `next`-Callback. Jede Antwort landet im Signal `free`.
+
+Jetzt antwortet der Server einmal mit **503** (überlastet). Zur Laufzeit passiert Folgendes:
+
+1. HttpClient meldet `error` mit einer `HttpErrorResponse`.
+2. `switchMap` reicht den Fehler an den äußeren Strom weiter.
+3. Der Fehler kommt bei deinem Abo an. Einen `error`-Callback gibt es nicht. RxJS meldet ihn darum als **unbehandelten Fehler** in der Konsole (wohin genau, steht in Stufe 2).
+4. Das Abo ist beendet. RxJS ruft alle Teardowns auf, auch den des Timers.
+
+Die Tafel zeigt ab jetzt für immer den letzten Wert. Sie sieht aus, als liefe alles, lädt aber nie wieder. Ein einziger Fehler hat das Polling getötet, obwohl der nächste Request vielleicht geklappt hätte.
+
+## Schritt 2: Der error-Callback meldet nur
+
+Der naheliegende Gedanke: einen `error`-Callback ergänzen. Neu sind Zeile 1 und 8:
+
+<div className="code-num">
+
+```ts
+protected readonly stale = signal(false); // neu
+
+constructor() {
+  timer(0, 10_000)
+    .pipe(switchMap(() => this.garages.status('hafen')))
+    .subscribe({
+      next: (s) => this.free.set(s.freeSpaces),
+      error: () => this.stale.set(true), // neu
+    });
+}
+```
+
+</div>
+
+- **Zeile 1:** Ein Signal für „Daten veraltet“, das die Tafel anzeigen kann.
+- **Zeile 8:** Jetzt bekommst du den Fehler mit, es gibt keinen unbehandelten Fehler mehr.
+
+Das Polling ist trotzdem tot. Der `error`-Callback ist das Ende des Stroms, keine Reparatur. Der Vertrag gilt weiter: Nach `error` kommt nichts mehr. **Merksatz:** Wer will, dass es weitergeht, muss den Fehler abfangen, **bevor** er beim Abonnenten ankommt.
+
+## Schritt 3: catchError im inneren Observable
+
+Das kennst du aus normalem JavaScript. Eine Schleife, die regelmäßig lädt, verhält sich je nach Platz von `try`/`catch` ganz verschieden:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>try/catch um die Schleife</span></p>
+
+```ts
+try {
+  while (true) {
+    show(await loadStatus());
+    await sleep(10_000);
+  }
+} catch {
+  showStale(); // Schleife ist vorbei
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Bekannt <span>try/catch in der Schleife</span></p>
+
+```ts
+while (true) {
+  try {
+    show(await loadStatus());
+  } catch {
+    showStale(); // nur dieser Durchlauf
+  }
+  await sleep(10_000);
+}
+```
+
+</div>
+</div>
+
+Genau so ist es in RxJS. Der Operator **`catchError`** ist das `catch`. Seine Funktion bekommt den Fehler und gibt ein **Ersatz-Observable** zurück. Steht er im inneren Observable, betrifft er nur einen Request. Neu ist Zeile 6:
+
+<div className="code-num">
+
+```ts
+constructor() {
+  timer(0, 10_000)
+    .pipe(
+      switchMap(() =>
+        this.garages.status('hafen').pipe(
+          catchError(() => of(null)), // neu: nur diese Antwort ersetzen
+        ),
+      ),
+    )
+    .subscribe((s) => {
+      this.stale.set(s === null);
+      if (s) this.free.set(s.freeSpaces);
+    });
+}
+```
+
+</div>
+
+- **Zeile 5:** Die `pipe` hängt am Request, nicht am Timer. Alles darin gilt für genau diese eine Antwort.
+- **Zeile 6:** Scheitert der Request, ruft `catchError` die Funktion auf und abonniert `of(null)`. Das sendet `null` und endet mit `complete`. Damit endet nur das innere Observable, ganz normal wie nach einer Antwort.
+- **Zeile 4:** `switchMap` sieht also keinen Fehler, sondern einen Wert `null`. Es wartet auf den nächsten Takt und startet dann einen neuen Request.
+- **Zeile 11 und 12:** `null` heißt „diesmal keine Daten“. Die Tafel behält die alte Zahl und zeigt „veraltet“.
+
+Und wenn `catchError` **außen** steht, also nach `switchMap`? Dann ersetzt es den ganzen Strom. `of(null)` sendet `null`, dann `complete`, und das beendet das Abo samt Timer. Kein Fehler in der Konsole, aber das Polling steht. Das ist einer der häufigsten RxJS-Fehler in Angular-Apps.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 190" role="img" aria-labelledby="ngrf-ort-title">
+    <title id="ngrf-ort-title">Marble-Diagramm mit vier Takten. Server: Takt 1 Antwort 87, Takt 2 Fehler 503, Takt 3 Antwort 92, Takt 4 Antwort 75. Ohne catchError: 87, dann Fehler, danach nichts mehr. catchError außen: 87, dann Ersatz null, dann complete, danach nichts mehr. catchError innen: 87, null, 92, 75, der Strom läuft weiter.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <g fill="#1e1226" fontWeight="700">
+        <text x="6" y="28">Server</text>
+        <text x="6" y="80">ohne</text>
+        <text x="6" y="124">außen</text>
+        <text x="6" y="168">innen</text>
+      </g>
+      <g fill="#4a3a55" fontSize="10" textAnchor="middle">
+        <text x="120" y="10">Takt 1</text>
+        <text x="180" y="10">Takt 2</text>
+        <text x="240" y="10">Takt 3</text>
+        <text x="300" y="10">Takt 4</text>
+      </g>
+      <path d="M80 24 L346 24" stroke="#8c7799" strokeWidth="1.2" strokeDasharray="3 3" />
+      <path d="M80 76 L346 76" stroke="#8c7799" strokeWidth="1.2" />
+      <path d="M80 120 L346 120" stroke="#8c7799" strokeWidth="1.2" />
+      <path d="M80 164 L346 164" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngrf-ort-arr)" />
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5" textAnchor="middle" fill="#1e1226">
+        <text x="120" y="28">87</text>
+        <text x="240" y="28">92</text>
+        <text x="300" y="28">75</text>
+      </g>
+      <path d="M173 17 L187 31 M173 31 L187 17" stroke="#b91c1c" strokeWidth="2.6" />
+      <g fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.5">
+        <circle cx="120" cy="76" r="11" />
+        <circle cx="120" cy="120" r="11" />
+        <circle cx="120" cy="164" r="11" />
+        <circle cx="240" cy="164" r="11" />
+        <circle cx="300" cy="164" r="11" />
+      </g>
+      <g fill="none" stroke="#6b5a78" strokeWidth="1.5" strokeDasharray="3 2">
+        <circle cx="180" cy="120" r="11" />
+        <circle cx="180" cy="164" r="11" />
+      </g>
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5" textAnchor="middle" fill="#1e1226">
+        <text x="120" y="80">87</text>
+        <text x="120" y="124">87</text>
+        <text x="120" y="168">87</text>
+        <text x="240" y="168">92</text>
+        <text x="300" y="168">75</text>
+        <text x="180" y="124">–</text>
+        <text x="180" y="168">–</text>
+      </g>
+      <path d="M172 68 L188 84 M172 84 L188 68" stroke="#b91c1c" strokeWidth="3" />
+      <path d="M200 108 L200 132" stroke="#1e1226" strokeWidth="3" />
+      <g fill="#a8380b" fontSize="10.5">
+        <text x="210" y="80">tot, Timer abgemeldet</text>
+        <text x="212" y="124">complete: Polling steht</text>
+      </g>
+      <text x="80" y="186" fill="#4a3a55" fontSize="10">– = Ersatzwert null</text>
+    </g>
+    <defs>
+      <marker id="ngrf-ort-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Derselbe Serverfehler, drei Orte für catchError. Nur innen läuft das Polling weiter.</figcaption>
+</figure>
+
+Probier es aus. Löse einen Serverfehler aus und vergleiche die Orte. „innen + retry“ zeigt schon Schritt 6:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <CatchErrorOrtPlayground />
+</div>
+
+## Schritt 4: Wer stoppt den Strom?
+
+Die Tafel steht in einem `@if`. Wechselt der Nutzer die Ansicht, zerstört Angular die Komponente. Das Abo aus Schritt 3 weiß davon nichts: Der Timer läuft weiter, alle 10 Sekunden geht ein Request raus, und `this.free.set()` schreibt in eine Komponente, die es nicht mehr gibt. Jedes Öffnen startet einen weiteren Timer. Die alten halten ihre Komponenten im Speicher fest.
+
+Der Timer endet nie von selbst, also muss **der Abonnent** gehen. In Angular sagt dir `DestroyRef`, wann die Komponente zerstört wird, und der Operator `takeUntilDestroyed()` nutzt das. Neu sind Zeile 1 und 9:
+
+<div className="code-num">
+
+```ts
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+
+constructor() {
+  timer(0, 10_000)
+    .pipe(
+      switchMap(() =>
+        this.garages.status('hafen').pipe(catchError(() => of(null))),
+      ),
+      takeUntilDestroyed(), // neu: als letzter Operator
+    )
+    .subscribe((s) => {
+      this.stale.set(s === null);
+      if (s) this.free.set(s.freeSpaces);
+    });
+}
+```
+
+</div>
+
+- **Zeile 1:** `takeUntilDestroyed` kommt aus `@angular/core/rxjs-interop`. Status: **stabil seit v19** (geprüft Dezember 2026, Angular 22.3).
+- **Zeile 9:** Ohne Argument holt sich der Operator `DestroyRef` per `inject()`. Das geht nur im **Injection Context**, also im Konstruktor oder beim Initialisieren eines Felds. In einer anderen Methode gibst du `DestroyRef` mit: `takeUntilDestroyed(this.destroyRef)`.
+- **Was Angular tut:** Beim Zerstören der Komponente ruft `DestroyRef` die angemeldete Funktion auf. `takeUntilDestroyed()` beendet daraufhin den Strom mit `complete` und meldet sich nach oben ab.
+- **Was dadurch passiert:** Das Abmelden läuft die Kette hinauf. `switchMap` meldet den laufenden Request ab (HttpClient bricht ihn ab), der Timer führt seinen Teardown aus. Danach läuft nichts mehr.
+- **Warum am Ende:** Ein Operator kann nur abmelden, was **vor** ihm steht. Was passiert, wenn er zu früh steht, zeigt Stufe 3.
+
+## Schritt 5: toSignal räumt selbst auf
+
+Die Tafel zeigt den Wert nur an. Dafür braucht sie gar kein eigenes `subscribe()`. `toSignal()` abonniert, schreibt jeden Wert in ein Signal und meldet sich beim Zerstören selbst ab:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-garage-board',
+  template: `
+    @if (status(); as s) {
+      <p>Hafen: {{ s.freeSpaces }} frei</p>
+    } @else if (status() === null) {
+      <p role="status">Keine aktuellen Daten</p>
+    } @else {
+      <p>Lade …</p>
+    }
+  `,
+})
+export class GarageBoard {
+  private readonly garages = inject(GarageService);
+
+  protected readonly status = toSignal(
+    timer(0, 10_000).pipe(
+      switchMap(() =>
+        this.garages.status('hafen').pipe(catchError(() => of(null))),
+      ),
+    ),
+  );
+}
+```
+
+</div>
+
+- **Zeile 16:** `toSignal()` abonniert sofort. Laut angular.dev meldet es sich ab, wenn die Komponente oder der Service zerstört wird, in dem es aufgerufen wurde. Status: **stabil seit v20**.
+- **Zeile 19:** `catchError` bleibt innen. Das ist hier noch wichtiger: Kommt ein Fehler bei `toSignal()` an, **wirft das Signal ihn bei jedem Lesen**, auch im Template.
+- **Zeile 4 bis 9:** Drei Zustände: Wert da, Ersatzwert `null` (Fehler), noch `undefined` (vor der ersten Antwort).
+
+Damit sind beide Fragen vom Anfang beantwortet. Fehler fängt `catchError` pro Request ab, gestoppt wird der Strom vom Abonnenten, und das erledigt `toSignal()`. Klassisch übernimmt das die `async`-Pipe im Template (stabil). Beide Wege nebeneinander zeigt [Observables, Schritt 9](/angular/rxjs-grundlagen/).
+
+<Stufe nr={2} />
+
+## Fehler wandern nach unten
+
+Eine `pipe` ist eine Kette von Stationen. Jeder Operator abonniert die Station über sich und gibt Benachrichtigungen an die Station unter sich weiter. Die drei Arten wandern alle **nach unten**: `next`, `error` und `complete`.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 214" role="img" aria-labelledby="ngrf-kette-title">
+    <title id="ngrf-kette-title">Vier Stationen untereinander: timer, switchMap mit dem Request, catchError innen, Abonnent toSignal. Links ein Pfeil nach unten: next, error und complete wandern zum Abonnenten. Ein error überspringt map und alle Operatoren bis zum nächsten catchError. Rechts ein Pfeil nach oben: unsubscribe wandert zur Quelle, jede Station führt ihren Teardown aus, der Request wird abgebrochen, der Timer gestoppt.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <g fill="#ffffff" stroke="#8c7799">
+        <rect x="96" y="8" width="168" height="34" rx="7" />
+        <rect x="96" y="60" width="168" height="34" rx="7" />
+        <rect x="96" y="112" width="168" height="34" rx="7" />
+      </g>
+      <rect x="96" y="164" width="168" height="34" rx="7" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.5" />
+      <g textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">
+        <text x="180" y="29">timer(0, 10_000)</text>
+        <text x="180" y="81">switchMap → status()</text>
+        <text x="180" y="133">catchError (innen)</text>
+        <text x="180" y="185">toSignal()</text>
+      </g>
+      <path d="M70 14 L70 194" stroke="#c21366" strokeWidth="2" markerEnd="url(#ngrf-k-down)" />
+      <g fill="#c21366" fontSize="10.5">
+        <text x="6" y="60">next</text>
+        <text x="6" y="76">error</text>
+        <text x="6" y="92">complete</text>
+      </g>
+      <text x="6" y="128" fill="#4a3a55" fontSize="10">nach unten</text>
+      <path d="M290 194 L290 14" stroke="#a8380b" strokeWidth="2" strokeDasharray="5 3" markerEnd="url(#ngrf-k-up)" />
+      <g fill="#a8380b" fontSize="10.5">
+        <text x="298" y="72">unsub-</text>
+        <text x="298" y="86">scribe</text>
+      </g>
+      <text x="298" y="128" fill="#4a3a55" fontSize="10">nach oben</text>
+      <g fill="#4a3a55" fontSize="10">
+        <text x="298" y="30">stoppt</text>
+        <text x="298" y="104">bricht ab</text>
+      </g>
+    </g>
+    <defs>
+      <marker id="ngrf-k-down" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#c21366" />
+      </marker>
+      <marker id="ngrf-k-up" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#a8380b" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Benachrichtigungen laufen nach unten, Abmelden läuft nach oben.</figcaption>
+</figure>
+
+Was ein `error` auf dem Weg nach unten tut:
+
+<div className="code-num">
+
+```ts
+this.garages.status('hafen').pipe(
+  map((s) => s.freeSpaces),       // bei error: wird übersprungen
+  tap({ error: (e) => log(e) }),  // sieht den Fehler, reicht ihn weiter
+  catchError((err) => of(null)),  // fängt ihn ab
+)
+```
+
+</div>
+
+- **Zeile 2:** `map` wird nur bei `next` aufgerufen. Einen Fehler reicht es unverändert weiter.
+- **Zeile 3:** `tap` kann den Fehler beobachten, etwa zum Loggen. Er läuft trotzdem weiter.
+- **Zeile 4:** `catchError` ist die erste Station, die den Fehler **nicht** weitergibt. Ab hier gilt das Ersatz-Observable.
+
+Was das Ersatz-Observable unten bewirkt:
+
+| `catchError` gibt zurück | Was unten ankommt |
+|---|---|
+| `of(null)` | ein Ersatzwert, dann `complete` |
+| `EMPTY` | sofort `complete`, kein Wert |
+| `throwError(() => new GarageUnavailableError())` | ein anderer, eigener Fehler |
+| `caught` (zweiter Parameter) | ein neues Abo der Quelle, ohne Grenze und Pause |
+
+Die Zeile mit `EMPTY` ist wichtig: `EMPTY` heißt nicht „nichts passiert“, sondern „fertig“. Innen ist das harmlos, außen beendet es den Strom. `throwError` nimmt in RxJS 7 eine **Fabrik-Funktion** `() => err`. Der Fehler entsteht so erst beim Abonnieren, mit passendem Stacktrace. Die Form `throwError(err)` ist deprecated. `caught` ist ein Endlos-Retry ohne Pause, dafür nimmt man besser `retry` (Schritt 6).
+
+## Abmelden wandert nach oben
+
+`unsubscribe()` läuft in die andere Richtung. Dein Abo meldet sich bei der Station darüber ab, die bei ihrer, bis zur Quelle. Jede Station führt dabei ihren Teardown aus. Das ist der Grund, warum ein `toSignal()` am Ende reicht, um Timer und Request zu stoppen.
+
+Auch `finalize` hängt am Ende eines Abos. Der Operator ruft seine Funktion genau einmal auf, egal wie das Abo endet. Die Reihenfolge, gemessen mit RxJS 7.8.2:
+
+<div className="code-num">
+
+```ts
+const sub = source$
+  .pipe(
+    finalize(() => console.log('finalize 1')),
+    map((x) => x),
+    finalize(() => console.log('finalize 2')),
+  )
+  .subscribe({ complete: () => console.log('complete') });
+```
+
+</div>
+
+- **Endet die Quelle mit `complete`:** `complete`, `finalize 1`, `finalize 2`. Der `complete`-Callback kommt zuerst, `finalize` danach.
+- **Endet sie mit `error`:** genauso, zuerst der `error`-Callback, dann die `finalize`-Funktionen.
+- **Bei `sub.unsubscribe()`:** zuerst der Teardown der Quelle, dann `finalize 1`, dann `finalize 2`. Von oben nach unten, obwohl das Abmelden von unten kam.
+
+<Deeper title="Interna, Stand RxJS 7.8.2">
+- **`switchMap` und `complete`:** Endet der äußere Strom mit `complete`, endet `switchMap` erst, wenn auch das aktive innere Observable fertig ist. Ein `unsubscribe` dagegen meldet sofort beide ab. Genau das macht die Position von `takeUntil` wichtig (Stufe 3).
+- **`catchError` und `retry` abonnieren neu.** Das ist bei HttpClient ein neuer Request, bei einem `Subject` nur ein neues Zuhören. Bei einer heißen Quelle sind verpasste Werte weg.
+- **Viele Stationen sind `OperatorSubscriber`-Objekte.** So heißen sie auch in einem Heap Snapshot (Stufe 4).
+</Deeper>
+
+## Unbehandelte Fehler: wohin sie gehen
+
+Was passiert mit einem Fehler, den niemand abfängt, wie in Schritt 1?
+
+<div className="code-num">
+
+```ts
+throwError(() => new Error('503')).subscribe((v) => show(v));
+console.log('weiter'); // läuft, der Fehler kommt erst danach
+```
+
+</div>
+
+- **Zeile 1:** Es gibt keinen `error`-Callback. RxJS 7 wirft den Fehler nicht hier, sondern meldet ihn **asynchron** in einem eigenen Task (laut Quellcode per `setTimeout`). Ein `try`/`catch` um `subscribe()` hilft darum nicht.
+- **Zeile 2:** läuft normal weiter.
+
+Dasselbe gilt für Fehler, die **dein eigener Code** im `next`-Callback wirft. Sie gehen nicht an `error`, sondern werden ebenfalls asynchron als unbehandelt gemeldet. Das Abo läuft dabei weiter (geprüft mit RxJS 7.8.2).
+
+Und in Angular? Der asynchron geworfene Fehler landet beim Browser als `error`-Event auf `window`. `provideBrowserGlobalErrorListeners()` (stabil) hört laut API-Doku auf `error` und `unhandledrejection` und leitet beides an den **`ErrorHandler`** weiter. Neue Projekte aus der CLI enthalten den Provider laut angular.dev schon. Dazu kommt:
+
+- Die **`async`-Pipe** gibt Fehler laut angular.dev an den `ErrorHandler` weiter.
+- **`toSignal()`** wirft den Fehler beim Lesen des Signals. Liest das Template es, landet er ebenfalls beim `ErrorHandler`.
+- **`resource()` und `httpResource()`** zeigen Fehler stattdessen in `status()` und `error()`.
+
+Der `ErrorHandler` ist laut angular.dev ein Werkzeug zum **Melden** möglicherweise fataler Fehler an Logging und Fehler-Tracking. Er rettet keinen Strom. Mehr in [ErrorHandler und Fehlerbehandlung](/angular/error-handling/).
+
+<Stufe nr={3} />
+
+## Schritt 6: Wiederholen mit retry
+
+Ein 503 ist oft nur kurz. Statt bis zum nächsten Takt zu warten, soll die Tafel gleich noch einmal fragen, aber mit Pause und nicht ewig. Dafür gibt es `retry`. Neu sind Zeile 1 bis 4 und 7:
+
+<div className="code-num">
+
+```ts
+const transient = (err: HttpErrorResponse, n: number) =>
+  err.status === 0 || err.status >= 500
+    ? timer(1000 * 2 ** (n - 1)) // 1 s, dann 2 s
+    : throwError(() => err);    // 4xx: nicht wiederholen
+
+this.garages.status('hafen').pipe(
+  retry({ count: 2, delay: transient }), // neu
+  catchError(() => of(null)),
+)
+```
+
+</div>
+
+- **Zeile 7:** Meldet das Observable einen Fehler, abonniert `retry` es neu, höchstens zweimal. Bei HttpClient heißt das: ein neuer Request. Erst wenn alle Versuche scheitern, kommt der Fehler unten an.
+- **Zeile 1:** `delay` darf eine Zahl (feste Pause in ms) oder eine Funktion sein. Die Funktion bekommt den Fehler und die Nummer des Versuchs, beginnend bei 1. Sendet das zurückgegebene Observable einen Wert, wird wiederholt.
+- **Zeile 2:** Status 0 steht laut angular.dev für Netzwerk- und Timeout-Fehler, 5xx für Serverfehler. Beides kann beim nächsten Versuch klappen.
+- **Zeile 3:** Die Pause verdoppelt sich: **exponentieller Backoff**. So bekommt ein überlasteter Server Luft.
+- **Zeile 4:** Gibt die Funktion einen Fehler zurück, hört `retry` auf und reicht ihn weiter. Ein 404 wird durch Wiederholen nicht besser.
+- **Reihenfolge:** `retry` steht **vor** `catchError`. Andersherum würde `catchError` den Fehler schon ersetzen, und `retry` sähe nie einen.
+
+Die Konfiguration mit `count` und `delay` gibt es seit RxJS 7. Außerdem kennt sie `resetOnSuccess`: Zähler zurücksetzen, sobald ein Wert kommt. Das ist für lange Live-Ströme gedacht, bei einem einzelnen Request ist es egal.
+
+## Schritt 7: Ladeanzeige mit finalize
+
+Die Tafel soll zeigen, dass gerade geladen wird. Der naive Weg setzt das Flag in `next` und `error` zurück. Dann bleibt der Spinner aber hängen, wenn `switchMap` den Request abbricht, etwa weil der nächste Takt kommt oder die Komponente zerstört wird. `finalize` deckt alle drei Fälle ab. Neu sind Zeile 1, 6 und 10:
+
+<div className="code-num">
+
+```ts
+protected readonly loading = signal(false); // neu
+
+protected readonly status = toSignal(
+  timer(0, 10_000).pipe(
+    switchMap(() => {
+      this.loading.set(true); // neu
+      return this.garages.status('hafen').pipe(
+        retry({ count: 2, delay: transient }),
+        catchError(() => of(null)),
+        finalize(() => this.loading.set(false)), // neu
+      );
+    }),
+  ),
+);
+```
+
+</div>
+
+- **Zeile 6:** Bei jedem Takt geht die Anzeige an, bevor der Request startet.
+- **Zeile 10:** `finalize` läuft genau einmal, wenn das innere Abo endet: nach der Antwort, nach dem Ersatzwert oder beim Abbrechen. Die Anzeige geht in jedem Fall aus.
+- **Zeile 10, Position:** `finalize` steht am Ende der inneren `pipe`. So umfasst es alle Wiederholungen von `retry`. Stünde es davor, liefe es nach jedem einzelnen Versuch.
+
+## Schritt 8: Ein Fehlerzustand statt null
+
+`null` als Ersatzwert ist ungenau. „Keine Daten“ und „Fehler“ sehen gleich aus, und der Grund geht verloren. Besser ist ein eigener Zustand. Neu ist die Union in Zeile 1 bis 4 und `map` in Zeile 11:
+
+<div className="code-num">
+
+```ts
+type BoardState =
+  | { kind: 'loading' }
+  | { kind: 'ok'; free: number }
+  | { kind: 'error'; message: string };
+
+protected readonly state = toSignal(
+  timer(0, 10_000).pipe(
+    switchMap(() =>
+      this.garages.status('hafen').pipe(
+        retry({ count: 2, delay: transient }),
+        map((s): BoardState => ({ kind: 'ok', free: s.freeSpaces })),
+        catchError(() =>
+          of<BoardState>({ kind: 'error', message: 'Keine aktuellen Daten' }),
+        ),
+      ),
+    ),
+  ),
+  { initialValue: { kind: 'loading' } as BoardState },
+);
+```
+
+</div>
+
+- **Zeile 1 bis 4:** Jeder Zustand hat ein Feld `kind`. Im Template prüfst du es mit `@switch (state().kind)`, TypeScript kennt danach die übrigen Felder.
+- **Zeile 11:** Die Antwort wird zu `{ kind: 'ok' }`. Fehler laufen an `map` vorbei bis `catchError`.
+- **Zeile 12:** Der Fehler wird zu einem Zustand, nicht zu einem Loch. Hier könntest du auch den Status des Fehlers übernehmen.
+- **Zeile 18:** `initialValue` macht `undefined` vor der ersten Antwort überflüssig.
+
+Für einmaliges Laden bringt Angular so einen Zustand schon mit: `httpResource()` (stabil seit v22.0, siehe [resource()](/angular/resource/)).
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">RxJS <span>catchError und eigener Zustand</span></p>
+
+```ts
+state = toSignal(
+  timer(0, 10_000).pipe(
+    switchMap(() => status().pipe(
+      map(toOk),
+      catchError(() => of(errorState)),
+    )),
+  ),
+  { initialValue: loadingState },
+);
+```
+
+</div>
+<div>
+<p className="pair-label">Signal-API <span>httpResource</span></p>
+
+```ts
+status = httpResource<GarageStatus>(
+  () => '/api/garages/hafen',
+);
+// Template:
+// status.isLoading()
+// status.error()
+// status.hasValue()
+```
+
+</div>
+</div>
+
+**Gemeinsam:** Beide zeigen Laden, Wert und Fehler, und beide räumen beim Zerstören selbst auf. **Der Unterschied:** Bei RxJS baust du den Zustand selbst und bekommst dafür Zeit-Werkzeuge wie Polling und `retry` mit Backoff. `httpResource()` hat den Zustand eingebaut, lädt aber nur neu, wenn sich ein gelesenes Signal ändert oder du `reload()` aufrufst. Ein eingebautes Polling hat es nicht.
+
+## Schritt 9: Service oder Komponente?
+
+Bisher steht alles in der Komponente. Was davon gehört in den `GarageService`? Faustregel: Der Service kümmert sich um **Technik**, die Komponente um das, **was der Nutzer sieht**.
+
+<div className="code-num">
+
+```ts
+@Injectable({ providedIn: 'root' })
+export class GarageService {
+  private readonly http = inject(HttpClient);
+
+  status(id: string): Observable<GarageStatus> {
+    return this.http.get<GarageStatus>(`/api/garages/${id}`).pipe(
+      retry({ count: 2, delay: transient }),
+      catchError((err: HttpErrorResponse) =>
+        throwError(() => new GarageUnavailableError(id, err.status)),
+      ),
+    );
+  }
+}
+```
+
+</div>
+
+- **Zeile 7:** Wiederholen ist Technik und für jeden Aufrufer gleich. Es gehört in den Service.
+- **Zeile 8 und 9:** Der Service **verschluckt** den Fehler nicht. Er übersetzt ihn in einen eigenen, fachlichen Fehler. So muss die Komponente nichts von HTTP-Statuscodes wissen.
+- **In der Komponente** bleibt nur `catchError` mit dem Fehlerzustand aus Schritt 8. Nur sie weiß, ob ein Hinweis, ein alter Wert oder ein leerer Platz richtig ist.
+
+Gäbe der Service bei einem Fehler `of(null)` zurück, könnte kein Aufrufer mehr zwischen „keine Daten“ und „Fehler“ unterscheiden. Querschnittsthemen wie Logging oder eine abgelaufene Anmeldung (401) gehören in einen Interceptor, siehe [Interceptors](/angular/interceptors/). Die HTTP-Seite der Fehler (`HttpErrorResponse`, Status 0) erklärt [HttpClient](/angular/httpclient/).
+
+## Race Conditions: Wer zuletzt antwortet, gewinnt
+
+Eine **Race Condition** liegt vor, wenn das Ergebnis davon abhängt, welche von mehreren gleichzeitigen Aufgaben zuerst fertig ist. Bei der Tafel passiert das, wenn ein Request länger braucht als 10 Sekunden. Dann läuft der nächste schon, bevor der alte fertig ist. Wer gewinnt, entscheidet der Operator:
+
+| Operator | Was beim neuen Takt passiert | Folge |
+|---|---|---|
+| `switchMap` | alter Request wird abgemeldet und abgebrochen | die neueste Antwort gewinnt, immer |
+| `mergeMap` | beide laufen, die Antworten kommen in beliebiger Reihenfolge | eine alte Antwort kann eine neue überschreiben |
+| `concatMap` | neuer Request wartet, bis der alte fertig ist | Reihenfolge stimmt, aber es staut sich |
+| `exhaustMap` | neuer Takt wird ignoriert, solange einer läuft | kein Stau, aber Takte gehen verloren |
+
+Für Anzeigen ist `switchMap` meist richtig. Für einen Klick auf „Platz reservieren“ wäre es falsch, ein Abbruch kann dort Daten verlieren. Die vier Operatoren im Detail zeigt [switchMap, mergeMap, concatMap und exhaustMap](/angular/higher-order-mapping/).
+
+Auch eine Antwort, die nach dem Zerstören der Komponente ankommt, ist eine Race Condition: Das Abo verliert das Rennen gegen den Nutzer, der die Seite schon verlassen hat. Aufräumen wie in Schritt 4 und 5 verhindert sie, weil der Request abgebrochen wird. Für `async`/`await`-Code ohne Observable gibt es `DestroyRef.destroyed`, siehe [Render-Hooks und Aufräumen](/angular/render-hooks-cleanup/).
+
+## Aufräumen: alle Wege im Vergleich
+
+In bestehenden Projekten findest du ältere Muster. Sie funktionieren, verlangen aber mehr Code. Das klassische Muster ist ein `Subject`, das in `ngOnDestroy` sendet, plus `takeUntil`:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Klassisch <span>takeUntil und ngOnDestroy</span></p>
+
+```ts
+export class GarageBoard implements OnDestroy {
+  private readonly destroy$ = new Subject<void>();
+
+  constructor() {
+    poll$.pipe(takeUntil(this.destroy$))
+      .subscribe((s) => this.show(s));
+  }
+
+  ngOnDestroy() {
+    this.destroy$.next();
+    this.destroy$.complete();
+  }
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Modern <span>takeUntilDestroyed</span></p>
+
+```ts
+export class GarageBoard {
+  constructor() {
+    poll$.pipe(takeUntilDestroyed())
+      .subscribe((s) => this.show(s));
+  }
+}
+```
+
+</div>
+</div>
+
+**Gemeinsam:** Beide beenden das Abo, wenn die Komponente zerstört wird, und beide gehören ans Ende der `pipe`. **Der Unterschied:** Klassisch sendet ein eigenes Subject im Lifecycle-Hook `ngOnDestroy`. Modern meldet sich `takeUntilDestroyed()` selbst bei `DestroyRef` an. Es gibt kein Subject und keinen Hook, den man vergessen kann. `ngOnDestroy` ist nicht deprecated, Details stehen in [Lifecycle-Hooks](/angular/lifecycle-hooks/) und [Render-Hooks und Aufräumen](/angular/render-hooks-cleanup/).
+
+Noch älter ist das manuelle Abmelden: `this.sub = poll$.subscribe(...)` und in `ngOnDestroy` `this.sub.unsubscribe()`. Bei mehreren Abos sammelte man sie mit `sub.add()` in einer Subscription.
+
+Probier aus, was nach dem Schließen noch läuft. Öffne und schließe die Tafel mehrmals:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AufraeumenPlayground />
+</div>
+
+## Was kein Aufräumen braucht
+
+Ein Abo muss beendet werden, wenn die Quelle länger lebt als die Komponente **und** nie von selbst endet.
+
+| Quelle | Endet selbst? | Aufräumen nötig? |
+|---|---|---|
+| `http.get()`, `http.post()` | ja, nach der Antwort | kein Leck, angular.dev empfiehlt es trotzdem (späte Antwort) |
+| `of()`, `from([…])` | ja, sofort | nein |
+| `timer(5000)` | ja, nach einem Wert | nur, wenn er nach dem Zerstören nicht mehr feuern soll |
+| `timer(0, n)`, `interval()` | nie | **ja** |
+| `fromEvent(window, …)`, WebSocket | nie | **ja** |
+| Subject oder Signal-Brücke in einem Root-Service | nie | **ja**, der Service lebt so lange wie die App |
+| `Router.events` | nie | **ja**, der Router lebt so lange wie die App |
+| `ActivatedRoute.paramMap` | Doku sagt nichts | sicher: `toSignal()` oder Input Binding |
+| `valueChanges` eines eigenen Formulars | nie | sobald Requests oder Timer daran hängen |
+
+Zu `ActivatedRoute`: Ältere Fassungen der Angular-Doku (angular.io) sagten sinngemäß, mit der gerouteten Komponente sterbe auch die injizierte `ActivatedRoute` samt ihren Abos. Die heutige Seite „Reading route state“ auf angular.dev sagt dazu nichts, ihre Beispiele abonnieren `route.params` ohne Aufräumen (geprüft Dezember 2026). Baue nicht auf Folklore: Mit `toSignal()` oder Parametern als Inputs (siehe [Route-Daten](/angular/route-daten/)) stellt sich die Frage gar nicht. Hängt ein `switchMap` mit Requests daran, ist Aufräumen ohnehin nötig.
+
+## Welcher Weg wann?
+
+**Fehler:**
+
+| Werkzeug | Wirkung | Nimm es, wenn … |
+|---|---|---|
+| `error`-Callback | meldet, Strom ist danach zu Ende | der Strom ohnehin nur einmal lädt |
+| `catchError` innen | ersetzt eine Antwort, Strom lebt weiter | Polling, Suche, alles mit `switchMap` |
+| `catchError` außen | ersetzt den Rest des Stroms | der Strom nach einem Fehler wirklich enden soll |
+| `retry({ count, delay })` | abonniert neu | Fehler vorübergehend sein können und die Anfrage wiederholbar ist |
+| `finalize` | Aufräumen in allen drei Fällen | Ladeanzeige, Sperren lösen |
+| `ErrorHandler` | meldet unerwartete Fehler | Logging, Fehler-Tracking, nicht zum Reparieren |
+
+**Aufräumen:**
+
+| Technik | Eigenes `subscribe()` | Injection Context | Aufwand | Status |
+|---|---|---|---|---|
+| `toSignal()` | nein | ja, oder `injector` | gering | stabil seit v20 |
+| `async`-Pipe | nein | nein (Template) | gering | stabil, klassisch |
+| `takeUntilDestroyed()` | ja | ja, oder `DestroyRef` | gering | stabil seit v19 |
+| `takeUntil(destroy$)` + `ngOnDestroy` | ja | nein | mittel | klassisch |
+| `unsubscribe()` in `ngOnDestroy` | ja | nein | mittel, fehleranfällig | klassisch |
+
+**Wann reicht Einfacheres?** Lädt die Komponente einmal Daten, reicht `toSignal(http.get(...))` oder `httpResource()`. Retry, Backoff, eigene Zustände und Polling lohnen sich erst, wenn Fehler wirklich vorübergehend sind und die Daten sich ständig ändern.
+
+## Typische Fehler
+
+### catchError außen im Polling
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Der erste Fehler wird ersetzt, danach endet der ganze Strom. Kein Fehler in der Konsole, aber auch keine Daten mehr."
+  goodNote="catchError im inneren Observable ersetzt nur die eine Antwort. Das Polling läuft weiter."
+  bad={`timer(0, 10_000).pipe(
+  switchMap(() => this.garages.status('hafen')),
+  catchError(() => of(null)),
+)`}
+  good={`timer(0, 10_000).pipe(
+  switchMap(() =>
+    this.garages.status('hafen').pipe(catchError(() => of(null))),
+  ),
+)`}
+/>
+
+**Warum falsch:** Außen ersetzt `catchError` den ganzen Strom, und `of(null)` endet mit `complete`. **Folge:** Die Tafel lädt nie wieder und sieht dabei gesund aus. **Warum die Korrektur geht:** Innen endet nur das Observable des einen Requests. `switchMap` wartet auf den nächsten Takt (Schritt 3).
+
+### takeUntil nicht am Ende
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="takeUntil beendet nur den Timer. switchMap wartet auf das innere Observable, und die Live-Verbindung endet nie."
+  goodNote="Am Ende meldet takeUntilDestroyed die ganze Kette ab, auch die Live-Verbindung."
+  bad={`timer(0, 10_000).pipe(
+  takeUntilDestroyed(),
+  switchMap(() => this.live.connect('hafen')),
+).subscribe((s) => this.free.set(s));`}
+  good={`timer(0, 10_000).pipe(
+  switchMap(() => this.live.connect('hafen')),
+  takeUntilDestroyed(),
+).subscribe((s) => this.free.set(s));`}
+/>
+
+**Warum falsch:** Ein Operator beendet nur, was vor ihm steht. `complete` von oben beendet `switchMap` erst, wenn auch das innere Observable fertig ist. **Folge:** Nach dem Zerstören läuft die Verbindung weiter und schreibt in die tote Komponente. Bei HTTP ist es nur die letzte Antwort, bei Live-Daten ein echtes Leck. Ähnlich wirkt `takeUntil` vor `shareReplay`. **Warum die Korrektur geht:** Am Ende meldet das `unsubscribe` alles darüber ab. Die Lint-Regel `no-unsafe-takeuntil` aus eslint-plugin-rxjs findet solche Stellen.
+
+### subscribe() im Service-Konstruktor
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Das Polling startet mit dem Service und läuft, solange die App läuft, auch wenn keine Tafel offen ist. Fehler gehen ins Leere."
+  goodNote="Der Service gibt ein Observable zurück. Wer es braucht, abonniert und räumt auf."
+  bad={`@Injectable({ providedIn: 'root' })
+export class GarageService {
+  readonly free = signal<number | null>(null);
+  constructor() {
+    timer(0, 10_000)
+      .pipe(switchMap(() => this.http.get<GarageStatus>('/api/garages/hafen')))
+      .subscribe((s) => this.free.set(s.freeSpaces));
+  }
+}`}
+  good={`@Injectable({ providedIn: 'root' })
+export class GarageService {
+  live(id: string) {
+    return timer(0, 10_000).pipe(
+      switchMap(() => this.status(id).pipe(catchError(() => of(null)))),
+    );
+  }
+}`}
+/>
+
+**Warum falsch:** Ein Root-Service lebt so lange wie die App. Ein Abo in seinem Konstruktor endet nie, und der erste Fehler tötet es still. **Folge:** Requests auch dann, wenn niemand die Daten braucht. Nach einem Fehler bleibt der Wert für immer alt. **Warum die Korrektur geht:** Das Observable ist lazy. Es läuft nur, solange eine Komponente es per `toSignal()` liest. Soll der Wert geteilt werden, siehe `shareReplay` mit `refCount: true` in [Subjects](/angular/subjects/).
+
+### Vergessen, dass EMPTY endet
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Bei einem Fehler endet der Strom ohne Wert. Das Signal bleibt undefined, die Tafel zeigt für immer „Lade …“."
+  goodNote="Ein echter Ersatzwert. Das Template kann den Fehler zeigen."
+  bad={`status = toSignal(
+  this.garages.status('hafen').pipe(catchError(() => EMPTY)),
+);`}
+  good={`status = toSignal(
+  this.garages.status('hafen').pipe(
+    catchError(() => of<BoardState>({ kind: 'error', message: 'Keine Daten' })),
+  ),
+);`}
+/>
+
+**Warum falsch:** `EMPTY` heißt „fertig, ohne Wert“. **Folge:** Das Signal bekommt nie einen Wert. In `forkJoin` ist es noch schlimmer: Endet eine Quelle ohne Wert, endet `forkJoin` ohne Ergebnis (siehe [Kombinieren](/angular/rxjs-kombinieren/)). In `rxResource` führt ein leeres Ende laut API-Doku zum Fehler NG0991. **Warum die Korrektur geht:** Ein Ersatzwert ist ein Wert. Das Template kann ihn anzeigen.
+
+### retry bei einem POST
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Kam der erste Request an, aber die Antwort ging verloren, reserviert retry den Platz ein zweites Mal."
+  goodNote="Nicht automatisch wiederholen. Den Nutzer fragen oder serverseitig absichern."
+  bad={`reserve(spot: number) {
+  return this.http
+    .post('/api/garages/hafen/reservations', { spot })
+    .pipe(retry(3));
+}`}
+  good={`reserve(spot: number) {
+  return this.http.post('/api/garages/hafen/reservations', { spot });
+  // Fehler: Hinweis zeigen, Nutzer entscheidet über einen neuen Versuch
+}`}
+/>
+
+**Warum falsch:** Ein Fehler sagt nicht, ob der Server die Anfrage schon ausgeführt hat. Ein Timeout (Status 0) kann nach dem Speichern kommen. **Folge:** doppelte Reservierungen. **Warum die Korrektur geht:** Wiederholen ist nur bei Anfragen sicher, die beim zweiten Mal nichts ändern (idempotent), wie GET. Für POST braucht es einen Schutz auf dem Server, etwa einen Schlüssel pro Vorgang, oder eine Entscheidung des Nutzers.
+
+<Stufe nr={4} />
+
+## Veraltete Operatoren und Schreibweisen
+
+In älterem Code und alten Tutorials findest du diese Formen (Status laut den Typen von RxJS 7.8.2, geprüft Dezember 2026):
+
+| Klassisch | Status | Heute |
+|---|---|---|
+| `retryWhen(errors => errors.pipe(delay(1000)))` | deprecated, Entfernung in v9 oder v10 | `retry({ delay: 1000 })` |
+| `timeoutWith(5000, fallback$)` | deprecated, Entfernung in v8 | `timeout({ each: 5000, with: () => fallback$ })` |
+| `onErrorResumeNext` aus `'rxjs/operators'` | deprecated, umbenannt | `onErrorResumeNextWith` |
+| `throwError(err)` | deprecated | `throwError(() => err)` |
+| `subscribe(next, error, complete)` | deprecated, Entfernung in v8 | `subscribe({ next, error, complete })` |
+
+Zwei Operatoren, die es weiter gibt, aber selten braucht:
+
+- **`timeout`:** meldet einen `TimeoutError`, wenn zu lange kein Wert kommt. `first` gilt für den ersten Wert, `each` für den Abstand zwischen Werten, `with` liefert statt des Fehlers ein Ersatz-Observable. Für HTTP hat HttpClient laut angular.dev eine eigene Option `timeout` in Millisekunden. Sie gilt nur für den Request selbst und meldet einen Fehler.
+- **`onErrorResumeNextWith(a$, b$)`:** macht nach einem Fehler **oder** nach `complete` mit der nächsten Quelle weiter und verschluckt den Fehler dabei ganz. Praktisch für „versuche nacheinander“, gefährlich, weil du nie erfährst, dass etwas scheiterte. Die gleichnamige Creation Function `onErrorResumeNext` aus `'rxjs'` ist nicht deprecated.
+
+## Globale Einstellungen in RxJS
+
+RxJS hat ein globales `config`-Objekt. Zwei Einträge betreffen Fehler:
+
+```ts
+import { config } from 'rxjs';
+
+config.onUnhandledError = (err) => reportToTracking(err);
+```
+
+- **`onUnhandledError`:** Statt den Fehler asynchron zu werfen, ruft RxJS diese Funktion auf, laut Doku immer asynchron. Der Fehler erreicht dann **nicht** mehr den `ErrorHandler` von Angular. Meist ist es besser, den Weg über `provideBrowserGlobalErrorListeners()` zu lassen.
+- **`onStoppedNotification`:** wird aufgerufen, wenn eine Quelle nach dem Ende noch etwas sendet. Standard: nichts. Praktisch zum Aufspüren kaputter eigener Observables.
+- **`useDeprecatedSynchronousErrorHandling`:** schaltet das alte, synchrone Werfen von Fehlern wieder ein. Deprecated, laut Doku nur als Übergang bei Migrationen gedacht. Nicht benutzen.
+
+## Lecks aufspüren
+
+Einen Verdacht prüfst du im **Memory**-Panel der Chrome DevTools: Heap Snapshot, Komponente mehrmals öffnen und schließen, zweiter Snapshot, Ansicht „Comparison“, nach dem Komponentennamen filtern. Wächst die Zahl der Instanzen, hält etwas sie fest. Unter „Retainers“ erscheinen dann oft Objekte aus RxJS, etwa `OperatorSubscriber` (Name in RxJS 7.8), oder ein Timer.
+
+Die Schritte im Detail stehen in [Render-Hooks und Aufräumen](/angular/render-hooks-cleanup/), die Grundlagen zum Garbage Collector in [Speicher und Memory Leaks](/performance/speicher-memory-leaks/). Wie man Fehler- und Abbruchverhalten mit Marble-Tests prüft, zeigt [Asynchrone Tests](/angular/async-tests/).

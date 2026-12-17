@@ -1,0 +1,1129 @@
+---
+title: 'Signals im Einsatz: State, RxJS-Interop und Antipatterns'
+navTitle: Signals und RxJS
+topic: angular
+group: signals
+summary: 'Signal oder Observable, und wie beide zusammenarbeiten. Schritt für Schritt an einer Produktsuche: von Signals für den Suchbegriff über toSignal() für Daten vom Server bis zur Brücke toObservable() → debounceTime → switchMap → toSignal(). Danach, was beide Brücken zur Laufzeit tun (sofortiges Abo, undefined im Typ, requireSync, Fehler beim Lesen, nur der Endstand), dann Praxis: Fehler abfangen, computed statt combineLatest, ein Signal-Store im Service, dieselbe Suche mit debounced() und httpResource(), Entscheidungstabelle und typische Antipatterns.'
+level: Fortgeschritten
+tags: [toSignal, toObservable, RxJS-Interop, Typeahead, Signal-Store, Antipatterns]
+cheatsheet:
+  - 'Signal = aktueller Wert: immer da, synchron lesbar, gleiche Werte melden nichts. Observable = Ereignisse über die Zeit: startet meist erst beim Abonnieren (lazy), lässt sich abbrechen, kann enden oder mit Fehler enden.'
+  - 'Faustregel: Zustand und Ableitungen mit Signals, Abläufe über die Zeit (entprellen, abbrechen, WebSocket, retry) mit RxJS. Die Brücke einmal am Rand, nicht hin und her.'
+  - 'Interview: `toSignal(obs$)` abonniert **sofort** beim Aufruf und meldet sich ab, wenn der Injection Context zerstört wird. Ohne Option ist der Typ `Signal<T | undefined>`. `initialValue` setzt den Startwert, `requireSync: true` verlangt einen synchronen ersten Wert (`BehaviorSubject`), sonst NG0601.'
+  - 'Interview: Fehler im Observable → das Signal wirft ihn beim Lesen, auch im Template. Ende → letzter Wert bleibt. `rejectErrors` gab es von v17.0 bis v19, entfernt in v20. Stattdessen `catchError` vor `toSignal()`.'
+  - '`toSignal()` braucht einen Injection Context (Feld, Konstruktor), sonst NG0203. In `computed()` oder `effect()` wirft es NG0602. Einmal als Feld anlegen, nie in Methoden oder Schleifen.'
+  - 'Interview: `toObservable(sig)` legt einen Effect und ein `ReplaySubject(1)` an. Es sendet asynchron und nur den Endstand: `set(1)`, `set(2)`, `set(3)` hintereinander ergeben eine 3. Darum eignen sich Signals nicht für Ereignisse.'
+  - 'Interview: Typeahead = `toObservable(query)` → `debounceTime(300)` → `distinctUntilChanged()` → `switchMap(search)` mit `catchError` innen → `toSignal()`. Ohne RxJS: `debounced()` (experimentell, v22) plus `httpResource()`.'
+  - 'Signal-Store im Service: kleine private Signals, nach außen `asReadonly()` und `computed()`, Änderung nur über Intent-Methoden mit neuen Objekten. Kein Riesen-Signal für alles. Größer: NgRx SignalStore.'
+  - 'Antipatterns: `toSignal()` im Klick-Handler, `subscribe()` nur zum Setzen eines Signals, Effect schreibt in ein Subject, ständiges Hin- und Herwandeln, Signals für Ereignisse wie Klicks, `mergeMap` im Typeahead.'
+terms:
+  - { term: 'RxJS-Interop', definition: 'Die Funktionen aus `@angular/core/rxjs-interop`, die Signals und Observables verbinden: `toSignal()`, `toObservable()`, `takeUntilDestroyed()`, `outputFromObservable()`, `rxResource()`.' }
+  - { term: 'Lazy (Observable)', definition: 'Ein Observable tut nichts, bis jemand es abonniert. Erst `subscribe()` startet z.B. den HTTP-Request.' }
+  - { term: 'Abo (Subscription)', definition: 'Die Verbindung zwischen Observable und Empfänger. `unsubscribe()` beendet sie und bricht laufende Arbeit ab, z.B. einen Request.' }
+  - { term: 'initialValue', definition: 'Option von `toSignal()`: der Wert des Signals, bis das Observable zum ersten Mal sendet.' }
+  - { term: 'requireSync', definition: 'Option von `toSignal()`: verlangt, dass das Observable beim Abonnieren sofort sendet. Dann fehlt `undefined` im Typ. Sonst Fehler NG0601.' }
+  - { term: 'Typeahead', definition: 'Suchfeld, das schon beim Tippen Treffer lädt. Braucht Entprellen (Debounce) und Abbrechen alter Requests.' }
+  - { term: 'Debounce', definition: 'Entprellen: erst reagieren, wenn eine Zeit lang nichts Neues kam. `debounceTime(300)` wartet 300 ms Ruhe ab.' }
+  - { term: 'Race Condition', definition: 'Wettlauf: Zwei Requests laufen gleichzeitig, und die ältere Antwort kommt zuletzt an. Sie überschreibt dann die neuere.' }
+  - { term: 'Signal-Store', definition: 'Ein Service, der Zustand in Signals hält, nur lesbar herausgibt und über Methoden ändert. Kein eigenes Angular-API, sondern ein Muster.' }
+related:
+  - angular/signals-grundlagen
+  - angular/effects-linked-signal
+  - angular/resource
+  - angular/kommunikation-strategien
+  - angular/render-hooks-cleanup
+  - angular/di-grundlagen
+  - angular/inputs-outputs
+  - angular/rxjs-grundlagen
+  - angular/subjects
+  - angular/higher-order-mapping
+  - angular/rxjs-kombinieren
+  - angular/rxjs-fehler-cleanup
+  - angular/state-grundlagen
+  - angular/signal-store
+  - angular/async-tests
+  - performance/speicher-memory-leaks
+interview:
+  - question: 'Was ist der Unterschied zwischen einem Signal und einem Observable?'
+    level: leicht
+    kind: Vergleich
+    short: |
+      Ein Signal ist ein aktueller Wert: Es hat immer einen, ich lese ihn synchron, und ein gleicher Wert meldet nichts. Ein Observable ist ein Strom von Ereignissen über die Zeit: Es startet meist erst beim Abonnieren, kann asynchron senden, lässt sich abbrechen und kann enden. Signals nehme ich für Zustand, Observables für Abläufe.
+    detail: |
+      - **Wert:** Ein Signal hat immer einen Wert. Ein Observable hat vielleicht noch keinen (ein Request läuft noch) oder nie einen.
+      - **Zeit:** Ein Signal liest du synchron mit `()`. Ein Observable schiebt Werte zu dir (push), wann es will.
+      - **Start und Abbruch:** `http.get()` startet erst mit `subscribe()`. `unsubscribe()` bricht den Request ab. Ein Signal muss man weder starten noch abbrechen.
+      - **Ende:** Ein Observable kann `complete` oder `error` melden. Ein Signal endet nie.
+      - **Zwischenwerte:** Ein Observable liefert jeden Wert. Wer ein Signal liest, sieht nur den letzten Stand.
+
+      An der Grenze verbinden `toSignal()` und `toObservable()` beide Welten.
+    pitfalls:
+      - '„Signals ersetzen RxJS.“ Sie ersetzen RxJS für Zustand im Template, nicht für Abläufe wie Entprellen oder WebSockets.'
+  - question: 'Was gibt dieser Code aus? Er steht im Konstruktor einer Komponente.'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        const a = toSignal(of(1, 2, 3));
+        const b = toSignal(timer(100));
+        const c = toSignal(new BehaviorSubject('x'), { requireSync: true });
+        console.log(a(), b(), c());
+    short: |
+      `3 undefined x`. `toSignal()` abonniert sofort. `of()` sendet 1, 2, 3 synchron, das Signal behält den letzten Wert. `timer(100)` sendet erst nach 100 ms, bis dahin ist der Wert `undefined`. Ein `BehaviorSubject` sendet beim Abonnieren sofort, darum klappt `requireSync`.
+    detail: |
+      Laut angular.dev abonniert `toSignal()` wie die `async`-Pipe sofort. Ohne `initialValue` liefert das Signal `undefined`, bis der erste Wert kommt. Darum ist der Typ von `b` `Signal<number | undefined>`.
+
+      `c` hat den Typ `Signal<string>`. Mit `requireSync: true` und einer Quelle wie `timer(100)` würde `toSignal()` schon beim Aufruf den Fehler NG0601 werfen.
+    pitfalls:
+      - 'Erwarten, dass `a()` eine Liste oder die 1 liefert. Ein Signal hat genau einen aktuellen Wert.'
+  - question: 'Was ist hier falsch?'
+    level: schwer
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        export class ProductSearch {
+          private readonly api = inject(ProductApi);
+          protected details?: Signal<Product | undefined>;
+
+          protected open(id: string) {   // per (click) aufgerufen
+            this.details = toSignal(this.api.byId(id));
+          }
+        }
+    short: |
+      `toSignal()` braucht einen Injection Context. Im Klick-Handler gibt es keinen, also wirft es NG0203. Mit `injector` würde es laufen, aber jeder Klick legt ein neues Abo an, das bis zum Zerstören der Komponente lebt. Besser: die ID in ein Signal schreiben und `httpResource()` oder `resource()` laden lassen.
+    detail: |
+      `toSignal()` holt sich ohne `injector` den `DestroyRef` per `inject()`. Außerhalb von Konstruktor und Feld-Initialisierern gibt es dafür keinen Kontext.
+
+      Sauber:
+
+      - `readonly selectedId = signal<string | null>(null)`
+      - `readonly details = httpResource<Product>(() => this.selectedId() ? '/api/products/' + this.selectedId() : undefined)`, `undefined` heißt: nicht laden
+      - Klick: `this.selectedId.set(id)`
+
+      Die Resource bricht einen laufenden Request ab, wenn sich die ID ändert. Mehr in [Asynchrone Daten](/angular/resource/).
+    pitfalls:
+      - 'Den Fehler mit `{ injector: this.injector }` „reparieren“. Dann wächst mit jedem Klick die Zahl der Abos.'
+  - question: 'Warum eignet sich `toObservable()` nicht, um jeden Klick als Ereignis weiterzugeben?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      `toObservable()` läuft über einen Effect. Der sendet asynchron und nur den Wert, bei dem sich das Signal beruhigt hat. Mehrere Änderungen hintereinander ergeben einen Wert, und ein gleicher Wert zählt gar nicht. Für Ereignisse, bei denen jedes zählt, nehme ich ein `Subject` oder einen Output.
+    detail: |
+      Laut angular.dev und Quellcode legt `toObservable()` einen Effect an, der das Signal liest und den Wert in ein `ReplaySubject(1)` gibt. Signals melden Änderungen nie synchron, darum kommen Zwischenwerte nicht an.
+
+      Dazu kommt die Gleichheit: Setzt du zweimal denselben Wert, ändert sich das Signal gar nicht. Ein Klick ist ein Ereignis, kein Zustand. Es gibt keinen sinnvollen „aktuellen Klick“.
+    pitfalls:
+      - 'Einen Zähler in ein Signal schreiben, nur damit `toObservable()` „jedes Mal“ sendet. Das ist ein Umweg um ein `Subject`.'
+  - question: 'Wie baust du einen Typeahead, der nicht jede Taste an den Server schickt und keine veralteten Treffer zeigt?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Suchbegriff als Signal, mit `toObservable()` in einen Strom, dann `debounceTime(300)`, `distinctUntilChanged()` und `switchMap()` für den Request, Fehler im inneren Observable mit `catchError` abfangen, am Ende `toSignal()` mit `initialValue: []`. `switchMap` bricht den alten Request ab, darum gewinnt nie eine veraltete Antwort. In neuem Code ohne RxJS geht es auch mit `debounced()` und `httpResource()`.
+    detail: |
+      - `debounceTime` wartet Ruhe ab. Schnelles Tippen erzeugt einen Request statt acht.
+      - `distinctUntilChanged` lädt nicht doppelt, wenn nach der Pause derselbe Begriff im Feld steht.
+      - `switchMap` meldet sich vom vorigen inneren Observable ab. Bei `HttpClient` bricht das den Request ab.
+      - `catchError` **innen**: Sonst beendet ein einziger Fehler den ganzen Strom, und `toSignal()` wirft beim Lesen.
+
+      `debounced()` ist seit v22.0 experimentell. Die Resource bricht laufende Ladevorgänge ab, wenn sich die Parameter ändern.
+    pitfalls:
+      - '`mergeMap` statt `switchMap`: Alle Requests laufen weiter, die langsamste Antwort gewinnt.'
+      - '`catchError` außen an der Kette: Nach dem ersten Fehler sucht das Feld nie wieder.'
+  - question: 'Wie geht `toSignal()` mit Fehlern um, und was machst du, wenn das Template nicht kaputtgehen soll?'
+    level: mittel
+    kind: Definition
+    short: |
+      Sendet das Observable einen Fehler, wirft das Signal ihn bei jedem Lesen, auch im Template. Darum fange ich Fehler vorher ab, mit `catchError` und einem Ersatzwert. Brauche ich Lade- und Fehlerzustand, nehme ich `rxResource()` oder `httpResource()`. Die frühere Option `rejectErrors` gibt es seit v20 nicht mehr.
+    detail: |
+      Laut Quellcode speichert `toSignal()` den Fehler als Zustand. Das zurückgegebene `computed()` wirft ihn beim Lesen. Endet das Observable normal, bleibt der letzte Wert.
+
+      `rejectErrors` kam mit v17.0 und bildete das Verhalten der `async`-Pipe nach: Fehler zurück an RxJS, Signal behält den alten Wert. Laut CHANGELOG 20.0.0 wurde die Option entfernt, weil sie unbehandelte Fehler fördert. Der Commit nennt als Ersatz z.B. `catchError(() => EMPTY)` vor `toSignal()`.
+    pitfalls:
+      - 'Glauben, ein Fehler im Observable lasse das Signal einfach beim alten Wert stehen.'
+exercises:
+  - title: Ausgabe vorhersagen
+    task: |
+      Die Komponente wird erzeugt. Was steht direkt danach in `count()`, `cart()` und `status()`? Wo gibt es einen Fehler?
+    start:
+      lang: ts
+      code: |
+        private readonly cart$ = new BehaviorSubject<string[]>(['Tee']);
+        readonly count = toSignal(this.api.count());           // HTTP, Antwort nach 200 ms
+        readonly cart = toSignal(this.cart$, { requireSync: true });
+        readonly status = toSignal(this.api.count(), { requireSync: true });
+    goal: |
+      Du kannst für jede Zeile sagen, welchen Wert und welchen Typ das Signal hat oder warum es wirft.
+    hint: |
+      Wer sendet beim Abonnieren sofort, wer erst später?
+    solution:
+      lang: text
+      code: |
+        count()  → undefined (Typ Signal<number | undefined>), nach 200 ms die Zahl
+        cart()   → ['Tee']   (Typ Signal<string[]>)
+        status   → wirft schon beim Erzeugen NG0601
+    explanation: |
+      `toSignal()` abonniert sofort. Ein HTTP-Request antwortet später, also gilt bis dahin `undefined`. Das `BehaviorSubject` sendet beim Abonnieren sofort, darum passt `requireSync`. Mit `requireSync` und einer asynchronen Quelle bricht `toSignal()` ab: Es hat keinen Wert, den es zurückgeben könnte. Das Missverständnis dahinter: `requireSync` „wartet“ nicht, es prüft nur.
+  - title: subscribe() und set() durch toSignal() ersetzen
+    task: |
+      Die Komponente abonniert den Live-Bestand, schreibt jeden Wert in ein Signal und meldet sich in `ngOnDestroy` ab. Mach daraus eine Zeile ohne manuelles Abo. Der Typ soll kein `undefined` enthalten.
+    start:
+      lang: ts
+      code: |
+        export class StockBadge implements OnDestroy {
+          private readonly stock = inject(StockService); // stock.level$: BehaviorSubject<number>
+          protected readonly level = signal(0);
+          private sub = this.stock.level$.subscribe((n) => this.level.set(n));
+
+          ngOnDestroy() {
+            this.sub.unsubscribe();
+          }
+        }
+    goal: |
+      Kein `subscribe()`, kein `ngOnDestroy`, `level` hat den Typ `Signal<number>`.
+    hint: |
+      `level$` ist ein `BehaviorSubject`, das sendet beim Abonnieren sofort.
+    solution:
+      lang: ts
+      code: |
+        export class StockBadge {
+          private readonly stock = inject(StockService);
+          protected readonly level = toSignal(this.stock.level$, { requireSync: true });
+        }
+    explanation: |
+      `toSignal()` im Feld-Initialisierer hat einen Injection Context. Es meldet sich beim Zerstören der Komponente selbst ab. `requireSync: true` passt, weil ein `BehaviorSubject` sofort sendet, darum fehlt `undefined` im Typ. Ist die Quelle kein `BehaviorSubject`, nimm `initialValue: 0`. Nebenbei kann niemand mehr `level.set()` aufrufen: `toSignal()` liefert ein nur lesbares Signal.
+  - title: Kaputten Typeahead reparieren
+    task: |
+      Die Produktsuche lädt bei jeder Taste. Manchmal zeigt sie Treffer für einen alten Begriff. Nach einem Serverfehler sucht sie gar nicht mehr. Repariere sie mit der RxJS-Brücke.
+    start:
+      lang: ts
+      code: |
+        export class ProductSearch {
+          private readonly api = inject(ProductApi);
+          readonly query = signal('');
+          readonly hits = signal<Product[]>([]);
+
+          constructor() {
+            effect(() => {
+              this.api.search(this.query()).subscribe((list) => this.hits.set(list));
+            });
+          }
+        }
+    goal: |
+      Höchstens ein Request nach 300 ms Pause, alte Requests werden abgebrochen, ein Fehler zeigt eine leere Liste, und die nächste Eingabe sucht wieder.
+    hint: |
+      `toObservable(this.query)`, dann `debounceTime`, `distinctUntilChanged`, `switchMap`. `catchError` gehört in das innere Observable.
+    solution:
+      lang: ts
+      code: |
+        export class ProductSearch {
+          private readonly api = inject(ProductApi);
+          readonly query = signal('');
+          readonly hits = toSignal(
+            toObservable(this.query).pipe(
+              debounceTime(300),
+              distinctUntilChanged(),
+              switchMap((q) => this.api.search(q).pipe(catchError(() => of<Product[]>([])))),
+            ),
+            { initialValue: [] as Product[] },
+          );
+        }
+    explanation: |
+      Der Effect startete bei jeder Änderung ein neues Abo und brach keins ab. Die Antwort, die zuletzt ankam, gewann (Race Condition). `switchMap` meldet sich vom alten Request ab. Mit `catchError` innen ersetzt ein Fehler nur diese eine Antwort, der äußere Strom lebt weiter. `toSignal()` räumt beim Zerstören auf.
+  - title: 'Architektur: combineLatest oder computed?'
+    task: |
+      Im Warenkorb rechnet ein Kollege den Gesamtpreis mit zwei `BehaviorSubject`s, `combineLatest` und der `async`-Pipe. Entscheide, ob das so bleiben soll, und schreib die Variante, die du vorschlägst.
+    start:
+      lang: ts
+      code: |
+        private readonly items$ = new BehaviorSubject<Item[]>([]);
+        private readonly discount$ = new BehaviorSubject(0);
+        readonly total$ = combineLatest([this.items$, this.discount$]).pipe(
+          map(([items, d]) => sum(items) * (1 - d)),
+        );
+        // Template: {{ total$ | async }}
+    goal: |
+      Eine begründete Entscheidung und Code, der im Template `total()` liest.
+    solution:
+      lang: ts
+      code: |
+        private readonly items = signal<Item[]>([]);
+        private readonly discount = signal(0);
+        readonly total = computed(() => sum(this.items()) * (1 - this.discount()));
+        // Template: {{ total() }}
+    explanation: |
+      Hier gibt es keinen Ablauf über die Zeit, nur Zustand und eine Ableitung. `computed()` merkt sich das Ergebnis und rechnet nur neu, wenn sich `items` oder `discount` ändert. Es gibt kein Abo zum Aufräumen und keinen `null`-Wert der `async`-Pipe vor dem ersten Wert. RxJS bleibt richtig, sobald Zeit ins Spiel kommt, etwa wenn der Rabatt per WebSocket hereinkommt. Dann `toSignal()` am Rand und trotzdem `computed()` für die Rechnung.
+quiz:
+  - question: 'Was zeigt `s()` am Ende?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        const subject = new BehaviorSubject(1);
+        const s = toSignal(subject, { requireSync: true });
+        subject.next(2);
+        subject.next(2);
+        subject.next(3);
+    options:
+      - '1'
+      - '2'
+      - '3'
+      - 'NG0601'
+    answer: 2
+    explanation: |
+      `toSignal()` ist abonniert und übernimmt jeden Wert, am Ende 3. Wer 1 wählt, hält `toSignal()` für eine einmalige Kopie. NG0601 gäbe es nur, wenn die Quelle beim Abonnieren nicht sofort sendet. Ein `BehaviorSubject` tut das.
+  - question: 'Welchen Typ hat `toSignal(this.user$)` ohne Optionen, wenn `user$` ein `Observable<User>` ist?'
+    options:
+      - '`Signal<User>`'
+      - '`Signal<User | undefined>`'
+      - '`Signal<User | null>`'
+      - '`Observable<User>`'
+    answer: 1
+    explanation: |
+      Bis zum ersten Wert liefert das Signal `undefined`. `Signal<User | null>` ist der Typ der `async`-Pipe-Denkweise (die liefert `null`) oder von `initialValue: null`. `Signal<User>` gibt es nur mit `requireSync: true` oder einem `initialValue` vom Typ `User`.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        readonly details = computed(() => {
+          const d = toSignal(this.api.byId(this.id()));
+          return d();
+        });
+    options:
+      - 'Nichts, so lädt `details` bei jeder neuen ID.'
+      - '`toSignal()` darf nicht in einem reaktiven Kontext stehen. Angular wirft NG0602, jeder Lauf wäre ein neues Abo.'
+      - '`computed()` darf keine Signals lesen.'
+      - 'Es fehlt nur `requireSync: true`.'
+    answer: 1
+    explanation: |
+      Laut Quellcode prüft `toSignal()`, ob es in einem reaktiven Kontext läuft, und wirft dann NG0602. Die Idee „computed lädt neu, wenn sich die ID ändert“ verwechselt Ableiten mit Laden: `computed()` soll rein rechnen. Für Daten, die von einer ID abhängen, nimm `httpResource()` oder `toObservable(id)` mit `switchMap`.
+  - question: '`toObservable(sig)` legt seinen Effect erst an, wenn jemand das Observable abonniert.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Laut Quellcode entsteht der Effect sofort beim Aufruf und schreibt in ein `ReplaySubject(1)`. Das Missverständnis kommt daher, dass die meisten Observables lazy sind. Darum braucht auch `toObservable()` einen Injection Context, und ein später Abonnent bekommt sofort den letzten Wert.
+  - question: 'Die Produktsuche lädt mit `toObservable(query).pipe(debounceTime(300), mergeMap(search))`. Was kann passieren?'
+    options:
+      - 'Nichts, das ist die empfohlene Variante.'
+      - 'Eine ältere, langsamere Antwort kommt zuletzt an und überschreibt die Treffer der neueren Eingabe.'
+      - 'Es wird nie ein Request gesendet.'
+      - 'Jede Taste erzeugt trotz debounceTime einen Request.'
+    answer: 1
+    explanation: |
+      `mergeMap` lässt alle inneren Observables weiterlaufen. `debounceTime` verringert zwar die Zahl der Requests, verhindert aber keinen Wettlauf zwischen den übrigen. `switchMap` meldet sich vom alten ab, sobald ein neuer Wert kommt. Details in [switchMap, mergeMap, concatMap und exhaustMap](/angular/higher-order-mapping/).
+  - question: 'Wofür sind Signals laut Faustregel dieser Lektion die bessere Wahl? (mehrere Antworten)'
+    options:
+      - 'Die ausgewählte Kategorie im Shop'
+      - 'Gesamtpreis aus Warenkorb und Rabatt'
+      - 'Jede Mausbewegung für einen Bildzoom'
+      - 'Lagerbestand per WebSocket mit Neuverbinden'
+    answer: [0, 1]
+    explanation: |
+      Kategorie und Gesamtpreis sind Zustand mit einem aktuellen Wert. Mausbewegungen und WebSocket-Nachrichten sind Ströme, bei denen Zeit und einzelne Ereignisse zählen. Dass man sie am Ende mit `toSignal()` anzeigen kann, macht sie nicht zu Zustand.
+  - question: 'Ein Observable in `toSignal()` sendet einen Fehler. Was passiert beim nächsten Lesen des Signals?'
+    options:
+      - 'Das Signal liefert weiter den letzten Wert.'
+      - 'Das Signal liefert `undefined`.'
+      - 'Das Lesen wirft den Fehler.'
+      - 'Der Fehler geht an `rejectErrors`.'
+    answer: 2
+    explanation: |
+      Laut angular.dev wird der Fehler beim Lesen geworfen. „Letzter Wert bleibt“ war das Verhalten mit `rejectErrors` oder der `async`-Pipe. `rejectErrors` gibt es seit v20 nicht mehr. Fang Fehler vorher mit `catchError` ab.
+sources:
+  - { title: 'Angular: RxJS interop with Angular signals', url: 'https://angular.dev/ecosystem/rxjs-interop' }
+  - { title: 'Angular: toSignal (API)', url: 'https://angular.dev/api/core/rxjs-interop/toSignal' }
+  - { title: 'Angular: ToSignalOptions (API, stabil seit v20.0)', url: 'https://angular.dev/api/core/rxjs-interop/ToSignalOptions' }
+  - { title: 'Angular: toObservable (API)', url: 'https://angular.dev/api/core/rxjs-interop/toObservable' }
+  - { title: 'Angular-Quellcode: to_signal.ts', url: 'https://github.com/angular/angular/blob/main/packages/core/rxjs-interop/src/to_signal.ts' }
+  - { title: 'Angular-Quellcode: to_observable.ts', url: 'https://github.com/angular/angular/blob/main/packages/core/rxjs-interop/src/to_observable.ts' }
+  - { title: 'Angular-Commit: rejectErrors entfernt (#60397)', url: 'https://github.com/angular/angular/commit/48974c3cf88ab1a70411bea4950823f975994087' }
+  - { title: 'Angular CHANGELOG (17.0.0: rejectErrors; 20.0.0: toSignal und toObservable stabil, rejectErrors entfernt)', url: 'https://github.com/angular/angular/blob/main/CHANGELOG.md' }
+  - { title: 'Angular: Signals (Converting writable signals to readonly)', url: 'https://angular.dev/guide/signals' }
+  - { title: 'Angular: Effects (When not to use effects)', url: 'https://angular.dev/guide/signals/effect' }
+  - { title: 'Angular: Async reactivity with resources (Aborting requests)', url: 'https://angular.dev/guide/signals/resource' }
+  - { title: 'Angular: Reactive data fetching with httpResource', url: 'https://angular.dev/guide/http/http-resource' }
+  - { title: 'Angular: Debouncing signals with debounced (experimentell)', url: 'https://angular.dev/guide/signals/debounced' }
+  - { title: 'Angular: NG0602 Disallowed function call inside reactive context', url: 'https://angular.dev/errors/NG0602' }
+  - { title: 'Angular: NG0203 inject() must be called from an injection context', url: 'https://angular.dev/errors/NG0203' }
+  - { title: 'Angular: Unsubscribing with takeUntilDestroyed', url: 'https://angular.dev/ecosystem/rxjs-interop/take-until-destroyed' }
+  - { title: 'RxJS: debounceTime', url: 'https://rxjs.dev/api/operators/debounceTime' }
+  - { title: 'RxJS: switchMap', url: 'https://rxjs.dev/api/operators/switchMap' }
+  - { title: 'RxJS: retry', url: 'https://rxjs.dev/api/operators/retry' }
+  - { title: 'RxJS: webSocket', url: 'https://rxjs.dev/api/webSocket/webSocket' }
+  - { title: 'NgRx: SignalStore', url: 'https://ngrx.io/guide/signals/signal-store' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Analogy from '@/components/site/Analogy';
+import Stufe from '@/components/site/Stufe';
+import {
+  ToSignalLabPlayground,
+  BrueckenLaborPlayground,
+  SignalOderObservablePlayground,
+} from '@/components/react/demos/angular/SignalsUndRxjsPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+In einer Angular-App gibt es zwei Arten, mit Daten umzugehen, die sich ändern. **Signals** halten einen aktuellen Wert: den Suchbegriff, die Treffer, den Gesamtpreis. **Observables** (aus der Bibliothek RxJS) liefern Ereignisse über die Zeit: Tastendrücke, Antworten vom Server, Nachrichten eines WebSockets.
+
+Du brauchst beide. `HttpClient` und der Router liefern Observables, Templates und Zustand arbeiten am besten mit Signals. Also brauchst du eine **Brücke**: `toSignal()` macht aus einem Observable ein Signal, `toObservable()` aus einem Signal ein Observable. Wie `signal()` und `computed()` selbst rechnen, steht in [Signals](/angular/signals-grundlagen/).
+
+Die Lektion baut dafür ein Beispiel Schritt für Schritt auf: eine **Produktsuche** in einem Shop. Erst sucht sie in einer festen Liste, dann holt sie Produkte vom Server, dann sucht sie beim Tippen auf dem Server, ohne den Server mit Requests zu überfluten.
+
+<Analogy>
+Ein Signal ist die Anzeigetafel am Bahnsteig: Wer hinschaut, sieht den aktuellen Stand. Ein Observable sind die Durchsagen: Jede kommt einmal, zu ihrer Zeit. Wer gerade nicht zuhört, verpasst sie.
+</Analogy>
+
+## Schritt 1: Suchen in einer festen Liste
+
+Wir starten nur mit Signals. Die Produkte stehen fest im Code (vereinfacht), der Suchbegriff kommt aus einem Eingabefeld:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-product-search',
+  template: `
+    <input #box (input)="query.set(box.value)" />
+    <p>{{ hits().length }} Treffer</p>
+  `,
+})
+export class ProductSearch {
+  readonly query = signal('');
+  private readonly products = ['Teekanne', 'Teesieb', 'Tasse'];
+  readonly hits = computed(() =>
+    this.products.filter((p) => p.toLowerCase().includes(this.query().toLowerCase())));
+}
+```
+
+</div>
+
+- **Zeile 4:** Jeder Tastendruck schreibt den Text des Felds in das Signal `query`.
+- **Zeile 9:** `query` ist ein Signal: Es hat immer einen aktuellen Wert, anfangs `''`.
+- **Zeile 11–12:** `computed()` leitet die Treffer aus `query` ab. Ändert sich `query`, rechnet es beim nächsten Lesen neu.
+- **Zeile 5:** Das Template liest `hits()`. Darum prüft Angular die Komponente, sobald sich die Treffer ändern.
+
+Hier gibt es keinen Ablauf über die Zeit, nur Zustand und eine Ableitung. RxJS braucht es nicht.
+
+## Schritt 2: Produkte vom Server, der naive Weg
+
+Jetzt kommen die Produkte vom Server. `HttpClient` liefert ein **Observable**: Es startet den Request erst, wenn jemand es abonniert (`subscribe()`), und schickt dann die Antwort. Wie Observables grundsätzlich arbeiten, steht in [Observables, Observer und Subscription](/angular/rxjs-grundlagen/).
+
+Der erste Gedanke: abonnieren und den Wert in ein Signal schreiben.
+
+<div className="code-num">
+
+```ts
+export class ProductSearch implements OnDestroy {
+  private readonly api = inject(ProductApi);              // getAll(): Observable<Product[]>
+  readonly query = signal('');
+  readonly products = signal<Product[]>([]);
+  private readonly sub = this.api.getAll()
+    .subscribe((list) => this.products.set(list));      // abonnieren, Wert kopieren
+  readonly hits = computed(() => filterByName(this.products(), this.query()));
+
+  ngOnDestroy() {
+    this.sub.unsubscribe();                              // selbst aufräumen
+  }
+}
+```
+
+</div>
+
+- **Zeile 5–6:** `subscribe()` startet den Request. Kommt die Antwort, kopiert der Callback sie in das Signal.
+- **Zeile 4:** Bis dahin steht im Signal `[]`. Diesen Startwert musst du selbst wählen.
+- **Zeile 9–11:** Wird die Komponente zerstört, bevor die Antwort kommt, bricht `unsubscribe()` den Request ab. Vergisst du das, läuft er weiter und schreibt in eine Komponente, die es nicht mehr gibt.
+
+Das funktioniert, verteilt eine Sache aber auf drei Stellen: Abo, Kopieren, Aufräumen. Bei langen Strömen wie einem Live-Bestand wird ein vergessenes `unsubscribe()` zum Speicherleck.
+
+## Schritt 3: toSignal() statt subscribe()
+
+`toSignal()` macht genau diese drei Dinge in einem Aufruf: abonnieren, jeden Wert in ein Signal legen, beim Zerstören abmelden.
+
+<div className="code-num">
+
+```ts
+import { toSignal } from '@angular/core/rxjs-interop';
+
+export class ProductSearch {
+  private readonly api = inject(ProductApi);
+  readonly query = signal('');
+  readonly products = toSignal(this.api.getAll(), { initialValue: [] }); // neu
+  readonly hits = computed(() => filterByName(this.products(), this.query()));
+}
+```
+
+</div>
+
+- **Zeile 1:** `toSignal()` kommt aus `@angular/core/rxjs-interop`. Status: **stabil seit v20** (geprüft Dezember 2026, Angular 22.3).
+- **Zeile 6:** `toSignal()` abonniert **sofort**, hier also beim Erzeugen der Komponente. Der Request läuft los.
+- **Zeile 6, `initialValue`:** Bis die Antwort da ist, liefert `products()` `[]`. Ohne diese Option wäre der Wert bis dahin `undefined`, und der Typ hieße `Signal<Product[] | undefined>`.
+- **Zur Laufzeit:** Jede Antwort landet im Signal. `hits` rechnet neu, das Template zeigt die Treffer. Wird die Komponente zerstört, meldet sich `toSignal()` selbst ab.
+- **Was fehlt:** `ngOnDestroy` und `set()`. Das Ergebnis ist nur lesbar, niemand kann von außen `products.set()` aufrufen.
+
+Bekannt und neu nebeneinander:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>abonnieren und kopieren</span></p>
+
+```ts
+products = signal<Product[]>([]);
+sub = api.getAll()
+  .subscribe((l) => this.products.set(l));
+ngOnDestroy() { this.sub.unsubscribe(); }
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Brücke toSignal()</span></p>
+
+```ts
+products = toSignal(api.getAll(), {
+  initialValue: [],
+});
+```
+
+</div>
+</div>
+
+Beide zeigen dieselben Treffer. Der Unterschied ist, **wer aufräumt**: links du, rechts Angular über den `DestroyRef` der Komponente. Darum braucht `toSignal()` einen **Injection Context** (Feld-Initialisierer oder Konstruktor), siehe [Dependency Injection](/angular/di-grundlagen/#der-injection-context).
+
+## Schritt 4: Suchen auf dem Server, der naive Weg
+
+Der Katalog wächst auf 50.000 Produkte. Alle zu laden, ist zu viel. Der Server soll suchen: `api.search(q)` liefert ein Observable mit den Treffern. Jetzt muss jede Änderung von `query` einen Request auslösen. Der erste Gedanke ist ein `effect()`:
+
+<div className="code-num">
+
+```ts
+export class ProductSearch {
+  private readonly api = inject(ProductApi);
+  readonly query = signal('');
+  readonly hits = signal<Product[]>([]);
+
+  constructor() {
+    effect(() => {
+      this.api.search(this.query())
+        .subscribe((list) => this.hits.set(list));
+    });
+  }
+}
+```
+
+</div>
+
+- **Zeile 7:** Ein Effect läuft, wenn sich ein gelesenes Signal ändert, hier `query`. Mehr in [effect() und linkedSignal()](/angular/effects-linked-signal/).
+- **Zeile 8–9:** Jeder Lauf startet einen **neuen** Request und ein neues Abo.
+
+Das tut an drei Stellen weh:
+
+- **Jede Taste ist ein Request.** „teekanne“ schickt acht Requests.
+- **Nichts wird abgebrochen.** Alle acht laufen gleichzeitig. Die Antwort, die zuletzt ankommt, gewinnt, auch wenn sie zu „teek“ gehört (eine **Race Condition**).
+- **Effects sollen keinen Zustand weitergeben.** angular.dev warnt ausdrücklich davor, weil es zu Kreisläufen und unnötiger Change Detection führen kann.
+
+## Schritt 5: Die Brücke in beide Richtungen
+
+Die Lösung: Der Suchbegriff bleibt ein Signal. Für den Ablauf über die Zeit (warten, abbrechen) wird er zu einem Observable. Das Ergebnis wird wieder ein Signal.
+
+<div className="code-num">
+
+```ts
+import { toObservable, toSignal } from '@angular/core/rxjs-interop';
+import { debounceTime, distinctUntilChanged, switchMap } from 'rxjs';
+
+export class ProductSearch {
+  private readonly api = inject(ProductApi);
+  readonly query = signal('');
+  readonly hits = toSignal(
+    toObservable(this.query).pipe(            // Signal → Strom
+      debounceTime(300),                      // 300 ms Ruhe abwarten
+      distinctUntilChanged(),                 // gleicher Begriff: nichts tun
+      switchMap((q) => this.api.search(q)),   // alten Request abbrechen
+    ),
+    { initialValue: [] as Product[] },        // Strom → Signal
+  );
+}
+```
+
+</div>
+
+- **Zeile 8:** `toObservable(this.query)` sendet den neuen Suchbegriff, wenn sich das Signal geändert hat. Status: **stabil seit v20**.
+- **Zeile 9:** `debounceTime(300)` gibt einen Wert erst weiter, wenn 300 ms nichts Neues kam. Schnelles Tippen ergibt einen Wert.
+- **Zeile 10:** `distinctUntilChanged()` lässt einen Begriff nicht noch einmal durch, wenn er gleich dem vorigen ist.
+- **Zeile 11:** `switchMap` startet für jeden Begriff `api.search(q)`. Kommt ein neuer Begriff, meldet es sich vom alten Request ab. Bei `HttpClient` heißt das: Der Request wird abgebrochen.
+- **Zeile 7 und 13:** `toSignal()` macht aus den Antworten wieder ein Signal, das das Template liest.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="ngsr-pipe-title">
+    <title id="ngsr-pipe-title">Weg des Suchbegriffs. Links das Signal query. Pfeil toObservable in einen Strom. Darin drei Stationen: debounceTime 300 wartet Ruhe ab, distinctUntilChanged filtert gleiche Begriffe, switchMap startet den Request und bricht den vorigen ab. Pfeil toSignal zum Signal hits. Das Template liest hits. Darunter: Signal-Welt links und rechts, RxJS-Welt in der Mitte.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <rect x="2" y="30" width="58" height="34" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="31" y="51" textAnchor="middle" fontFamily="ui-monospace, monospace" fill="#1e1226">query</text>
+      <rect x="78" y="6" width="204" height="110" rx="10" fill="#fbe3ee" stroke="#c21366" />
+      <text x="180" y="22" textAnchor="middle" fontWeight="700" fill="#1e1226">RxJS: Ablauf über die Zeit</text>
+      <g fill="#ffffff" stroke="#c21366">
+        <rect x="90" y="30" width="180" height="22" rx="6" />
+        <rect x="90" y="58" width="180" height="22" rx="6" />
+        <rect x="90" y="86" width="180" height="22" rx="6" />
+      </g>
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">
+        <text x="98" y="45">debounceTime(300)</text>
+        <text x="98" y="73">distinctUntilChanged()</text>
+        <text x="98" y="101">switchMap(search)</text>
+      </g>
+      <rect x="300" y="30" width="58" height="34" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="329" y="51" textAnchor="middle" fontFamily="ui-monospace, monospace" fill="#1e1226">hits</text>
+      <g stroke="#1e1226" strokeWidth="1.3">
+        <path d="M62 47 L86 41" markerEnd="url(#ngsr-arr)" />
+        <path d="M272 97 L298 56" markerEnd="url(#ngsr-arr)" />
+      </g>
+      <text x="4" y="84" fontFamily="ui-monospace, monospace" fontSize="10" fill="#1d5fa8">toObservable</text>
+      <text x="300" y="84" fontFamily="ui-monospace, monospace" fontSize="10" fill="#1d5fa8">toSignal</text>
+      <text x="4" y="140" fill="#0e5c4b">Signal-Welt: Zustand</text>
+      <text x="356" y="140" textAnchor="end" fill="#0e5c4b">Template liest hits()</text>
+    </g>
+    <defs>
+      <marker id="ngsr-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema. Zustand bleibt in Signals, nur der Ablauf dazwischen läuft in RxJS.</figcaption>
+</figure>
+
+Probier beide Varianten aus. Lass „teekanne“ mit zwei kurzen Pausen tippen, erst in A (Schritt 4), dann in B (Schritt 5):
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <BrueckenLaborPlayground />
+</div>
+
+In A siehst du acht Requests, die alle zu Ende laufen. Oft zeigt die Liste am Ende Treffer für einen älteren Begriff. In B kommen nach jeder Pause ein Wert und ein Request. Startet ein neuer, bricht `switchMap` den alten ab. Die Anzeige passt immer zur letzten Eingabe.
+
+<Stufe nr={2} />
+
+## Signal und Observable: was technisch anders ist
+
+Bevor du eine Brücke baust, frag: **Gibt es hier einen sinnvollen aktuellen Wert?** Dann ist es Zustand und gehört in ein Signal. Zählt jedes einzelne Ereignis oder spielt Zeit eine Rolle, ist es ein Strom.
+
+| Frage | Signal | Observable |
+|---|---|---|
+| Hat es immer einen Wert? | ja | nein, vielleicht noch keinen oder nie |
+| Lesen | synchron mit `()` | abonnieren, Werte kommen später (push) |
+| Start | ist einfach da | meist **lazy**: erst `subscribe()` startet die Arbeit |
+| Abbrechen | nicht nötig | `unsubscribe()` bricht ab, z.B. einen Request |
+| Ende und Fehler | gibt es nicht | `complete` und `error` |
+| Gleicher Wert noch einmal | meldet nichts | jedes `next()` kommt an |
+| Zeit-Werkzeuge | keine | `debounceTime`, `retry`, `switchMap` und viele mehr |
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 120" role="img" aria-labelledby="ngsr-lazy-title">
+    <title id="ngsr-lazy-title">Zwei Zeilen. Oben ein Observable aus api.search: Bis zum subscribe passiert nichts, dann läuft der Request, ein unsubscribe vor der Antwort bricht ihn ab. Unten ein Signal: Der Wert ist von Anfang an da, set ändert ihn, Lesen liefert sofort den Stand.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <text x="6" y="16" fontWeight="700" fill="#1e1226">Observable (api.search)</text>
+      <path d="M10 36 L346 36" stroke="#8c7799" strokeWidth="1.2" strokeDasharray="4 3" />
+      <text x="20" y="54" fill="#4a3a55">nichts passiert</text>
+      <path d="M120 26 L120 46" stroke="#1d5fa8" strokeWidth="2" />
+      <text x="124" y="24" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1d5fa8">subscribe()</text>
+      <rect x="122" y="32" width="120" height="8" rx="4" fill="#1d5fa8" />
+      <path d="M244 26 L244 46" stroke="#b91c1c" strokeWidth="2" />
+      <text x="250" y="54" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#b91c1c">unsubscribe()</text>
+      <text x="250" y="24" fill="#b91c1c">abgebrochen</text>
+      <text x="6" y="80" fontWeight="700" fill="#1e1226">Signal (query)</text>
+      <rect x="10" y="88" width="160" height="22" rx="5" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="90" y="103" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">query() → 'tee'</text>
+      <rect x="174" y="88" width="172" height="22" rx="5" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="260" y="103" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">set('teek'): → 'teek'</text>
+    </g>
+  </svg>
+  <figcaption>Schema. Ein Observable startet beim Abonnieren und lässt sich abbrechen. Ein Signal hat immer einen Stand.</figcaption>
+</figure>
+
+Genau diese Unterschiede nutzt Schritt 5: Das Signal `query` hat immer einen Stand, aber erst das Observable kann warten (`debounceTime`) und abbrechen (`switchMap`). Den Vergleich mit `BehaviorSubject` für Zustand findest du in [Signal, Feld oder BehaviorSubject?](/angular/signals-grundlagen/#signal-feld-oder-behaviorsubject).
+
+<Deeper>
+- **Hot und cold:** Ein „kaltes“ Observable wie `http.get()` startet seine Arbeit für jeden Abonnenten neu. Zwei Abos heißen zwei Requests. Ein „heißes“ wie ein `Subject` sendet unabhängig davon, wer gerade zuhört. Details in [Subjects und Multicasting](/angular/subjects/).
+- **Glitch-frei:** Liest ein `computed()` zwei Signals, sieht es nie einen halb aktualisierten Stand. Bei `combineLatest` aus zwei Quellen, die von derselben Änderung abhängen, kann ein Zwischenwert durchrutschen (das Diamant-Problem).
+</Deeper>
+
+## Was toSignal() zur Laufzeit tut
+
+Laut angular.dev abonniert `toSignal()` **sofort** beim Aufruf, genau wie die `async`-Pipe. Abgemeldet wird, wenn die Komponente oder der Service zerstört wird, in dem `toSignal()` aufgerufen wurde.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 104" role="img" aria-labelledby="ngsr-life-title">
+    <title id="ngsr-life-title">Lebenslauf von toSignal in der Produktsuche. Vorher, im Konstruktor: toSignal abonniert sofort, products ist initialValue. Während: Antworten kommen, das Signal zeigt jeweils die letzte. Nachher, beim Zerstören: DestroyRef meldet das Abo ab.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <path d="M10 50 L346 50" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngsr-arr)" />
+      <rect x="6" y="8" width="104" height="30" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="58" y="27" textAnchor="middle" fill="#1e1226">vorher: Feld</text>
+      <text x="14" y="70" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1d5fa8">subscribe()</text>
+      <text x="14" y="86" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#4a3a55">s() = []</text>
+      <path d="M40 44 L40 56" stroke="#1d5fa8" strokeWidth="2" />
+      <g fill="#fbe3ee" stroke="#c21366">
+        <circle cx="150" cy="50" r="9" />
+        <circle cx="200" cy="50" r="9" />
+      </g>
+      <text x="175" y="30" textAnchor="middle" fill="#4a3a55">während: Werte</text>
+      <text x="175" y="76" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#4a3a55">s() = letzter</text>
+      <rect x="246" y="8" width="108" height="30" rx="7" fill="#fbe3ee" stroke="#c21366" />
+      <text x="300" y="27" textAnchor="middle" fill="#1e1226">nachher: zerstört</text>
+      <path d="M290 44 L290 56" stroke="#b91c1c" strokeWidth="2" />
+      <text x="232" y="96" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#b91c1c">DestroyRef: unsubscribe()</text>
+    </g>
+  </svg>
+  <figcaption>Laut angular.dev und Quellcode: Abo beim Aufruf, Abmelden über den DestroyRef des Injection Context.</figcaption>
+</figure>
+
+Was das Signal liefert, hängt davon ab, ob schon ein Wert da ist. Die Optionen entscheiden über den Start:
+
+| Aufruf | Typ | Vor dem ersten Wert | Wenn die Quelle nicht sofort sendet |
+|---|---|---|---|
+| `toSignal(obs$)` | `Signal<T \| undefined>` | `undefined` | ok |
+| `toSignal(obs$, { initialValue: [] })` | `Signal<T>` | `[]` | ok |
+| `toSignal(obs$, { requireSync: true })` | `Signal<T>` | gibt es nicht | Fehler NG0601 beim Aufruf |
+
+`requireSync` passt für Quellen, die beim Abonnieren sofort senden, etwa ein `BehaviorSubject`. Für einen Request ist es falsch: Der antwortet immer später.
+
+Und wenn das Observable endet?
+
+- **Fehler:** Laut angular.dev wirft das Signal den Fehler **beim Lesen**. Liest das Template das Signal, landet der Fehler dort.
+- **Normales Ende** (complete): Das Signal behält den letzten Wert.
+
+Probier die Kombinationen aus. Die Quellen sind echtes RxJS und stehen für Teile des Shops:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ToSignalLabPlayground />
+</div>
+
+<Deeper>
+- **Was `toSignal()` intern baut** (Interna, Stand Angular 22.3): ein privates `signal()` mit drei Zuständen (kein Wert, Wert, Fehler) und darüber ein `computed()`. Das `computed()` gibt den Wert zurück oder wirft den Fehler. Darum ist das Ergebnis nur lesbar.
+- **Gleiche Werte:** `toSignal()` vergleicht standardmäßig mit `Object.is`. Sendet die Quelle dasselbe Objekt noch einmal, ändert sich das Signal nicht. Eigene Gleichheit: Option `equal`, siehe Stufe 4.
+</Deeper>
+
+## Was toObservable() zur Laufzeit tut
+
+`toObservable(sig)` gibt ein Observable zurück, das den Wert des Signals sendet, wenn er sich ändert. Laut Quellcode legt es beim Aufruf einen **Effect** an. Der liest das Signal und schreibt den Wert in ein `ReplaySubject(1)`, ein Subject, das sich den letzten Wert merkt.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 96" role="img" aria-labelledby="ngsr-to-title">
+    <title id="ngsr-to-title">Kette von links nach rechts. Signal query, dann ein Effect, der query liest, dann ein ReplaySubject mit Platz für einen Wert, dann die Operatoren in pipe. Darunter: set tee, set teek, set teeka direkt hintereinander ergibt nur teeka im Strom.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="2" y="6" width="74" height="32" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="39" y="26" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">query</text>
+      <rect x="94" y="6" width="74" height="32" rx="7" fill="#fdf0d5" stroke="#b26a00" />
+      <text x="131" y="26" textAnchor="middle" fill="#1e1226">effect</text>
+      <rect x="186" y="6" width="90" height="32" rx="7" fill="#ffffff" stroke="#8c7799" />
+      <text x="231" y="26" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10" fill="#1e1226">ReplaySubject(1)</text>
+      <rect x="294" y="6" width="62" height="32" rx="7" fill="#fbe3ee" stroke="#c21366" />
+      <text x="325" y="26" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">pipe()</text>
+      <g stroke="#1e1226" strokeWidth="1.3">
+        <path d="M78 22 L90 22" markerEnd="url(#ngsr-arr)" />
+        <path d="M170 22 L182 22" markerEnd="url(#ngsr-arr)" />
+        <path d="M278 22 L290 22" markerEnd="url(#ngsr-arr)" />
+      </g>
+      <text x="6" y="64" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#4a3a55">set('tee') set('teek') set('teeka')</text>
+      <path d="M228 60 L262 60" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngsr-arr)" />
+      <circle cx="298" cy="60" r="16" fill="#fbe3ee" stroke="#c21366" />
+      <text x="298" y="64" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10" fill="#1e1226">teeka</text>
+      <text x="6" y="88" fill="#4a3a55">Erst wenn das Signal sich beruhigt hat, kommt ein Wert an.</text>
+    </g>
+  </svg>
+  <figcaption>Laut Quellcode und angular.dev: Effect plus ReplaySubject(1), nur der Endstand.</figcaption>
+</figure>
+
+Daraus folgt:
+
+- Es sendet **asynchron**. Der Effect läuft nicht sofort bei `set()`, sondern etwas später.
+- Es sendet nur den **Endstand**. Drei `set()` direkt hintereinander ergeben einen Wert.
+- Ein neuer Abonnent bekommt sofort den letzten Wert, weil das `ReplaySubject` ihn sich merkt.
+- Es braucht einen **Injection Context**, weil der Effect einen braucht. Wird der Kontext zerstört, endet das Observable mit `complete`.
+
+Für die Produktsuche ist der Endstand genau richtig: Zwischenstände will niemand laden. Im Labor oben kommt trotzdem jeder Tastendruck an, weil jeder Tastendruck eine eigene Aufgabe im Browser ist und der Effect dazwischen läuft. Für Ereignisse, bei denen **jedes** zählt (ein Klick auf „In den Warenkorb“), ist der Endstand falsch. Dazu mehr bei den Fehlern.
+
+<Deeper>
+- **Der Effect entsteht sofort,** nicht beim Abonnieren. Alle Abonnenten teilen sich dasselbe `ReplaySubject`. Das ist anders als bei den meisten Observables, die lazy sind.
+- **Erster Wert:** Laut Guide kann der erste Wert beim Abonnieren synchron kommen (falls schon da), alle weiteren kommen asynchron.
+- **Fehler im Signal:** Wirft das Signal beim Lesen (z.B. ein `computed()`), gibt der Effect den Fehler laut Quellcode als `error` an das Subject weiter. Danach ist der Strom zu Ende.
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 6: Fehler abfangen
+
+Der Server antwortet einmal mit Fehler 500. Ohne weitere Maßnahmen passiert zweierlei: Der Fehler beendet den Strom (`switchMap` reicht ihn nach außen weiter), und `hits()` wirft ab jetzt bei jedem Lesen, auch im Template. Die Suche ist tot.
+
+<div className="code-num">
+
+```ts
+readonly hits = toSignal(
+  toObservable(this.query).pipe(
+    debounceTime(300),
+    distinctUntilChanged(),
+    switchMap((q) => this.api.search(q).pipe(
+      catchError(() => of([] as Product[])),   // neu: Ersatzwert für diese Antwort
+    )),
+  ),
+  { initialValue: [] as Product[] },
+);
+```
+
+</div>
+
+- **Zeile 6:** `catchError` steht **im inneren** Observable. Ein Fehler ersetzt nur diese eine Antwort durch `[]`. Der äußere Strom lebt weiter, die nächste Eingabe sucht wieder.
+- **Stünde `catchError` außen** (nach `switchMap`), wäre der äußere Strom beim ersten Fehler trotzdem zu Ende. Das Feld würde nie wieder suchen.
+
+Willst du dem Nutzer „Suche gerade nicht möglich“ zeigen, gib statt `[]` einen Zustand wie `{ status: 'error' }` zurück, oder nimm eine Resource (Schritt 9). Mehr zu Fehlern in Strömen in [Fehlerbehandlung und Subscription-Management](/angular/rxjs-fehler-cleanup/).
+
+## Schritt 7: Filter und Anzahl mit computed()
+
+Die Suche bekommt einen Schalter „nur lieferbare“ und eine Anzeige „12 von 40 Treffern“. Das sind abgeleitete Werte aus Zustand, kein Ablauf über die Zeit. Hier ist RxJS nur ein Umweg:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Subject, combineLatest und async-Pipe für eine einfache Rechnung. Vor dem ersten Wert liefert die Pipe null."
+  goodNote="computed() rechnet nur bei Bedarf neu, kein Abo, kein null"
+  bad={`private readonly onlyAvailable$ = new BehaviorSubject(false);
+private readonly hits$ = toObservable(this.hits);
+readonly visible$ = combineLatest([this.hits$, this.onlyAvailable$]).pipe(
+  map(([list, only]) => (only ? list.filter((p) => p.inStock) : list)),
+);
+// Template: {{ (visible$ | async)?.length }}`}
+  good={`readonly onlyAvailable = signal(false);
+readonly visible = computed(() =>
+  this.onlyAvailable() ? this.hits().filter((p) => p.inStock) : this.hits());
+readonly label = computed(() => \`\${this.visible().length} von \${this.hits().length} Treffern\`);
+// Template: {{ label() }}`}
+/>
+
+**Warum links schlechter:** `hits` war schon ein Signal. Es zurück in einen Strom zu verwandeln, kostet einen Effect und macht die Anzeige asynchron, nur um es danach wieder anzuzeigen. **Warum rechts besser:** `computed()` merkt sich das Ergebnis, rechnet nur neu, wenn `hits` oder `onlyAvailable` sich ändert, und sieht nie einen halben Zwischenstand.
+
+## Schritt 8: Der Suchzustand zieht in einen Service
+
+Die Suche soll auch im Header stehen, und die Trefferseite liest dieselben Ergebnisse. Der Zustand zieht in einen Service. Das Grundmuster (privates Signal, `asReadonly()`, Intent-Methoden) steht in [Kommunikation über Services](/angular/kommunikation-strategien/#geteilter-service-mit-signals). Neu ist hier: kleine getrennte Signals, die RxJS-Brücke im Service und unveränderliche Updates.
+
+<div className="code-num">
+
+```ts
+@Service()
+export class SearchStore {
+  private readonly api = inject(ProductApi);
+  private readonly _query = signal('');
+  private readonly onlyAvailable = signal(false);
+  readonly query = this._query.asReadonly();
+  readonly hits = toSignal(toObservable(this._query).pipe(
+    debounceTime(300), distinctUntilChanged(),
+    switchMap((q) => this.api.search(q).pipe(catchError(() => of([] as Product[]))))),
+    { initialValue: [] as Product[] });
+  readonly visible = computed(() =>
+    this.onlyAvailable() ? this.hits().filter((p) => p.inStock) : this.hits());
+
+  setQuery(q: string) { this._query.set(q); }
+  toggleAvailable() { this.onlyAvailable.update((v) => !v); }
+}
+```
+
+</div>
+
+- **Zeile 1:** `@Service()` ist neu in v22 und laut angular.dev eine Kurzform für `@Injectable({ providedIn: 'root' })`. Es gibt eine Instanz für die ganze App.
+- **Zeile 4–5:** Zwei kleine private Signals statt eines großen Objekts. Ändert sich der Filter, wacht nur auf, was den Filter liest.
+- **Zeile 7:** `toSignal()` im Feld des Services: Der Service ist der Injection Context. Ein Service in root wird erst mit der App zerstört, das Abo lebt also so lange wie die App.
+- **Zeile 14–15:** Nur diese Methoden ändern den Zustand. Komponenten rufen `store.setQuery()` auf und lesen `store.visible()`.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="ein Signal für alles: Jede kleine Änderung erzeugt ein neues Gesamtobjekt, und jedes computed(), das state() liest, rechnet neu"
+  goodNote="getrennte Signals: Ein neuer Filter weckt nur, was den Filter liest"
+  bad={`private readonly state = signal({
+  query: '',
+  onlyAvailable: false,
+  cart: { items: [] as Item[], coupon: '' },
+});
+readonly cartCount = computed(() => this.state().cart.items.length);
+
+toggleAvailable() {
+  this.state.update((s) => ({ ...s, onlyAvailable: !s.onlyAvailable }));
+}`}
+  good={`private readonly _query = signal('');
+private readonly onlyAvailable = signal(false);
+// Warenkorb: eigener Store mit eigenen Signals
+
+toggleAvailable() { this.onlyAvailable.update((v) => !v); }`}
+/>
+
+Wird der Zustand groß (viele Features, Undo, DevTools, Plugins), lohnt **NgRx SignalStore** (Paket `@ngrx/signals`). Er baut dieses Muster mit festen Bausteinen nach. Wann sich das lohnt, steht in [State Management](/angular/state-grundlagen/) und [NgRx SignalStore](/angular/signal-store/).
+
+<Deeper>
+- **Der Preis des großen Signals:** Ein `computed()` rechnet neu, wenn sich ein gelesenes Signal ändert. Liest es `state()`, rechnet es bei jeder Änderung irgendwo im Objekt. Ergibt es denselben Wert wie vorher (laut `Object.is`), geht die Änderung nicht weiter. Teuer wird es, wenn viele `computed()` am großen Signal hängen.
+- **`asReadonly()` schützt nicht tief:** Laut Signals-Guide hat ein nur lesbares Signal keinen Schutz gegen Mutation des Inhalts. `store.hits().push(x)` verändert das Array trotzdem. Darum immer neue Arrays und Objekte setzen.
+</Deeper>
+
+## Schritt 9: Dieselbe Suche ohne RxJS
+
+Seit v22.0 gibt es `debounced()` aus `@angular/core`. Status: **experimentell** (geprüft Dezember 2026, Angular 22.3). Es liefert eine Resource, deren Wert dem Signal mit Verzögerung folgt. Zusammen mit `httpResource()` (stabil seit v22.0) entsteht dieselbe Suche ohne Operatoren:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>RxJS-Brücke</span></p>
+
+```ts
+hits = toSignal(
+  toObservable(this.query).pipe(
+    debounceTime(300),
+    switchMap((q) => this.api.search(q)),
+  ),
+  { initialValue: [] },
+);
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>debounced + httpResource</span></p>
+
+```ts
+settled = debounced(this.query, 300);
+hits = httpResource<Product[]>(() =>
+  '/api/products?q=' +
+  encodeURIComponent(this.settled.value()),
+);
+```
+
+</div>
+</div>
+
+Gemeinsam: 300 ms warten, alte Requests abbrechen. `httpResource` bricht laut angular.dev einen laufenden Request ab, bevor es einen neuen startet. Unterschiede: Vor der ersten Antwort ist `hits.value()` `undefined`, außer du setzt die Option `defaultValue`. Die Resource liefert zusätzlich `isLoading()`, `error()` und `status()` als Signals, du brauchst kein `catchError`. Die RxJS-Variante kann dafür jeden Operator einsetzen (`retry`, `filter`, mehrere Quellen mischen). Wie Resources laden, steht in [Asynchrone Daten](/angular/resource/).
+
+## Welches Werkzeug wann?
+
+| Aufgabe | Werkzeug | Warum |
+|---|---|---|
+| Zustand, im Template lesen | `signal()` | immer ein Wert, synchron |
+| Wert aus anderen Werten ableiten | `computed()` | rechnet nur bei Bedarf, glitch-frei |
+| Observable aus `HttpClient`, Router, Bibliothek anzeigen | `toSignal()` am Rand | ein Aufruf, räumt selbst auf |
+| Daten laden, abhängig von Signals | `httpResource()`, `resource()` | Status und Fehler eingebaut, bricht alte Requests ab |
+| Ablauf über die Zeit: entprellen, `retry`, mischen, WebSocket | Observable mit Operatoren, am Ende `toSignal()` | Zeit-Werkzeuge gibt es nur in RxJS |
+| Signal durch Operatoren schicken | `toObservable()` | Effect plus `ReplaySubject(1)` |
+| Ereignis, bei dem jedes zählt („in den Warenkorb“) | Output, `Subject` oder direkte Methode | ein Signal verschluckt gleiche und Zwischenwerte |
+
+**Wann reicht weniger?** Für eine feste Liste genügen `signal()` und `computed()` (Schritt 1). Bestehende RxJS-Services musst du nicht umbauen, oft reicht `toSignal()` in der Komponente. Und ein schlichtes Suchfeld in neuem Code braucht keine Operator-Kette, wenn `httpResource()` reicht.
+
+Ordne acht Fälle aus dem Shop zu:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <SignalOderObservablePlayground />
+</div>
+
+## Typische Fehler
+
+### toSignal() im Klick-Handler
+
+Ein Klick auf ein Produkt soll die Details laden:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="NG0203 im Klick-Handler. Mit injector: ein neues Abo pro Klick, das bis zum Zerstören lebt."
+  goodNote="ID als Signal, die Resource lädt und bricht alte Requests ab"
+  bad={`protected details?: Signal<Product | undefined>;
+
+protected open(id: string) {           // (click)="open(p.id)"
+  this.details = toSignal(this.api.byId(id));
+}`}
+  good={`private readonly selectedId = signal<string | null>(null);
+protected readonly details = httpResource<Product>(() => {
+  const id = this.selectedId();
+  return id ? \`/api/products/\${id}\` : undefined; // undefined: nicht laden
+});
+
+protected open(id: string) { this.selectedId.set(id); }`}
+/>
+
+**Warum falsch:** `toSignal()` braucht einen Injection Context, im Handler gibt es keinen. **Folge:** NG0203. Wer mit `injector` nachhilft, legt pro Klick ein Abo an, das bis zum Zerstören der Komponente lebt. **Warum die Korrektur geht:** Der Klick ändert nur Zustand. Die Resource reagiert darauf, lädt und bricht einen laufenden Request ab. Für eine einmalige Aktion wie „Speichern“ ist ein normales `http.post(...).subscribe()` im Handler in Ordnung: Das Observable endet nach der Antwort von selbst.
+
+### subscribe() nur, um ein Signal zu setzen
+
+Das ist Schritt 2: `obs$.subscribe((v) => this.x.set(v))`. **Warum falsch:** ein selbstgebautes `toSignal()` ohne automatisches Aufräumen. **Folge:** Vergisst jemand `unsubscribe()`, lebt das Abo weiter, siehe [Speicher und Memory Leaks](/performance/speicher-memory-leaks/). **Richtig:** `toSignal()` (Schritt 3).
+
+### Effects, die in Subjects schreiben
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="toObservable() von Hand, plus ein offenes Abo"
+  goodNote="die eingebaute Brücke, kein Effect im eigenen Code"
+  bad={`private readonly search$ = new Subject<string>();
+constructor() {
+  effect(() => this.search$.next(this.query()));
+  this.search$.pipe(switchMap((q) => this.api.search(q)))
+    .subscribe((list) => this.hits.set(list));
+}`}
+  good={`readonly hits = toSignal(
+  toObservable(this.query).pipe(switchMap((q) => this.api.search(q))),
+  { initialValue: [] as Product[] },
+);`}
+/>
+
+**Warum falsch:** Der Effect gibt Zustand weiter, wovor angular.dev warnt. **Folge:** Setzt der Abonnent ein Signal, das der Effect selbst liest, stößt er sich immer wieder an. Laut Guide drohen Kreisläufe, `ExpressionChangedAfterItHasBeenChecked` und unnötige Change Detection. **Warum die Korrektur geht:** `toObservable()` und `toSignal()` kapseln Effect und Abo und räumen beides auf.
+
+### Ständiges Hin- und Herwandeln
+
+```ts
+// falsch: Signal → Observable → Signal, nur für eine Rechnung
+readonly count = toSignal(toObservable(this.hits).pipe(map((l) => l.length)), { initialValue: 0 });
+// richtig
+readonly count = computed(() => this.hits().length);
+```
+
+**Warum falsch:** Jede Brücke kostet einen Effect oder ein Abo und macht die Weitergabe asynchron. **Folge:** `count()` hinkt `hits()` kurz hinterher. **Richtig:** Wechsle die Welt nur dort, wo du wirklich Operatoren brauchst.
+
+### Signals für Ereignisse
+
+Ein Klick auf „In den Warenkorb“ soll einen Toast zeigen. Jemand schreibt dafür die Produkt-ID in ein Signal `lastAdded` und hört mit `effect()` oder `toObservable()` darauf.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 84" role="img" aria-labelledby="ngsr-ev-title">
+    <title id="ngsr-ev-title">Oben ein Subject: zweimal derselbe Wert tee-1 kommt zweimal an. Unten ein Signal: zweimal set tee-1, nur der erste Wechsel kommt an, beim zweiten passiert nichts.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <text x="4" y="14" fontWeight="700" fill="#1e1226">Subject: next('tee-1') zweimal</text>
+      <path d="M10 32 L346 32" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngsr-arr)" />
+      <circle cx="120" cy="32" r="10" fill="#fbe3ee" stroke="#c21366" />
+      <circle cx="220" cy="32" r="10" fill="#fbe3ee" stroke="#c21366" />
+      <text x="4" y="58" fontWeight="700" fill="#1e1226">Signal: set('tee-1') zweimal</text>
+      <path d="M10 74 L346 74" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngsr-arr)" />
+      <circle cx="120" cy="74" r="10" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="220" y="78" textAnchor="middle" fill="#b91c1c">nichts</text>
+    </g>
+  </svg>
+  <figcaption>Ein Signal vergleicht mit Object.is. Derselbe Wert ist keine Änderung.</figcaption>
+</figure>
+
+**Warum falsch:** Ein Klick hat keinen sinnvollen aktuellen Wert. **Folge:** Legt der Nutzer dasselbe Produkt zweimal in den Warenkorb, ändert sich das Signal beim zweiten Mal nicht, und der Toast bleibt aus. **Richtig:** ein Output, ein `Subject` oder eine direkte Methode `toast.show()`. Wie das im Service aussieht, steht in [Kommunikation über Services](/angular/kommunikation-strategien/).
+
+### mergeMap statt switchMap, catchError außen, toSignal ohne Startwert
+
+- **`mergeMap`** lässt alle Requests weiterlaufen. Folge: Die langsamste Antwort gewinnt, wie in Schritt 4. Richtig: `switchMap`. Die Unterschiede zeigt [switchMap, mergeMap, concatMap und exhaustMap](/angular/higher-order-mapping/).
+- **`catchError` außen** beendet den Strom nach dem ersten Fehler. Richtig: innen, wie in Schritt 6.
+- **`toSignal()` ohne `initialValue`** und im Template `hits().length`: Vor der ersten Antwort ist `hits()` `undefined`, das Lesen von `length` wirft. Richtig: `initialValue: []`.
+
+<Stufe nr={4} />
+
+## Alle Optionen von toSignal()
+
+| Option | Wirkung |
+|---|---|
+| `initialValue` | Startwert bis zum ersten Wert (Stufe 2) |
+| `requireSync: true` | erster Wert muss sofort kommen, sonst NG0601 |
+| `injector` | liefert den `DestroyRef`, wenn du außerhalb eines Injection Context bist |
+| `manualCleanup: true` | kein automatisches Abmelden. Das Abo lebt, bis das Observable endet. Kein Injection Context nötig |
+| `equal` | eigene Gleichheit. Gleiche Werte ändern das Signal nicht. Gilt laut API auch gegen `initialValue` |
+| `debugName` | Name für die Angular DevTools |
+
+Alle Optionen sind laut API-Seite `ToSignalOptions` **stabil seit v20.0**. `manualCleanup` passt laut Guide für Observables, die von selbst enden. Die Typen kommen aus Überladungen: `initialValue: null` ergibt `Signal<T | null>`, ein bestimmter Wert `U` ergibt `Signal<T | U>`.
+
+```ts
+// außerhalb eines Injection Context, z.B. in einer Hilfsfunktion
+const injector = inject(Injector);                              // im Konstruktor geholt
+const stock = toSignal(stock$, { injector, initialValue: 0 }); // später, mit Injector
+```
+
+<Deeper>
+- **NG0602:** `toSignal()` prüft laut Quellcode, ob es in einem reaktiven Kontext läuft, also in `computed()`, `effect()` oder einem Template-Ausdruck. Dann wirft es NG0602 mit dem Hinweis, dass jeder Lauf ein neues Abo erzeugen würde. Die Fehlerseite NG0602 nennt `toSignal` ausdrücklich.
+- **Injection Context nur im Dev-Modus geprüft:** Die ausdrückliche Prüfung läuft im Dev-Modus. In Produktion wirft dann das interne `inject(DestroyRef)`. Verlass dich nicht darauf, dass es „in Produktion geht“.
+</Deeper>
+
+## rejectErrors: entfernt in v20
+
+Ältere Artikel zeigen `toSignal(obs$, { rejectErrors: true })`. Die Option kam mit **v17.0** und bildete das Verhalten der `async`-Pipe nach: Fehler zurück an RxJS, das Signal behält den letzten guten Wert. Laut Commit #60397 wurde sie in **v20.0 entfernt**. Begründung: Sie fördert unbehandelte Fehler, und welcher Zustand bei einem Fehler gilt, soll die App selbst entscheiden.
+
+```ts
+// vor v20
+toSignal(this.stock$, { rejectErrors: true });
+// heute, laut Commit als einfacher Ersatz
+toSignal(this.stock$.pipe(catchError(() => EMPTY)), { initialValue: 0 });
+```
+
+## Weitere Brücken und ein Live-Bestand per WebSocket
+
+Der Shop zeigt den Lagerbestand live. Das ist ein echter Strom: Jede Nachricht zählt, die Verbindung kann abbrechen. Hier spielt RxJS seine Stärken aus:
+
+<div className="code-num">
+
+```ts
+import { webSocket } from 'rxjs/webSocket';
+
+readonly stock = toSignal(
+  webSocket<StockMsg>(STOCK_URL).pipe(
+    retry({ delay: 2000 }),                                      // neu verbinden nach Pause
+    scan((map, m) => ({ ...map, [m.productId]: m.level }), {} as Record<string, number>),
+  ),
+  { initialValue: {} as Record<string, number> },
+);
+```
+
+</div>
+
+- **Zeile 4:** `webSocket()` aus RxJS liefert jede Nachricht als Wert.
+- **Zeile 5:** `retry({ delay: 2000 })` abonniert nach einem Fehler nach 2 s neu, also verbindet neu.
+- **Zeile 6:** `scan` sammelt die Nachrichten zu einem Objekt „Produkt → Bestand“, immer als neues Objekt.
+- **Zeile 3 und 8:** Erst am Ende wird der Strom zu Zustand für das Template.
+
+Weitere Brücken, die andere Lektionen zeigen:
+
+- **`outputFromObservable()`, `outputToObservable()`** (stabil seit v19): Strom als Output, Output als Strom. Siehe [Inputs und Outputs](/angular/inputs-outputs/#rxjs-outputfromobservable-und-outputtoobservable).
+- **`rxResource()`** (stabil seit v22.0): lädt über ein Observable und liefert Wert, Status und Fehler als Signals. Siehe [Asynchrone Daten](/angular/resource/).
+- **`takeUntilDestroyed()`** (stabil seit v19): für Abos, die du bewusst selbst startest. Siehe [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+
+<Deeper>
+- **`retry` mit Backoff:** `retry({ count: 5, delay: (err, n) => timer(2 ** n * 500) })` wartet mit jedem Versuch länger.
+- **Testen:** Zeitabhängige Ketten testest du mit Marble-Tests und virtueller Zeit, siehe [Asynchrone Tests](/angular/async-tests/).
+</Deeper>
+
+## Klassisch: async-Pipe und takeUntil
+
+In älterem Code liest das Template Observables mit der `async`-Pipe (stabil, klassisch). Sie liefert `null` bis zum ersten Wert und meldet sich beim Zerstören ab. Manuelle Abos beendete man mit einem `Subject` in `ngOnDestroy` und `takeUntil(destroy$)`. Heute ersetzen `toSignal()` und `takeUntilDestroyed()` beides.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Klassisch <span>async-Pipe</span></p>
+
+```html
+@if (hits$ | async; as hits) {
+  <p>{{ hits.length }} Treffer</p>
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Modern <span>toSignal()</span></p>
+
+```html
+<!-- hits = toSignal(hits$, { initialValue: [] }) -->
+<p>{{ hits().length }} Treffer</p>
+```
+
+</div>
+</div>
+
+## API-Status im Überblick
+
+Geprüft Dezember 2026, Angular 22.3:
+
+| API | Status |
+|---|---|
+| `signal()`, `computed()` | stabil |
+| `effect()`, `toSignal()`, `toObservable()` | stabil seit v20 |
+| Option `rejectErrors` von `toSignal()` | neu in v17.0, entfernt in v20.0 |
+| `takeUntilDestroyed()`, `outputFromObservable()`, `outputToObservable()` | stabil seit v19 |
+| `resource()`, `rxResource()`, `httpResource()` | stabil seit v22.0 |
+| `debounced()` | experimentell, neu in v22.0 |
+| `@Service()` | neu in v22 |
+| `async`-Pipe | stabil, klassisch |

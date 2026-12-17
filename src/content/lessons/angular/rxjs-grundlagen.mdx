@@ -1,0 +1,1264 @@
+---
+title: 'Observables, Observer und Subscription'
+navTitle: Observables
+topic: angular
+group: rxjs
+summary: 'Werte über die Zeit, Schritt für Schritt an einer Smart-City-Anzeige für freie Parkplätze: von der Promise über einen naiven Timer zum eigenen Observable mit Teardown, Abonnieren und Abmelden, complete und error. Dann was beim subscribe passiert (jedes Abo eine eigene Ausführung, cold und hot, synchrone Werte) und wie Observable, Observer, Subscriber, Subscription und Teardown zusammenhängen. In der Praxis HttpClient, toSignal() und async-Pipe, Polling mit timer(), Creation Functions, die Wahl zwischen Promise, Observable, Signal und httpResource und die typischen Fehler. Zum Schluss Sonderfälle, klassische Schreibweisen und RxJS-Versionen.'
+level: Fortgeschritten
+tags: [Observable, Subscription, Teardown, Cold und Hot, async-Pipe, toSignal]
+cheatsheet:
+  - 'Ein Observable ist eine gespeicherte Anleitung, keine laufende Arbeit. Erst `subscribe()` führt sie aus (lazy). Ohne Abo kein Timer und kein HTTP-Request.'
+  - 'Interview: Promise = eager, genau ein Wert, immer asynchron, nicht abbrechbar. Observable = lazy, 0 bis unendlich viele Werte, synchron oder asynchron, abbrechbar mit `unsubscribe()`.'
+  - 'Interview: Vertrag `next*(error|complete)?`. Beliebig viele `next`, dann höchstens ein `error` oder `complete`. Danach kommt nichts mehr an.'
+  - 'Der Teardown (die Funktion, die `new Observable(...)` zurückgibt) läuft genau einmal: bei `unsubscribe()`, nach `complete` und nach `error`. Ohne Teardown laufen Timer und Listener weiter.'
+  - 'Interview: Cold = jedes Abo startet eine eigene Ausführung (`http.get()`: zwei Abos, zwei Requests). Hot = die Werte entstehen ohnehin, alle hören dieselben (Klicks, Subject).'
+  - '`subscribe()` ruft die Anleitung sofort auf. Was sie dort sendet, kommt synchron an, bevor `subscribe()` zurückkehrt (`of()`, Startwert). Mit dem Wert im Callback arbeiten, nicht in der Zeile danach.'
+  - 'Observable = Anleitung, Ausführung = ein Lauf je Abo, Observer = dein `{ next, error, complete }`, Subscription = das Abo zum Beenden, Teardown = Aufräumen einer Ausführung.'
+  - 'Interview: In Komponenten nicht selbst abmelden: `toSignal()` (stabil seit v20) oder klassisch die `async`-Pipe. Manuelles `subscribe()` für endlose Quellen nur mit `takeUntilDestroyed()`.'
+  - 'Ein Service gibt Observables zurück und abonniert nicht selbst. `from(promise)` ist nicht lazy, `defer(() => promise())` schon. Für Zustand ein Signal, für einfaches Laden oft `httpResource()`.'
+terms:
+  - { term: 'Observable', definition: 'Eine gespeicherte Anleitung, die beim Abonnieren Werte über die Zeit an einen Observer schickt. Sie kann enden (complete), mit Fehler enden (error) oder ewig laufen.' }
+  - { term: 'Ausführung (Execution)', definition: 'Ein Lauf der Funktion in `new Observable(...)` für genau ein Abo. Jedes `subscribe()` startet einen eigenen Lauf.' }
+  - { term: 'Observer', definition: 'Dein Empfänger: ein Objekt mit bis zu drei Callbacks `next`, `error` und `complete`. Eine einzelne Funktion gilt als `next`.' }
+  - { term: 'Subscriber', definition: 'Die Hülle um deinen Observer, die die Funktion in `new Observable(...)` als Parameter bekommt. Sie gibt Werte weiter und ignoriert alles nach `complete` oder `error`.' }
+  - { term: 'Subscription', definition: 'Das Abo. `subscribe()` gibt es zurück. `unsubscribe()` beendet es, `add()` hängt weitere Abos oder Aufräumfunktionen an, `closed` zeigt, ob es zu ist.' }
+  - { term: 'Teardown', definition: 'Die Aufräumfunktion einer Ausführung, z.B. `clearInterval` oder `removeEventListener`. Läuft genau einmal, egal wie das Abo endet.' }
+  - { term: 'Lazy und eager', definition: 'Lazy (faul): Die Arbeit startet erst beim Abonnieren, wie beim Observable. Eager (eifrig): Die Arbeit startet sofort, wie bei einer Promise.' }
+  - { term: 'Cold und hot', definition: 'Cold: Jedes Abo bekommt eine eigene Ausführung von vorn (HTTP, `interval`). Hot: Die Werte entstehen unabhängig von den Abonnenten, Späte verpassen frühere Werte (Klicks, Subject).' }
+  - { term: 'Creation Function', definition: 'Fertige Funktion aus RxJS, die ein Observable erzeugt: `of`, `from`, `fromEvent`, `interval`, `timer`, `defer`, `throwError`.' }
+  - { term: 'async-Pipe', definition: 'Klassische Angular-Pipe im Template. Abonniert ein Observable oder eine Promise, liefert den letzten Wert (bis dahin `null`) und meldet sich beim Zerstören ab.' }
+related:
+  - angular/signals-und-rxjs
+  - angular/subjects
+  - angular/rxjs-operatoren
+  - angular/higher-order-mapping
+  - angular/rxjs-kombinieren
+  - angular/rxjs-fehler-cleanup
+  - angular/kommunikation-strategien
+  - angular/resource
+  - angular/httpclient
+  - angular/render-hooks-cleanup
+  - performance/hauptthread-long-tasks
+  - performance/speicher-memory-leaks
+interview:
+  - question: 'Was ist ein Observable, und wie unterscheidet es sich von einer Promise?'
+    level: leicht
+    kind: Vergleich
+    short: |
+      Ein Observable ist eine Anleitung, die beim Abonnieren null bis beliebig viele Werte über die Zeit schickt und mit `complete` oder `error` enden kann. Eine Promise startet schon beim Erzeugen, liefert genau einen Wert und lässt sich nicht abbrechen. Ein Observable startet erst mit `subscribe()`, kann synchron oder asynchron senden und lässt sich mit `unsubscribe()` abbrechen.
+    detail: |
+      rxjs.dev nennt Observables „lazy Push collections of multiple values“. Im Einzelnen:
+
+      - **Start:** Der Executor einer Promise läuft sofort bei `new Promise(...)`. Die Funktion eines Observables läuft erst bei `subscribe()`, für jeden Abonnenten neu.
+      - **Anzahl:** Promise genau ein Ergebnis. Observable 0 bis unendlich viele Werte.
+      - **Zeitpunkt:** `then()`-Callbacks laufen immer asynchron als Microtask. Ein Observable kann synchron senden, z.B. `of(1, 2, 3)`.
+      - **Abbrechen:** Eine Promise hat kein Abbrechen. Ein Observable führt beim `unsubscribe()` seinen Teardown aus, bei HttpClient bricht das den Request ab.
+    pitfalls:
+      - 'Glauben, ein Observable sei immer asynchron.'
+      - 'Glauben, `from(promise)` mache die Promise lazy oder abbrechbar.'
+  - question: 'Was gibt dieser Code aus?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        console.log('A');
+        of(1, 2).subscribe((v) => console.log(v));
+        from(Promise.resolve(3)).subscribe((v) => console.log(v));
+        console.log('B');
+    short: |
+      `A`, `1`, `2`, `B`, `3`. `of()` sendet synchron, solange `subscribe()` läuft. Der Wert aus der Promise kommt als Microtask, also erst nach dem aktuellen Code und damit nach `B`.
+    detail: |
+      `subscribe()` ruft die Funktion des Observables sofort auf. `of(1, 2)` ruft darin `next(1)`, `next(2)` und `complete()` auf, bevor `subscribe()` zurückkehrt.
+
+      `from(promise)` hängt sich mit `then()` an die Promise. `then()`-Callbacks laufen nie synchron, sondern als Microtask, wenn der aktuelle Code fertig ist. Mehr dazu in [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+    pitfalls:
+      - '`A, B, 1, 2, 3` antworten, weil man Observables für immer asynchron hält.'
+  - question: 'Ein Kollege sagt: „Mein POST-Request wird nie gesendet.“ Was ist hier falsch?'
+    level: leicht
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        reserve(spot: number) {
+          this.http.post('/api/garages/hafen/reservations', { spot });
+          this.toast.show('Reserviert');
+        }
+    short: |
+      Niemand abonniert. `http.post()` gibt nur ein kaltes Observable zurück, der Request startet erst mit `subscribe()`. Außerdem kommt der Toast sofort und nicht nach der Antwort.
+    detail: |
+      Laut angular.dev erzeugt HttpClient „cold“ Observables: Kein Request, bis jemand abonniert. Jedes Abo sendet einen eigenen Request.
+
+      Richtig: `subscribe({ next, error })` und den Toast in `next` zeigen. Ein HTTP-Observable endet nach der Antwort mit `complete`, das Abo räumt sich also selbst auf.
+    example:
+      lang: ts
+      code: |
+        reserve(spot: number) {
+          this.http.post('/api/garages/hafen/reservations', { spot }).subscribe({
+            next: () => this.toast.show('Reserviert'),
+            error: () => this.toast.show('Reservieren fehlgeschlagen'),
+          });
+        }
+    pitfalls:
+      - 'Den Fehler im Backend suchen. Im Network-Tab erscheint gar kein Request.'
+  - question: 'Was bedeuten cold und hot? Warum zeigen zwei Abonnenten eines eigenen Observables unterschiedliche Werte?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Cold heißt: Jedes Abo startet eine eigene Ausführung von vorn. Hot heißt: Die Werte entstehen unabhängig von den Abonnenten, alle hören dieselben. Ein Observable mit `new Observable(fn)` ist cold, weil `fn` für jedes Abo neu läuft. Zwei Abos haben also zwei Timer oder zwei Requests und damit eigene Werte.
+    detail: |
+      rxjs.dev: `subscribe`-Aufrufe werden nicht zwischen mehreren Observern desselben Observables geteilt. Jeder Aufruf führt die Funktion in `new Observable(...)` für diesen Abonnenten aus.
+
+      HttpClient ist laut angular.dev cold. Hot sind Quellen, die außerhalb entstehen: DOM-Klicks, WebSocket-Nachrichten, ein `Subject`. `fromEvent()` ist ein Mischfall: eigener Listener je Abo, aber dieselben Klicks.
+
+      Soll eine kalte Quelle geteilt werden, nimmt man `share()` oder `shareReplay()`, siehe [Subjects und Multicasting](/angular/subjects/).
+    pitfalls:
+      - 'Glauben, ein Observable speichere seinen letzten Wert. Das tut erst ein `BehaviorSubject` oder `shareReplay`.'
+      - 'Glauben, man erkenne cold oder hot am Typ. Beide sind `Observable<T>`.'
+  - question: 'Wann läuft der Teardown eines Observables, und was macht `add()`?'
+    level: schwer
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        const ticks$ = new Observable<number>((subscriber) => {
+          let n = 0;
+          const id = setInterval(() => subscriber.next(n++), 1000);
+          return () => clearInterval(id);
+        });
+        const sub = ticks$.subscribe((n) => console.log(n));
+        sub.add(() => console.log('aufgeräumt'));
+        setTimeout(() => sub.unsubscribe(), 3500);
+    short: |
+      Ausgabe `0`, `1`, `2`, dann `aufgeräumt`. `unsubscribe()` führt zuerst den Teardown der Ausführung aus (`clearInterval`), danach die mit `add()` angehängte Funktion. Der Teardown läuft genauso nach `complete` oder `error`, und immer nur einmal.
+    detail: |
+      Die Funktion, die du in `new Observable(...)` zurückgibst, ist der Teardown. RxJS ruft ihn auf, sobald das Abo endet: durch `unsubscribe()`, nach `complete()` oder nach `error()`. Ein zweites `unsubscribe()` macht nichts mehr.
+
+      `add()` hängt weitere Aufräumschritte oder ganze Subscriptions an. Ist das Abo schon zu, führt `add()` die Funktion sofort aus. In RxJS 7 gibt `add()` nichts zurück (`void`), Verkettungen aus RxJS 6 gehen nicht mehr.
+    pitfalls:
+      - 'Glauben, nach `complete()` müsse man noch selbst aufräumen.'
+      - 'Glauben, `unsubscribe()` allein stoppe einen Timer. Ohne Teardown läuft er weiter.'
+  - question: 'Wie liest du ein Observable in einer Komponente, und warum nicht einfach mit `subscribe()`?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Mit `toSignal()` oder klassisch mit der `async`-Pipe. Beide abonnieren und melden sich beim Zerstören der Komponente selbst ab. Bei manuellem `subscribe()` muss ich selbst abmelden, sonst laufen endlose Quellen weiter und halten die Komponente im Speicher. Wenn ich wirklich eine Nebenwirkung brauche, dann mit `takeUntilDestroyed()`.
+    detail: |
+      Der HTTP-Guide auf angular.dev empfiehlt die `async`-Pipe oder `toSignal()`, damit Abos sauber beendet werden. `toSignal()` ist laut angular.dev ähnlich wie die `async`-Pipe, aber flexibler, weil es überall im Code funktioniert. Bis zum ersten Wert liefert die Pipe `null`, `toSignal()` `undefined` (oder `initialValue`).
+
+      Für Zustand setzt Angular auf Signals, für einfaches Laden gibt es `httpResource()`. Observables bleiben das Werkzeug für Abläufe über die Zeit: Polling, entprellen, abbrechen, kombinieren.
+    pitfalls:
+      - 'Behaupten, die `async`-Pipe sei deprecated. Sie ist stabil.'
+      - 'Behaupten, RxJS sei in Angular 22 optional oder deprecated. HttpClient und Router liefern weiter Observables.'
+exercises:
+  - title: 'Reihenfolge vorhersagen'
+    task: |
+      In welcher Reihenfolge erscheinen die Ausgaben? Schreib sie auf, bevor du die Lösung öffnest.
+    start:
+      lang: ts
+      code: |
+        const freeSpaces$ = new Observable<number>((subscriber) => {
+          subscriber.next(120);
+          setTimeout(() => subscriber.next(87), 0);
+        });
+        console.log('vor');
+        freeSpaces$.subscribe((n) => console.log(n));
+        console.log('nach');
+    goal: |
+      Du kannst für jede Zeile sagen, ob sie synchron oder später läuft.
+    hint: |
+      `subscribe()` ruft die Funktion in `new Observable(...)` sofort auf.
+    solution:
+      lang: text
+      code: |
+        vor
+        120
+        nach
+        87
+    explanation: |
+      `subscribe()` führt die Funktion sofort aus. `next(120)` läuft darin synchron, also vor `nach`. Der Timer schickt `87` erst in einem späteren Task, auch bei 0 ms. Wer hier `vor, nach, 120, 87` erwartet, hält Observables für immer asynchron.
+  - title: 'Kaputtes Observable reparieren: Timer läuft weiter'
+    task: |
+      Nach `unsubscribe()` kommen keine Werte mehr an, aber die Konsole zeigt weiter jede Sekunde `tick`. Repariere das Observable.
+    start:
+      lang: ts
+      code: |
+        const freeSpaces$ = new Observable<number>((subscriber) => {
+          setInterval(() => {
+            console.log('tick');
+            subscriber.next(randomSpaces());
+          }, 1000);
+        });
+
+        const sub = freeSpaces$.subscribe((n) => showOnBoard(n));
+        setTimeout(() => sub.unsubscribe(), 3000);
+    goal: |
+      Nach `unsubscribe()` erscheint kein `tick` mehr.
+    hint: |
+      Was darf die Funktion in `new Observable(...)` zurückgeben?
+    solution:
+      lang: ts
+      code: |
+        const freeSpaces$ = new Observable<number>((subscriber) => {
+          const id = setInterval(() => {
+            console.log('tick');
+            subscriber.next(randomSpaces());
+          }, 1000);
+          return () => clearInterval(id); // Teardown
+        });
+    explanation: |
+      `unsubscribe()` schließt nur den Empfänger, darum kommen keine Werte mehr an. Den Timer kennt RxJS nicht, den stoppst du im Teardown. Er läuft bei `unsubscribe()`, nach `complete()` und nach `error()`. Für einen einfachen Takt reicht `interval(1000)`, das räumt selbst auf.
+  - title: 'Promise lazy machen'
+    task: |
+      Der Service bietet `freeSpaces$` an. So wie er geschrieben ist, startet die Abfrage schon beim Erzeugen des Service, und alle Abonnenten teilen sich das eine Ergebnis. Die Abfrage soll erst beim Abonnieren starten, für jedes Abo neu.
+    start:
+      lang: ts
+      code: |
+        readonly freeSpaces$ = from(loadFreeSpaces());
+    goal: |
+      Ohne `subscribe()` keine Abfrage, zwei Abos laden zweimal.
+    hint: |
+      Eine Creation Function ruft eine Fabrik-Funktion erst beim Abonnieren auf.
+    solution:
+      lang: ts
+      code: |
+        readonly freeSpaces$ = defer(() => loadFreeSpaces());
+    explanation: |
+      `from(loadFreeSpaces())` ruft `loadFreeSpaces()` sofort auf, die Promise läuft. `defer()` ruft die Fabrik erst bei `subscribe()` auf, für jedes Abo neu. So wird aus der eager Promise ein lazy, cold Observable. Abbrechen kann es die Promise trotzdem nicht; dafür ist `HttpClient` besser.
+  - title: 'Entscheiden: Was nimmst du?'
+    task: |
+      Wähle für jeden Fall Signal, Observable oder Promise und begründe kurz.
+
+      - a) Welcher Tab der Parkhaus-Ansicht offen ist.
+      - b) Die Belegung alle 10 Sekunden neu laden, solange die Tafel sichtbar ist.
+      - c) Beim Start der App einmal eine Konfigurationsdatei laden, bevor irgendetwas anderes passiert.
+      - d) Suchfeld für Parkhäuser: erst nach 300 ms Tipp-Pause suchen, alte Anfragen abbrechen.
+    goal: |
+      Für jeden Fall eine Wahl mit einem Satz Begründung.
+    solution:
+      lang: text
+      code: |
+        a) Signal
+        b) Observable (timer + switchMap, mit toSignal angezeigt)
+        c) Promise (oder firstValueFrom)
+        d) Observable (debounceTime + switchMap)
+    explanation: |
+      a) ist Zustand mit einem aktuellen Wert, ohne Zeitablauf: ein Signal. b) und d) sind Abläufe über die Zeit mit Abbrechen: genau dafür sind Observables und Operatoren da. c) ist einmalige Arbeit mit genau einem Ergebnis: eine Promise reicht, ein Observable bringt hier nichts. Wer überall Observables nimmt, baut unnötig Komplexität ein.
+quiz:
+  - question: 'In welcher Reihenfolge erscheinen die Ausgaben?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        console.log('vor');
+        of(120).subscribe({
+          next: (v) => console.log(v),
+          complete: () => console.log('fertig'),
+        });
+        console.log('nach');
+    options:
+      - 'vor, nach, 120, fertig'
+      - 'vor, 120, fertig, nach'
+      - 'vor, 120, nach, fertig'
+      - 'vor, nach (ohne Wert, es wurde nichts asynchron gestartet)'
+    answer: 1
+    explanation: |
+      `of()` sendet Wert und `complete` synchron, solange `subscribe()` läuft. Erst dann geht es mit `nach` weiter. Wer „vor, nach, …“ wählt, hält Observables für immer asynchron.
+  - question: 'Welche Aussagen über Promise und Observable stimmen?'
+    options:
+      - 'Eine Promise startet ihre Arbeit beim Erzeugen, ein Observable beim Abonnieren.'
+      - 'Ein Observable kann mehrere Werte liefern, eine Promise genau einen.'
+      - '`from(promise)` macht eine laufende Promise abbrechbar.'
+      - 'Ein Observable kann synchron senden, eine Promise nie.'
+    answer: [0, 1, 3]
+    explanation: |
+      `from(promise)` hängt sich nur an die Promise. Die läuft schon und hat kein Abbrechen. `unsubscribe()` sorgt nur dafür, dass ihr Ergebnis nicht mehr ankommt. Das Missverständnis: Man verwechselt „ich höre nicht mehr zu“ mit „die Arbeit stoppt“.
+  - question: 'Ein Observable ruft `complete()` auf und danach noch `next(3)`. Was passiert?'
+    options:
+      - 'Der Abonnent bekommt 3.'
+      - 'RxJS wirft einen Fehler.'
+      - 'Nichts. Nach `complete` kommt laut Vertrag nichts mehr an.'
+      - 'Das Abo startet neu.'
+    answer: 2
+    explanation: |
+      Der Vertrag lautet `next*(error|complete)?`. Nach `complete` oder `error` ist der Subscriber geschlossen und ignoriert weitere Aufrufe. Es gibt auch keinen Fehler, darum fällt so ein Bug leicht nicht auf.
+  - question: 'Tafel und Badge abonnieren beide `freeSpaces$` aus Schritt 3. Was stimmt?'
+    kind: Vorhersage
+    options:
+      - 'Beide zeigen immer dieselbe Zahl, weil es ein Observable ist.'
+      - 'Es laufen zwei Timer, beide zeigen eigene Zufallszahlen.'
+      - 'Das zweite Abo bekommt einen Fehler, weil schon jemand abonniert hat.'
+      - 'Das zweite Abo bekommt nur Werte, die ab jetzt kommen, vom selben Timer.'
+    answer: 1
+    explanation: |
+      Die Funktion in `new Observable(...)` läuft für jedes Abo neu: zwei Ausführungen, zwei Timer (cold). Option 4 beschreibt eine geteilte (hot) Quelle wie ein Subject oder `share()`.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        const sub = of(1, 2, 3).subscribe((v) => {
+          console.log(v);
+          if (v === 2) sub.unsubscribe();
+        });
+    options:
+      - 'Nichts, es werden 1 und 2 ausgegeben.'
+      - '`of()` sendet synchron. Beim Wert 2 ist `sub` noch nicht zugewiesen. Ausgegeben werden 1, 2, 3, danach erscheint ein ReferenceError als unbehandelter Fehler.'
+      - '`unsubscribe()` darf man nur in `complete` aufrufen.'
+      - '`of()` braucht immer einen `error`-Callback.'
+    answer: 1
+    explanation: |
+      `subscribe()` hat noch nicht zurückgegeben, als `next(2)` läuft, `sub` liegt in der Temporal Dead Zone. RxJS 7 meldet Fehler aus deinen Callbacks asynchron als unbehandelt, das Abo läuft weiter. Option 1 nimmt an, die Subscription gäbe es schon während der synchronen Werte. Richtig wäre `take(2)`.
+  - question: 'Im Template steht zweimal `(status$ | async)?.name`, `status$` ist `http.get()`. Wie viele Requests gehen raus?'
+    kind: Vorhersage
+    options:
+      - 'Einer, die Pipe teilt das Ergebnis.'
+      - 'Zwei, jede Pipe abonniert ein kaltes Observable.'
+      - 'Keiner, die async-Pipe abonniert erst nach einem Klick.'
+      - 'Einer, HttpClient speichert Antworten automatisch.'
+    answer: 1
+    explanation: |
+      Jede `async`-Pipe ist ein eigenes Abo, und HttpClient ist cold. HttpClient hat keinen eingebauten Cache, und Pipes teilen nichts untereinander. Lies den Wert einmal (`@if (...; as s)` oder `toSignal()`).
+  - question: 'Richtig oder falsch: Die `async`-Pipe ist seit Angular 20 deprecated, weil es `toSignal()` gibt.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Die API-Seite führt `AsyncPipe` als stabil (geprüft Dezember 2026, Angular 22.3). Der HTTP-Guide nennt `async`-Pipe und `toSignal()` beide als Weg, Abos sauber zu beenden. Dass neue Beispiele eher `toSignal()` zeigen, heißt nicht, dass die Pipe deprecated ist.
+sources:
+  - { title: 'RxJS: Observable (Guide)', url: 'https://rxjs.dev/guide/observable' }
+  - { title: 'RxJS: Observer (Guide)', url: 'https://rxjs.dev/guide/observer' }
+  - { title: 'RxJS: Subscription (Guide)', url: 'https://rxjs.dev/guide/subscription' }
+  - { title: 'RxJS: Deprecation subscribe-Argumente', url: 'https://rxjs.dev/deprecations/subscribe-arguments' }
+  - { title: 'RxJS: Deprecation toPromise', url: 'https://rxjs.dev/deprecations/to-promise' }
+  - { title: 'RxJS: defer (API)', url: 'https://rxjs.dev/api/index/function/defer' }
+  - { title: 'RxJS: timer (API)', url: 'https://rxjs.dev/api/index/function/timer' }
+  - { title: 'RxJS: fromEvent (API)', url: 'https://rxjs.dev/api/index/function/fromEvent' }
+  - { title: 'RxJS: throwError (API)', url: 'https://rxjs.dev/api/index/function/throwError' }
+  - { title: 'npm: rxjs (Versionen und Tags)', url: 'https://www.npmjs.com/package/rxjs?activeTab=versions' }
+  - { title: 'Angular: Making HTTP requests (HTTP Observables)', url: 'https://angular.dev/guide/http/making-requests' }
+  - { title: 'Angular: AsyncPipe (API)', url: 'https://angular.dev/api/common/AsyncPipe' }
+  - { title: 'Angular: RxJS interop with Angular signals', url: 'https://angular.dev/ecosystem/rxjs-interop' }
+  - { title: 'Angular: EventEmitter (API)', url: 'https://angular.dev/api/core/EventEmitter' }
+  - { title: 'Angular: Version compatibility', url: 'https://angular.dev/reference/versions' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Analogy from '@/components/site/Analogy';
+import Stufe from '@/components/site/Stufe';
+import {
+  ObservableLebenslaufPlayground,
+  PromiseVsObservablePlayground,
+  SynchronPlayground,
+} from '@/components/react/demos/angular/RxjsGrundlagenPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Ein **Observable** liefert Werte über die Zeit: keinen, einen oder viele, so lange, bis es fertig ist, einen Fehler meldet oder jemand abbricht. Angular nutzt Observables zum Beispiel für HTTP-Antworten, Router-Ereignisse und Formular-Eingaben.
+
+Warum braucht man dafür etwas Neues? Eine Promise liefert genau **einen** Wert. Viele Daten in einer App ändern sich aber laufend, und irgendwann will niemand mehr zuhören. Dann soll die Quelle auch aufhören zu arbeiten.
+
+Diese Lektion baut dafür ein Beispiel Schritt für Schritt auf: eine **Smart-City-Anzeige**, die zeigt, wie viele Plätze im Parkhaus „Hafen“ frei sind. Erst mit einer Promise, dann live mit einem Observable, am Ende in einer Angular-Komponente mit echten HTTP-Daten.
+
+## Schritt 1: Ein Wert mit einer Promise
+
+So sieht die Abfrage mit einer Promise aus. Das kennst du. `randomSpaces()` steht hier für die Antwort des Servers (vereinfacht, echte Daten kommen in Schritt 8 per HTTP):
+
+<div className="code-num">
+
+```ts
+// garage-api.ts
+export function loadFreeSpaces(): Promise<number> {
+  return new Promise((resolve) => {
+    setTimeout(() => resolve(randomSpaces()), 500);
+  });
+}
+
+loadFreeSpaces().then((n) => console.log('frei:', n));
+```
+
+</div>
+
+- **Zeile 3:** `new Promise(...)` ruft die übergebene Funktion **sofort** auf. Die Abfrage startet also schon beim Aufruf von `loadFreeSpaces()`, egal ob jemand `then()` aufruft.
+- **Zeile 4:** Nach 0,5 Sekunden liefert die Promise genau einen Wert. Danach ist sie fertig, für immer.
+- **Zeile 8:** `then()` meldet einen Callback an. Er läuft einmal, und zwar immer asynchron.
+
+Für eine Anzeigetafel reicht das nicht. Die Zahl soll sich jede Sekunde aktualisieren, solange die Tafel zu sehen ist.
+
+## Schritt 2: Live-Werte, der naive Weg
+
+Der erste Gedanke ist ein Timer mit Callback:
+
+<div className="code-num">
+
+```ts
+let timerId: number | undefined;
+
+function startLive(onValue: (n: number) => void) {
+  timerId = setInterval(() => onValue(randomSpaces()), 1000);
+}
+
+function stopLive() {
+  clearInterval(timerId);
+}
+
+startLive((n) => showOnBoard(n));
+```
+
+</div>
+
+- **Zeile 1:** Eine Variable außerhalb merkt sich den Timer, damit man ihn später stoppen kann.
+- **Zeile 4:** Jede Sekunde kommt ein neuer Wert über den Callback.
+- **Zeile 8:** Stoppen ist eine eigene Funktion. Irgendwer muss daran denken, sie aufzurufen.
+
+Das funktioniert, hat aber Lücken:
+
+- **Ein zweiter Nutzer zerstört den ersten:** Ruft auch ein Badge `startLive()` auf, überschreibt es `timerId`. Den ersten Timer kann niemand mehr stoppen. Er läuft ewig.
+- **Kein „fertig“ und kein „Fehler“:** Das Parkhaus schließt nachts, ein Sensor fällt aus. Dafür bräuchte jede Funktion eigene Callbacks.
+- **Jede Quelle anders:** Timer, Klicks, WebSockets, HTTP: Jede API hat ihre eigene Form für Starten, Werte, Ende und Stoppen.
+
+## Schritt 3: Das Observable
+
+Die Idee: Pack **Starten und Aufräumen in eine Funktion** und gib sie einem Objekt, das sie erst aufruft, wenn jemand zuhören will. Genau das ist ein Observable.
+
+<div className="code-num">
+
+```ts
+import { Observable } from 'rxjs';
+
+export const freeSpaces$ = new Observable<number>((subscriber) => {
+  const id = setInterval(() => {
+    subscriber.next(randomSpaces()); // neuer Wert
+  }, 1000);
+  return () => clearInterval(id);    // Teardown: aufräumen
+});
+```
+
+</div>
+
+- **Zeile 1:** `Observable` kommt aus der Bibliothek **RxJS**. Angular nutzt sie und installiert sie bei `ng new` mit.
+- **Zeile 3:** `new Observable(...)` bekommt eine Funktion und **speichert sie nur**. Es läuft noch kein Timer. Das `$` am Namensende ist eine verbreitete Konvention für Observables, keine Pflicht. `<number>` ist der Typ der Werte.
+- **Zeile 4:** Diese Zeile läuft erst, wenn jemand abonniert, und zwar **für jeden Abonnenten neu**. Jeder bekommt seinen eigenen Timer mit eigener `id`. Das Problem mit der geteilten `timerId` aus Schritt 2 ist weg.
+- **Zeile 5:** `subscriber` ist die Seite, die Werte weitergibt. `next(wert)` schickt einen Wert an den, der zuhört.
+- **Zeile 7:** Die zurückgegebene Funktion heißt **Teardown** (Abbau). RxJS ruft sie auf, wenn das Abo endet. Starten und Aufräumen stehen direkt nebeneinander.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="ngrg-m-title">
+    <title id="ngrg-m-title">Drei Spalten. Vorher: freeSpaces$ ist eine gespeicherte Funktion, kein Timer läuft. Während des Abos: subscribe ruft die Funktion auf, ein Timer läuft und schickt mit next zum Beispiel 87 an die Tafel. Nachher: unsubscribe ruft den Teardown auf, clearInterval stoppt den Timer, es kommen keine Werte mehr.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="58" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">vorher</text>
+      <text x="180" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">während</text>
+      <text x="302" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">nachher</text>
+      <rect x="4" y="22" width="108" height="122" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="58" y="46" textAnchor="middle" fontSize="11" fontFamily="ui-monospace, monospace">freeSpaces$</text>
+      <text x="58" y="72" textAnchor="middle" fontSize="10.5">Funktion liegt</text>
+      <text x="58" y="87" textAnchor="middle" fontSize="10.5">bereit</text>
+      <text x="58" y="116" textAnchor="middle" fontSize="10.5" fill="#4a3a55">kein Timer</text>
+      <rect x="126" y="22" width="108" height="122" rx="8" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="180" y="40" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1d5fa8">subscribe()</text>
+      <rect x="138" y="48" width="84" height="22" rx="5" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="180" y="63" textAnchor="middle" fontSize="10.5">Timer läuft</text>
+      <path d="M180 72 L180 106" stroke="#c21366" strokeWidth="1.5" markerEnd="url(#ngrg-m-arr)" />
+      <text x="186" y="94" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#c21366">next(87)</text>
+      <rect x="146" y="110" width="68" height="24" rx="5" fill="#fbe3ee" stroke="#c21366" />
+      <text x="180" y="126" textAnchor="middle" fontSize="10.5">Tafel</text>
+      <rect x="248" y="22" width="108" height="122" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="302" y="40" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#a8380b">unsubscribe()</text>
+      <text x="302" y="66" textAnchor="middle" fontSize="10.5">Teardown:</text>
+      <text x="302" y="82" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">clearInterval</text>
+      <text x="302" y="110" textAnchor="middle" fontSize="10.5" fill="#4a3a55">kein Timer,</text>
+      <text x="302" y="125" textAnchor="middle" fontSize="10.5" fill="#4a3a55">keine Werte</text>
+      <path d="M113 84 L123 84 M235 84 L245 84" stroke="#4a3a55" strokeWidth="1.5" markerEnd="url(#ngrg-m-arr2)" />
+    </g>
+    <defs>
+      <marker id="ngrg-m-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#c21366" />
+      </marker>
+      <marker id="ngrg-m-arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Ein Abo von freeSpaces$: vorher, während und nachher.</figcaption>
+</figure>
+
+## Schritt 4: Abonnieren und abmelden
+
+Die Tafel will Werte haben. Dafür **abonniert** (subscribe) sie das Observable:
+
+<div className="code-num">
+
+```ts
+const sub = freeSpaces$.subscribe((n) => {
+  showOnBoard(n);
+});
+
+// später: Der Nutzer verlässt die Seite
+sub.unsubscribe();
+```
+
+</div>
+
+- **Zeile 1:** `subscribe()` ruft jetzt die Funktion aus Schritt 3 auf. Erst ab hier läuft ein Timer. Zurück kommt eine **Subscription**: das Abo, mit dem du es später beenden kannst.
+- **Zeile 2:** Der Callback ist der Empfänger für `next`. Er läuft bei jedem neuen Wert, also jede Sekunde.
+- **Zeile 6:** `unsubscribe()` beendet das Abo. RxJS ruft den Teardown auf, `clearInterval` stoppt den Timer. Danach kommt nichts mehr an.
+- **Ohne Zeile 6** läuft der Timer weiter, auch wenn die Tafel längst weg ist. In Angular-Komponenten übernehmen das Abmelden fertige Werkzeuge, siehe Schritt 9.
+
+<Analogy>
+Ein Observable ist ein Rezept, kein Kuchen. Solange niemand backt (subscribe), passiert in der Küche nichts. Und jeder, der nach dem Rezept backt, bekommt seinen eigenen Kuchen.
+</Analogy>
+
+## Schritt 5: Ende und Fehler
+
+Das Parkhaus schließt nachts, und ein Sensor kann ausfallen. Das Observable kann beides melden. Neu sind Zeile 4 und 6:
+
+<div className="code-num">
+
+```ts
+export const freeSpaces$ = new Observable<number>((subscriber) => {
+  const id = setInterval(() => {
+    if (sensorBroken()) {
+      subscriber.error(new Error('Sensor defekt')); // neu
+    } else if (garageClosed()) {
+      subscriber.complete();                         // neu
+    } else {
+      subscriber.next(randomSpaces());
+    }
+  }, 1000);
+  return () => clearInterval(id);
+});
+```
+
+</div>
+
+- **Zeile 4:** `error(...)` meldet einen Fehler. Damit ist der Strom zu Ende.
+- **Zeile 6:** `complete()` meldet ein normales Ende: Es kommen keine Werte mehr.
+- **Zeile 11:** Der Teardown läuft auch nach `error` und `complete`. Darum steht in Zeile 4 und 6 kein `clearInterval`.
+
+Wer alle drei Fälle hören will, übergibt statt einer Funktion ein **Observer**-Objekt:
+
+<div className="code-num">
+
+```ts
+freeSpaces$.subscribe({
+  next: (n) => showOnBoard(n),
+  error: (err) => showWarning(err.message),
+  complete: () => showOnBoard('geschlossen'),
+});
+```
+
+</div>
+
+- **Zeile 1:** Ein Observer ist ein Objekt mit bis zu drei Funktionen. Alle sind optional. Eine einzelne Funktion wie in Schritt 4 gilt als `next`.
+- **Zeile 3:** Fehlt `error`, gilt der Fehler als unbehandelt und landet in der Konsole (Details in Stufe 4).
+
+Für die Reihenfolge gibt es eine feste Regel, den **Vertrag** (Observable Contract). rxjs.dev schreibt ihn als regulären Ausdruck: `next*(error|complete)?`. Also beliebig viele `next`, dann höchstens **eins** von `error` oder `complete`. Was danach noch gesendet wird, kommt nicht mehr an.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 118" role="img" aria-labelledby="ngrg-v-title">
+    <title id="ngrg-v-title">Drei Zeitachsen. Erste: zwei Werte, complete, danach ein gestrichelter Wert, der ignoriert wird. Zweite: ein Wert, dann error, danach kein complete mehr. Dritte: Werte ohne Ende, Pfeil läuft weiter, zum Beispiel interval.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">
+        <text x="6" y="26">ok</text>
+        <text x="6" y="64">Fehler</text>
+        <text x="6" y="102">endlos</text>
+      </g>
+      <path d="M58 22 L344 22" stroke="#8c7799" strokeWidth="1.2" />
+      <path d="M58 60 L344 60" stroke="#8c7799" strokeWidth="1.2" />
+      <path d="M58 98 L344 98" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngrg-v-arr)" />
+      <g fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5">
+        <circle cx="90" cy="22" r="9" />
+        <circle cx="140" cy="22" r="9" />
+        <circle cx="90" cy="60" r="9" />
+        <circle cx="90" cy="98" r="9" />
+        <circle cx="140" cy="98" r="9" />
+        <circle cx="190" cy="98" r="9" />
+        <circle cx="240" cy="98" r="9" />
+        <circle cx="290" cy="98" r="9" />
+      </g>
+      <path d="M180 10 L180 34" stroke="#1e1226" strokeWidth="3" />
+      <circle cx="232" cy="22" r="9" fill="none" stroke="#8c7799" strokeWidth="1.4" strokeDasharray="3 2" />
+      <text x="248" y="26" fill="#4a3a55">wird ignoriert</text>
+      <path d="M133 53 L147 67 M133 67 L147 53" stroke="#b91c1c" strokeWidth="3" />
+      <text x="160" y="64" fill="#4a3a55">danach nichts mehr</text>
+    </g>
+    <defs>
+      <marker id="ngrg-v-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Der Vertrag next*(error|complete)? als Zeitachsen.</figcaption>
+</figure>
+
+## Promise und Observable nebeneinander
+
+Zum Vergleich mit Schritt 1 braucht es eine Fassung, die auch nur **einen** Wert liefert:
+
+<div className="code-num">
+
+```ts
+export const freeSpacesOnce$ = new Observable<number>((subscriber) => {
+  const id = setTimeout(() => {
+    subscriber.next(randomSpaces());
+    subscriber.complete();
+  }, 500);
+  return () => clearTimeout(id);
+});
+```
+
+</div>
+
+- **Zeile 3 und 4:** ein Wert, dann sofort `complete`. So verhalten sich auch HTTP-Anfragen in Angular.
+- **Zeile 6:** Wer vor der Antwort abmeldet, stoppt den Timer. Bei einer echten HTTP-Anfrage bricht Angular an dieser Stelle den Request ab.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Promise</span></p>
+
+```ts
+const p = loadFreeSpaces(); // läuft schon
+p.then((n) => showOnBoard(n));
+// abbrechen: nicht möglich
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Observable</span></p>
+
+```ts
+const o$ = freeSpacesOnce$; // nichts läuft
+const sub = o$.subscribe((n) => showOnBoard(n));
+sub.unsubscribe(); // stoppt die Abfrage
+```
+
+</div>
+</div>
+
+| Merkmal | Promise | Observable |
+|---|---|---|
+| Werte | genau einer | 0 bis unendlich viele |
+| Start | sofort (eager) | bei `subscribe()` (lazy) |
+| Synchron? | nie, `then()` kommt später | kann beides |
+| Abbrechen | nicht möglich | `unsubscribe()` |
+| Ende | erfüllt oder abgelehnt | `complete`, `error` oder nie |
+
+**Warum der Unterschied?** Eine Promise ist das Ergebnis einer Arbeit, die **schon läuft**. Ein Observable ist die **Anleitung** für die Arbeit. Erst `subscribe()` führt sie aus, und die Subscription kennt über den Teardown den Weg zurück. Gemeinsam haben beide: Die Quelle entscheidet, wann ein Wert kommt (Push).
+
+Probier es aus. Erzeuge beide, abonniere und brich vor der Antwort ab:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <PromiseVsObservablePlayground />
+</div>
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 138" role="img" aria-labelledby="ngrg-pp-title">
+    <title id="ngrg-pp-title">Tabelle mit zwei Zeilen und zwei Spalten. Spalten: ein Wert, viele Werte. Zeile Pull, du holst: Funktion und Iterator oder Array. Zeile Push, die Quelle schickt: Promise und Observable. Das Observable-Feld ist hervorgehoben.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12">
+      <text x="150" y="18" textAnchor="middle" fontWeight="700" fill="#1e1226">ein Wert</text>
+      <text x="278" y="18" textAnchor="middle" fontWeight="700" fill="#1e1226">viele Werte</text>
+      <text x="8" y="56" fontWeight="700" fill="#1e1226">Pull</text>
+      <text x="8" y="72" fontSize="10.5" fill="#4a3a55">du holst</text>
+      <text x="8" y="110" fontWeight="700" fill="#1e1226">Push</text>
+      <text x="8" y="126" fontSize="10.5" fill="#4a3a55">Quelle schickt</text>
+      <rect x="92" y="30" width="116" height="48" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <rect x="220" y="30" width="116" height="48" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <rect x="92" y="86" width="116" height="48" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <rect x="220" y="86" width="116" height="48" rx="8" fill="#fbe3ee" stroke="#c21366" strokeWidth="2" />
+      <g textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="11.5" fill="#1e1226">
+        <text x="150" y="58">Funktion</text>
+        <text x="278" y="52">Iterator</text>
+        <text x="278" y="68" fontSize="10.5" fill="#4a3a55">(z.B. Array)</text>
+        <text x="150" y="114">Promise</text>
+        <text x="278" y="114" fontWeight="700" fill="#c21366">Observable</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Nach rxjs.dev: Ein Observable füllt die Lücke „Push, viele Werte“.</figcaption>
+</figure>
+
+<Deeper>
+- **Push und Pull:** Bei einer Funktion oder einem Array holst du dir die Werte (Pull). Bei Promise und Observable entscheidet die Quelle (Push). rxjs.dev nennt Observables darum „lazy Push collections of multiple values“.
+- **Und Signals?** Ein Signal hat immer genau einen aktuellen Wert, den du synchron mit `()` liest. Ein Observable hat keinen aktuellen Wert, es meldet Ereignisse. Den Vergleich im Detail zeigt [Signals im Einsatz](/angular/signals-und-rxjs/).
+</Deeper>
+
+<Stufe nr={2} />
+
+## Schritt 6: Zwei Abonnenten, zwei Ausführungen
+
+Neben der Tafel soll ein kleines Badge in der Navigation die freien Plätze zeigen. Es abonniert denselben Strom:
+
+<div className="code-num">
+
+```ts
+const board = freeSpaces$.subscribe((n) => showOnBoard(n));
+const badge = freeSpaces$.subscribe((n) => showBadge(n)); // neu
+```
+
+</div>
+
+- **Zeile 1:** Das erste Abo ruft die Funktion aus Schritt 3 auf: **Ausführung** 1 mit Timer 1.
+- **Zeile 2:** Das zweite Abo ruft sie **noch einmal** auf: Ausführung 2 mit Timer 2. Jede Ausführung ruft `randomSpaces()` selbst auf.
+- **Folge:** Tafel und Badge zeigen verschiedene Zahlen, und es laufen zwei Timer. Bei HTTP wären es zwei Requests.
+
+Dieses Verhalten heißt **cold** (kalt): Jeder Abonnent bekommt eine eigene Ausführung von vorn. rxjs.dev sagt dazu: `subscribe`-Aufrufe werden nicht zwischen mehreren Observern geteilt. Das Gegenstück heißt **hot** (heiß): Die Werte entstehen unabhängig von den Abonnenten, alle hören dieselben. Klicks sind so eine Quelle. Wer später zuhört, verpasst frühere Klicks.
+
+Daraus folgt auch: **Ohne Abo keine Ausführung** (lazy). Ein Observable, das niemand abonniert, startet keinen Timer und keinen Request.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 156" role="img" aria-labelledby="ngrg-c-title">
+    <title id="ngrg-c-title">Oben cold: Tafel und Badge abonnieren freeSpaces$. Jede hat einen eigenen Timer und bekommt eigene Werte, die Tafel 87, 91 und 78, das Badge 102 und 64. Unten hot: eine Klick-Quelle mit drei Klicks. A hört von Anfang an und bekommt Klick 1, 2 und 3. B abonniert nach dem ersten Klick und bekommt nur 2 und 3.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <text x="6" y="14" fontWeight="700" fill="#1e1226">cold: freeSpaces$</text>
+      <g fill="#1e1226" fontSize="10.5">
+        <text x="6" y="40">Tafel</text>
+        <text x="6" y="66">Badge</text>
+      </g>
+      <path d="M46 36 L344 36 M46 62 L344 62" stroke="#8c7799" strokeWidth="1.2" />
+      <path d="M52 26 L52 46" stroke="#1d5fa8" strokeWidth="2.4" />
+      <path d="M130 52 L130 72" stroke="#1d5fa8" strokeWidth="2.4" />
+      <g fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5">
+        <circle cx="100" cy="36" r="11" />
+        <circle cx="160" cy="36" r="11" />
+        <circle cx="220" cy="36" r="11" />
+        <circle cx="178" cy="62" r="11" />
+        <circle cx="238" cy="62" r="11" />
+      </g>
+      <g textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10" fill="#1e1226">
+        <text x="100" y="40">87</text>
+        <text x="160" y="40">91</text>
+        <text x="220" y="40">78</text>
+        <text x="178" y="66">102</text>
+        <text x="238" y="66">64</text>
+      </g>
+      <text x="256" y="40" fill="#4a3a55">Timer 1</text>
+      <text x="262" y="66" fill="#4a3a55">Timer 2</text>
+      <text x="6" y="94" fontWeight="700" fill="#1e1226">hot: Klicks auf „Aktualisieren“</text>
+      <g fill="#1e1226" fontSize="10.5">
+        <text x="6" y="118">A</text>
+        <text x="6" y="144">B</text>
+      </g>
+      <path d="M46 114 L344 114 M46 140 L344 140" stroke="#8c7799" strokeWidth="1.2" />
+      <path d="M52 104 L52 124" stroke="#1d5fa8" strokeWidth="2.4" />
+      <path d="M130 130 L130 150" stroke="#1d5fa8" strokeWidth="2.4" />
+      <g fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5">
+        <circle cx="100" cy="114" r="10" />
+        <circle cx="180" cy="114" r="10" />
+        <circle cx="260" cy="114" r="10" />
+        <circle cx="180" cy="140" r="10" />
+        <circle cx="260" cy="140" r="10" />
+      </g>
+      <circle cx="100" cy="140" r="10" fill="none" stroke="#8c7799" strokeWidth="1.4" strokeDasharray="3 2" />
+      <g textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">
+        <text x="100" y="118">1</text>
+        <text x="180" y="118">2</text>
+        <text x="260" y="118">3</text>
+        <text x="100" y="144">1</text>
+        <text x="180" y="144">2</text>
+        <text x="260" y="144">3</text>
+      </g>
+      <text x="282" y="148" fill="#4a3a55">1 verpasst</text>
+    </g>
+  </svg>
+  <figcaption>Cold: jedes Abo startet eine eigene Ausführung. Hot: alle hören dieselbe Quelle.</figcaption>
+</figure>
+
+Abonniere mit der Tafel (A) und etwas später mit dem Badge (B). Vergleiche die Zahlen, und probier auch „Parkhaus schließt“, „Sensor defekt“ und die Klick-Quelle:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ObservableLebenslaufPlayground />
+</div>
+
+Wie Tafel und Badge **dieselbe** Ausführung teilen (mit `share`, `shareReplay` oder einem Subject), zeigt [Subjects und Multicasting](/angular/subjects/).
+
+## Schritt 7: Startwert sofort, synchron
+
+Die Tafel soll nicht eine Sekunde leer bleiben. Das Observable schickt darum beim Abonnieren sofort den letzten bekannten Wert. Neu ist Zeile 2:
+
+<div className="code-num">
+
+```ts
+export const freeSpaces$ = new Observable<number>((subscriber) => {
+  subscriber.next(lastKnownSpaces()); // neu: sofort
+  const id = setInterval(() => subscriber.next(randomSpaces()), 1000);
+  return () => clearInterval(id);
+});
+
+let shown = 'leer';
+freeSpaces$.subscribe((n) => (shown = String(n)));
+console.log(shown); // schon der Startwert
+```
+
+</div>
+
+- **Zeile 2:** Diese Zeile läuft **während** `subscribe()`. Der Wert kommt beim Abonnenten an, bevor `subscribe()` zurückkehrt. Das ist synchron.
+- **Zeile 8 und 9:** Darum steht in `shown` schon der Startwert, wenn Zeile 9 läuft. Die späteren Werte aus Zeile 3 kommen erst nach Zeile 9.
+
+Viele halten Observables für immer asynchron. Das stimmt nicht: `subscribe()` ruft die Funktion sofort auf, und was sie dort sendet, kommt sofort an. Bei einer HTTP-Antwort dagegen steht in `shown` nach Zeile 9 noch `'leer'`. Verlass dich darum nie auf die Zeile nach `subscribe()`. Arbeite mit dem Wert **im** Callback.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 132" role="img" aria-labelledby="ngrg-s-title">
+    <title id="ngrg-s-title">Zwei Spalten mit der Reihenfolge der Ausgaben. Links of(1, 2): vor, next 1, next 2, complete, nach. Rechts timer(0): vor, nach, dann später next 0 und complete.</title>
+    <g fontFamily="ui-monospace, monospace" fontSize="11">
+      <text x="10" y="16" fontFamily="system-ui, sans-serif" fontWeight="700" fontSize="12" fill="#1e1226">of(1, 2)</text>
+      <text x="190" y="16" fontFamily="system-ui, sans-serif" fontWeight="700" fontSize="12" fill="#1e1226">timer(0)</text>
+      <g fill="#ffffff" stroke="#8c7799">
+        <rect x="10" y="24" width="160" height="18" rx="4" />
+        <rect x="190" y="24" width="160" height="18" rx="4" />
+      </g>
+      <g fill="#fbe3ee" stroke="#c21366">
+        <rect x="10" y="46" width="160" height="18" rx="4" />
+        <rect x="10" y="68" width="160" height="18" rx="4" />
+        <rect x="10" y="90" width="160" height="18" rx="4" />
+      </g>
+      <rect x="10" y="112" width="160" height="18" rx="4" fill="#fff1e0" stroke="#b26a00" strokeWidth="1.6" />
+      <rect x="190" y="46" width="160" height="18" rx="4" fill="#fff1e0" stroke="#b26a00" strokeWidth="1.6" />
+      <path d="M190 74 L350 74" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="270" y="86" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="10.5" fill="#4a3a55">später, eigener Task</text>
+      <g fill="#fbe3ee" stroke="#c21366">
+        <rect x="190" y="92" width="160" height="18" rx="4" />
+        <rect x="190" y="112" width="160" height="18" rx="4" />
+      </g>
+      <g fill="#1e1226">
+        <text x="18" y="37">1 vor</text>
+        <text x="18" y="59">2 next(1)</text>
+        <text x="18" y="81">3 next(2)</text>
+        <text x="18" y="103">4 complete()</text>
+        <text x="18" y="125">5 nach</text>
+        <text x="198" y="37">1 vor</text>
+        <text x="198" y="59">2 nach</text>
+        <text x="198" y="105">3 next(0)</text>
+        <text x="198" y="125">4 complete()</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>„nach“ ist die Zeile direkt nach subscribe(). Bei of() kommt sie zuletzt.</figcaption>
+</figure>
+
+Die Demo führt diesen Code mit drei Quellen aus. `of(120)` sendet wie Zeile 2 sofort:
+
+```ts
+log('vor subscribe()');
+source$.subscribe({
+  next: (v) => log(`next(${v})`),
+  complete: () => log('complete()'),
+});
+log('nach subscribe()');
+```
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <SynchronPlayground />
+</div>
+
+<Deeper>
+- **Microtask und Task:** `from(promise)` liefert über `then()`, also als Microtask: nach dem aktuellen Code, aber vor dem nächsten Rendern. `timer(0)` nutzt einen echten Timer, also einen späteren Task. Mehr in [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+- **In Angular:** Ein `BehaviorSubject` sendet beim Abonnieren sofort seinen aktuellen Wert. Darauf beruht `toSignal(..., { requireSync: true })`, siehe [Signals im Einsatz](/angular/signals-und-rxjs/).
+</Deeper>
+
+## Wie die Begriffe zusammenhängen
+
+Die Begriffe klingen ähnlich, meinen aber verschiedene Dinge. Am Beispiel der Tafel:
+
+| Begriff | Was ist das? | In unserem Beispiel |
+|---|---|---|
+| Observable | die gespeicherte Anleitung | `freeSpaces$` |
+| Ausführung (Execution) | ein Lauf der Anleitung, je Abo einer | Timer 1 für die Tafel |
+| Observer | dein Empfänger: `next`, `error`, `complete` | `(n) => showOnBoard(n)` |
+| Subscriber | die Hülle um deinen Observer, die die Anleitung bekommt | der Parameter `subscriber` |
+| Subscription | das Abo, zum Beenden | `board` mit `unsubscribe()` |
+| Teardown | die Aufräumfunktion einer Ausführung | `() => clearInterval(id)` |
+
+Der Teardown läuft immer genau einmal, egal wie das Abo endet:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 112" role="img" aria-labelledby="ngrg-t-title">
+    <title id="ngrg-t-title">Drei Wege führen zum selben Kasten Teardown: unsubscribe, complete und error. Der Teardown läuft genau einmal und danach die mit add angehängten Aufräumschritte.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <g fontFamily="ui-monospace, monospace" fontSize="11">
+        <rect x="8" y="8" width="112" height="26" rx="6" fill="#fff1e0" stroke="#b26a00" />
+        <text x="64" y="25" textAnchor="middle" fill="#1e1226">unsubscribe()</text>
+        <rect x="8" y="43" width="112" height="26" rx="6" fill="#ffffff" stroke="#1e1226" />
+        <text x="64" y="60" textAnchor="middle" fill="#1e1226">complete()</text>
+        <rect x="8" y="78" width="112" height="26" rx="6" fill="#fde8e8" stroke="#b91c1c" />
+        <text x="64" y="95" textAnchor="middle" fill="#1e1226">error(e)</text>
+      </g>
+      <path d="M122 21 L176 52 M122 56 L176 56 M122 91 L176 60" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngrg-t-arr)" />
+      <rect x="182" y="36" width="80" height="40" rx="8" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="222" y="54" textAnchor="middle" fontWeight="700" fill="#1e1226">Teardown</text>
+      <text x="222" y="69" textAnchor="middle" fontSize="10.5" fill="#4a3a55">genau einmal</text>
+      <path d="M264 56 L284 56" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngrg-t-arr)" />
+      <text x="290" y="52" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">add()-</text>
+      <text x="290" y="66" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">Schritte</text>
+    </g>
+    <defs>
+      <marker id="ngrg-t-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Egal, wie das Abo endet: Aufgeräumt wird immer, und nur einmal.</figcaption>
+</figure>
+
+Mehrere Abos kannst du in einer Subscription bündeln. Für Tafel und Badge einer Seite:
+
+<div className="code-num">
+
+```ts
+import { Subscription } from 'rxjs';
+
+const page = new Subscription();
+page.add(freeSpaces$.subscribe((n) => showOnBoard(n)));
+page.add(freeSpaces$.subscribe((n) => showBadge(n)));
+
+page.unsubscribe(); // beendet beide, beide Teardowns laufen
+```
+
+</div>
+
+- **Zeile 3:** Eine leere Subscription als Sammelbehälter.
+- **Zeile 4 und 5:** `add()` hängt die beiden Abos an. Du kannst auch eine Funktion anhängen, die beim Beenden laufen soll.
+- **Zeile 7:** Ein Aufruf beendet alle angehängten Abos. Ein zweites `unsubscribe()` macht nichts mehr.
+
+Weitere Regeln: `sub.closed` ist `true`, sobald das Abo zu ist, auch nach `complete` oder `error`. Ist das Abo schon zu, führt `add()` eine angehängte Funktion sofort aus.
+
+<Deeper title="Interna, Stand RxJS 7.8">
+- **Der Subscriber schützt den Vertrag:** `new Observable(...)` gibt deiner Funktion nicht deinen Observer, sondern einen `Subscriber`. Der merkt sich, ob er schon geschlossen ist, und ignoriert spätere Aufrufe. Ein `next()` nach `complete()` kommt darum nie bei dir an.
+- **Reihenfolge beim Beenden:** Erst läuft der Teardown der Ausführung, dann die mit `add()` angehängten Schritte in der Reihenfolge des Anhängens. Das zeigt das Log der Demo oben.
+- **RxJS 6 und 7:** In RxJS 6 gab `add()` eine Subscription zurück. In RxJS 7 gibt es `void` zurück. Alter Code mit `sub.add(a).add(b)` kompiliert nicht mehr.
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 8: Echte Daten mit HttpClient
+
+Jetzt kommen die Daten vom Server. In Angular gibt `HttpClient` ein Observable zurück, das sich wie `freeSpacesOnce$` verhält:
+
+<div className="code-num">
+
+```ts
+@Injectable({ providedIn: 'root' })
+export class GarageService {
+  private readonly http = inject(HttpClient);
+
+  status(id: string) {
+    return this.http.get<GarageStatus>(`/api/garages/${id}`);
+  }
+}
+```
+
+</div>
+
+- **Zeile 6:** `http.get()` sendet noch **nichts**. Laut angular.dev liefert HttpClient „cold“ Observables: Erst ein Abo sendet den Request, jedes weitere Abo sendet einen neuen. Meldest du dich vor der Antwort ab, bricht Angular den Request ab. Nach der Antwort endet das Observable meist mit `complete`.
+- **Zeile 5:** Der Service gibt das Observable zurück und abonniert **nicht** selbst. So entscheidet der Aufrufer, wann der Request startet, und er bekommt Fehler mit.
+
+Wie HttpClient im Detail arbeitet (Header, Parameter, Fehler), zeigt [HttpClient](/angular/httpclient/).
+
+## Schritt 9: In der Komponente anzeigen
+
+Die Tafel wird eine Komponente. Sie liest das Observable mit `toSignal()`:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-garage-board',
+  template: `
+    @if (status(); as s) {
+      <p>{{ s.name }}: {{ s.freeSpaces }} frei</p>
+    } @else {
+      <p>Lade …</p>
+    }
+  `,
+})
+export class GarageBoard {
+  private readonly garages = inject(GarageService);
+  protected readonly status = toSignal(this.garages.status('hafen'));
+}
+```
+
+</div>
+
+- **Zeile 13:** `toSignal()` abonniert **sofort**, der Request startet. Jeder Wert landet in einem Signal. Bis die Antwort da ist, liefert das Signal `undefined`.
+- **Zeile 4 und 6:** Darum zeigt das Template zuerst „Lade …“ und dann den Wert.
+- **Wenn die Komponente zerstört wird,** meldet sich `toSignal()` selbst ab. Läuft der Request dann noch, wird er abgebrochen. Du schreibst kein `unsubscribe()`.
+
+Klassisch liest das Template das Observable mit der `async`-Pipe:
+
+```html
+<!-- klassisch: status$ = this.garages.status('hafen') -->
+@if (status$ | async; as s) {
+  <p>{{ s.name }}: {{ s.freeSpaces }} frei</p>
+}
+```
+
+Laut API-Doku abonniert die Pipe, gibt den letzten Wert zurück, markiert die Komponente bei jedem neuen Wert zur Prüfung und meldet sich beim Zerstören ab. Bis zum ersten Wert liefert sie `null`. Der HTTP-Guide auf angular.dev empfiehlt die `async`-Pipe oder `toSignal()`, damit Abos sauber enden. Wie `toSignal()` genau arbeitet, steht in [Signals im Einsatz](/angular/signals-und-rxjs/).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 96" role="img" aria-labelledby="ngrg-a-title">
+    <title id="ngrg-a-title">Links ein Kasten user$ als Observable. Zwei Wege führen nach rechts zum Template: oben die async-Pipe, unten toSignal. Beide abonnieren automatisch und melden sich beim Zerstören der Komponente ab.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="6" y="30" width="80" height="36" rx="8" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5" />
+      <text x="46" y="52" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">user$</text>
+      <path d="M88 40 L130 22 M88 56 L130 74" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngrg-a-arr)" />
+      <rect x="134" y="6" width="110" height="30" rx="6" fill="#ffffff" stroke="#8c7799" />
+      <text x="189" y="25" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">| async</text>
+      <rect x="134" y="60" width="110" height="30" rx="6" fill="#ffffff" stroke="#8c7799" />
+      <text x="189" y="79" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">toSignal()</text>
+      <path d="M246 21 L286 42 M246 75 L286 54" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngrg-a-arr)" />
+      <rect x="290" y="30" width="64" height="36" rx="8" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="322" y="52" textAnchor="middle" fill="#1e1226">Template</text>
+    </g>
+    <defs>
+      <marker id="ngrg-a-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Beide Wege abonnieren automatisch und melden sich beim Zerstören ab.</figcaption>
+</figure>
+
+**Status** (geprüft Dezember 2026, Angular 22.3):
+
+| API | Status |
+|---|---|
+| `toSignal()`, `toObservable()` | stabil seit v20 |
+| `takeUntilDestroyed()` | stabil seit v19 |
+| `AsyncPipe` (`async`) | stabil, klassisch |
+
+## Schritt 10: Live-Daten mit fertigen Bausteinen
+
+Die Tafel soll alle 10 Sekunden neu laden. Statt `new Observable(...)` von Hand nimmst du dafür fertige Funktionen aus RxJS:
+
+<div className="code-num">
+
+```ts
+import { switchMap, timer } from 'rxjs';
+
+protected readonly status = toSignal(
+  timer(0, 10_000).pipe(
+    switchMap(() => this.garages.status('hafen')),
+  ),
+);
+```
+
+</div>
+
+- **Zeile 4:** `timer(0, 10_000)` sendet nach 0 ms eine 0, dann alle 10 Sekunden die nächste Zahl. Es ist ein fertiges Observable mit Timer und Teardown, wie unser `freeSpaces$`.
+- **Zeile 5:** `switchMap` macht aus jedem Takt einen Request und abonniert ihn selbst. Das ist ein **Operator**. Operatoren kommen ab [Operatoren und Marble-Diagramme](/angular/rxjs-operatoren/), `switchMap` im Detail in [switchMap, mergeMap, concatMap und exhaustMap](/angular/higher-order-mapping/).
+- **Zeile 3:** Wird die Komponente zerstört, meldet `toSignal()` alles ab: Timer und laufender Request stoppen.
+
+Solche Funktionen heißen **Creation Functions** (Erzeugungs-Funktionen). Die wichtigsten:
+
+| Funktion | Was sie sendet | Endet? |
+|---|---|---|
+| `of(a, b)` | die Argumente, synchron | ja, sofort |
+| `from([1, 2])` | jedes Element, synchron | ja, sofort |
+| `from(promise)` | das Ergebnis der Promise | ja |
+| `fromEvent(el, 'click')` | jedes Event | nie |
+| `interval(1000)` | 0, 1, 2, … jede Sekunde | nie |
+| `timer(1000)` | eine 0 nach 1 s | ja |
+| `timer(0, 1000)` | 0 nach 0 ms, dann jede Sekunde | nie |
+| `defer(() => …)` | ruft die Fabrik erst beim Abonnieren | wie die Fabrik |
+| `EMPTY` | nichts | ja, sofort |
+| `NEVER` | nichts | nie |
+| `throwError(() => err)` | sofort einen Fehler | mit `error` |
+
+Status (geprüft Dezember 2026, RxJS 7.8.2): alle stabil.
+
+Hast du noch die Promise-Funktion aus Schritt 1, macht `defer()` sie lazy:
+
+```ts
+const freeSpacesLazy$ = defer(() => loadFreeSpaces()); // Abfrage erst beim Abonnieren
+const freeSpacesEager$ = from(loadFreeSpaces());      // Abfrage läuft schon jetzt
+```
+
+`from(promise)` hängt sich nur an eine Promise, die schon läuft. `defer()` ruft die Fabrik bei jedem `subscribe()` neu auf. Abbrechen kann es die Promise trotzdem nicht.
+
+## Welcher Weg wann?
+
+| Werkzeug | Werte | Abbrechen | Zeit-Werkzeuge | Im Template | Nimm es, wenn … |
+|---|---|---|---|---|---|
+| Promise, `async`/`await` | einer | nein | keine | nicht direkt | einmalige Arbeit außerhalb von Angular-Templates |
+| Observable | 0 bis viele | ja | viele Operatoren | `toSignal()` oder `async` | Werte über die Zeit: Live-Daten, entprellen, abbrechen, kombinieren |
+| `signal()` | immer einer, aktuell | nicht nötig | keine | direkt | Zustand, den das Template zeigt |
+| `httpResource()` | einer je Anfrage | automatisch | keine | direkt als Signal | einfaches Laden, abhängig von Signals |
+
+**Wann reicht Einfacheres?** Für Zustand wie „welcher Tab ist offen“ reicht ein Signal. Für eine einfache Abfrage, die von einem Signal abhängt, reicht oft [httpResource()](/angular/resource/) (stabil seit v22.0). Ein Observable lohnt sich, sobald Zeit eine Rolle spielt: Polling wie in Schritt 10, Eingaben entprellen, alte Requests abbrechen, mehrere Quellen kombinieren.
+
+## Typische Fehler
+
+### Kein subscribe(): Der Request geht nie raus
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="http.post() baut nur ein Observable. Es geht kein Request raus, und der Toast lügt."
+  goodNote="subscribe() startet den Request. Der Toast kommt erst nach der Antwort."
+  bad={`reserve(spot: number) {
+  this.http.post('/api/garages/hafen/reservations', { spot });
+  this.toast.show('Reserviert');
+}`}
+  good={`reserve(spot: number) {
+  this.http
+    .post('/api/garages/hafen/reservations', { spot })
+    .subscribe({
+      next: () => this.toast.show('Reserviert'),
+      error: () => this.toast.show('Reservieren fehlgeschlagen'),
+    });
+}`}
+/>
+
+**Warum falsch:** HttpClient ist cold. Ohne Abo gibt es keine Ausführung, also keinen Request. **Folge:** Der Nutzer sieht „Reserviert“, im Network-Tab erscheint aber nichts. Viele suchen den Fehler dann im Backend. **Warum die Korrektur geht:** `subscribe()` startet den Request. Der Toast steht im `next`, kommt also erst nach der Antwort. Das Abo räumt sich selbst auf, weil die HTTP-Antwort mit `complete` endet.
+
+### Endloser Strom ohne Abmelden
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="interval endet nie. Nach dem Verlassen der Seite läuft der Timer weiter."
+  goodNote="takeUntilDestroyed beendet das Abo, wenn die Komponente zerstört wird."
+  bad={`export class GarageClock {
+  protected readonly now = signal(new Date());
+  constructor() {
+    interval(1000).subscribe(() => this.now.set(new Date()));
+  }
+}`}
+  good={`export class GarageClock {
+  protected readonly now = signal(new Date());
+  constructor() {
+    interval(1000)
+      .pipe(takeUntilDestroyed())
+      .subscribe(() => this.now.set(new Date()));
+  }
+}`}
+/>
+
+**Warum falsch:** `interval` sendet nie `complete`, und niemand ruft `unsubscribe()` auf. **Folge:** Jeder Besuch der Seite startet einen weiteren Timer. Die alten halten ihre Komponenten im Speicher fest, siehe [Speicher und Memory Leaks](/performance/speicher-memory-leaks/). **Warum die Korrektur geht:** `takeUntilDestroyed()` (stabil seit v19) beendet das Abo, wenn die Komponente zerstört wird. Danach läuft der Teardown von `interval`. Mehr zum Aufräumen in [Fehlerbehandlung, Subscription-Management und Race Conditions](/angular/rxjs-fehler-cleanup/).
+
+### Zweimal abonniert, zweimal geladen
+
+<CodeCompare
+  lang="html"
+  stacked
+  badNote="zwei async-Pipes auf ein HTTP-Observable: zwei Abos, zwei Requests"
+  goodNote="ein Abo, der Wert wird im Block zweimal benutzt"
+  bad={`<h2>{{ (status$ | async)?.name }}</h2>
+<p>{{ (status$ | async)?.freeSpaces }} frei</p>`}
+  good={`@if (status$ | async; as s) {
+  <h2>{{ s.name }}</h2>
+  <p>{{ s.freeSpaces }} frei</p>
+}`}
+/>
+
+**Warum falsch:** Jede `async`-Pipe ist ein eigenes Abo, und HttpClient ist cold. **Folge:** Zwei identische Requests, und im schlimmsten Fall zeigen Name und Zahl Daten aus zwei verschiedenen Antworten. **Warum die Korrektur geht:** Es gibt nur noch ein Abo. Mit `toSignal()` wie in Schritt 9 passiert das gar nicht erst, weil das Signal beliebig oft gelesen werden kann.
+
+### subscribe() in subscribe()
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="inneres Abo ohne Aufräumen. Wechselt das Parkhaus schnell, laufen alte Requests weiter und überholen sich."
+  goodNote="eine Kette, ein Abo. switchMap bricht den alten Request ab."
+  bad={`constructor() {
+  this.route.paramMap.subscribe((params) => {
+    this.garages.status(params.get('id')!).subscribe((s) => {
+      this.status.set(s);
+    });
+  });
+}`}
+  good={`protected readonly status = toSignal(
+  this.route.paramMap.pipe(
+    switchMap((params) => this.garages.status(params.get('id')!)),
+  ),
+);`}
+/>
+
+**Warum falsch:** Jeder neue Parameter startet ein inneres Abo, das niemand beendet. **Folge:** Wechselt der Nutzer schnell zwischen Parkhäusern, kann eine alte, langsame Antwort zuletzt ankommen. Die Tafel zeigt dann das falsche Parkhaus. **Warum die Korrektur geht:** `switchMap` meldet das alte innere Abo ab, sobald ein neuer Parameter kommt. Das bricht den alten Request ab. Details in [switchMap, mergeMap, concatMap und exhaustMap](/angular/higher-order-mapping/).
+
+### Weitere Fehler im Review
+
+- **Eigenes Observable ohne Teardown:** Nach `unsubscribe()` kommen keine Werte mehr an, aber Timer oder Listener laufen weiter.
+- **Mit dem Wert nach `subscribe()` weiterrechnen:** Klappt bei synchronen Quellen, bei HTTP nicht (Schritt 7).
+- **`from(promise)` für lazy halten:** Die Promise läuft schon. `defer()` nehmen (Schritt 10).
+- **`subscribe()` im Service ohne Rückgabe:** Der Aufrufer kann nicht warten und sieht keine Fehler (Schritt 8).
+
+<Stufe nr={4} />
+
+## Cold, hot und geteilte Quellen
+
+Ob eine Quelle cold oder hot ist, steht nicht im Typ. Beide sind einfach `Observable<T>`. Du erkennst es nur an der Doku oder am Code.
+
+```ts
+const clicks$ = fromEvent(refreshButton, 'click'); // Klicks passieren ohnehin
+const a = clicks$.subscribe(() => reload('A'));   // eigener Listener
+const b = clicks$.subscribe(() => reload('B'));   // zweiter Listener, dieselben Klicks
+```
+
+`fromEvent` ist ein Mischfall: Jedes Abo ruft `addEventListener` auf und beim Ende `removeEventListener`, also eine Ausführung je Abo. Die Klicks selbst entstehen aber außerhalb und sind für alle gleich. Viele nennen das hot, manche „warm“.
+
+Einen kalten Strom wie `freeSpaces$` macht man mit `share()` oder `shareReplay()` zu einer geteilten Quelle. Was dabei passiert und welche Rolle ein `Subject` spielt, steht in [Subjects und Multicasting](/angular/subjects/).
+
+**Interview-Satz:** „Cold heißt: Der Produzent entsteht im subscribe. Hot heißt: Der Produzent existiert schon und wird geteilt.“
+
+## Fehler und Sonderfälle
+
+Drei Fälle, die auch Erfahrenen passieren (geprüft mit RxJS 7.8.2):
+
+<div className="code-num">
+
+```ts
+const sub = of(1, 2, 3).subscribe((v) => {
+  console.log(v);
+  if (v === 2) sub.unsubscribe();
+});
+```
+
+</div>
+
+- **Zeile 1:** `of()` sendet synchron, `subscribe()` hat beim Wert 2 noch nicht zurückgegeben. `sub` ist noch nicht zugewiesen (Temporal Dead Zone von `const`).
+- **Zeile 3:** Der Zugriff wirft einen ReferenceError. RxJS 7 meldet Fehler aus deinen Callbacks aber nur asynchron als unbehandelt, das Abo läuft weiter. Ausgabe: 1, 2, 3, danach der Fehler in der Konsole. Richtig ist `take(2)`, siehe [Operatoren](/angular/rxjs-operatoren/).
+
+Außerdem:
+
+- **Fehler ohne `error`-Callback:** RxJS 7 wirft ihn asynchron erneut, er erscheint als unbehandelter Fehler. Der Code nach `subscribe()` läuft trotzdem weiter.
+- **Fehler in deinem `next`:** wird nicht an `error` weitergegeben, sondern ebenfalls asynchron als unbehandelt gemeldet.
+- **`EMPTY` und `NEVER`:** `EMPTY` endet sofort ohne Wert, praktisch als Ersatz nach einem Fehler in `catchError`. `NEVER` endet nie, praktisch in Tests. Mehr in [Fehlerbehandlung und Subscription-Management](/angular/rxjs-fehler-cleanup/).
+
+## Klassische Schreibweisen und Versionen
+
+Alte Schreibweisen, die du in bestehendem Code findest (Status laut RxJS-Typen 7.8.2):
+
+| Klassisch | Status | Heute |
+|---|---|---|
+| `subscribe(next, error, complete)` | deprecated, fällt in v8 weg | Observer-Objekt |
+| `throwError(err)` | deprecated | `throwError(() => err)` |
+| `obs.toPromise()` | deprecated | `firstValueFrom()`, `lastValueFrom()` |
+| `empty()`, `never()` | deprecated | `EMPTY`, `NEVER` |
+| `of(1, 2, scheduler)` | deprecated | `scheduled([1, 2], scheduler)` |
+| `import … from 'rxjs/operators'` | geht weiter | seit 7.2 direkt aus `'rxjs'` |
+
+```ts
+import { firstValueFrom } from 'rxjs';
+
+const status = await firstValueFrom(this.garages.status('hafen')); // erster Wert als Promise
+```
+
+Eine Promise kann man nicht abmelden. Nimm `firstValueFrom()` darum nur für Observables, die sicher einen Wert liefern oder enden.
+
+In Angular selbst:
+
+- **`EventEmitter`** (klassische `@Output()`) erweitert laut API-Doku `Subject`. Darum ließ sich ein Output früher abonnieren. Das moderne `output()` ist kein Observable. Mehr in [Inputs und Outputs](/angular/inputs-outputs/).
+- **Weitere Observables in Angular:** `Router.events`, `ActivatedRoute.paramMap`, `FormControl.valueChanges`. Wer sie manuell abonniert, braucht `takeUntilDestroyed()` oder `toSignal()`.
+- **`HttpClientModule`** ist deprecated seit v18. Heute `provideHttpClient()`.
+
+**Versionen** (npm, geprüft Dezember 2026):
+
+- `@angular/core` 22.3.3 erlaubt in `peerDependencies` `rxjs` `^6.5.3 || ^7.4.0`. `ng new` installiert `~7.8.0`.
+- Neueste stabile RxJS-Version: **7.8.2** (Februar 2025). Diese Lektion und ihre Demos nutzen genau sie.
+- **RxJS 8** kam nicht über Alpha-Versionen hinaus, die letzte im Januar 2024.
+- Unter dem npm-Tag `next` gibt es **9.0.0-beta.1** (Oktober 2026), eine Beta. Angular 22 erlaubt sie laut `peerDependencies` nicht.

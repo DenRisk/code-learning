@@ -1,0 +1,1155 @@
+---
+title: Zone.js, NgZone und Zoneless
+navTitle: Zone.js und Zoneless
+topic: angular
+group: change-detection
+summary: 'Woher weiß Angular, dass sich etwas geändert haben könnte? Schritt für Schritt an einer Parkhaus-Anzeige: ein Timer mit Zone.js, derselbe Timer zoneless, die Reparatur mit einem Signal. Danach Monkey Patching, NgZone und der Scheduler, in der Praxis runOutsideAngular für Bibliotheken, PendingTasks für SSR, der Umstieg einer bestehenden App und Tests. Zum Schluss NgZone im Detail, Coalescing, Zone.js-Flags und die Geschichte von noop bis zoneless als Standard. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Zone.js, NgZone, Zoneless, runOutsideAngular, PendingTasks]
+cheatsheet:
+  - 'Change Detection braucht einen Auslöser. Zone.js rät: Nach **jeder** asynchronen Aufgabe könnte sich etwas geändert haben, also prüft Angular. Zoneless wird Angular **ausdrücklich** benachrichtigt.'
+  - 'Interview: Zone.js patcht Browser-APIs wie `setTimeout`, `Promise`, `fetch`, `addEventListener` und XHR (Monkey Patching). Ist eine Aufgabe in der Angular-Zone fertig und keine Microtask mehr offen, feuert `NgZone.onMicrotaskEmpty`, und Angular ruft `ApplicationRef.tick()` auf.'
+  - 'Interview: Zoneless planen einen Lauf nur: Signal im Template ändert sich, Listener im Template oder Host, `markForCheck()` (auch über die `async`-Pipe), `ComponentRef.setInput()`, eine angehängte markierte View. Ein Feld in `setTimeout`, `subscribe` oder `fetch` meldet nichts.'
+  - 'Interview: Zoneless ist Standard seit v21. Zone.js ist Opt-in mit `provideZoneChangeDetection()` plus `zone.js` in den `polyfills`. `provideZonelessChangeDetection()`: stabil seit v20.2, seit v21 nicht mehr nötig.'
+  - 'Warum zoneless: weniger unnötige Läufe, kein Zone.js im Bundle und beim Start, lesbarere Stack Traces, natives `async`/`await` (Zone.js kann es nicht patchen, die CLI muss es sonst herunterübersetzen).'
+  - 'Mit Zone.js: Viele Events einer Bibliothek in `runOutsideAngular()` registrieren. Für eine Anzeige zurück mit `zone.run()` oder ein Signal setzen. Zoneless entfällt das: Fremde Events lösen ohnehin nichts aus.'
+  - 'Zoneless feuern `onStable`, `onUnstable` und `onMicrotaskEmpty` nie, `isStable` ist immer `true`. Ersatz: `afterNextRender` oder `afterEveryRender`. `run` und `runOutsideAngular` dürfen bleiben.'
+  - 'Interview: SSR wartet, bis die App stabil ist. Ohne Zone.js melden `HttpClient` und Router ihre Arbeit selbst, eigene asynchrone Arbeit meldest du mit `PendingTasks` (stabil seit v20) oder `pendingUntilEvent()`.'
+  - '`fakeAsync` braucht Zone.js. Zoneless Tests: `await fixture.whenStable()`, native `async` und Fake Timer des Test-Runners.'
+terms:
+  - { term: 'Zone.js', definition: 'Eine Bibliothek, die asynchrone Browser-APIs patcht und so mitbekommt, wann eine asynchrone Aufgabe beginnt und endet. Angular nutzte sie bis v20 standardmäßig als Auslöser für Change Detection. Seit v21 Opt-in, laut README im Wartungsmodus.' }
+  - { term: 'Monkey Patching', definition: 'Eine vorhandene Funktion zur Laufzeit durch eine eigene Hülle ersetzen, die die Originalfunktion aufruft und etwas davor oder danach tut. Zone.js macht das mit `setTimeout`, `Promise.prototype.then`, `addEventListener` und anderen.' }
+  - { term: 'Zone', definition: 'Ein Ausführungskontext, der über asynchrone Aufgaben hinweg erhalten bleibt. Ein Callback läuft in derselben Zone, in der er registriert wurde.' }
+  - { term: 'NgZone', definition: 'Angulars Zone und der Service dazu. Er meldet über `onUnstable`, `onMicrotaskEmpty` und `onStable`, wann Code in der Zone läuft und fertig ist, und bietet `run()` und `runOutsideAngular()`.' }
+  - { term: 'Zoneless', definition: 'Change Detection ohne Zone.js. Läufe entstehen nur durch Benachrichtigungen wie Signals, Template-Events oder `markForCheck()`. Standard seit v21.' }
+  - { term: 'Scheduler', definition: 'Der Teil von Angular, der nach einer Benachrichtigung einen Lauf plant. Mehrere Benachrichtigungen kurz hintereinander ergeben einen Lauf.' }
+  - { term: 'Stabil (stable)', definition: 'Die Anwendung hat keine offene Arbeit mehr, die das Ergebnis noch ändern könnte. SSR serialisiert erst dann das HTML, Tests warten mit `whenStable()` darauf.' }
+  - { term: 'PendingTasks', definition: 'Service, mit dem du Angular offene asynchrone Arbeit meldest. Solange eine Aufgabe offen ist, ist die App nicht stabil. Stabil seit v20, vorher `ExperimentalPendingTasks`.' }
+  - { term: 'Macrotask und Microtask', definition: 'Zwei Warteschlangen der Event Loop. Macrotasks (Tasks) sind etwa Timer und Events, Microtasks etwa Promise-Callbacks. Nach jedem Task arbeitet der Browser alle Microtasks ab.' }
+related:
+  - angular/change-detection
+  - angular/signals-grundlagen
+  - angular/render-hooks-cleanup
+  - angular/lifecycle-hooks
+  - angular/rxjs-grundlagen
+  - angular/signals-und-rxjs
+  - angular/cdref-fehler
+  - angular/ssr-grundlagen
+  - angular/hydration
+  - angular/async-tests
+  - angular/migrationen
+  - angular/bootstrap-standalone
+  - performance/hauptthread-long-tasks
+interview:
+  - question: 'Was macht Zone.js in einer Angular-Anwendung?'
+    level: leicht
+    kind: Definition
+    short: |
+      Zone.js patcht asynchrone Browser-APIs wie `setTimeout`, Promises, `fetch` und `addEventListener`. Dadurch weiß Angular, wann eine asynchrone Aufgabe in seiner Zone fertig ist. Danach startet Angular einen Change-Detection-Lauf, weil sich etwas geändert haben **könnte**. Seit v21 ist das nicht mehr Standard, man schaltet es mit `provideZoneChangeDetection()` ein.
+    detail: |
+      Technisch ersetzt Zone.js beim Laden die globalen Funktionen durch Hüllen. Jede Hülle merkt sich die aktuelle Zone und ruft den Callback später darin auf. Angular hat eine eigene Zone, `NgZone`. Ist dort keine Microtask mehr offen, feuert `onMicrotaskEmpty`, und Angular ruft `ApplicationRef.tick()` auf.
+
+      Zone.js weiß dabei nicht, **ob** sich etwas geändert hat. Es weiß nur, **dass** Code gelaufen ist. Darum gibt es auch Läufe nach Timern, die nur loggen.
+    pitfalls:
+      - 'Zu glauben, Zone.js erkenne Änderungen an Variablen. Es erkennt nur das Ende von Aufgaben.'
+      - 'Zone.js und Change Detection gleichzusetzen. Zone.js ist nur der Auslöser, die Prüfung macht Angular.'
+  - question: 'Mein setTimeout-Update wird nicht angezeigt. Warum?'
+    level: leicht
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        @Component({ template: '<p>{{ frei }} frei</p>' })
+        export class ParkhausAnzeige {
+          frei = 42;
+          constructor() {
+            setTimeout(() => (this.frei = 41), 1000);
+          }
+        }
+    short: |
+      Die App ist zoneless, Standard seit v21. Ein Feld meldet keine Änderung, und ein Timer ist kein Template-Event. Also plant Angular keinen Lauf, und das DOM zeigt weiter 42. Mit Zone.js hätte der gepatchte Timer einen Lauf ausgelöst. Lösung: `frei = signal(42)` und `this.frei.set(41)`, im Template `frei()`.
+    detail: |
+      Zoneless planen nur Benachrichtigungen einen Lauf: ein Signal, das ein Template liest, Listener im Template oder Host, `markForCheck()`, `setInput()` und das Anhängen einer markierten View.
+
+      Tückisch: Klickt der Nutzer später irgendwo in der Komponente, läuft eine Prüfung, und plötzlich steht 41 da. Der Fehler wirkt zufällig. Dazu kommt OnPush, seit v22 Standard: Ohne Markierung prüft auch ein Lauf die Komponente nicht. Details in [Change Detection](/angular/change-detection/).
+    pitfalls:
+      - '`setTimeout(() => …, 0)` oder `detectChanges()` als Reparatur. Das versteckt nur den fehlenden Auslöser.'
+      - 'Zone.js wieder einzuschalten, statt den Wert zu einem Signal zu machen.'
+  - question: 'Warum hat Angular auf zoneless umgestellt?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Zone.js weiß nicht, ob sich der State geändert hat, also prüft Angular oft umsonst. Zone.js kostet Bundle-Größe und Startzeit, macht Stack Traces schwerer lesbar und kann natives `async`/`await` nicht patchen, das muss die CLI herunterübersetzen. Mit Signals weiß Angular genau, was sich geändert hat, und braucht den Umweg nicht mehr.
+    detail: |
+      Das sind die Gründe aus dem Zoneless-Guide. Dazu kommt die Wartung: Monkey Patching muss jede neue Browser-API kennen. Laut README nimmt Zone.js keine neuen Features und keine neuen Patches für Browser-APIs mehr an.
+
+      Der Preis: Code, der sich auf die Automatik verlassen hat, zeigt Änderungen nicht mehr an. Felder in Timern, Callbacks von Bibliotheken und `subscribe` brauchen Signals, die `async`-Pipe oder `markForCheck()`.
+    pitfalls:
+      - 'Zu glauben, zoneless sei automatisch schneller. Es spart unnötige Läufe, ein großer Lauf bleibt ein großer Lauf.'
+      - 'Zu glauben, zoneless erfordere OnPush. Laut Guide ist OnPush empfohlen, aber nicht Pflicht.'
+  - question: 'Was gibt dieser Code aus? Die App nutzt Zone.js, die Bibliothek feuert 50 mousemove-Events, beim 50. wechselt das Parkhaus zu P3.'
+    level: schwer
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // Template: <p>{{ hover }} · {{ hoverSig() }}</p>
+        hover = 'P1';
+        hoverSig = signal('P1');
+
+        this.zone.runOutsideAngular(() => {
+          map.on('mousemove', (e) => {
+            const p = map.lotAt(e);
+            if (p !== this.hover) {
+              this.hover = p;
+              this.hoverSig.set(p);
+            }
+          });
+        });
+    short: |
+      Es erscheint `P3 · P3`, nach genau einem Lauf. Die Events selbst lösen außerhalb der Zone nichts aus. Aber `hoverSig.set()` meldet sich beim Scheduler, und der plant seit v18 auch in Zone-Apps einen Lauf, wenn die Änderung außerhalb der Zone passiert. In diesem Lauf wird das ganze Template ausgewertet, also auch das Feld `hover`.
+    detail: |
+      Ohne die Zeile mit dem Signal gäbe es keinen Lauf, und die Anzeige bliebe bei `P1 · P1`. Dann bräuchte man `this.zone.run(() => (this.hover = p))`.
+
+      Dass das Feld „mitkommt“, ist Zufall der Reihenfolge: Es wird nur angezeigt, weil derselbe Lauf die Komponente prüft. Verlass dich nicht darauf, mach den angezeigten Wert selbst zum Signal.
+    pitfalls:
+      - '50 Läufe zu erwarten. Das wäre der Fall ohne `runOutsideAngular`.'
+      - 'Null Läufe zu erwarten. Signals planen seit v18 auch außerhalb der Zone.'
+  - question: 'Wie erfährt Angular beim Server-Rendering, wann die Seite fertig ist?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Angular wartet, bis die Anwendung stabil ist, also keine offene Arbeit mehr hat. Mit Zone.js zählen offene Aufgaben in der Zone. Zoneless gibt es diese Übersicht nicht: `HttpClient` und der Router melden ihre Arbeit selbst über `PendingTasks`. Eigene asynchrone Arbeit melde ich mit `PendingTasks.run()` oder bei Observables mit `pendingUntilEvent()`.
+    detail: |
+      `PendingTasks` ist stabil seit v20. `add()` gibt eine Funktion zum Entfernen zurück, `run(fn)` hält die App instabil, bis das Promise fertig ist. `pendingUntilEvent()` aus `@angular/core/rxjs-interop` ist Developer Preview.
+
+      Umgekehrt kann zu viel offene Arbeit schaden: Mit Zone.js wird eine App mit `setInterval` beim Start laut API nie stabil. Im Browser meldet die Hydration nach 10 Sekunden NG0506.
+    pitfalls:
+      - 'Daten mit einer eigenen Bibliothek zu laden und sich zu wundern, dass sie im Server-HTML fehlen.'
+      - 'Polling direkt im Konstruktor zu starten.'
+  - question: 'Was passiert mit NgZone.onStable in einer zoneless App?'
+    level: schwer
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        constructor() {
+          inject(NgZone).onStable.pipe(take(1)).subscribe(() => {
+            this.chart.resize(); // nach dem Rendern messen
+          });
+        }
+    short: |
+      Nichts. Zoneless feuert `onStable` laut Guide nie, `isStable` ist immer `true`. Der Callback läuft nie, die Grafik behält die falsche Größe. Ersatz ist `afterNextRender(() => this.chart.resize())`: Das läuft nach dem nächsten Rendern, mit und ohne Zone.js, und nicht auf dem Server.
+    detail: |
+      Zoneless stellt Angular statt der echten `NgZone` eine Variante bereit, die nichts tut (Interna 22.3: `NoopNgZone`). Ihre Events existieren, feuern aber nie. `run()` und `runOutsideAngular()` rufen nur die Funktion auf.
+
+      Für Bedingungen über mehrere Läufe nimmt man `afterEveryRender`, für Änderungen am DOM einen `MutationObserver`. Siehe [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+    pitfalls:
+      - 'Zu erwarten, dass Angular hier einen Fehler meldet. Der Code läuft einfach nie.'
+  - question: 'Du sollst eine große App mit Zone.js auf zoneless umstellen. Wie gehst du vor?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Schrittweise, solange Zone.js noch läuft: Komponenten OnPush-kompatibel machen, Felder in Timern, `subscribe` und Bibliotheks-Callbacks durch Signals oder die `async`-Pipe ersetzen, `onStable` und `onMicrotaskEmpty` durch Render-Hooks, eigene asynchrone Arbeit für SSR mit `PendingTasks` melden. Im Dev-Modus hilft `provideCheckNoChangesConfig`. Erst dann `provideZoneChangeDetection` und `zone.js` aus den polyfills entfernen und Tests ohne `fakeAsync` umbauen.
+    detail: |
+      Warum diese Reihenfolge: Mit Zone.js funktioniert alles weiter, während du umbaust. Code, der schon zoneless-fähig ist, läuft auch mit Zone.js, denn Signals und `markForCheck()` planen in beiden Welten.
+
+      `provideCheckNoChangesConfig({ exhaustive: true, interval: 1000 })` (Developer Preview) prüft im Dev-Modus regelmäßig, ob sich gebundene Werte ohne Benachrichtigung geändert haben, und wirft dann NG0100. So findest du vergessene Stellen. `run` und `runOutsideAngular` dürfen laut Guide bleiben.
+    pitfalls:
+      - 'Zone.js zuerst zu entfernen und dann Fehler einzeln zu suchen.'
+      - 'Zu glauben, `ng update` stelle die App um. Die Migration zu v21 trägt im Gegenteil `provideZoneChangeDetection` ein, damit sich nichts ändert.'
+exercises:
+  - title: 'Vorhersage: Was zeigt die Anzeige?'
+    task: |
+      Die Komponente ist Eager und zeigt `{{ frei }}` (Feld, Start 42). Nacheinander passiert:
+
+      1. Ein `setTimeout` setzt `this.frei = 41`.
+      2. Ein `fetch(...).then(...)` setzt `this.frei = 40`.
+      3. Der Nutzer klickt einen Button mit `(click)="noop()"`, die Methode tut nichts.
+
+      Was steht nach jedem Schritt im DOM, einmal mit Zone.js, einmal zoneless?
+    goal: |
+      Für jeden Schritt und beide Varianten der Wert im DOM, mit einem Satz Begründung.
+    hint: |
+      Frag bei jedem Schritt: Hat Zone.js die Aufgabe gepatcht? Gibt es zoneless eine Benachrichtigung?
+    solution:
+      lang: text
+      code: |
+        Zone.js:   1 → 41   2 → 40   3 → 40
+        zoneless:  1 → 42   2 → 42   3 → 40
+
+        Zone.js: Timer, Promise und Listener sind gepatcht,
+        nach jeder Aufgabe läuft tick().
+        zoneless: Timer und fetch melden nichts. Der Klick ist ein
+        Listener im Template: Angular markiert die Komponente, plant
+        einen Lauf und wertet dabei auch das Feld aus.
+    explanation: |
+      Zone.js reagiert auf das **Ende jeder Aufgabe**, egal was sie tut. Darum zeigt es jeden neuen Wert sofort, und in Schritt 3 läuft ein Lauf, der nichts ändert.
+
+      Zoneless reagiert nur auf **Benachrichtigungen**. Die Werte aus Schritt 1 und 2 stehen in der Klasse, aber niemand meldet sie. Erst der Klick löst einen Lauf aus, und der zeigt den aktuellen Wert 40. Genau das macht solche Fehler so verwirrend: Die Anzeige springt bei einer unbeteiligten Aktion.
+  - title: 'Fehler finden: Die Karte zeigt das Parkhaus nicht an'
+    task: |
+      Die App nutzt Zone.js. Damit die Karte nicht bei jeder Mausbewegung einen Lauf auslöst, hat jemand `runOutsideAngular` eingebaut. Seitdem bleibt der Name des Parkhauses unter der Maus leer. Finde den Fehler und repariere ihn so, dass es pro Wechsel höchstens einen Lauf gibt.
+    start:
+      lang: ts
+      code: |
+        export class Belegungskarte {
+          private zone = inject(NgZone);
+          hover: string | null = null; // Template: {{ hover }}
+
+          init(map: CityMap) {
+            this.zone.runOutsideAngular(() => {
+              map.on('mousemove', (e) => {
+                this.hover = map.lotAt(e);
+              });
+            });
+          }
+        }
+    goal: |
+      Der Name erscheint, sobald die Maus auf ein anderes Parkhaus zeigt. Bewegungen innerhalb desselben Parkhauses lösen keinen Lauf aus.
+    hint: |
+      Außerhalb der Zone sieht Angular nichts. Was meldet eine Änderung trotzdem? Und wie vermeidest du Meldungen ohne Änderung?
+    solution:
+      lang: ts
+      code: |
+        export class Belegungskarte {
+          private zone = inject(NgZone);
+          hover = signal<string | null>(null); // Template: {{ hover() }}
+
+          init(map: CityMap) {
+            this.zone.runOutsideAngular(() => {
+              map.on('mousemove', (e) => {
+                this.hover.set(map.lotAt(e));
+              });
+            });
+          }
+        }
+    explanation: |
+      Der Callback läuft außerhalb der Angular-Zone, also startet Zone.js danach keinen Lauf. Das Feld meldet nichts, darum bleibt die Anzeige alt.
+
+      Ein Signal meldet sich selbst beim Scheduler, seit v18 auch in Zone-Apps außerhalb der Zone. `set()` mit demselben Wert ist keine Änderung (Vergleich per `Object.is`), also gibt es nur beim Wechsel eine Meldung. Die klassische Alternative ist `if (p !== this.hover) this.zone.run(() => (this.hover = p))`. Die Signal-Lösung hat den Vorteil, dass sie auch nach dem Umstieg auf zoneless funktioniert.
+  - title: 'Code vervollständigen: Daten für das Server-HTML'
+    task: |
+      Die Parkhaus-Seite wird auf dem Server gerendert (zoneless). Die Belegung kommt aus einem Hersteller-SDK, nicht über `HttpClient`. Im Server-HTML steht immer „lädt …“. Ergänze den Code, damit Angular mit dem Serialisieren wartet.
+    start:
+      lang: ts
+      code: |
+        export class ParkhausAnzeige {
+          private sensor = inject(SensorClient);
+          frei = signal<number | null>(null);
+
+          constructor() {
+            this.sensor.aktuell('mitte').then((d) => this.frei.set(d.frei));
+          }
+        }
+    goal: |
+      Das Server-HTML enthält die Zahl. Wenn das SDK einen Fehler wirft, bleibt die App trotzdem nicht ewig instabil.
+    hint: |
+      Wer weiß zoneless, dass hier noch etwas läuft? Ein Service aus `@angular/core` hilft.
+    solution:
+      lang: ts
+      code: |
+        export class ParkhausAnzeige {
+          private sensor = inject(SensorClient);
+          private tasks = inject(PendingTasks);
+          frei = signal<number | null>(null);
+
+          constructor() {
+            this.tasks.run(async () => {
+              const d = await this.sensor.aktuell('mitte');
+              this.frei.set(d.frei);
+            });
+          }
+        }
+    explanation: |
+      Ohne Zone.js sieht Angular das Promise des SDK nicht. Für den Server ist die App sofort stabil, er serialisiert das HTML vor der Antwort.
+
+      `PendingTasks.run()` meldet eine offene Aufgabe und entfernt sie, wenn das Promise fertig ist, auch bei einem Fehler. Laut Changelog von v20 meldet Angular Fehler aus der Funktion, `run()` gibt aber das Ergebnis nicht mehr zurück. Deshalb steht `set()` in der Funktion. Mit `add()` müsstest du das Entfernen selbst in `finally` schreiben.
+  - title: 'Architektur: Zone.js behalten oder umsteigen?'
+    task: |
+      Entscheide für jeden Fall und begründe kurz:
+
+      1. Neue App, Angular 22.
+      2. Große App mit Angular 20 und Zone.js, viele Komponenten setzen Felder in `subscribe`.
+      3. Eine Bibliothek für Diagramme, die in Apps mit und ohne Zone.js laufen soll. Sie registriert viele `mousemove`-Listener.
+      4. Eine App mit 2000 Tests in `fakeAsync`.
+    goal: |
+      Für jeden Fall eine Entscheidung und der wichtigste Grund.
+    hint: |
+      Was ist Standard? Was bricht beim Umstieg? Was tut `runOutsideAngular`, wenn es keine Zone gibt?
+    solution:
+      lang: text
+      code: |
+        1. zoneless: Standard seit v21, nichts zu tun.
+        2. Update ja, Umstieg schrittweise: Die Migration trägt
+           provideZoneChangeDetection ein. Erst subscribe-Felder
+           auf Signals/async-Pipe umbauen, dann Zone.js entfernen.
+        3. runOutsideAngular für die Listener, angezeigte Werte als
+           Signal. Zoneless kostet runOutsideAngular nichts, mit
+           Zone.js spart es Hunderte Läufe.
+        4. Tests zuerst umbauen (native async, whenStable, Fake Timer)
+           oder Zone.js in den Tests vorerst behalten.
+    explanation: |
+      Der Umstieg selbst ist eine Konfigurationsänderung. Teuer ist der Code, der sich auf die Automatik verlässt. Darum gilt: erst den Code zoneless-fähig machen, solange Zone.js noch als Sicherheitsnetz läuft, dann umschalten.
+
+      Bibliotheken sind ein Sonderfall: Sie wissen nicht, in welcher App sie laufen. Laut Guide sollen sie `run` und `runOutsideAngular` nicht entfernen, weil das Apps mit Zone.js langsamer machen kann.
+quiz:
+  - question: 'Zoneless App, Komponente zeigt `{{ frei }}`. Im Konstruktor steht `setInterval(() => this.frei--, 1000)`. Was zeigt das DOM nach 5 Sekunden ohne jede Nutzeraktion?'
+    kind: Vorhersage
+    options:
+      - 'Den Startwert'
+      - 'Startwert minus 5'
+      - 'Startwert minus 1'
+      - 'Einen Fehler NG0100'
+    answer: 0
+    explanation: |
+      Ohne Zone.js startet nach einem Timer kein Lauf, und das Feld meldet nichts. In der Klasse steht der neue Wert, im DOM der alte. Das Missverständnis hinter „minus 5“: Angular beobachte Felder. Das hat es nie getan, früher hat nur Zone.js nach jedem Timer geprüft. NG0100 gibt es nur, wenn ein Lauf stattfindet.
+  - question: 'Welche dieser Aktionen planen in einer zoneless App einen Change-Detection-Lauf? (Mehrere Antworten)'
+    options:
+      - '`frei.set(41)` für ein Signal, das das Template liest'
+      - 'Ein `(click)`-Handler im Template'
+      - '`cdr.markForCheck()`'
+      - 'Das Ende eines `setTimeout`-Callbacks'
+      - 'Ein aufgelöstes `fetch`-Promise'
+    answer: [0, 1, 2]
+    explanation: |
+      Das sind drei der Benachrichtigungen aus dem Zoneless-Guide (dazu `setInput()` und das Anhängen markierter Views). Timer und Promises sind ohne Zone.js normale Browser-APIs, von denen Angular nichts weiß. Wer hier „Ende von setTimeout“ wählt, denkt noch im Zone.js-Modell.
+  - question: '`NgZone.onStable` feuert auch in einer zoneless App, nur seltener.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Laut Guide feuern `onStable`, `onUnstable` und `onMicrotaskEmpty` zoneless **nie**, `isStable` ist immer `true`. Code, der darauf wartet, läuft einfach nicht. Ersatz sind `afterNextRender` und `afterEveryRender`.
+  - question: 'App mit Zone.js: Eine Karten-Bibliothek feuert 50 mousemove-Events, ihre Listener wurden in `runOutsideAngular` registriert. Die Callbacks setzen nur ein Feld. Wie viele Läufe gibt es?'
+    kind: Vorhersage
+    options:
+      - '0'
+      - '1'
+      - '50'
+      - '100'
+    answer: 0
+    explanation: |
+      Außerhalb der Angular-Zone startet Zone.js keinen Lauf, und ein Feld meldet nichts. Das spart 50 Läufe, aber die Anzeige bleibt alt. Wer „1“ wählt, denkt an ein Signal: Das würde auch außerhalb der Zone einen Lauf planen. Für ein Feld braucht es `zone.run()`.
+  - question: 'Die Hydration meldet im Browser NG0506 („Application remains unstable“). Die App nutzt Zone.js. Was ist eine typische Ursache?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        export class ParkhausAnzeige {
+          frei = signal(42);
+          constructor() {
+            setInterval(() => this.frei.update((n) => n - 1), 5000);
+          }
+        }
+    options:
+      - 'Das `setInterval` in der Angular-Zone: Die Zone hat immer eine offene Aufgabe'
+      - 'Das Signal: Signals halten die App instabil'
+      - 'Der Konstruktor: Komponenten dürfen dort keinen Code ausführen'
+      - 'OnPush: Die Komponente wird nie geprüft'
+    answer: 0
+    explanation: |
+      Ein `setInterval` ist eine wiederkehrende Aufgabe. Läuft es in der Angular-Zone, ist die Zone nie ohne offene Macrotask, laut API wird die App dann nie stabil. Die Lösung laut NG0506: Timer außerhalb der Zone starten, etwa in `afterNextRender` mit `runOutsideAngular`. Das Signal ist unschuldig, es sorgt nur dafür, dass die Anzeige trotzdem aktualisiert wird.
+  - question: 'Zone.js kann natives `async`/`await` genauso patchen wie Promises.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Laut Zoneless-Guide lässt sich `async`/`await` nicht wirksam patchen. Ist Zone.js in den polyfills, übersetzt die CLI es darum in älteren Code. Erst ohne Zone.js bleibt natives `async`/`await` im Bundle. Das Missverständnis: `await` nutze intern das globale `Promise`. Natives `await` geht an der ersetzten Funktion vorbei.
+  - question: 'Ein Test nutzt `fakeAsync` und `tick()`. Die App und die Tests sind komplett zoneless, `zone.js` ist deinstalliert. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Der Test läuft wie vorher'
+      - '`fakeAsync` funktioniert nicht, es braucht Zone.js'
+      - '`tick()` startet nun einen Change-Detection-Lauf'
+      - 'Der Test wird übersprungen'
+    answer: 1
+    explanation: |
+      Laut API braucht `fakeAsync` Zone.js, denn es fängt Timer und Microtasks über eine eigene Zone ab. Ohne Zone.js nimmst du native `async`-Tests mit `await fixture.whenStable()` und die Fake Timer des Test-Runners. Das Missverständnis: `tick()` habe etwas mit `ApplicationRef.tick()` zu tun. Es simuliert nur vergehende Zeit.
+  - question: 'Seit welcher Version ist zoneless der Standard für neue Angular-Anwendungen?'
+    options:
+      - 'v18'
+      - 'v20.2'
+      - 'v21'
+      - 'v22'
+    answer: 2
+    explanation: |
+      v18 brachte zoneless experimentell, v20 als Developer Preview, v20.2 stabil. Standard ist es seit v21: Neue Projekte haben kein Zone.js mehr, bestehende bekommen bei `ng update` `provideZoneChangeDetection` eingetragen. v22 machte zusätzlich OnPush zum Standard, das ist eine andere Änderung.
+sources:
+  - { title: 'Angular: Zoneless', url: 'https://angular.dev/guide/zoneless' }
+  - { title: 'Angular: NgZone (API)', url: 'https://angular.dev/api/core/NgZone' }
+  - { title: 'Angular: provideZoneChangeDetection (API)', url: 'https://angular.dev/api/core/provideZoneChangeDetection' }
+  - { title: 'Angular: NgZoneOptions (API)', url: 'https://angular.dev/api/core/NgZoneOptions' }
+  - { title: 'Angular: provideZonelessChangeDetection (API)', url: 'https://angular.dev/api/core/provideZonelessChangeDetection' }
+  - { title: 'Angular: PendingTasks (API)', url: 'https://angular.dev/api/core/PendingTasks' }
+  - { title: 'Angular: pendingUntilEvent (API)', url: 'https://angular.dev/api/core/rxjs-interop/pendingUntilEvent' }
+  - { title: 'Angular: ApplicationRef (API, isStable)', url: 'https://angular.dev/api/core/ApplicationRef' }
+  - { title: 'Angular: BootstrapOptions (API, deprecated)', url: 'https://angular.dev/api/core/BootstrapOptions' }
+  - { title: 'Angular: fakeAsync (API)', url: 'https://angular.dev/api/core/testing/fakeAsync' }
+  - { title: 'Angular: Migrating to Vitest', url: 'https://angular.dev/guide/testing/migrating-to-vitest' }
+  - { title: 'Angular: NG0506 Application remains unstable', url: 'https://angular.dev/errors/NG0506' }
+  - { title: 'Angular CHANGELOG (v18 experimentell und Hybrid-Scheduler, v19 PendingTasks, v20 Preview, v20.2 stabil, v21 Standard)', url: 'https://github.com/angular/angular/blob/main/CHANGELOG.md' }
+  - { title: 'Angular CLI CHANGELOG (v18 natives async/await ohne Zone.js, v21 zoneless als Standard)', url: 'https://github.com/angular/angular-cli/blob/main/CHANGELOG.md' }
+  - { title: 'Zone.js: README (Entwicklungsstatus)', url: 'https://github.com/angular/angular/blob/main/packages/zone.js/README.md' }
+  - { title: 'Zone.js: MODULE.md (Patches abschalten)', url: 'https://github.com/angular/angular/blob/main/packages/zone.js/MODULE.md' }
+  - { title: 'Zone.js: STANDARD-APIS.md (UnpatchedEvents)', url: 'https://github.com/angular/angular/blob/main/packages/zone.js/STANDARD-APIS.md' }
+  - { title: 'Angular-Quelltext 22.3: ng_zone_scheduling.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/change_detection/scheduling/ng_zone_scheduling.ts' }
+  - { title: 'Angular-Quelltext 22.3: zoneless_scheduling_impl.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/change_detection/scheduling/zoneless_scheduling_impl.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { WerStoesstAnPlayground, RunOutsideAngularPlayground } from '@/components/react/demos/angular/ZoneZonelessPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Angular hält das DOM mit dem State deiner Komponenten synchron. Wie ein solcher Lauf der Change Detection abläuft, erklärt [Change Detection](/angular/change-detection/). Diese Lektion beantwortet die Frage davor: **Woher weiß Angular, dass sich etwas geändert haben könnte?**
+
+Es gibt zwei Antworten:
+
+- **Mit Zone.js** rät Angular. Eine Bibliothek beobachtet jede asynchrone Aufgabe: Timer, Klicks, Antworten vom Server. Nach jeder sagt sie Angular „fertig“, und Angular prüft. Ob sich etwas geändert hat, weiß dabei niemand.
+- **Zoneless** wird Angular ausdrücklich **benachrichtigt**: von einem Signal, einem Event im Template oder einem Aufruf von `markForCheck()`. Ohne Benachrichtigung keine Prüfung.
+
+Bis v20 war Zone.js Standard, seit v21 ist es zoneless. Darum begegnen dir beide: zoneless in neuen Projekten, Zone.js in fast jeder älteren App und in Interviews.
+
+Das Beispiel dieser Lektion ist eine **Parkhaus-Anzeige**: Sie zeigt, wie viele Plätze frei sind, und bekommt neue Zahlen aus einem Timer, später aus einer Karten-Bibliothek und von einem Sensor-Dienst.
+
+## Schritt 1: Ein Timer mit Zone.js
+
+Wir starten so, wie viele bestehende Apps aussehen: mit Zone.js und einer Komponente, die ein normales Feld anzeigt. Alle fünf Sekunden kommt eine neue Zahl (vereinfacht: Wir zählen nur herunter).
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-parkhaus',
+  changeDetection: ChangeDetectionStrategy.Eager, // wie früher der Standard
+  template: `<p>Parkhaus Mitte: {{ frei }} frei</p>`,
+})
+export class ParkhausAnzeige {
+  frei = 42;
+
+  constructor() {
+    setInterval(() => {
+      this.frei--;
+    }, 5000);
+  }
+}
+```
+
+</div>
+
+- **Zeile 3:** Diese Strategie hieß früher `Default` (umbenannt in v21.2) und war bis v21 der Standard für jede Komponente. Seit v22 ist OnPush Standard, darum steht sie hier ausdrücklich da. Warum das zählt, steht in [Change Detection](/angular/change-detection/).
+- **Zeile 4:** Das Template liest das Feld `frei`.
+- **Zeile 10–12:** Der Timer ändert nur das Feld. Niemand ruft eine Angular-Funktion auf.
+- **Zur Laufzeit:** Die Anzeige zählt trotzdem herunter: 42, 41, 40 … Das Aufräumen des Timers fehlt hier noch, siehe [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+
+Damit das klappt, ist die App mit Zone.js gestartet:
+
+<div className="code-num">
+
+```ts
+// main.ts
+bootstrapApplication(ParkhausAnzeige, {
+  providers: [provideZoneChangeDetection()],
+});
+
+// angular.json, im Target build (und test):
+// "polyfills": ["zone.js"]
+```
+
+</div>
+
+- **Zeile 3:** `provideZoneChangeDetection()` schaltet die Change Detection über Zone.js ein. Status: **stabil** (geprüft Dezember 2026, Angular 22.3). Seit v21 musst du ihn ausdrücklich angeben.
+- **Zeile 7:** Zone.js selbst lädt als Polyfill, **bevor** Angular startet. Fehlt diese Zeile, gibt es keine Zone.
+
+Warum funktioniert der Timer? Beim Laden hat Zone.js das globale `setInterval` durch eine eigene Hülle ersetzt. Dein Code ruft also gar nicht das Original auf:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 290" role="img" aria-labelledby="ngzz-patch-title">
+    <title id="ngzz-patch-title">Ablauf mit Zone.js in drei Phasen. Vorher, beim Registrieren: Dein Code ruft setInterval auf. Das ist die Hülle von Zone.js. Sie merkt sich die Angular-Zone und ruft das echte setInterval des Browsers auf. Während, nach fünf Sekunden: Der Browser ruft die Hülle auf, die Hülle führt deinen Callback in der Angular-Zone aus, this.frei wird 41. Nachher: Die Aufgabe ist fertig und keine Microtask mehr offen. NgZone meldet onMicrotaskEmpty, Angular ruft ApplicationRef.tick auf, die Prüfung schreibt 41 ins DOM.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="4" y="14" fontSize="11.5" fontWeight="700">vorher: registrieren</text>
+      <rect x="4" y="22" width="104" height="44" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="56" y="40" textAnchor="middle" fontSize="10.5">dein Code</text>
+      <text x="56" y="56" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">setInterval(cb)</text>
+      <rect x="128" y="22" width="104" height="44" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="180" y="40" textAnchor="middle" fontSize="10.5" fontWeight="700">Hülle (Zone.js)</text>
+      <text x="180" y="56" textAnchor="middle" fontSize="10">merkt sich die Zone</text>
+      <rect x="252" y="22" width="104" height="44" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="304" y="40" textAnchor="middle" fontSize="10.5">Browser</text>
+      <text x="304" y="56" textAnchor="middle" fontSize="10">echtes setInterval</text>
+      <path d="M108 44 L126 44" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngzz-a1)" />
+      <path d="M232 44 L250 44" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngzz-a1)" />
+
+      <text x="4" y="98" fontSize="11.5" fontWeight="700">während: nach 5 Sekunden</text>
+      <rect x="252" y="106" width="104" height="44" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="304" y="124" textAnchor="middle" fontSize="10.5">Browser</text>
+      <text x="304" y="140" textAnchor="middle" fontSize="10">Timer feuert</text>
+      <rect x="128" y="106" width="104" height="44" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="180" y="124" textAnchor="middle" fontSize="10.5" fontWeight="700">Hülle</text>
+      <text x="180" y="140" textAnchor="middle" fontSize="10">ruft cb in der Zone</text>
+      <rect x="4" y="106" width="104" height="44" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="56" y="124" textAnchor="middle" fontSize="10.5">dein Callback</text>
+      <text x="56" y="140" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">this.frei = 41</text>
+      <path d="M252 128 L234 128" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngzz-a1)" />
+      <path d="M128 128 L110 128" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngzz-a1)" />
+
+      <text x="66" y="182" fontSize="11.5" fontWeight="700">nachher: Aufgabe fertig</text>
+      <rect x="4" y="190" width="104" height="52" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="56" y="210" textAnchor="middle" fontSize="10.5" fontWeight="700">NgZone</text>
+      <text x="56" y="228" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">onMicrotaskEmpty</text>
+      <rect x="128" y="190" width="104" height="52" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="180" y="210" textAnchor="middle" fontSize="10.5" fontWeight="700">ApplicationRef</text>
+      <text x="180" y="228" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">tick()</text>
+      <rect x="252" y="190" width="104" height="52" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="304" y="210" textAnchor="middle" fontSize="10.5" fontWeight="700">DOM</text>
+      <text x="304" y="228" textAnchor="middle" fontSize="10.5">41 frei</text>
+      <path d="M108 216 L126 216" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngzz-a1)" />
+      <path d="M232 216 L250 216" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngzz-a1)" />
+      <path d="M56 150 L56 188" stroke="#4a3a55" strokeWidth="1.4" strokeDasharray="4 3" markerEnd="url(#ngzz-a1)" />
+
+      <rect x="4" y="254" width="352" height="32" rx="7" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="180" y="274" textAnchor="middle" fontSize="10.5">Zone.js weiß nur: Code ist gelaufen. Nicht: Was hat sich geändert?</text>
+    </g>
+    <defs>
+      <marker id="ngzz-a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Nach der API von <code>NgZone</code> und <code>ng_zone_scheduling.ts</code> (Angular 22.3), vereinfacht.</figcaption>
+</figure>
+
+Der Trick heißt **Monkey Patching**: eine vorhandene Funktion zur Laufzeit durch eine Hülle ersetzen, die das Original aufruft und davor und danach etwas eigenes tut. Zone.js macht das mit allen asynchronen APIs, die es kennt. Darum klappt es genauso bei Klicks, Promises und `fetch`.
+
+## Schritt 2: Dieselbe Komponente zoneless
+
+Jetzt kommt die Parkhaus-Anzeige in eine neue Angular-22-App. Der Code der Komponente bleibt Zeichen für Zeichen gleich. Nur der Start ist anders:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>mit Zone.js</span></p>
+
+```ts
+bootstrapApplication(ParkhausAnzeige, {
+  providers: [provideZoneChangeDetection()],
+});
+// polyfills: ["zone.js"]
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>zoneless, Standard seit v21</span></p>
+
+```ts
+bootstrapApplication(ParkhausAnzeige);
+
+
+// polyfills: kein zone.js
+```
+
+</div>
+</div>
+
+Rechts fehlt nichts: Zoneless ist seit v21 der Standard, es gibt nichts einzuschalten. Neue Projekte der CLI haben seit v21 auch kein Zone.js mehr in den polyfills.
+
+**Ergebnis:** Die Anzeige bleibt bei **42 frei** stehen. In der Klasse zählt `frei` brav herunter, aber das DOM erfährt davon nichts.
+
+Der Grund: **Niemand sagt Angular Bescheid.** Ohne Zone.js ist `setInterval` wieder das Original des Browsers. Angular bemerkt nicht, dass ein Callback gelaufen ist. Und ein normales Feld meldet keine Änderungen. Also plant Angular keinen Lauf.
+
+Das ist der häufigste Fehler beim Umstieg: Code, der jahrelang funktioniert hat, zeigt plötzlich alte Werte. Genauso bei `fetch(...).then(...)`, bei `subscribe` auf ein Observable oder bei Callbacks fremder Bibliotheken.
+
+## Schritt 3: Ein Signal sagt Bescheid
+
+Die Lösung: Der Wert wird ein [Signal](/angular/signals-grundlagen/). Ein Signal meldet, wenn es einen neuen Wert bekommt, und Angular weiß, welche Templates es lesen.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Feld, braucht Zone.js</span></p>
+
+```ts
+frei = 42;
+// Template: {{ frei }}
+
+setInterval(() => {
+  this.frei--;
+}, 5000);
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Signal, meldet sich selbst</span></p>
+
+```ts
+frei = signal(42);
+// Template: {{ frei() }}
+
+setInterval(() => {
+  this.frei.update((n) => n - 1);
+}, 5000);
+```
+
+</div>
+</div>
+
+Gleich bleibt: Der Timer ist derselbe, und in beiden Fällen ändert sich ein Wert in der Klasse. Anders ist, **wer Angular Bescheid sagt**. Links nur Zone.js, und das gibt es zoneless nicht. Rechts das Signal selbst, und das klappt mit und ohne Zone.js.
+
+Was nach `update()` passiert:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 232" role="img" aria-labelledby="ngzz-notify-title">
+    <title id="ngzz-notify-title">Ablauf zoneless. Vorher: Der Timer ruft frei.update auf. Während: Das Signal meldet die Änderung, Angular markiert die View, die frei liest, und benachrichtigt den Scheduler. Der Scheduler plant einen Lauf; weitere Meldungen bis dahin werden zusammengefasst. Nachher: tick prüft die markierte View und schreibt 41 ins DOM. Unten der Vergleich: this.frei = 41 als Feld erzeugt keine Meldung, also passiert nichts.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="60" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">vorher</text>
+      <text x="180" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">während</text>
+      <text x="300" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">nachher</text>
+
+      <rect x="4" y="22" width="108" height="56" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="58" y="42" textAnchor="middle" fontSize="10.5">Timer-Callback</text>
+      <text x="58" y="60" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">frei.update()</text>
+
+      <rect x="124" y="22" width="112" height="56" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="180" y="42" textAnchor="middle" fontSize="10.5" fontWeight="700">Signal meldet</text>
+      <text x="180" y="60" textAnchor="middle" fontSize="10">View, die frei liest,</text>
+      <text x="180" y="73" textAnchor="middle" fontSize="10">wird markiert</text>
+
+      <rect x="124" y="98" width="112" height="56" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="180" y="118" textAnchor="middle" fontSize="10.5" fontWeight="700">Scheduler</text>
+      <text x="180" y="136" textAnchor="middle" fontSize="10">plant einen Lauf,</text>
+      <text x="180" y="149" textAnchor="middle" fontSize="10">fasst zusammen</text>
+
+      <rect x="248" y="22" width="108" height="56" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="302" y="42" textAnchor="middle" fontSize="10.5" fontWeight="700">tick()</text>
+      <text x="302" y="60" textAnchor="middle" fontSize="10">prüft markierte View</text>
+
+      <rect x="248" y="98" width="108" height="56" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="302" y="118" textAnchor="middle" fontSize="10.5" fontWeight="700">DOM</text>
+      <text x="302" y="136" textAnchor="middle" fontSize="10.5">41 frei</text>
+
+      <path d="M112 50 L122 50" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngzz-a2)" />
+      <path d="M180 78 L180 96" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngzz-a2)" />
+      <path d="M236 126 L242 126 L242 50 L246 50" stroke="#4a3a55" strokeWidth="1.4" fill="none" markerEnd="url(#ngzz-a2)" />
+      <path d="M302 78 L302 96" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngzz-a2)" />
+
+      <rect x="4" y="172" width="352" height="56" rx="8" fill="#fbe9df" stroke="#a8380b" />
+      <text x="14" y="192" fontSize="10.5" fontFamily="ui-monospace, monospace">this.frei = 41</text>
+      <text x="120" y="192" fontSize="10.5">(Feld): keine Meldung,</text>
+      <text x="14" y="212" fontSize="10.5">kein Lauf, das DOM zeigt weiter 42.</text>
+    </g>
+    <defs>
+      <marker id="ngzz-a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Nach dem Zoneless-Guide. Wie die Markierung genau läuft, zeigt die Lektion Change Detection.</figcaption>
+</figure>
+
+Laut Zoneless-Guide planen genau diese **Benachrichtigungen** einen Lauf:
+
+| Benachrichtigung | Beispiel in der Parkhaus-Anzeige |
+|---|---|
+| Ein Signal, das ein Template liest, ändert sich | `this.frei.update(...)` |
+| Callback eines Listeners im Template oder Host | `(click)="belegen()"` |
+| `ChangeDetectorRef.markForCheck()` | ruft die `async`-Pipe bei jedem neuen Wert selbst auf |
+| `ComponentRef.setInput()` | Inputs dynamischer Komponenten |
+| Eine View wird angehängt, die eins davon markiert hat | etwa eine Komponente per `appRef.attachView()` |
+
+Alles andere, also Timer, Promises, `fetch`, `subscribe` und Callbacks fremder Bibliotheken, löst **nichts** aus. Daten aus Observables bringst du mit der `async`-Pipe oder `toSignal()` ins Template, siehe [Signals und RxJS](/angular/signals-und-rxjs/).
+
+Probier beide Welten im Modell aus. Löse jede Quelle einmal mit Zone.js und einmal zoneless aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <WerStoesstAnPlayground />
+</div>
+
+Achte auf zwei Dinge: Mit Zone.js ist die Anzeige immer aktuell, aber auch „setTimeout ohne Änderung“ kostet einen Lauf. Zoneless gibt es nur Läufe, wenn jemand Bescheid sagt. Und ein veralteter Wert erscheint zoneless erst, wenn ein anderer Lauf die Komponente prüft, zum Beispiel nach einem Klick.
+
+<Stufe nr={2} />
+
+## Wie Zone.js Browser-APIs patcht
+
+Zone.js lädt als Polyfill vor Angular. Beim Laden ersetzt es globale Funktionen und Prototyp-Methoden durch Hüllen. Laut Dokumentation von Zone.js gehören unter anderem dazu:
+
+| Bereich | gepatcht |
+|---|---|
+| Timer | `setTimeout`, `setInterval`, `setImmediate`, `requestAnimationFrame` |
+| Promises | `Promise` (samt `then`) und `fetch` |
+| Events | `addEventListener` und `on…`-Eigenschaften wie `button.onclick` |
+| Netzwerk | `XMLHttpRequest` |
+| Observer | `MutationObserver`, `IntersectionObserver`, außerdem `FileReader` |
+
+Jede Hülle macht dasselbe: Beim Registrieren merkt sie sich die **aktuelle Zone**. Wenn der Browser den Callback später aufruft, führt die Hülle ihn in genau dieser Zone aus. Eine **Zone** ist also ein Ausführungskontext, der über asynchrone Grenzen hinweg erhalten bleibt.
+
+Zone.js teilt die Arbeit in drei Arten von Aufgaben: **Macrotasks** (Timer, XHR), **Microtasks** (Promise-Callbacks) und **Event Tasks** (Listener). Das entspricht den Warteschlangen der Event Loop des Browsers. Wie der Browser Tasks und Microtasks abarbeitet, steht in [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+
+<Deeper title="Warum gerade Zonen?">
+Zonen stammen aus Dart. Das ursprüngliche Ziel war Kontext über asynchrone Aufrufe hinweg, zum Beispiel für lange Stack Traces über mehrere Callbacks. Angular nutzt davon nur einen Teil: die Hooks beim Betreten und Verlassen einer Aufgabe und den Zähler offener Aufgaben. Laut README rät das Angular-Team heute davon ab, Zone.js außerhalb von Angular zu verwenden.
+</Deeper>
+
+## NgZone: wann die Angular-Zone „fertig“ meldet
+
+`NgZone` ist Angulars eigene Zone und zugleich ein Service, den du injizieren kannst. Er beobachtet, was in der Zone passiert, und meldet das über Events:
+
+| Event / Eigenschaft | Bedeutung laut API |
+|---|---|
+| `onUnstable` | Code betritt die Angular-Zone, als Erstes in einem Durchgang der Event Loop |
+| `onMicrotaskEmpty` | In diesem Durchgang ist keine Microtask mehr offen. Hinweis an Angular, Change Detection auszuführen. Kann mehrmals pro Durchgang feuern |
+| `onStable` | Nach dem letzten `onMicrotaskEmpty`, wenn keine Microtask mehr offen ist |
+| `isStable` | `true`, wenn weder Micro- noch Macrotasks offen sind |
+
+Wer hört zu? Mit `provideZoneChangeDetection()` abonniert ein interner Dienst `onMicrotaskEmpty` und ruft dann `ApplicationRef.tick()` auf (Interna, Stand Angular 22.3: `NgZoneChangeDetectionScheduler`). Der Lauf startet von der Wurzel im Modus Global, also werden alle Eager-Komponenten geprüft, die er erreicht.
+
+So sitzt das in der Event Loop, mit Zone.js und zoneless:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 214" role="img" aria-labelledby="ngzz-loop-title">
+    <title id="ngzz-loop-title">Zwei Zeitleisten. Oben mit Zone.js: Ein Task läuft, zum Beispiel der Timer-Callback, danach alle Microtasks wie Promise-Callbacks. Sobald keine Microtask mehr offen ist, feuert onMicrotaskEmpty und tick läuft noch im selben Durchgang, dann malt der Browser. Unten zoneless: Task und Microtasks laufen, eine Benachrichtigung lässt den Scheduler einen Lauf planen. tick läuft später, per setTimeout oder requestAnimationFrame, was zuerst kommt, und vor dem nächsten Malen, wenn requestAnimationFrame gewinnt.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="4" y="14" fontSize="11.5" fontWeight="700">mit Zone.js</text>
+      <rect x="4" y="22" width="76" height="34" rx="6" fill="#ffffff" stroke="#1e1226" />
+      <text x="42" y="36" textAnchor="middle" fontSize="10">Task</text>
+      <text x="42" y="49" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">Timer-cb</text>
+      <rect x="86" y="22" width="68" height="34" rx="6" fill="#efeaf1" stroke="#8c7799" />
+      <text x="120" y="36" textAnchor="middle" fontSize="10">Microtasks</text>
+      <text x="120" y="49" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">then()</text>
+      <rect x="160" y="22" width="118" height="34" rx="6" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="219" y="36" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">onMicrotaskEmpty</text>
+      <text x="219" y="49" textAnchor="middle" fontSize="10" fontWeight="700">→ tick()</text>
+      <rect x="284" y="22" width="72" height="34" rx="6" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="320" y="36" textAnchor="middle" fontSize="10">Browser</text>
+      <text x="320" y="49" textAnchor="middle" fontSize="10">malt</text>
+      <text x="4" y="74" fontSize="10" fill="#4a3a55">tick() läuft im selben Durchgang, nach jeder Aufgabe in der Zone</text>
+
+      <text x="4" y="108" fontSize="11.5" fontWeight="700">zoneless</text>
+      <rect x="4" y="116" width="76" height="34" rx="6" fill="#ffffff" stroke="#1e1226" />
+      <text x="42" y="130" textAnchor="middle" fontSize="10">Task</text>
+      <text x="42" y="143" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">set()</text>
+      <rect x="86" y="116" width="68" height="34" rx="6" fill="#fbe3ee" stroke="#c21366" />
+      <text x="120" y="130" textAnchor="middle" fontSize="10">Scheduler</text>
+      <text x="120" y="143" textAnchor="middle" fontSize="10">plant</text>
+      <rect x="160" y="116" width="118" height="34" rx="6" fill="#efeaf1" stroke="#8c7799" />
+      <text x="219" y="130" textAnchor="middle" fontSize="10">setTimeout oder rAF,</text>
+      <text x="219" y="143" textAnchor="middle" fontSize="10">was zuerst kommt</text>
+      <rect x="284" y="116" width="72" height="34" rx="6" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="320" y="137" textAnchor="middle" fontSize="10" fontWeight="700">tick()</text>
+      <text x="4" y="168" fontSize="10" fill="#4a3a55">ein Lauf für alle Meldungen bis dahin, nur nach Meldungen</text>
+
+      <path d="M4 186 L352 186" stroke="#8c7799" strokeWidth="1.3" markerEnd="url(#ngzz-a3)" />
+      <text x="352" y="204" textAnchor="end" fontSize="10" fill="#4a3a55">Zeit</text>
+    </g>
+    <defs>
+      <marker id="ngzz-a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#8c7799" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Nach der API von <code>NgZone</code> und dem Quelltext der Scheduler (Angular 22.3). Der genaue Zeitpunkt ist ein Implementierungsdetail.</figcaption>
+</figure>
+
+Daraus folgt der Kern des Unterschieds: Zone.js startet einen Lauf nach **jeder** Aufgabe in der Zone, auch wenn sie nur geloggt hat. Zoneless startet nur nach Meldungen und fasst mehrere zu einem Lauf zusammen.
+
+## Der Scheduler, auch in Zone-Apps
+
+Wie der zoneless Scheduler im Detail plant, steht in [Change Detection](/angular/change-detection/). Für diese Lektion zählt etwas anderes: **Seit v21 nutzen alle Angular-Apps denselben Scheduler.** Apps mit `provideZoneChangeDetection()` bekommen laut Changelog zusätzlich die automatischen Läufe über NgZone.
+
+Das hat eine wichtige Folge, die schon seit v18 gilt: Eine Benachrichtigung **außerhalb** der Angular-Zone plant auch in einer Zone-App einen Lauf. Setzt Code außerhalb der Zone ein Signal, wird das Template trotzdem aktualisiert. Laut Changelog von v18 sieht man darum in Tests manchmal mehr Läufe als früher.
+
+Innerhalb der Zone lässt der Scheduler einer Zone-App die Benachrichtigung liegen, denn Zone.js startet nach der Aufgabe ohnehin einen Lauf (Interna, Stand Angular 22.3). So gibt es keine doppelten Läufe.
+
+| Wo passiert die Änderung? | mit Zone.js | zoneless |
+|---|---|---|
+| Feld, in der Angular-Zone | Lauf nach der Aufgabe | kein Lauf |
+| Feld, außerhalb der Zone | kein Lauf | kein Lauf |
+| Signal, in der Angular-Zone | Lauf nach der Aufgabe | Lauf über den Scheduler |
+| Signal, außerhalb der Zone | Lauf über den Scheduler (seit v18) | Lauf über den Scheduler |
+
+## Compile Time und Runtime
+
+**Beim Build** ändert sich für Templates nichts: Der Compiler übersetzt sie mit und ohne Zone.js gleich. Anders ist die Build-Konfiguration:
+
+- **polyfills:** Mit Zone.js steht `zone.js` in `angular.json` (für Tests zusätzlich `zone.js/testing`). Zoneless fehlt es, das Paket kann ganz raus.
+- **`async`/`await`:** Laut Guide lässt sich natives `async`/`await` von Zone.js nicht wirksam patchen. Ein natives `await` setzt nach dem Warten fort, ohne die ersetzte `then`-Methode aufzurufen. Darum übersetzt die CLI `async`/`await` herunter, solange Zone.js in den polyfills steht. Ohne Zone.js bleibt es nativ (seit CLI v18 für die esbuild-Builder).
+
+**Zur Laufzeit** patcht Zone.js die APIs, bevor dein Code läuft. Danach entscheidet die Konfiguration aus `bootstrapApplication`, ob Angular auf NgZone hört. Lädst du Zone.js, rufst aber `provideZonelessChangeDetection()` auf, warnt Angular im Dev-Modus mit NG0914: Die App ist zoneless, lädt aber noch Zone.js.
+
+## Was Zone.js kostet
+
+Der Zoneless-Guide nennt diese Gründe für den Umstieg:
+
+- **Unnötige Läufe:** Zone.js weiß nicht, ob sich der State geändert hat, und löst Change Detection öfter aus als nötig.
+- **Laden und Start:** Zone.js bringt Overhead bei der Payload-Größe und der Startzeit.
+- **Debugging:** Stack Traces sind mit Zone.js schwerer zu lesen, weil zwischen deinem Code die Hüllen stehen.
+- **Kompatibilität:** Manche APIs wie `async`/`await` lassen sich nicht patchen und müssen heruntergebrochen werden. Neue Browser-APIs patcht Zone.js nicht mehr: Laut README nimmt es keine neuen Features und keine neuen Patches für Browser-APIs an, nur noch kritische Fehlerbehebungen für Angular.
+
+Konkrete Zahlen für Bundle-Größe oder Startzeit nennt der Guide nicht. Sie hängen von der App ab. Miss sie bei Bedarf selbst, wie in [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+
+<Stufe nr={3} />
+
+## Schritt 4: Eine Bibliothek feuert Hunderte Events
+
+Die Anzeige bekommt eine Belegungskarte. Dafür nutzen wir eine Karten-Bibliothek (hier die erfundene `CityMap`, stellvertretend für echte Karten- oder Diagramm-SDKs). Bewegt der Nutzer die Maus, feuert sie `mousemove`-Events, oft Dutzende pro Sekunde. Angezeigt werden soll nur, über welchem Parkhaus die Maus gerade steht.
+
+**Mit Zone.js** läuft jeder Listener der Bibliothek in der Angular-Zone, denn sie wurde dort erstellt. Nach **jedem** Event startet Zone.js einen Lauf, auch wenn die Maus im selben Parkhaus bleibt. Die Lösung ist `runOutsideAngular`:
+
+<div className="code-num">
+
+```ts
+export class Belegungskarte {
+  private zone = inject(NgZone);
+  private host = inject(ElementRef<HTMLElement>);
+  hover = signal<string | null>(null); // Template: {{ hover() }}
+
+  constructor() {
+    afterNextRender(() => {
+      this.zone.runOutsideAngular(() => {
+        const map = new CityMap(this.host.nativeElement);
+        map.on('mousemove', (e) => {
+          this.hover.set(map.lotAt(e));
+        });
+      });
+    });
+  }
+}
+```
+
+</div>
+
+- **Zeile 7:** `afterNextRender` wartet, bis das Element im DOM steht, und läuft nur im Browser. Siehe [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+- **Zeile 8:** `runOutsideAngular` führt die Funktion **außerhalb** der Angular-Zone aus. Alles, was darin registriert wird, also auch die Listener der Bibliothek, bleibt draußen. Zone.js startet danach keine Läufe mehr.
+- **Zeile 11:** Das Signal meldet sich trotzdem: Seit v18 plant der Scheduler auch außerhalb der Zone einen Lauf. `set()` mit demselben Parkhaus ist keine Änderung (`Object.is`), also gibt es nur beim Wechsel einen Lauf.
+- **Ohne Zeile 8:** 50 Events, 50 Läufe.
+
+Hält die Komponente ein **Feld** statt eines Signals, musst du für die Anzeige zurück in die Zone:
+
+<div className="code-num">
+
+```ts
+map.on('mousemove', (e) => {
+  const p = map.lotAt(e);
+  if (p !== this.hover) {
+    this.zone.run(() => (this.hover = p)); // klassisch
+  }
+});
+```
+
+</div>
+
+- **Zeile 3:** Nur bei einem Wechsel.
+- **Zeile 4:** `run()` führt die Funktion **in** der Angular-Zone aus. Am Ende ist die Aufgabe fertig, Zone.js startet einen Lauf. Fehlt `run()`, bleibt die Anzeige alt.
+
+**Zoneless** ist das alles überflüssig: Fremde Events lösen ohnehin keine Läufe aus. Es zählt nur das Signal. `runOutsideAngular` und `run` rufen zoneless einfach die Funktion auf. Laut Guide dürfen sie stehen bleiben, und Bibliotheken sollen sie behalten, weil Apps mit Zone.js sonst langsamer würden.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <RunOutsideAngularPlayground />
+</div>
+
+Vergleiche vor allem **outside** (Listener in `runOutsideAngular`) mit **Feld**, **run()** und **Signal**. Und dann **zoneless** mit **run()**: Ohne Zone.js hilft `run()` nicht, denn es gibt keine Zone, die danach prüft.
+
+## Schritt 5: Wann ist die App fertig? PendingTasks
+
+Die Parkhaus-Seite soll auf dem Server gerendert werden, damit die Zahl schon im ersten HTML steht. Der Server muss dafür wissen, **wann** er das HTML abschicken darf: erst, wenn die Anwendung **stabil** ist, also keine Arbeit mehr offen hat.
+
+**Mit Zone.js** zählt die Zone offene Aufgaben mit. Laut Guide verlässt sich SSR darauf. **Zoneless** gibt es diesen Zähler nicht. `HttpClient` und der Router melden ihre Arbeit laut Guide selbst. Die Belegung kommt aber von einem Hersteller-SDK, und dessen Promise kennt Angular nicht. Ohne Hilfe schickt der Server „lädt …“.
+
+Die Hilfe heißt `PendingTasks`:
+
+<div className="code-num">
+
+```ts
+export class ParkhausAnzeige {
+  private sensor = inject(SensorClient); // Hersteller-SDK
+  private tasks = inject(PendingTasks);
+  frei = signal<number | null>(null);
+
+  constructor() {
+    this.tasks.run(async () => {
+      const d = await this.sensor.aktuell('mitte');
+      this.frei.set(d.frei);
+    });
+  }
+}
+```
+
+</div>
+
+- **Zeile 3:** `PendingTasks` aus `@angular/core`. Status: **stabil seit v20** (geprüft Dezember 2026, Angular 22.3).
+- **Zeile 7:** `run()` meldet eine offene Aufgabe und hält die App instabil, bis die Funktion fertig ist. Laut Guide wartet die Serialisierung auf den ersten Moment, in dem keine Aufgabe mehr offen ist.
+- **Zeile 9:** Das Ergebnis setzt du **in** der Funktion. `run()` gibt seit v20 laut Changelog das Ergebnis nicht mehr zurück.
+- **Ohne Zeile 7:** Der Browser zeigt die Zahl später richtig an, im Server-HTML fehlt sie.
+
+Für manuelle Fälle gibt es `add()`: Es liefert eine Funktion zurück, die die Aufgabe wieder entfernt. Die rufst du in einem `finally` auf, damit ein Fehler die App nicht für immer instabil lässt.
+
+Kommen die Daten als **Observable**, hilft `pendingUntilEvent()` aus `@angular/core/rxjs-interop`. Es hält die App instabil, bis das Observable einen Wert liefert, endet, einen Fehler wirft oder abbestellt wird. Status: **Developer Preview seit v20**.
+
+```ts
+frei = toSignal(this.sensor.live$('mitte').pipe(pendingUntilEvent()));
+```
+
+Umgekehrt kann eine App auch **zu lange** instabil sein. Mit Zone.js zählt ein `setInterval` als offene Aufgabe, und laut API wird die App nie stabil, wenn beim Start eine wiederkehrende Aufgabe beginnt. Im Browser meldet die Hydration dann nach 10 Sekunden **NG0506**. Das Polling aus Schritt 1 gehört deshalb in `afterNextRender` und `runOutsideAngular` (siehe Typische Fehler).
+
+## Schritt 6: Eine bestehende App umstellen
+
+Eine App mit Zone.js läuft auch in Angular 22 weiter: Die Migration von `ng update` auf v21 trägt `provideZoneChangeDetection` ein, damit sich nichts ändert. Der Umstieg ist dann deine Entscheidung. Die Reihenfolge, die sich aus dem Guide ergibt:
+
+1. **Werte zu Signals machen**, die asynchron gesetzt werden: in Timern, `subscribe`, `then` und Callbacks von Bibliotheken. Für Observables die `async`-Pipe oder `toSignal()`, sonst `markForCheck()`. Laut Guide gilt das auch für Reactive Forms: Deren Änderungen planen keinen Lauf von selbst.
+2. **OnPush-kompatibel werden.** OnPush ist laut Guide nicht Pflicht, aber empfohlen. Wer mit OnPush korrekt aktualisiert, sagt Angular ohnehin überall Bescheid.
+3. **NgZone-Events ersetzen:** `onStable` und `onMicrotaskEmpty` durch `afterNextRender` oder `afterEveryRender`, `isStable` nicht mehr als Bedingung nutzen.
+4. **Eigene asynchrone Arbeit für SSR melden:** `PendingTasks` oder `pendingUntilEvent()`.
+5. **Im Dev-Modus suchen lassen:** `provideCheckNoChangesConfig({ exhaustive: true, interval: 1000 })` prüft regelmäßig, ob sich gebundene Werte ohne Benachrichtigung geändert haben (Developer Preview).
+6. **Umschalten:** `provideZoneChangeDetection` entfernen, `zone.js` und `zone.js/testing` aus den polyfills von build und test streichen, das Paket deinstallieren.
+7. **Tests anpassen:** siehe unten.
+
+<div className="code-num">
+
+```ts
+// app.config.ts, nur während der Umstellung im Dev-Modus
+export const appConfig: ApplicationConfig = {
+  providers: [
+    provideZoneChangeDetection(),
+    provideCheckNoChangesConfig({ exhaustive: true, interval: 1000 }),
+  ],
+};
+```
+
+</div>
+
+- **Zeile 4:** Zone.js bleibt vorerst an. Alles funktioniert weiter, während du umbaust.
+- **Zeile 5:** Findet die Prüfung einen Wert, der sich ohne Meldung geändert hat, wirft Angular NG0100. Genau diese Stellen bleiben nach dem Umschalten stehen. Der Fehler selbst ist in [ChangeDetectorRef und ExpressionChanged-Fehler](/angular/cdref-fehler/) erklärt.
+
+`run` und `runOutsideAngular` musst du nicht entfernen. Code, der zoneless funktioniert, funktioniert auch mit Zone.js. Darum geht die Umstellung Komponente für Komponente. Mehr zu Updates in [Migrationen](/angular/migrationen/).
+
+## Tests: fakeAsync und zoneless
+
+Viele bestehende Tests nutzen `fakeAsync` und `tick()`. Laut API **braucht `fakeAsync` Zone.js**: Es fängt Timer und Microtasks über eine eigene Zone ab und lässt `tick()` die Zeit vorspulen. Mit Zone.js hat `tick()` übrigens nichts mit `ApplicationRef.tick()` zu tun.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>fakeAsync, braucht Zone.js</span></p>
+
+```ts
+it('zählt herunter', fakeAsync(() => {
+  const f = TestBed.createComponent(ParkhausAnzeige);
+  f.detectChanges();
+  tick(5000);
+  f.detectChanges();
+  expect(text(f)).toContain('41');
+  discardPeriodicTasks();
+}));
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>zoneless, natives async</span></p>
+
+```ts
+it('zeigt neue Werte', async () => {
+  const f = TestBed.createComponent(ParkhausAnzeige);
+  await f.whenStable();
+  f.componentInstance.frei.set(41);
+  await f.whenStable();
+  expect(text(f)).toContain('41');
+});
+```
+
+</div>
+</div>
+
+Links steuert `fakeAsync` die Zeit: `tick(5000)` lässt den Timer einmal feuern, `detectChanges()` prüft von Hand, und `discardPeriodicTasks()` verwirft das noch laufende `setInterval`, sonst schlägt der Test am Ende fehl. Rechts wartet `whenStable()`, bis Angular seine geplanten Läufe erledigt hat, genau wie in der App. Mit einem Feld (`frei = 41` statt `set(41)`) plant nichts einen Lauf, und der Test schlägt fehl: Er findet den Fehler aus Schritt 2. (`text(f)` ist eine kleine Hilfsfunktion, die `textContent` liest.)
+
+Den Timer selbst testest du zoneless mit den Fake Timern des Test-Runners, bei Vitest (seit v21 Standard bei `ng new`) etwa `vi.useFakeTimers()`. Wie man sie mit `whenStable()` kombiniert, zeigt [Asynchrone Tests](/angular/async-tests/).
+
+Was der Guide zu Tests sagt:
+
+- `TestBed` nutzt standardmäßig zoneless, **auch wenn** Zone.js über die polyfills geladen ist. Für Zone-Verhalten gibt es `provideZoneChangeDetection()` in den Providern des Tests.
+- Statt `fixture.detectChanges()` lieber `await fixture.whenStable()`, damit der Test sich verhält wie die App.
+- `TestBed` meldet NG0100, wenn sich ein gebundener Wert ohne Benachrichtigung geändert hat.
+
+Für bestehende `fakeAsync`-Tests unter Vitest gibt es laut Migrations-Guide den Patch `zone.js/plugins/vitest-patch`. Der Guide empfiehlt aber, auf natives `async` und Fake Timer umzustellen.
+
+## Zone.js oder zoneless?
+
+| Merkmal | zoneless | Zone.js |
+|---|---|---|
+| Wann läuft ein Lauf? | nur nach Benachrichtigung | nach jeder Aufgabe in der Zone |
+| Verständlichkeit | ausdrücklich: Wer ändert, meldet | „Magie“, oft unklar, warum es geht |
+| Fehlerbild | vergessene Meldung: Anzeige veraltet | zu viele Läufe, schwer lesbare Stack Traces |
+| Performance | keine unnötigen Läufe, kein Polyfill | Läufe auch ohne Änderung, Bibliotheken brauchen `runOutsideAngular` |
+| Aufwand | Signals, `async`-Pipe oder `markForCheck()` überall | in alten Apps keiner, alles läuft |
+| Tests | natives `async`, `whenStable()`, Fake Timer | `fakeAsync`, `tick()` |
+| Status in v22 | Standard seit v21 | Opt-in mit `provideZoneChangeDetection()`, Zone.js im Wartungsmodus |
+
+**Neue App:** zoneless, es gibt nichts zu tun. **Bestehende App:** Ein Update auf v21 oder v22 zwingt dich nicht zum Umstieg. Umstellen lohnt sich, wenn ihr ohnehin auf Signals umbaut, viele Läufe stören oder SSR und Bundle-Größe wichtig sind. Bei einer großen App mit vielen `fakeAsync`-Tests und Feldern in `subscribe` ist es ein Projekt, kein Nachmittag. Dann erst den Code zoneless-fähig machen, Zone.js läuft so lange als Sicherheitsnetz weiter.
+
+## Typische Fehler
+
+### Ein Callback setzt ein Feld, nach dem Umstieg passiert nichts
+
+Ein Sensor-SDK meldet Einfahrten über einen Callback:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Feld: zoneless meldet niemand die Änderung"
+  goodNote="Signal: meldet sich selbst, mit und ohne Zone.js"
+  bad={`frei = 42; // Template: {{ frei }}
+
+constructor() {
+  this.sensor.on('einfahrt', () => {
+    this.frei--;
+  });
+}`}
+  good={`frei = signal(42); // Template: {{ frei() }}
+
+constructor() {
+  this.sensor.on('einfahrt', () => {
+    this.frei.update((n) => n - 1);
+  });
+}`}
+/>
+
+**Warum falsch:** Mit Zone.js hat der gepatchte Listener nach jedem Callback einen Lauf ausgelöst. Zoneless ist der Callback für Angular unsichtbar, und das Feld meldet nichts. **Folge:** Die Anzeige bleibt stehen und springt erst, wenn ein Klick irgendwo in der Komponente einen Lauf auslöst. Der Fehler wirkt zufällig. **Warum die Korrektur geht:** Das Signal markiert die View, die es liest, und benachrichtigt den Scheduler.
+
+### runOutsideAngular ohne Weg zurück
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="außerhalb der Zone: Feld ändert sich, kein Lauf"
+  goodNote="Signal planen lassen (oder zone.run bei einem Feld)"
+  bad={`this.zone.runOutsideAngular(() => {
+  map.on('select', (lot) => {
+    this.auswahl = lot;
+  });
+});`}
+  good={`this.zone.runOutsideAngular(() => {
+  map.on('select', (lot) => {
+    this.auswahl.set(lot);
+  });
+});`}
+/>
+
+**Warum falsch:** Die Listener sollten aus der Zone, um Läufe zu sparen. Aber auch die eine wichtige Änderung bleibt jetzt draußen. **Folge:** Ein Klick auf ein Parkhaus wählt es in der Klasse aus, die Anzeige zeigt es nicht. **Warum die Korrektur geht:** Ein Signal plant auch außerhalb der Zone einen Lauf, seit v18. Bei einem Feld wäre `this.zone.run(() => (this.auswahl = lot))` die klassische Lösung.
+
+### NgZone.onStable als „nach dem Rendern“
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="zoneless feuert onStable nie"
+  goodNote="Render-Hook: mit und ohne Zone.js, nur im Browser"
+  bad={`inject(NgZone).onStable.pipe(take(1)).subscribe(() => {
+  this.chart.resize();
+});`}
+  good={`afterNextRender(() => {
+  this.chart.resize();
+});`}
+/>
+
+**Warum falsch:** Mit Zone.js war `onStable` ein beliebter Weg, nach einem Lauf zu messen. Zoneless feuern `onStable`, `onUnstable` und `onMicrotaskEmpty` laut Guide nie. **Folge:** Der Callback läuft nie, ohne Fehlermeldung. **Warum die Korrektur geht:** `afterNextRender` läuft nach dem nächsten Rendern, egal wie es ausgelöst wurde. Für Bedingungen über mehrere Läufe gibt es `afterEveryRender`.
+
+### Polling direkt beim Start
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="mit Zone.js: App wird nie stabil, im Browser NG0506"
+  goodNote="nur im Browser, außerhalb der Zone, Signal meldet sich"
+  bad={`constructor() {
+  setInterval(() => this.frei.update((n) => n - 1), 5000);
+}`}
+  good={`constructor() {
+  const zone = inject(NgZone);
+  afterNextRender(() => {
+    zone.runOutsideAngular(() => {
+      setInterval(() => this.frei.update((n) => n - 1), 5000);
+    });
+  });
+}`}
+/>
+
+**Warum falsch:** Mit Zone.js ist ein `setInterval` in der Angular-Zone eine Aufgabe, die nie endet. Laut API wird die App dann nie stabil. **Folge:** Die Hydration meldet im Browser nach 10 Sekunden NG0506, und alles, was auf Stabilität wartet, wartet ewig. **Warum die Korrektur geht:** `runOutsideAngular` hält den Timer aus der Zone, laut NG0506 die Lösung. Das Signal plant trotzdem einen Lauf. `afterNextRender` sorgt dafür, dass der Timer nicht auf dem Server startet. Zoneless ist `runOutsideAngular` harmlos. Das Aufräumen mit `clearInterval` gehört dazu, siehe [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+
+<Stufe nr={4} />
+
+## NgZone im Detail
+
+`NgZone` ist **stabil** (geprüft Dezember 2026, Angular 22.3). Was die API bietet, über die Events aus Stufe 2 hinaus:
+
+| Mitglied | Was es tut |
+|---|---|
+| `run(fn)` | führt `fn` synchron in der Angular-Zone aus und gibt das Ergebnis zurück. Synchrone Fehler werden weitergeworfen |
+| `runGuarded(fn)` | wie `run`, aber synchrone Fehler gehen an `onError` |
+| `runTask(fn, …, name)` | wie `run`, aber als eigene Aufgabe in der Zone, mit optionalem Namen |
+| `runOutsideAngular(fn)` | führt `fn` in der Eltern-Zone aus. Alles, was darin geplant wird, bleibt draußen: keine Change Detection, keine Fehlerbehandlung von Angular |
+| `hasPendingMacrotasks`, `hasPendingMicrotasks` | ob noch Macro- oder Microtasks offen sind |
+| `onError` | feuert, wenn ein Fehler aus der Zone gemeldet wird |
+| `NgZone.isInAngularZone()` | statisch: läuft der Code gerade in der Angular-Zone? |
+| `assertInAngularZone()`, `assertNotInAngularZone()` | statisch: werfen, wenn die Bedingung nicht stimmt |
+
+**Zoneless** stellt Angular statt der echten Zone eine Variante bereit, die nichts tut (Interna, Stand Angular 22.3: `NoopNgZone`). Laut Guide feuern `onMicrotaskEmpty`, `onUnstable` und `onStable` nie, und `isStable` ist immer `true`. `run` und `runOutsideAngular` rufen nur die Funktion auf. Darum kann Code, der `NgZone` injiziert, in beiden Welten laufen.
+
+<Deeper title="Wofür onUnstable und onStable intern genutzt werden">
+- Mit Zone.js meldet ein interner Dienst bei `onUnstable` eine offene Aufgabe bei `PendingTasks` an und entfernt sie nach `onStable`, wenn keine Macro- oder Microtasks mehr offen sind (Interna, Stand Angular 22.3: `ZoneStablePendingTask`). So fließt der Zustand der Zone in `ApplicationRef.isStable`.
+- `ApplicationRef.isStable` läuft laut API außerhalb der Angular-Zone. Code in einem `subscribe` darauf löst mit Zone.js also selbst keinen Lauf aus.
+- Seit v22 nutzt auch `Testability` (für ältere E2E-Werkzeuge) `PendingTasks` als Zeichen für Stabilität (Changelog 22.0.0).
+</Deeper>
+
+## Coalescing: eventCoalescing und runCoalescing
+
+`provideZoneChangeDetection()` nimmt optional ein Objekt vom Typ `NgZoneOptions` (stabil):
+
+<div className="code-num">
+
+```ts
+provideZoneChangeDetection({
+  eventCoalescing: true,
+  runCoalescing: true,
+});
+```
+
+</div>
+
+- **Zeile 2:** Ein Klick auf einen Button in einer Karte löst zwei Listener aus, am Button und an der Karte. Ohne die Option gibt es zwei Läufe, mit ihr einen. Standard: `false`.
+- **Zeile 3:** Mehrere `NgZone.run()`-Aufrufe in einem Durchgang der Event Loop ergeben einen Lauf, der laut API in `requestAnimationFrame` läuft. Standard: `false`.
+
+Zoneless brauchst du beides nicht: Der Scheduler fasst ohnehin alle Meldungen bis zum nächsten Lauf zusammen.
+
+## Zone.js selbst konfigurieren
+
+Zone.js liest beim Laden globale Flags. Damit lassen sich einzelne Patches abschalten, laut `MODULE.md` von Zone.js zum Beispiel:
+
+```ts
+// zone-flags.ts, muss VOR zone.js geladen werden
+(window as any).__Zone_disable_requestAnimationFrame = true;
+(window as any).__Zone_disable_on_property = true;
+(window as any).__zone_symbol__UNPATCHED_EVENTS = ['scroll', 'mousemove'];
+```
+
+- `__Zone_disable_<Modul>` schaltet einen ganzen Patch ab, etwa `timers`, `requestAnimationFrame`, `XHR` oder `on_property`.
+- `__zone_symbol__UNPATCHED_EVENTS` lässt bestimmte Events ungepatcht: Ihre Listener laufen über das native `addEventListener`, ohne Zone (laut `STANDARD-APIS.md`).
+
+Die Folge ist dieselbe wie bei `runOutsideAngular`, nur global: Callbacks dieser APIs lösen keinen Lauf mehr aus. Das kann Läufe sparen, aber auch Anzeigen alt lassen. Es war vor allem ein Werkzeug für Apps, die viele `scroll`- oder `mousemove`-Events haben. Heute ist zoneless die bessere Antwort.
+
+## Die Geschichte: von noop bis Standard
+
+In Interviews und alten Projekten triffst du alle Zwischenstände. Laut Changelog:
+
+| Version | Was sich änderte |
+|---|---|
+| vor v18 | Ohne Zone.js nur über `bootstrapModule(…, { ngZone: 'noop' })`. Einen öffentlichen Scheduler ohne Zone.js gab es nicht, Läufe musstest du selbst auslösen, etwa mit `ApplicationRef.tick()` |
+| v18.0 | `provideExperimentalZonelessChangeDetection` (experimentell), `ExperimentalPendingTasks`. Hybrid: In Zone-Apps planen auch Änderungen außerhalb der Zone einen Lauf |
+| v18.2 | Die Option `ignoreChangesOutsideZone`, mit der man den Hybrid-Modus abschalten konnte, ist deprecated |
+| v19.0 | `ExperimentalPendingTasks` heißt jetzt `PendingTasks` |
+| v20.0 | Zoneless ist Developer Preview, umbenannt in `provideZonelessChangeDetection`. `PendingTasks` stabil, `pendingUntilEvent` Developer Preview |
+| v20.2 | Zoneless stabil. `BootstrapOptions` mit `ngZone`, `ngZoneEventCoalescing` und `ngZoneRunCoalescing` deprecated |
+| v21.0 | Zoneless ist Standard, neue Projekte ohne Zone.js. Für Zone.js muss `provideZoneChangeDetection` eingetragen sein (die Migration macht das). `ignoreChangesOutsideZone` entfernt |
+
+**`ngZone: 'noop'`** steht noch in `BootstrapOptions`, laut API deprecated seit v20.2. Für NgModule-Apps gibt es heute `provideZoneChangeDetection()` als `applicationProviders` von `bootstrapModule()`, und ohne Angabe ist auch dort zoneless der Standard. Wie `bootstrapApplication` und `bootstrapModule` zusammenhängen, steht in [Bootstrap und Standalone](/angular/bootstrap-standalone/).

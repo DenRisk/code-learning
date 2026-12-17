@@ -1,0 +1,1148 @@
+---
+title: 'Asynchrone Daten: resource(), rxResource() und httpResource()'
+navTitle: resource und httpResource
+topic: angular
+group: signals
+summary: 'Daten vom Server abhängig von Signals laden, ohne Lade-Flags, Fehler und Abbrüche selbst zu bauen. Am Beispiel einer Produktsuche: warum der Weg mit effect() Race Conditions erzeugt, resource() mit params und loader, die sechs Status, Abbruch per AbortSignal, httpResource() mit parse, Speichern mit HttpClient, Fehler und Wiederholen mit rxResource() und retry(), die Entscheidung zwischen Ressource, HttpClient und toSignal() und zuletzt Streaming, SSR, chain() und debounced().'
+level: Fortgeschritten
+tags: [resource, httpResource, rxResource, Race Conditions, Ladezustand]
+cheatsheet:
+  - 'Eine Ressource macht aus einer asynchronen Aufgabe Signals: `value()`, `status()`, `error()`, `isLoading()`, `hasValue()`. `resource()`, `rxResource()` und `httpResource()` sind seit v22.0 stabil (v19 bis v21 experimentell).'
+  - '`params` ist reaktiv wie `computed()`. Ändert sich ein gelesenes Signal, startet ein neuer Load. Der `loader` läuft `untracked`: Signals darin lösen nichts aus.'
+  - '`params` liefert `undefined` → kein Load, `status()` ist `idle`. Ein Objekt wie `{ q: undefined }` ist nicht `undefined`.'
+  - 'Interview: Keine Race Conditions, weil die Ressource den alten Load per `abortSignal` abbricht und späte Antworten verwirft, auch wenn der Loader das Signal ignoriert.'
+  - 'Interview: Sechs Status. Bei `loading` (neue params) ist `value()` der `defaultValue`, bei `reloading` (`reload()`) der alte Wert, bei `error` wirft `value()`. Darum im Template zuerst `hasValue()`.'
+  - '`set()` und `update()` → Status `local`, ein laufender Load wird abgebrochen. `reload()` gibt `false` zurück, wenn die Ressource `idle` ist oder schon lädt.'
+  - '`httpResource()` schickt über `HttpClient`: Interceptors, Tests und Transfer Cache gelten. Der Request startet sofort (eager), nicht erst beim `subscribe()`.'
+  - 'Interview: Ressourcen lesen nur. POST, PUT und DELETE schickst du mit `HttpClient`, danach `reload()` oder `update()`.'
+  - 'Abgrenzung: `httpResource()` für GET, `rxResource()` für Observables und RxJS-Operatoren wie `retry()`, `resource()` für Promises. Entprellen und Kombinieren von Strömen bleibt bei RxJS.'
+terms:
+  - { term: 'Ressource (Resource)', definition: 'Ein Objekt, das eine asynchrone Aufgabe (meist einen Request) als Signals zeigt: Wert, Status, Fehler. Es lädt neu, wenn sich seine params ändern.' }
+  - { term: 'params', definition: 'Reaktive Funktion einer Ressource. Sie liest Signals und liefert den Wert, mit dem der Loader arbeitet. In v19 hieß sie request.' }
+  - { term: 'Loader', definition: 'Asynchrone Funktion, die für die aktuellen params einen Wert holt und ein Promise zurückgibt. Bei rxResource heißt sie stream und gibt ein Observable zurück.' }
+  - { term: 'Race Condition', definition: 'Ein Wettrennen: Zwei Requests laufen gleichzeitig, und die ältere Antwort kommt zuletzt an. Sie überschreibt dann das richtige Ergebnis.' }
+  - { term: 'AbortSignal', definition: 'Signal aus der Web-API, über das ein laufender Vorgang abgebrochen wird. fetch() bricht den Request ab, wenn es feuert. Nicht zu verwechseln mit einem Angular-Signal.' }
+  - { term: 'Status local', definition: 'Der Wert der Ressource wurde mit set() oder update() von Hand gesetzt, nicht vom Loader.' }
+  - { term: 'Eager', definition: 'Sofort. httpResource() startet den Request, sobald es params hat, ohne auf ein subscribe() zu warten.' }
+  - { term: 'Mutation', definition: 'Ein Request, der auf dem Server etwas ändert: POST, PUT, PATCH, DELETE. Gehört nicht in eine Ressource.' }
+  - { term: 'Transfer Cache', definition: 'Beim Server-Rendering speichert HttpClient Antworten im HTML. Der Browser nimmt sie beim ersten Rendern, statt neu zu fragen.' }
+related:
+  - angular/signals-grundlagen
+  - angular/effects-linked-signal
+  - angular/signals-und-rxjs
+  - angular/dynamische-komponenten
+  - angular/httpclient
+  - angular/interceptors
+  - angular/api-schicht
+  - angular/higher-order-mapping
+  - angular/rxjs-fehler-cleanup
+  - angular/hydration
+  - angular/ssr-praxis
+  - angular/error-handling
+  - angular/http-router-tests
+  - angular/state-strategie
+  - performance/requests-planen
+interview:
+  - question: 'Was ist `resource()` und welches Problem löst es?'
+    level: leicht
+    kind: Definition
+    short: |
+      `resource()` verbindet Signals mit asynchronen Daten. Ich gebe eine reaktive `params`-Funktion und einen `loader`. Ändern sich die params, lädt die Ressource neu, bricht den alten Load ab und zeigt Wert, Status und Fehler als Signals. Lade-Flags, Fehler-Signals und Abbruch muss ich nicht mehr selbst bauen.
+    detail: |
+      Signals sind synchron, ein Request nicht. Ohne Ressource baut man das meist mit `effect()`: Signal lesen, Request starten, Ergebnis in ein zweites Signal schreiben, dazu `loading` und `error` von Hand. Das hat drei Probleme: alte Antworten können neue überschreiben, nichts bricht ab, und die Flags laufen auseinander.
+
+      Die Ressource kapselt das: `value()`, `status()` (`idle`, `loading`, `reloading`, `resolved`, `error`, `local`), `error()`, `isLoading()`, `hasValue()`, dazu `reload()` und `set()`. Seit v22.0 stabil (geprüft Dezember 2026, Angular 22.3).
+    pitfalls:
+      - 'Ressourcen für Speichern nehmen. Laut API-Doku sind sie für Lese-Operationen gedacht.'
+      - 'Glauben, eine Ressource cacht Ergebnisse über Komponenten hinweg. Sie hält nur ihren aktuellen Wert.'
+  - question: 'Wann nimmst du `resource()`, `rxResource()` oder `httpResource()`?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `httpResource()` für einfache GET-Requests: kürzester Code, Interceptors und Transfer Cache gelten. `rxResource()`, wenn ich schon ein Observable habe oder Operatoren wie `retry()` brauche. `resource()` für Promise-APIs: `fetch`, IndexedDB, ein fremdes SDK.
+    detail: |
+      Alle drei liefern eine Ressource mit denselben Signals. Sie unterscheiden sich nur darin, wie der Wert entsteht:
+
+      - `resource({ params, loader })`: `loader` gibt ein Promise zurück und bekommt `{ params, abortSignal, previous }`.
+      - `rxResource({ params, stream })`: `stream` gibt ein Observable zurück. Beim Abbruch meldet sich die Ressource ab.
+      - `httpResource(() => url)`: baut den Request selbst und schickt ihn über `HttpClient`. Dazu `statusCode()`, `headers()` und `progress()`.
+
+      Nicht passend sind alle drei für Mutationen und für Abläufe über die Zeit wie Entprellen. Dafür bleibt `HttpClient` mit RxJS.
+    pitfalls:
+      - '`fetch()` in `resource()` nehmen, obwohl die App Interceptors hat. `fetch` läuft an ihnen vorbei.'
+  - question: 'Was ist hier falsch?'
+    level: schwer
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        export class ProductSearch {
+          private readonly http = inject(HttpClient);
+          readonly query = signal('');
+          readonly results = signal<Product[]>([]);
+          readonly loading = signal(false);
+
+          constructor() {
+            effect(() => {
+              const q = this.query();
+              this.loading.set(true);
+              this.http.get<Product[]>('/api/products', { params: { q } }).subscribe((list) => {
+                this.results.set(list);
+                this.loading.set(false);
+              });
+            });
+          }
+        }
+    short: |
+      Tippt jemand schnell, laufen mehrere Requests parallel. Nichts bricht sie ab, und die zuletzt ankommende Antwort gewinnt, auch wenn sie zu einer alten Eingabe gehört. `loading` wird schon bei der ersten Antwort `false`. Fehler sieht niemand. Lösung: eine `httpResource()` mit `query()` in der Request-Funktion.
+    detail: |
+      - **Race Condition:** kein Abbruch, kein Verwerfen alter Antworten.
+      - **Flags von Hand:** `loading` stimmt nicht, wenn mehrere Requests laufen. Ein `error`-Signal fehlt ganz.
+      - **Zerstören:** Wird die Komponente während eines Requests zerstört, läuft er weiter.
+      - **Effect für Zustand:** Laut Signals-Guide sind Effects für Wirkungen nach außen gedacht, nicht zum Weiterreichen von Zustand.
+
+      `httpResource()` bricht den alten Request ab, sobald sich `query()` ändert, verwirft späte Antworten und liefert `isLoading()` und `error()`. Mit der Komponente wird auch die Ressource zerstört.
+    pitfalls:
+      - 'Das Problem mit `debounceTime` „lösen“. Das macht das Rennen seltener, aber nicht unmöglich.'
+  - question: 'Was gibt dieser Code aus?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        readonly query = signal('tee');
+        readonly results = httpResource<Product[]>(() =>
+          this.query() ? { url: '/api/products', params: { q: this.query() } } : undefined,
+        );
+
+        // später, die Ressource ist resolved:
+        this.query.set('');
+        console.log(this.results.status(), this.results.value(), this.results.reload());
+    short: |
+      `idle undefined false`. Liefert die Request-Funktion `undefined`, schickt die Ressource nichts und wird `idle`. `value()` fällt auf den `defaultValue` zurück, hier `undefined`. `reload()` gibt im Status `idle` `false` zurück.
+    detail: |
+      Laut Guide läuft der Loader nicht, wenn params `undefined` liefert, und der Status wird `idle`. Laut API-Doku gibt `reload()` `false` zurück, wenn ein Reload unnötig oder nicht möglich ist, z.B. während schon geladen wird oder wenn params `undefined` liefert. Ein laufender Request wird dabei abgebrochen.
+    pitfalls:
+      - 'Erwarten, dass `value()` die alten Treffer behält. Das tut es nur bei `reloading`.'
+  - question: 'Warum soll man `httpResource()` nicht für POST oder PUT nehmen?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Eine Ressource ist reaktiv und eager: Sie schickt den Request, sobald sich ihre Signals ändern, und bricht ihn ab, wenn sie sich wieder ändern oder die Komponente zerstört wird. Beim Speichern will ich das Gegenteil: genau einmal, auf Klick, nie still abgebrochen. Die Doku rät dafür ausdrücklich zu `HttpClient`.
+    detail: |
+      Die API-Doku von `resource()` sagt: gedacht für Lese-Operationen. Sie bricht laufende Loads ab, wenn sie zerstört wird oder neue params kommen, und das kann Mutationen vorzeitig abbrechen. Der httpResource-Guide rät: Für POST oder PUT direkt `HttpClient` nehmen.
+
+      Praxis: `this.http.post(...)` im Klick-Handler, danach `results.reload()` oder `results.update(...)` für eine sofortige Anzeige.
+    pitfalls:
+      - 'Ein Signal `saveRequest` setzen, damit eine `httpResource` speichert. Jede Änderung speichert erneut, eine schnelle zweite Änderung bricht die erste ab.'
+  - question: 'Wie verhindert eine Ressource Race Conditions, auch wenn der Loader das `abortSignal` ignoriert?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Auf zwei Wegen. Bei neuen params bricht sie den alten Load über das `AbortSignal` ab. Kommt die alte Antwort trotzdem an, prüft sie: Ist der Load abgebrochen oder gehört er nicht mehr zu den aktuellen params, wird das Ergebnis verworfen. Das `abortSignal` spart also Netz, die Richtigkeit hängt nicht davon ab.
+    detail: |
+      Interna, Stand Angular 22.3: Ein interner `effect` startet den Loader. Vor jedem neuen Load ruft er `abort()` auf dem alten `AbortController` auf. Nach dem `await` prüft er `abortSignal.aborted` und ob der Request noch der aktuelle ist. Nur dann setzt er `resolved` oder `error`.
+
+      Ignoriert der Loader das Signal, läuft der alte Request im Netz zu Ende. Das kostet Bandbreite, die Anzeige bleibt aber richtig. Bei `httpResource()` und `rxResource()` meldet die Ressource sich beim Abbruch vom Observable ab, `HttpClient` bricht den Request dann ab.
+    pitfalls:
+      - 'Denken, ohne `abortSignal` im `fetch` gäbe es wieder Race Conditions.'
+exercises:
+  - title: Status vorhersagen
+    task: |
+      Die Suche hat gerade „tee“ geladen (`resolved`, drei Treffer). Dann passiert nacheinander: (1) `results.reload()`, (2) während des Reloads `query.set('kanne')`, (3) der Server antwortet für „kanne“ mit HTTP 500. Was zeigen `status()` und `value()` nach jedem Schritt?
+    goal: |
+      Du kannst für alle drei Schritte Status und Wert nennen und begründen.
+    hint: |
+      `reloading` behält den alten Wert, `loading` nicht. Und was macht `value()` im Fehlerfall?
+    solution:
+      lang: text
+      code: |
+        (1) reloading  → value(): die drei Treffer für „tee“
+        (2) loading    → value(): undefined (Reload für „tee“ abgebrochen)
+        (3) error      → value(): wirft, error(): HttpErrorResponse
+    explanation: |
+      `reload()` lädt für dieselben params neu, darum bleibt der alte Wert sichtbar. Neue params sind etwas anderes: Der alte Load wird abgebrochen, und `value()` fällt auf den `defaultValue` zurück. Im Status `error` wirft `value()`, darum gehört `hasValue()` vor jeden Lesezugriff im Template.
+  - title: Lade-Effect reparieren
+    task: |
+      Die Suche lädt per `effect()`. Bei schnellem Tippen zeigt sie manchmal alte Treffer, und Fehler sieht niemand. Bau sie auf `httpResource()` um. Eine leere Suche soll nichts laden.
+    start:
+      lang: ts
+      code: |
+        export class ProductSearch {
+          private readonly http = inject(HttpClient);
+          readonly query = signal('');
+          readonly results = signal<Product[]>([]);
+
+          constructor() {
+            effect(() => {
+              this.http.get<Product[]>('/api/products', { params: { q: this.query() } })
+                .subscribe((list) => this.results.set(list));
+            });
+          }
+        }
+    goal: |
+      Kein `effect()`, keine eigenen Signals für Ergebnis und Laden. Es erscheinen immer die Treffer der aktuellen Eingabe. Leere Eingabe: kein Request.
+    hint: |
+      Die Request-Funktion darf `undefined` zurückgeben.
+    solution:
+      lang: ts
+      code: |
+        export class ProductSearch {
+          readonly query = signal('');
+          readonly results = httpResource<Product[]>(() => {
+            const q = this.query();
+            return q ? { url: '/api/products', params: { q } } : undefined; // leer = idle
+          });
+        }
+    explanation: |
+      `httpResource()` bricht den alten Request ab, sobald sich `query()` ändert, und verwirft späte Antworten. `undefined` führt zu `idle`, also zu keinem Request. `HttpClient` muss nicht mehr injiziert werden, die Ressource holt ihn selbst. Im Template zeigst du dann `hasValue()`, `error()` und `isLoading()`.
+  - title: Antwort mit parse prüfen
+    task: |
+      Die API liefert `price` manchmal als String. Ergänze die Ressource so, dass `value()` immer Zahlen enthält und eine Antwort ohne `name` zum Status `error` führt.
+    start:
+      lang: ts
+      code: |
+        readonly results = httpResource<Product[]>(() => /* … wie oben … */);
+    goal: |
+      `price` ist immer eine Zahl. Kaputte Daten erscheinen als Fehler, nicht still in der Liste.
+    hint: |
+      Option `parse` im zweiten Argument. `z.number({ coerce: true })` wandelt Strings in Zahlen.
+    solution:
+      lang: ts
+      code: |
+        const productSchema = z.object({
+          id: z.string(),
+          name: z.string(),
+          price: z.number({ coerce: true }), // "4.90" → 4.9
+        });
+
+        readonly results = httpResource(() => /* … wie oben … */, {
+          parse: z.array(productSchema).parse, // Rückgabetyp = Typ von value()
+          defaultValue: [],
+        });
+    explanation: |
+      Laut Guide bestimmt der Rückgabetyp von `parse` den Typ von `value()`, das Generic `<Product[]>` fällt weg. Wirft `parse`, fängt die Ressource den Fehler: `status()` wird `error`, `error()` enthält den Zod-Fehler. Mit `defaultValue: []` ist `value()` nie `undefined`.
+  - title: 'Architektur: Favorit speichern'
+    task: |
+      Ein Kollege will Favoriten so speichern: ein Signal `favoriteToSave` setzen, das eine `httpResource` mit `method: 'POST'` auslöst. Entscheide und begründe, wie du es baust.
+    goal: |
+      Speichern läuft genau einmal pro Klick. Danach zeigt die Liste den Favoriten.
+    solution:
+      lang: ts
+      code: |
+        private readonly http = inject(HttpClient);
+
+        markFavorite(id: string) {
+          this.http.post('/api/favorites', { id }).subscribe({
+            next: () =>
+              this.results.update((list) =>
+                list.map((p) => (p.id === id ? { ...p, favorite: true } : p)),
+              ), // Status local, sofort sichtbar
+            error: (e) => this.showError(e),
+          });
+        }
+    explanation: |
+      Eine Ressource schickt, sobald sich ihre Signals ändern, und bricht ab, wenn sie sich wieder ändern. Ein schneller zweiter Klick würde den ersten POST abbrechen. `HttpClient` schickt genau einmal, was du aufrufst. `update()` zeigt das Ergebnis sofort (Status `local`). Wer lieber den Server-Stand sieht, ruft stattdessen `results.reload()` auf.
+quiz:
+  - question: 'Die Ressource ist im Status `error`. Was passiert bei `results.value()`?'
+    kind: Vorhersage
+    options:
+      - 'Es liefert `undefined`.'
+      - 'Es liefert den letzten guten Wert.'
+      - 'Es wirft einen Fehler.'
+      - 'Es liefert das Error-Objekt.'
+    answer: 2
+    explanation: |
+      Laut API-Doku von `ResourceStatus` wirft `value()` im Status `error`. `undefined` gibt es bei `idle` und `loading`, den alten Wert nur bei `reloading`, und den Fehler selbst liefert `error()`, nicht `value()`.
+  - question: 'Die Suche ist `resolved` mit drei Treffern. Du rufst `reload()` auf. Was zeigen `status()` und `value()`, solange geladen wird?'
+    kind: Vorhersage
+    options:
+      - '`loading` und `undefined`'
+      - '`reloading` und die drei Treffer'
+      - '`reloading` und `undefined`'
+      - '`resolved` und die drei Treffer'
+    answer: 1
+    explanation: |
+      `reload()` lädt für dieselben params neu, `value()` behält laut Guide den vorherigen Wert. `loading` mit `undefined` wäre die Folge neuer params. `resolved` bleibt es nicht, weil der Loader wieder läuft.
+  - question: '`params` liefert `{ q: this.query() }`, und `query()` ist `undefined`. Was passiert?'
+    options:
+      - 'Die Ressource wird `idle`, der Loader läuft nicht.'
+      - 'Der Loader läuft mit `{ q: undefined }`.'
+      - 'Angular wirft beim Erzeugen einen Fehler.'
+      - 'Die Ressource wird `error`.'
+    answer: 1
+    explanation: |
+      Nur wenn params **selbst** `undefined` ist, bleibt die Ressource `idle`. Das Missverständnis: Angular schaut nicht in das Objekt hinein. Ein Objekt mit `undefined` darin ist ein gültiger Wert, der Guide weist genau darauf hin.
+  - question: '`httpResource()` schickt den Request erst, wenn jemand `value()` liest.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Laut Guide startet `httpResource()` eager, also sofort. Das Missverständnis kommt von `HttpClient`: Dessen Observable startet erst beim `subscribe()`.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        readonly results = rxResource({
+          params: () => this.query(),
+          stream: ({ params }) =>
+            this.api.search(params).pipe(catchError(() => EMPTY)),
+        });
+    options:
+      - '`rxResource` kennt keine Option `stream`.'
+      - 'Bei einem Fehler endet das Observable ohne Wert. Angular wirft NG0991.'
+      - '`catchError` ist in `rxResource` verboten.'
+      - 'Nichts, Fehler werden so sauber verschluckt.'
+    answer: 1
+    explanation: |
+      Laut API-Doku muss das Observable einen Wert oder einen Fehler liefern, bevor es endet. `EMPTY` endet ohne beides: NG0991. `stream` ist seit v20 der richtige Name, und `catchError` ist erlaubt, wenn es einen Ersatzwert liefert: `catchError(() => of([]))`.
+  - question: 'Während ein Load läuft, rufst du `results.update(...)` auf. Was passiert?'
+    options:
+      - 'Der Load läuft weiter und überschreibt danach den lokalen Wert.'
+      - 'Der Status wird `local`, der laufende Load wird abgebrochen.'
+      - '`update()` ist während eines Loads nicht erlaubt und wirft.'
+      - 'Der Wert wird erst nach dem Load gesetzt.'
+    answer: 1
+    explanation: |
+      `set()` und `update()` setzen den Status `local`, und laut Quellcode bricht die Ressource dabei einen laufenden Load ab. Ein lokaler Wert wird also nicht still überschrieben. Erst neue params oder `reload()` laden wieder vom Server.
+  - question: 'Die Ressource lädt Treffer und liest im **Loader** zusätzlich `this.sort()`. Der Nutzer ändert die Sortierung. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Die Ressource lädt neu.'
+      - 'Nichts, der Loader läuft untracked. Erst die nächste Änderung von `query()` nimmt die neue Sortierung mit.'
+      - 'Angular wirft, weil im Loader keine Signals gelesen werden dürfen.'
+      - 'Die Ressource wird `reloading`.'
+    answer: 1
+    explanation: |
+      Laut Quellcode läuft der Loader `untracked`: Nur `params` ist reaktiv. Lesen ist erlaubt, löst aber nichts aus. Richtig ist `params: () => ({ q: this.query(), sort: this.sort() })`.
+  - question: 'Die App rendert auf dem Server. Welche Aussagen stimmen? (Mehrere richtig)'
+    options:
+      - '`httpResource()` geht über `HttpClient`, also gilt dessen Transfer Cache: Der Browser übernimmt die Server-Antwort.'
+      - '`resource()` mit `fetch` übernimmt Server-Daten nur, wenn du eine `id` angibst.'
+      - 'Eine `id` ist für Daten einzelner Nutzer unbedenklich.'
+      - 'Ressourcen laufen auf dem Server gar nicht.'
+    answer: [0, 1]
+    explanation: |
+      Der SSR-Guide beschreibt den Transfer Cache von `HttpClient`, `httpResource()` liest ihn beim Start. Für `resource()` gibt es seit v22 die Option `id` (`TransferState`). Falsch ist die dritte Aussage: Der Wert steht im HTML und kann in einem Cache landen. Und Ressourcen laufen auf dem Server sehr wohl, der Server wartet sogar auf sie.
+sources:
+  - { title: 'Angular: Async reactivity with resources', url: 'https://angular.dev/guide/signals/resource' }
+  - { title: 'Angular: Reactive data fetching with httpResource', url: 'https://angular.dev/guide/http/http-resource' }
+  - { title: 'Angular API: resource (stabil seit v22.0)', url: 'https://angular.dev/api/core/resource' }
+  - { title: 'Angular API: ResourceStatus', url: 'https://angular.dev/api/core/ResourceStatus' }
+  - { title: 'Angular API: rxResource', url: 'https://angular.dev/api/core/rxjs-interop/rxResource' }
+  - { title: 'Angular API: RxResourceOptions (stream, NG0991)', url: 'https://angular.dev/api/core/rxjs-interop/RxResourceOptions' }
+  - { title: 'Angular API: httpResource', url: 'https://angular.dev/api/common/http/httpResource' }
+  - { title: 'Angular API: HttpResourceOptions (parse, defaultValue, injector)', url: 'https://angular.dev/api/common/http/HttpResourceOptions' }
+  - { title: 'Angular API: HttpResourceRef (statusCode, headers, progress)', url: 'https://angular.dev/api/common/http/HttpResourceRef' }
+  - { title: 'Angular: RxJS interop with signals (toSignal, rxResource)', url: 'https://angular.dev/ecosystem/rxjs-interop' }
+  - { title: 'Angular: Debouncing signals with debounced', url: 'https://angular.dev/guide/signals/debounced' }
+  - { title: 'Angular: Server-side rendering (Caching data when using HttpClient)', url: 'https://angular.dev/guide/ssr' }
+  - { title: 'Angular: Making HTTP requests (Abbruch beim unsubscribe)', url: 'https://angular.dev/guide/http/making-requests' }
+  - { title: 'Angular: NG0991', url: 'https://angular.dev/errors/NG0991' }
+  - { title: 'Angular v21 API: resource (experimentell seit v19.0)', url: 'https://v21.angular.dev/api/core/resource' }
+  - { title: 'Angular v19 Guide: resource mit request und loader', url: 'https://v19.angular.dev/guide/signals/resource' }
+  - { title: 'Angular-Quellcode 22.3.x: resource.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/resource/resource.ts' }
+  - { title: 'Angular-Quellcode 22.3.x: httpResource (common/http/src/resource.ts)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/common/http/src/resource.ts' }
+  - { title: 'Angular-Quellcode 22.3.x: rx_resource.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/rxjs-interop/src/rx_resource.ts' }
+  - { title: 'MDN: AbortSignal', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal' }
+  - { title: 'RxJS: retry', url: 'https://rxjs.dev/api/operators/retry' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import {
+  RaceLabPlayground,
+  StatusAutomatPlayground,
+  RetryPlayground,
+} from '@/components/react/demos/angular/ResourcePlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Eine **Ressource** (resource) lädt Daten abhängig von Signals und zeigt das Ergebnis wieder als Signals: den Wert, ob gerade geladen wird, und ob etwas schiefging.
+
+Warum braucht man das? Signals sind **synchron**: `query()` liefert sofort einen Wert. Daten vom Server kommen aber **später**. Dazwischen gibt es Zustände: Es lädt, es ist fertig, es ist schiefgegangen. Und wenn sich die Eingabe ändert, während noch geladen wird, muss jemand die alte Anfrage stoppen.
+
+Diese Lektion baut dafür ein Beispiel Schritt für Schritt auf: eine **Produktsuche in einem Teeshop**. Erst mit Signals, dann der naive Weg mit `effect()`, dann mit Ressourcen, am Ende mit Speichern, Fehlerbehandlung und Wiederholen.
+
+**Status, geprüft Dezember 2026, Angular 22.3:** `resource`, `rxResource` und `httpResource` sind **stabil seit v22.0**. Vorher waren sie **experimentell**: `resource` und `rxResource` seit v19.0, `httpResource` seit v19.2.
+
+## Schritt 1: Ein Suchfeld mit Signal
+
+Wir starten mit dem, was du schon kennst: Ein Signal hält die Eingabe (vereinfacht, ohne Imports und Styles).
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-product-search',
+  template: `
+    <input #box (input)="query.set(box.value)" placeholder="Suche" />
+    <p>Du suchst: {{ query() }}</p>
+  `,
+})
+export class ProductSearch {
+  query = signal('');
+}
+```
+
+</div>
+
+- **Zeile 4:** Jede Eingabe setzt das Signal. `#box` ist eine Template-Variable für das Input-Element.
+- **Zeile 5:** Das Template liest `query()`. Ändert sich das Signal, aktualisiert Angular genau diese Stelle.
+- **Zeile 9:** `signal('')` ist synchron: Wer `query()` aufruft, bekommt sofort den aktuellen Text.
+
+Jetzt sollen Treffer vom Server erscheinen. Der erste Gedanke ist ein `computed()`. Das geht nicht:
+
+```ts
+// funktioniert nicht: computed() muss sofort einen Wert liefern
+results = computed(() => fetch(`/api/products?q=${this.query()}`)); // ein Promise, keine Treffer
+```
+
+`computed()` rechnet synchron. Es kann nicht auf eine Antwort warten, es liefert hier nur ein Promise. Wie Signals und `computed()` arbeiten, steht in [Signals](/angular/signals-grundlagen/).
+
+## Schritt 2: Der naive Weg mit effect()
+
+Der nächste Gedanke: Ein `effect()` liest die Eingabe, startet einen Request und schreibt das Ergebnis in ein zweites Signal. Dazu ein Signal für „lädt“.
+
+<div className="code-num">
+
+```ts
+export class ProductSearch {
+  private http = inject(HttpClient);
+  query = signal('');
+  results = signal<Product[]>([]);
+  loading = signal(false);
+
+  constructor() {
+    effect(() => {
+      const q = this.query();
+      this.loading.set(true);
+      this.http.get<Product[]>('/api/products', { params: { q } }).subscribe((list) => {
+        this.results.set(list);
+        this.loading.set(false);
+      });
+    });
+  }
+}
+```
+
+</div>
+
+- **Zeile 8–9:** Der Effect liest `query()`. Bei jeder Eingabe läuft er neu.
+- **Zeile 11:** Jeder Lauf startet einen **eigenen** Request. Nichts stoppt den vorherigen.
+- **Zeile 12:** Jede Antwort schreibt in `results`, egal zu welcher Eingabe sie gehört. Es gewinnt die, die **zuletzt ankommt**.
+- **Zeile 13:** `loading` wird bei der **ersten** Antwort `false`, auch wenn noch zwei Requests laufen.
+- **Was fehlt:** Es gibt keinen Fehlerzweig. Scheitert ein Request, zeigt die Oberfläche nichts davon.
+
+Das Hauptproblem heißt **Race Condition** (Wettrennen): Der Server antwortet nicht unbedingt in der Reihenfolge der Anfragen. Tippt jemand „t“, „te“, „tee“, kann die Antwort für „t“ zuletzt ankommen und die richtige überschreiben.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 156" role="img" aria-labelledby="ngrs-race-title">
+    <title id="ngrs-race-title">Zeitachse von 0 bis 2 Sekunden. Drei Requests: t startet bei 0 und braucht 2 Sekunden, te startet bei 0,2 und braucht 1,1 Sekunden, tee startet bei 0,4 und braucht 0,5 Sekunden. Die Antworten kommen in der Reihenfolge tee, te, t an. Ohne Abbruch zeigt die Liste am Ende die Treffer für t, obwohl tee eingegeben ist.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <g fill="#4a3a55" fontSize="10.5" textAnchor="middle">
+        <text x="60" y="14">0 s</text><text x="200" y="14">1 s</text><text x="340" y="14">2 s</text>
+      </g>
+      <g stroke="#8c7799" strokeDasharray="3 3">
+        <path d="M60 20 V118" /><path d="M200 20 V118" /><path d="M340 20 V118" />
+      </g>
+      <g fontFamily="ui-monospace, monospace" fill="#1e1226">
+        <text x="6" y="40">„t“</text><text x="6" y="72">„te“</text><text x="6" y="104">„tee“</text>
+      </g>
+      <rect x="60" y="28" width="280" height="16" rx="4" fill="#a8380b" />
+      <rect x="88" y="60" width="154" height="16" rx="4" fill="#c21366" />
+      <rect x="116" y="92" width="70" height="16" rx="4" fill="#0e5c4b" />
+      <g fill="#1e1226" fontSize="10.5">
+        <text x="190" y="104">1. Antwort</text>
+        <text x="246" y="72">2. Antwort</text>
+        <text x="336" y="56" textAnchor="end">3. Antwort, zuletzt</text>
+      </g>
+      <rect x="6" y="126" width="348" height="26" rx="6" fill="#fbe9df" stroke="#a8380b" />
+      <text x="16" y="143" fill="#1e1226">Eingabe „tee“, Liste zeigt aber Treffer für „t“</text>
+    </g>
+  </svg>
+  <figcaption>Ausgedachte Laufzeiten. Ohne Abbruch gewinnt die Antwort, die zuletzt ankommt.</figcaption>
+</figure>
+
+Probier es aus. Variante A ist der Effect von oben. Variante B ist eine kleine Ressource mit Abbruch, so wie sie Schritt 3 einführt:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <RaceLabPlayground />
+</div>
+
+In Variante A hängt das Ergebnis vom Zufall ab. In Variante B zählt immer nur die letzte Eingabe.
+
+<Deeper>
+- **Warum nicht einfach entprellen?** `debounceTime` macht das Rennen seltener, weil weniger Requests starten. Eine langsame Antwort kann aber trotzdem nach einer schnellen ankommen. Entprellen spart Requests, Abbrechen sorgt für Richtigkeit.
+- **Effect für Zustand:** Laut Signals-Guide sind Effects für Wirkungen nach außen gedacht (Logging, `localStorage`, eine fremde Bibliothek). Zustand von einem Signal ins nächste zu kopieren ist ein bekanntes Antipattern, siehe [effect(), linkedSignal() und wann was](/angular/effects-linked-signal/).
+- **Allgemein:** Race Conditions bei Requests, auch in React, erklärt [Requests planen](/performance/requests-planen/).
+</Deeper>
+
+## Schritt 3: resource() mit params und loader
+
+Die Ressource ersetzt Effect, Ergebnis-Signal und Lade-Flag. Du sagst ihr nur zwei Dinge: **was** geladen werden soll (`params`) und **wie** (`loader`). Neu ist alles ab Zeile 6:
+
+<div className="code-num">
+
+```ts
+import { Component, resource, signal } from '@angular/core';
+
+export class ProductSearch {
+  query = signal('');
+
+  results = resource({
+    params: () => this.query(),
+    loader: ({ params, abortSignal }) =>
+      fetch(`/api/products?q=${encodeURIComponent(params)}`, { signal: abortSignal })
+        .then((res) => res.json() as Promise<Product[]>),
+  });
+}
+```
+
+</div>
+
+- **Zeile 1:** `resource` kommt aus `@angular/core`. Status: **stabil seit v22.0**.
+- **Zeile 6:** Die Ressource ist ein normales Feld. Dort hat Angular einen **Injection Context**, den sie braucht (sie legt intern einen Effect an). Außerhalb gibst du die Option `injector` mit.
+- **Zeile 7:** `params` ist reaktiv wie `computed()`. Angular merkt sich, dass hier `query()` gelesen wird. Ändert sich die Eingabe, startet ein neuer Load.
+- **Zeile 8:** Der Loader bekommt ein Objekt. `params` ist der Wert aus Zeile 7, `abortSignal` meldet, wenn dieser Load abgebrochen wird. Das `abortSignal` ist eine Web-API, kein Angular-Signal.
+- **Zeile 9:** Gibst du `abortSignal` an `fetch`, bricht der Browser den Request im Netz ab.
+- **Zeile 10:** Der Loader gibt ein Promise zurück. Sein Ergebnis landet in `results.value()`.
+
+**Was Angular automatisch tut:** den Loader starten, einen alten Load abbrechen, Status und Fehler pflegen, beim Zerstören der Komponente aufräumen. **Was du tust:** sagen, was geladen wird, und den Wert im Template zeigen.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 150" role="img" aria-labelledby="ngrs-k-title">
+    <title id="ngrs-k-title">Datenfluss der Produktsuche. Links das Signal query. Es geht in params, das wie computed reaktiv ist. params gibt den Text an den loader, der asynchron lädt. Rechts kommen Signals heraus: value, status, error, isLoading. Ändert sich query, startet der Ablauf neu und der alte Load wird abgebrochen.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="4" y="44" width="70" height="40" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="39" y="61" textAnchor="middle" fill="#1e1226" fontWeight="700">Signal</text>
+      <text x="39" y="76" textAnchor="middle" fill="#4a3a55" fontFamily="ui-monospace, monospace" fontSize="10.5">query()</text>
+      <rect x="92" y="44" width="72" height="40" rx="8" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5" />
+      <text x="128" y="61" textAnchor="middle" fill="#1e1226" fontWeight="700">params</text>
+      <text x="128" y="76" textAnchor="middle" fill="#4a3a55">reaktiv</text>
+      <rect x="182" y="44" width="72" height="40" rx="8" fill="#fdf0d5" stroke="#a8380b" strokeWidth="1.5" />
+      <text x="218" y="61" textAnchor="middle" fill="#1e1226" fontWeight="700">loader</text>
+      <text x="218" y="76" textAnchor="middle" fill="#4a3a55">asynchron</text>
+      <rect x="272" y="14" width="84" height="122" rx="8" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.5" />
+      <g fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">
+        <text x="282" y="38">value()</text>
+        <text x="282" y="62">status()</text>
+        <text x="282" y="86">error()</text>
+        <text x="282" y="110">isLoading()</text>
+      </g>
+      <g stroke="#1e1226" strokeWidth="1.3" fill="none">
+        <path d="M74 64 H88" markerEnd="url(#ngrs-arr)" />
+        <path d="M164 64 H178" markerEnd="url(#ngrs-arr)" />
+        <path d="M254 64 H268" markerEnd="url(#ngrs-arr)" />
+      </g>
+      <path d="M218 90 C218 126 128 126 128 90" stroke="#c21366" strokeWidth="1.3" strokeDasharray="4 3" fill="none" markerEnd="url(#ngrs-arr-m)" />
+      <text x="173" y="138" textAnchor="middle" fill="#c21366">neue Eingabe: alter Load wird abgebrochen</text>
+    </g>
+    <defs>
+      <marker id="ngrs-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+      <marker id="ngrs-arr-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#c21366" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Schema nach dem Resource-Guide von angular.dev.</figcaption>
+</figure>
+
+Bekanntes und Neues nebeneinander:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>computed(): synchron</span></p>
+
+```ts
+count = computed(() =>
+  this.query().length,
+);
+// count() → sofort eine Zahl
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>resource(): asynchron</span></p>
+
+```ts
+results = resource({
+  params: () => this.query(),
+  loader: ({ params }) => search(params),
+});
+// results.value() → erst undefined, dann Treffer
+```
+
+</div>
+</div>
+
+Gemeinsam ist beiden: Sie lesen Signals und reagieren auf deren Änderung. Der Unterschied: `computed()` liefert das Ergebnis im selben Moment. Die Ressource liefert **sofort einen Zustand** („lädt“) und **später den Wert**. Darum hat sie mehr als ein Signal.
+
+## Schritt 4: Status im Template zeigen, leere Suche
+
+Zwei Dinge fehlen noch: Eine leere Eingabe soll nichts laden, und das Template soll Laden und Fehler zeigen. Neu ist nur Zeile 2 in `params`:
+
+```ts
+results = resource({
+  params: () => this.query() || undefined, // neu: leer = nichts laden
+  loader: ({ params, abortSignal }) => /* wie in Schritt 3 */,
+});
+```
+
+Liefert `params` `undefined`, läuft der Loader **nicht**, und die Ressource ist im Status `idle` (untätig). Das ist das Muster für „noch nichts eingegeben“ oder „noch nichts ausgewählt“.
+
+Das Template:
+
+<div className="code-num">
+
+```html
+<input #box (input)="query.set(box.value)" placeholder="Suche" />
+
+@if (results.hasValue()) {
+  @for (p of results.value(); track p.id) {
+    <p>{{ p.name }}, {{ p.price }} €</p>
+  }
+} @else if (results.error()) {
+  <p role="alert">Suche fehlgeschlagen.</p>
+} @else if (results.isLoading()) {
+  <p>Suche läuft …</p>
+}
+```
+
+</div>
+
+- **Zeile 3:** `hasValue()` steht zuerst. Es ist `true`, wenn Treffer da sind und kein Fehler. Wichtig: `value()` **wirft** im Fehlerfall. `hasValue()` schützt davor und entfernt nebenbei `undefined` aus dem Typ.
+- **Zeile 4:** Erst hier wird `value()` gelesen, also nur, wenn sicher ein Wert da ist.
+- **Zeile 7:** `error()` liefert den letzten Fehler oder `undefined`.
+- **Zeile 9:** `isLoading()` ist `true`, solange der Loader läuft.
+- **Leere Eingabe:** Status `idle`. Kein Zweig trifft zu, die Liste ist leer.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 112" role="img" aria-labelledby="ngrs-idle-title">
+    <title id="ngrs-idle-title">Zwei Wege. Oben: params liefert tee. Der loader läuft mit tee, Status loading. Unten: params liefert undefined, weil die Suche leer ist. Der loader läuft nicht, Status idle.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="4" y="8" width="124" height="34" rx="7" fill="#ffffff" stroke="#8c7799" />
+      <text x="66" y="30" textAnchor="middle" fill="#1e1226" fontFamily="ui-monospace, monospace" fontSize="11">params → 'tee'</text>
+      <path d="M128 25 H150" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngrs-arr)" />
+      <rect x="154" y="8" width="202" height="34" rx="7" fill="#fbe3ee" stroke="#c21366" />
+      <text x="255" y="30" textAnchor="middle" fill="#1e1226">loader läuft, status: loading</text>
+      <rect x="4" y="66" width="124" height="34" rx="7" fill="#ffffff" stroke="#8c7799" />
+      <text x="66" y="88" textAnchor="middle" fill="#1e1226" fontFamily="ui-monospace, monospace" fontSize="11">params → undefined</text>
+      <path d="M128 83 H150" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngrs-arr)" />
+      <rect x="154" y="66" width="202" height="34" rx="7" fill="#f3eef6" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="255" y="88" textAnchor="middle" fill="#1e1226">loader läuft nicht, status: idle</text>
+    </g>
+  </svg>
+  <figcaption>Nach dem Resource-Guide: params gleich undefined bedeutet idle.</figcaption>
+</figure>
+
+Damit ist die Grundlage fertig: Die Suche lädt, bricht alte Anfragen ab, zeigt Laden und Fehler und lädt bei leerer Eingabe nichts. Stufe 2 zeigt, was dabei genau passiert.
+
+<Stufe nr={2} />
+
+## Die sechs Status
+
+`status()` liefert immer einen von sechs Strings. Daraus folgt, was `value()` gerade liefert:
+
+| `status()` | wann | `value()` |
+|---|---|---|
+| `'idle'` | params ist `undefined` | `defaultValue` |
+| `'loading'` | Loader läuft wegen neuer params | `defaultValue` |
+| `'reloading'` | Loader läuft wegen `reload()` | der alte Wert |
+| `'resolved'` | Loader ist fertig | der geladene Wert |
+| `'error'` | Loader ist gescheitert | **wirft** |
+| `'local'` | Wert mit `set()` oder `update()` gesetzt | der gesetzte Wert |
+
+Der `defaultValue` ist `undefined`, solange du keinen angibst (Schritt 6 macht das).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 210" role="img" aria-labelledby="ngrs-st-title">
+    <title id="ngrs-st-title">Die sechs Status und ihre Übergänge. idle: params ist undefined. Neue params führen zu loading. loading endet in resolved oder error. Aus resolved oder error führt reload zu reloading, das wieder in resolved oder error endet. set oder update führen zu local. Neue params führen aus jedem Status zurück zu loading.</title>
+    <g fontFamily="ui-monospace, monospace" fontSize="11.5">
+      <rect x="4" y="88" width="62" height="30" rx="15" fill="#f3eef6" stroke="#8c7799" />
+      <text x="35" y="107" textAnchor="middle" fill="#1e1226">idle</text>
+      <rect x="96" y="88" width="74" height="30" rx="15" fill="#fbe3ee" stroke="#c21366" />
+      <text x="133" y="107" textAnchor="middle" fill="#1e1226">loading</text>
+      <rect x="216" y="38" width="84" height="30" rx="15" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="258" y="57" textAnchor="middle" fill="#1e1226">resolved</text>
+      <rect x="216" y="138" width="84" height="30" rx="15" fill="#fbe9df" stroke="#a8380b" />
+      <text x="258" y="157" textAnchor="middle" fill="#1e1226">error</text>
+      <rect x="276" y="88" width="80" height="30" rx="15" fill="#fbe3ee" stroke="#c21366" />
+      <text x="316" y="107" textAnchor="middle" fill="#1e1226">reloading</text>
+      <rect x="96" y="2" width="74" height="30" rx="15" fill="#dff3e4" stroke="#0e5c4b" strokeDasharray="4 3" />
+      <text x="133" y="21" textAnchor="middle" fill="#1e1226">local</text>
+    </g>
+    <g stroke="#1e1226" strokeWidth="1.2" fill="none">
+      <path d="M66 103 H92" markerEnd="url(#ngrs-arr)" />
+      <path d="M170 98 L212 60" markerEnd="url(#ngrs-arr)" />
+      <path d="M170 110 L212 146" markerEnd="url(#ngrs-arr)" />
+      <path d="M296 68 L308 86" markerEnd="url(#ngrs-arr)" />
+      <path d="M296 138 L308 120" markerEnd="url(#ngrs-arr)" />
+      <path d="M216 50 L172 26" strokeDasharray="4 3" markerEnd="url(#ngrs-arr)" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="10.5" fill="#4a3a55">
+      <text x="72" y="84">params</text>
+      <text x="306" y="80">reload()</text>
+      <text x="306" y="132">reload()</text>
+      <text x="178" y="20">update()</text>
+      <text x="4" y="182">reloading endet wieder in resolved oder error.</text>
+      <text x="4" y="196">Neue params führen aus jedem Status zu loading.</text>
+    </g>
+  </svg>
+  <figcaption>Vereinfachtes Schema nach ResourceStatus in der API-Doku. set() und update() führen aus jedem Status zu local.</figcaption>
+</figure>
+
+Zwei Unterschiede sind wichtig, auch im Interview:
+
+- **`loading` und `reloading`:** Neue params heißen „andere Daten“, darum verschwindet der alte Wert. `reload()` heißt „dieselben Daten, frisch“, darum bleibt der alte Wert sichtbar.
+- **`hasValue()` und `value()`:** `value()` wirft bei `error`, `hasValue()` nie.
+
+Löse die Übergänge an der Produktsuche selbst aus. Achte auf `value()` bei `loading` und `reloading` und darauf, was `reload()` zurückgibt:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <StatusAutomatPlayground />
+</div>
+
+<Deeper>
+- **Reload aus dem Fehler:** Laut Quellcode ist der Status dann `reloading`, `value()` liefert den `defaultValue` statt zu werfen, und `error()` hält noch den alten Fehler, bis das Ergebnis da ist. `hasValue()` ist `false`.
+- **`reload()` gibt `false` zurück**, wenn die Ressource `idle` ist, schon `loading` ist oder params einen Fehler wirft. Ein Doppelklick auf „Neu laden“ startet also keinen zweiten Load.
+- **`snapshot()`** liefert alles in einem Objekt: `{ status, value }` oder `{ status: 'error', error }`. Praktisch, um Zustand weiterzureichen, ohne dass `value()` wirft.
+- **`destroy()`** bricht laufende Loads ab und setzt den Status auf `idle`. Normalerweise passiert das automatisch mit dem Injector der Komponente.
+</Deeper>
+
+## Was bei einer neuen Eingabe passiert
+
+Der Nutzer tippt „te“, der Load läuft. Dann tippt er ein weiteres „e“. Was macht die Ressource?
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 196" role="img" aria-labelledby="ngrs-abort-title">
+    <title id="ngrs-abort-title">Drei Spalten: vorher, während, nachher. Vorher: query ist te, Load für te läuft, status loading. Während: query wird tee. Erstens feuert das abortSignal des Loads für te, der Request wird abgebrochen. Zweitens startet der loader mit tee, status bleibt loading, value ist undefined. Nachher: Antwort für tee kommt, status resolved, value sind die Treffer für tee. Kommt eine späte Antwort für te doch noch an, wird sie verworfen.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <g fontWeight="700" fill="#1e1226" fontSize="11.5" textAnchor="middle">
+        <text x="60" y="14">vorher</text><text x="180" y="14">während</text><text x="300" y="14">nachher</text>
+      </g>
+      <rect x="4" y="22" width="112" height="112" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <g fill="#1e1226">
+        <text x="12" y="42" fontFamily="ui-monospace, monospace">query: 'te'</text>
+        <text x="12" y="62">Load „te“ läuft</text>
+        <text x="12" y="82" fontFamily="ui-monospace, monospace">loading</text>
+        <text x="12" y="102" fontFamily="ui-monospace, monospace">value: undefined</text>
+      </g>
+      <rect x="124" y="22" width="112" height="112" rx="8" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5" />
+      <g fill="#1e1226">
+        <text x="132" y="42" fontFamily="ui-monospace, monospace">query: 'tee'</text>
+        <text x="132" y="62">1. abort() für „te“</text>
+        <text x="132" y="82">2. loader(„tee“)</text>
+        <text x="132" y="102" fontFamily="ui-monospace, monospace">loading</text>
+        <text x="132" y="122" fontFamily="ui-monospace, monospace">value: undefined</text>
+      </g>
+      <rect x="244" y="22" width="112" height="112" rx="8" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.5" />
+      <g fill="#1e1226">
+        <text x="252" y="42">Antwort „tee“</text>
+        <text x="252" y="62" fontFamily="ui-monospace, monospace">resolved</text>
+        <text x="252" y="82" fontFamily="ui-monospace, monospace">value: Treffer</text>
+        <text x="252" y="102">für „tee“</text>
+      </g>
+      <g stroke="#1e1226" strokeWidth="1.3" fill="none">
+        <path d="M116 78 H120" markerEnd="url(#ngrs-arr)" />
+        <path d="M236 78 H240" markerEnd="url(#ngrs-arr)" />
+      </g>
+      <rect x="4" y="146" width="352" height="44" rx="8" fill="#f3eef6" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="14" y="164" fill="#1e1226">Späte Antwort für „te“ kommt doch noch an?</text>
+      <text x="14" y="181" fill="#4a3a55">Die Ressource prüft: nicht mehr aktuell → verworfen.</text>
+    </g>
+  </svg>
+  <figcaption>Nach dem Resource-Guide (Abbruch) und dem Quellcode von resource.ts (Verwerfen), Angular 22.3.</figcaption>
+</figure>
+
+Es gibt also **zwei Schutzschichten**:
+
+1. **Abbrechen:** Das `abortSignal` des alten Loads feuert. Gibt der Loader es an `fetch` weiter, stoppt der Request im Netz. Das spart Bandbreite.
+2. **Verwerfen:** Kommt die alte Antwort trotzdem an, prüft die Ressource, ob der Load abgebrochen wurde oder noch zu den aktuellen params gehört. Wenn nicht, wirft sie das Ergebnis weg. Das wirkt **immer**, auch wenn der Loader das `abortSignal` ignoriert.
+
+Darum gibt es mit einer Ressource keine Race Condition. Bei `httpResource()` und `rxResource()` musst du für den Abbruch nichts tun: Die Ressource meldet sich vom Observable ab, und laut HTTP-Guide bricht `HttpClient` den Request dann ab.
+
+## Was reaktiv ist und was nicht
+
+Nur **`params`** ist reaktiv. Den Loader ruft Angular `untracked` auf: Liest du darin ein Signal, merkt sich Angular das nicht.
+
+<div className="code-num">
+
+```ts
+results = resource({
+  params: () => this.query() || undefined,
+  loader: ({ params }) => api.search(params, this.sort()), // sort() löst nichts aus
+});
+
+// richtig: alles Reaktive in params
+results = resource({
+  params: () => (this.query() ? { q: this.query(), sort: this.sort() } : undefined),
+  loader: ({ params }) => api.search(params.q, params.sort),
+});
+```
+
+</div>
+
+- **Zeile 3:** `sort()` wird gelesen, aber eine neue Sortierung startet keinen Load. Erst die nächste Eingabe nimmt sie mit.
+- **Zeile 8:** Beide Signals stehen in `params`. Jede Änderung startet einen Load.
+- **Zeile 8, genau hingeschaut:** Das Objekt `{ q: undefined }` wäre **nicht** `undefined`. Darum steht die Prüfung `this.query() ? … : undefined` außen.
+
+Drei weitere Regeln zur Laufzeit:
+
+- **Ohne `params`** läuft der Loader einmal beim Start und danach nur bei `reload()`.
+- **Der Start ist nicht synchron.** Den Loader startet ein interner Effect, also erst, wenn Angular Effects ausführt.
+- **Lebensdauer:** Die Ressource hängt am Injector, in dem sie entsteht. Wird die Komponente zerstört, bricht sie laufende Loads ab.
+
+<Deeper title="Interna, Stand Angular 22.3">
+- **Aufbau:** Eine Ressource ist ein `linkedSignal` für den Zustand plus ein `effect`, der den Loader startet. Darum braucht sie den Injection Context.
+- **Gleiche params, neues Objekt:** Liefert `params` ein neues Objekt mit gleichem Inhalt, lädt die Ressource trotzdem neu. Sie vergleicht wie `computed()` mit `Object.is`. Brauchst du einen Vergleich nach Inhalt, leg vorher ein `computed()` mit `equal` an und lies das in `params`.
+- **Abbruchgrund:** ein `AbortError` (`DOMException`). Wirft dein Loader ihn weiter, wird das kein Fehlerstatus: Das Ergebnis eines abgebrochenen Loads wird verworfen, egal ob Wert oder Fehler.
+- **Ressource in params:** Eine Ressource in `params` einer anderen zu erzeugen, wirft einen Fehler.
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 5: httpResource() statt fetch
+
+Im echten Shop laufen Requests über `HttpClient`: Ein Interceptor hängt Auth-Header an, ein anderer behandelt Fehler. `fetch` läuft daran vorbei. `httpResource()` schickt über `HttpClient` und ist kürzer:
+
+<div className="code-num">
+
+```ts
+import { httpResource } from '@angular/common/http';
+
+export class ProductSearch {
+  query = signal('');
+
+  results = httpResource<Product[]>(() => {
+    const q = this.query();
+    return q ? { url: '/api/products', params: { q } } : undefined;
+  });
+}
+```
+
+</div>
+
+- **Zeile 1:** Aus `@angular/common/http`. Status: **stabil seit v22.0**.
+- **Zeile 6:** Statt `params` und `loader` gibt es eine Funktion. Sie ist reaktiv wie `params` und liefert eine URL oder ein Request-Objekt.
+- **Zeile 8:** Das Request-Objekt kennt `url`, `method`, `params`, `headers`, `body` und mehr. `undefined` heißt wieder: kein Request, Status `idle`.
+- **Zur Laufzeit:** Ändert sich `query()`, bricht die Ressource laut Guide einen laufenden Request ab und schickt den neuen. Interceptors, `HttpContext` und `HttpTestingController` wirken wie bei `HttpClient`.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>HttpClient: startet beim subscribe()</span></p>
+
+```ts
+this.http
+  .get<Product[]>('/api/products', { params: { q } })
+  .subscribe((list) => /* … */);
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>httpResource(): startet sofort</span></p>
+
+```ts
+results = httpResource<Product[]>(() =>
+  ({ url: '/api/products', params: { q: this.query() } }),
+);
+```
+
+</div>
+</div>
+
+Beide schicken denselben Request durch dieselben Interceptors. Der Unterschied: Ein `HttpClient`-Observable startet erst beim `subscribe()` und genau einmal. `httpResource()` startet laut Guide **eager** (sofort) und erneut bei jeder Änderung ihrer Signals.
+
+Dazu kommen drei Signals, die nur `httpResource()` hat: `statusCode()`, `headers()` und mit `reportProgress: true` auch `progress()`. Andere Antwortformate gibt es mit `httpResource.text()`, `.blob()` und `.arrayBuffer()`. Ein zweites Beispiel steht in [Dynamische Komponenten, Schritt 9](/angular/dynamische-komponenten/#schritt-9-die-konfiguration-kommt-vom-backend): Dort lädt das Dashboard seine Konfiguration mit `httpResource()`.
+
+<Deeper>
+- `HttpClient` ist seit v21 ohne `provideHttpClient()` verfügbar. Das brauchst du nur noch, um z.B. Interceptors einzutragen. Mehr in [Interceptors und HttpContext](/angular/interceptors/).
+- `statusCode()` und `headers()` sind auch im Fehlerfall gefüllt, wenn der Server geantwortet hat. So unterscheidest du 404 von 500.
+- `reportProgress` schaltet bei `httpResource()` nur den Download-Fortschritt ein.
+- **Testen:** Laut Guide wie bei `HttpClient` mit `provideHttpClientTesting()`, im Test mit `{ injector: TestBed.inject(Injector) }` und danach `TestBed.tick()`. Siehe [HTTP, Router, Forms und Mocks testen](/angular/http-router-tests/).
+</Deeper>
+
+## Schritt 6: Antworten prüfen mit parse
+
+`httpResource<Product[]>` ist nur eine Behauptung. Liefert der Server `price` als String, merkt TypeScript es nicht. Mit `parse` prüfst du zur Laufzeit, z.B. mit Zod. Neu sind das Schema und das zweite Argument:
+
+<div className="code-num">
+
+```ts
+const productSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  price: z.number({ coerce: true }),
+});
+
+results = httpResource(() => /* wie in Schritt 5 */, {
+  parse: z.array(productSchema).parse,
+  defaultValue: [],
+});
+```
+
+</div>
+
+- **Zeile 4:** `coerce` wandelt `"4.90"` in `4.9`.
+- **Zeile 8:** `parse` bekommt die rohe Antwort. Ihr Rückgabetyp wird laut Guide der Typ von `value()`, das Generic fällt weg. Wirft `parse`, wird die Ressource `error`.
+- **Zeile 9:** Mit `defaultValue: []` ist `value()` bei `idle` und `loading` ein leeres Array statt `undefined`. Im Template reicht dann `@for (p of results.value(); track p.id)` ohne Prüfung auf `undefined`. Im Fehlerfall wirft `value()` trotzdem, `hasValue()` bleibt also nötig.
+
+<Deeper>
+- **`equal`** vergleicht neue Werte mit dem alten. Liefert er `true`, behält `value()` den alten Wert, und abhängige `computed()` rechnen nicht neu.
+- **`injector`:** für Ressourcen außerhalb eines Injection Context, z.B. in einer Methode.
+</Deeper>
+
+## Schritt 7: Einen Favoriten speichern
+
+Der Nutzer markiert ein Produkt als Favorit. Das ist ein **POST**, eine Mutation. Der Guide sagt klar: `httpResource()` **nicht** für POST oder PUT. Die API-Doku von `resource()` begründet es: Eine Ressource bricht laufende Loads ab, wenn neue params kommen oder sie zerstört wird. Das kann einen Speichervorgang mittendrin abbrechen.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Jede Änderung an favoriteToSave speichert. Ein schneller zweiter Klick bricht den ersten POST ab. Ob er ankam, weiß niemand."
+  goodNote="Genau ein POST pro Klick. Danach zeigt update() den Favoriten sofort, Status local."
+  bad={`favoriteToSave = signal<string | undefined>(undefined);
+saved = httpResource(() => {
+  const id = this.favoriteToSave();
+  return id ? { url: '/api/favorites', method: 'POST', body: { id } } : undefined;
+});
+markFavorite(id: string) { this.favoriteToSave.set(id); }`}
+  good={`private http = inject(HttpClient);
+
+markFavorite(id: string) {
+  this.http.post('/api/favorites', { id }).subscribe(() =>
+    this.results.update((list) =>
+      list.map((p) => (p.id === id ? { ...p, favorite: true } : p)),
+    ),
+  );
+}`}
+/>
+
+Die Ressource ist **beschreibbar**. `update()` und `set()` ändern ihren Wert sofort, der Status wird `local`. Laut Quellcode bricht das einen laufenden Load ab. Der lokale Wert bleibt, bis neue params kommen oder du `reload()` aufrufst. Willst du statt der lokalen Änderung den Stand vom Server, ruf nach dem POST `this.results.reload()` auf.
+
+Wer nur lesen darf, bekommt mit `asReadonly()` eine Ressource ohne `set()`. Wie du HttpClient-Aufrufe in einem Service bündelst, steht in [API-Services, DTOs und Request-Muster](/angular/api-schicht/).
+
+## Schritt 8: Fehler zeigen und wiederholen
+
+Der Fehlerzweig aus Schritt 4 bekommt einen Knopf. `reload()` ist der einfachste Weg für „Erneut versuchen“:
+
+```html
+} @else if (results.error()) {
+  <p role="alert">Suche fehlgeschlagen.</p>
+  <button type="button" (click)="results.reload()">Erneut versuchen</button>
+}
+```
+
+Manche Fehler sind nur kurz: Der Server ist überlastet und antwortet mit 503. Dann soll die Suche **automatisch** noch einmal fragen. Dafür gibt es in RxJS den Operator `retry()`. Er braucht ein Observable, und dafür gibt es `rxResource()`. Der Shop hat schon einen Service, der Observables liefert:
+
+<div className="code-num">
+
+```ts
+import { rxResource } from '@angular/core/rxjs-interop';
+import { retry } from 'rxjs';
+
+results = rxResource({
+  params: () => this.query() || undefined,
+  stream: ({ params }) =>
+    this.productApi.search(params).pipe(retry({ count: 2, delay: 400 })),
+});
+```
+
+</div>
+
+- **Zeile 1:** `rxResource` kommt aus `@angular/core/rxjs-interop`. Status: **stabil seit v22.0**.
+- **Zeile 6:** Statt `loader` heißt die Funktion `stream` und gibt ein Observable zurück. Der Rest ist gleich: dieselben Signals, derselbe Abbruch.
+- **Zeile 7:** `retry()` steckt **im** Observable. Scheitert ein Versuch, abonniert es neu, bis zu zweimal, mit 400 ms Pause. Die Ressource sieht nur das Ende: Erfolg (`resolved`) oder, nach drei Fehlversuchen, `error`.
+
+Lass den Server ausfallen und vergleiche mit und ohne `retry()`. Der Stream läuft mit echtem RxJS:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <RetryPlayground />
+</div>
+
+<Deeper>
+- **Was wiederholen?** Nur Fehler, die vorübergehend sein können: Netz weg, 503. Ein 404 oder 400 wird durch Wiederholen nicht besser. `retry()` nimmt dafür eine `delay`-Funktion, die bei solchen Fehlern `throwError(() => err)` zurückgibt und so aufhört.
+- **Es muss etwas kommen.** Laut API-Doku muss das Observable einen Wert oder einen Fehler liefern, bevor es endet. Endet es leer, z.B. durch `catchError(() => EMPTY)`, wirft Angular **NG0991**.
+- **Globale Behandlung:** Ein Fehler-Interceptor sieht auch Requests aus `httpResource()`. Was in den `ErrorHandler` gehört, steht in [ErrorHandler und Fehlerbehandlung](/angular/error-handling/). Mehr zu `catchError` und `retry` in [Fehlerbehandlung und Race Conditions](/angular/rxjs-fehler-cleanup/).
+- **`value()` wirft einen eigenen Fehler** mit dem eigentlichen Fehler in `cause` (Quellcode 22.3).
+</Deeper>
+
+## Welcher Weg wann?
+
+Die Suche ist fertig. Für andere Aufgaben im Shop passen andere Werkzeuge. Eigene Empfehlung auf Basis der Doku:
+
+| Aufgabe | Werkzeug | Warum |
+|---|---|---|
+| GET abhängig von Signals (Suche, Seite, Filter) | `httpResource()` | kürzester Code, Interceptors, Transfer Cache |
+| Lesen über einen Observable-Service, mit `retry()` | `rxResource()` | RxJS-Operatoren im `stream` |
+| Lesen über Promise-APIs (`fetch`, IndexedDB, SDK) | `resource()` | `loader` mit Promise und `abortSignal` |
+| Speichern, Löschen (POST, PUT, DELETE) | `HttpClient` | genau einmal, nie still abgebrochen |
+| Entprellen, Polling, Ströme kombinieren | `HttpClient` mit RxJS, am Ende `toSignal()` | Zeitlogik ist Stärke von RxJS |
+| Ein Wert beim Start, ohne Parameter | `httpResource()` oder `toSignal(http.get(…))` | beides reicht |
+
+**Wann es einfacher geht:** Ändern sich die Daten nie (z.B. eine Länderliste), ist eine Ressource ohne `params` oder ein `toSignal()` genug. `toSignal(this.http.get(url))` abonniert **einmal**, lädt nicht neu und hat keinen Status. Laut RxJS-Interop-Guide wirft das Signal beim Lesen, wenn das Observable einen Fehler meldet.
+
+<Deeper>
+- **Kein globaler Cache:** Zwei Komponenten mit derselben `httpResource()` schicken zwei Requests. Teilen geht über einen Service, der die Ressource einmal hält. Wie viel State-Management du brauchst, klärt [State-Strategie](/angular/state-strategie/).
+- **`@defer`:** Eine Ressource in einer Komponente innerhalb von `@defer` startet erst, wenn der Block geladen wird. Siehe [Deferrable Views](/angular/defer-views/).
+</Deeper>
+
+## Typische Fehler
+
+### value() ohne hasValue()
+
+```html
+@if (results.value().length) { … }
+```
+
+**Warum falsch:** Im Status `error` wirft `value()`. Bei `idle` und `loading` ist es ohne `defaultValue` `undefined`. **Folge:** Ein Laufzeitfehler im Template statt einer Fehlermeldung. **Richtig:** zuerst `hasValue()`, dann `error()`, dann `isLoading()` wie in Schritt 4. **Warum es geht:** `hasValue()` ist im Fehlerfall `false` und liest `value()` nicht.
+
+### Ein Objekt mit undefined als params
+
+```ts
+params: () => ({ q: this.query() || undefined }),
+```
+
+**Warum falsch:** Das Objekt selbst ist nie `undefined`. **Folge:** Der Loader läuft mit `{ q: undefined }`, der Server bekommt eine leere Suche. **Richtig:** `params: () => (this.query() ? { q: this.query() } : undefined)`. **Warum es geht:** Nur ein `undefined` für die ganzen params führt zu `idle`.
+
+### Ein Signal im Loader lesen
+
+```ts
+loader: ({ params }) => api.search(params, this.sort()),
+```
+
+**Warum falsch:** Der Loader läuft `untracked`. **Folge:** Eine neue Sortierung lädt nicht neu, die Liste wirkt „kaputt“. **Richtig:** `sort()` in `params` aufnehmen, siehe [Was reaktiv ist](#was-reaktiv-ist-und-was-nicht). **Warum es geht:** Nur Signals in `params` lösen einen Load aus.
+
+### Fehler im stream verschlucken
+
+```ts
+stream: ({ params }) => this.productApi.search(params).pipe(catchError(() => EMPTY)),
+```
+
+**Warum falsch:** `EMPTY` endet ohne Wert und ohne Fehler. **Folge:** NG0991. **Richtig:** Fehler durchlassen (dann `status()` gleich `error`) oder einen Ersatzwert senden: `catchError(() => of([]))`. **Warum es geht:** Die Ressource bekommt einen Wert oder einen Fehler und weiß, was sie zeigen soll.
+
+Kürzer:
+
+- **Laden mit `effect()` und `subscribe()`:** Race Conditions, Flags von Hand. Ressource nehmen (Schritt 2 und 3).
+- **POST mit `httpResource()`:** wird abgebrochen und wiederholt, wie die Signals es wollen. `HttpClient` nehmen (Schritt 7).
+- **`fetch()` in einer App mit Interceptors:** Auth-Header und Fehlerbehandlung fehlen. `httpResource()` nehmen (Schritt 5).
+
+<Stufe nr={4} />
+
+## Live-Werte: Streaming
+
+Eine Ressource kann auch Daten zeigen, die sich **laufend** ändern, z.B. den Lagerbestand eines Produkts über Server-Sent Events. Statt `loader` gibst du `stream`. Die Funktion liefert ein **Signal** (oder ein Promise davon) mit `{ value }` oder `{ error }`. Laut Guide passt das für WebSockets, Server-Sent Events oder Firestore-Listener.
+
+```ts
+stock = resource({
+  params: () => this.selectedId(),
+  stream: async ({ params, abortSignal }) => {
+    const item = signal<ResourceStreamItem<number>>({ value: 0 });
+    const source = new EventSource(`/api/stock/${params}`);
+    source.onmessage = (e) => item.set({ value: Number(e.data) });
+    abortSignal.addEventListener('abort', () => source.close()); // aufräumen
+    return item;
+  },
+});
+```
+
+Bei `rxResource()` geht das von selbst: Laut Quellcode setzt jeder `next()`-Wert `value()` neu. Ein Observable, das weiter sendet, wird so zum Live-Wert.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 104" role="img" aria-labelledby="ngrs-rx-title">
+    <title id="ngrs-rx-title">Drei Observables als Marble-Diagramm. Oben: ein Wert, dann Ende. Ergebnis resolved. Mitte: Fehler. Ergebnis error. Unten: Ende ohne Wert. Ergebnis NG0991.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <g stroke="#1e1226" strokeWidth="1.3">
+        <path d="M8 20 H190" /><path d="M8 52 H190" /><path d="M8 84 H190" />
+      </g>
+      <circle cx="90" cy="20" r="8" fill="#0e5c4b" />
+      <path d="M150 12 V28" stroke="#1e1226" strokeWidth="2" />
+      <text x="130" y="57" fill="#a8380b" fontWeight="700" fontSize="15">✕</text>
+      <path d="M100 76 V92" stroke="#1e1226" strokeWidth="2" />
+      <text x="204" y="24" fill="#1e1226">→ resolved</text>
+      <text x="204" y="56" fill="#1e1226">→ error</text>
+      <text x="204" y="88" fill="#a8380b" fontWeight="700">→ NG0991</text>
+    </g>
+  </svg>
+  <figcaption>Was der stream einer rxResource liefert. Kreis = Wert, Kreuz = Fehler, Strich = Ende. Nach RxResourceOptions.</figcaption>
+</figure>
+
+## SSR: Daten vom Server übernehmen
+
+Beim Server-Rendering (SSR) lädt der Server die Treffer und rendert HTML. Im Browser würde die Ressource beim Start dieselben Daten noch einmal laden. Das verhindern zwei Wege:
+
+- **`httpResource()`** nutzt den **Transfer Cache** von `HttpClient`. Laut SSR-Guide ist er standardmäßig an und speichert u.a. GET-Requests ohne `Authorization`-Header im HTML. Laut Quellcode liest `httpResource()` ihn beim Start, die Ressource beginnt direkt mit `resolved`.
+- **`resource()`** mit eigenem Loader kennt diesen Cache nicht. Seit v22 gibt es die Option **`id`** (**neu in v22**): Der Server legt den Wert in `TransferState`, der Browser startet damit.
+
+```ts
+categories = resource({
+  loader: () => fetch('/api/categories').then((r) => r.json()),
+  id: 'shop-categories', // gleich auf Server und Browser, einmalig in der App
+});
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 110" role="img" aria-labelledby="ngrs-ssr-title">
+    <title id="ngrs-ssr-title">Server lädt die Daten und schreibt HTML plus die Antwort in den Transfer State. Der Browser liest beim Start den Transfer State und beginnt mit status resolved, ohne neuen Request.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="4" y="20" width="120" height="50" rx="8" fill="#fdf0d5" stroke="#a8380b" />
+      <text x="64" y="40" textAnchor="middle" fill="#1e1226" fontWeight="700">Server</text>
+      <text x="64" y="58" textAnchor="middle" fill="#4a3a55">lädt einmal</text>
+      <rect x="142" y="20" width="84" height="50" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="184" y="40" textAnchor="middle" fill="#1e1226" fontWeight="700">HTML</text>
+      <text x="184" y="58" textAnchor="middle" fill="#4a3a55">+ Daten</text>
+      <rect x="244" y="20" width="112" height="50" rx="8" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="300" y="40" textAnchor="middle" fill="#1e1226" fontWeight="700">Browser</text>
+      <text x="300" y="58" textAnchor="middle" fill="#4a3a55" fontFamily="ui-monospace, monospace" fontSize="10.5">resolved</text>
+      <g stroke="#1e1226" strokeWidth="1.3" fill="none">
+        <path d="M124 45 H138" markerEnd="url(#ngrs-arr)" />
+        <path d="M226 45 H240" markerEnd="url(#ngrs-arr)" />
+      </g>
+      <text x="4" y="96" fill="#a8380b">Die Daten stehen im HTML: keine Nutzerdaten in gecachtes HTML.</text>
+    </g>
+  </svg>
+  <figcaption>Schema nach SSR-Guide und Resource-Guide.</figcaption>
+</figure>
+
+Der Guide warnt: Der Wert steht im HTML. Gib keine `id` für Daten eines einzelnen Nutzers, wenn das HTML gecacht oder geteilt werden kann. Mehr in [Hydration](/angular/hydration/) und [SSR-taugliche Services](/angular/ssr-praxis/).
+
+<Deeper>
+- **Der Server wartet auf Ressourcen.** Laut Quellcode meldet jeder Load eine Pending Task an. Angular rendert das HTML erst, wenn sie fertig ist.
+- **Transfer Cache abschalten:** pro Request mit `transferCache: false` im Request-Objekt, für die App mit `withNoHttpTransferCache()` in `provideClientHydration()`.
+- **`parse` beim Cache:** Liegt eine Antwort im Transfer Cache, ruft `httpResource()` auch dafür `parse` auf. Scheitert das, lädt es laut Quellcode im Browser neu.
+</Deeper>
+
+## Verketten, entprellen, alten Wert behalten
+
+Drei neuere Werkzeuge, alle aus dem Resource-Guide:
+
+- **`chain()`** (**neu in v22**): Eine Ressource hängt von einer anderen ab, z.B. die Bewertungen vom geladenen Produkt. `params: ({ chain }) => chain(productResource)?.id`. Lädt die erste noch, ist die zweite `loading`. Hat die erste einen Fehler, hat die zweite auch einen.
+- **`debounced()`** (**experimentell**, seit v22): macht aus einem Signal eine Ressource, deren Wert erst nach einer Pause nachzieht. Für die Suche: `debouncedQuery = debounced(this.query, 300)` und `params: () => this.debouncedQuery.value()`. Stabil geht Entprellen über RxJS mit `toObservable()`, `debounceTime()` und `switchMap()`, siehe [Signals im Einsatz](/angular/signals-und-rxjs/).
+- **`resourceFromSnapshots()`** (**experimentell**): Bei `loading` zeigt `value()` den `defaultValue`, die alte Trefferliste verschwindet also kurz. Der Guide zeigt mit `resourceFromSnapshots()` und `linkedSignal()` eine Funktion `withPreviousValue()`, die den alten Wert behält.
+
+## Klassisch: HttpClient, switchMap und alte Namen
+
+In bestehenden Apps lädt man oft im Service mit `HttpClient` und zeigt das Ergebnis mit der `async`-Pipe oder per `subscribe()` in `ngOnInit`. Gegen Race Conditions hilft dort `switchMap`: Es meldet sich vom alten Request ab, sobald eine neue Eingabe kommt. Das funktioniert weiter und ist für entprellte Suchen eine gute Wahl:
+
+```ts
+// klassisch und weiter gültig: Observable-Kette, am Ende ein Signal
+readonly hits = toSignal(
+  toObservable(this.query).pipe(
+    debounceTime(300),
+    switchMap((q) => this.http.get<Product[]>('/api/products', { params: { q } })),
+  ),
+  { initialValue: [] },
+);
+```
+
+Ressourcen ersetzen davon den Teil „lesen, Status zeigen, bei Änderung neu laden“. Mehr in [switchMap, mergeMap, concatMap und exhaustMap](/angular/higher-order-mapping/) und [HttpClient](/angular/httpclient/).
+
+**Alte Namen** in Code aus v19: Dort hieß `params` noch `request`, `rxResource` nahm einen `loader` statt `stream`, und `ResourceStatus` war ein Enum (`ResourceStatus.Idle`). Seit v20 heißen sie `params` und `stream`, die Status sind Strings (v19-Guide, Quellcode v19.2 und v20.0).

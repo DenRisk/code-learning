@@ -1,0 +1,1330 @@
+---
+title: 'Change Detection verstehen: Eager, OnPush und Auslöser'
+navTitle: Change Detection
+topic: angular
+group: change-detection
+summary: 'Wie Angular das DOM mit dem State synchron hält, Schritt für Schritt an einem kleinen Dashboard: Klick und Feld, Timer ohne Anzeige, Signals als Lösung, Eager gegen OnPush, Mutation gegen neue Referenz. Danach, wer wen markiert, wie ein Lauf von oben nach unten geht und was der Scheduler ohne Zone.js tut. In der Praxis async-Pipe, toSignal, markForCheck, Methoden im Template, Entscheidungstabelle und typische Fehler. Zum Schluss ChangeDetectorRef, Zone gegen Zoneless, die Umbenennung Default → Eager und ngDoCheck. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Change Detection, OnPush, Eager, Zoneless, markForCheck]
+cheatsheet:
+  - 'Change Detection heißt: Angular prüft die Bindings im Komponentenbaum und ändert das DOM nur dort, wo ein Wert neu ist. Verglichen wird mit dem zuletzt geschriebenen Wert per `Object.is`.'
+  - 'Interview: Zwei getrennte Fragen. **Wann** läuft ein Lauf? Nach einer Benachrichtigung: Event im Template, Signal im Template, `markForCheck()` (auch durch die `async`-Pipe), `setInput()`. **Welche** Komponenten prüft er? Eager: jede, die er erreicht. OnPush: nur markierte, mit neuem Input oder geändertem Signal.'
+  - 'Interview: Angular 22 ist zoneless (seit v21) und OnPush ist Standard (seit v22). Der alte Standard `Default` heißt jetzt `Eager` (neu in v21.2, `Default` ist deprecated).'
+  - 'Ein Event im Template markiert die Komponente und **alle Vorfahren**. Ein Signal markiert nur die View, die es liest. Die Vorfahren werden nur durchlaufen.'
+  - 'Interview: „Meine Änderung wird nicht angezeigt“ hat zwei mögliche Ursachen: Es gab keinen Lauf (Feld in `setTimeout`, `subscribe`, `fetch`), oder die Komponente wurde übersprungen (OnPush, Objekt mutiert). Lösung in beiden Fällen meist: Signal und neue Referenz.'
+  - 'OnPush vergleicht Inputs per Referenz. Ein mutiertes Objekt ist für Angular „nichts Neues“. Immer neue Objekte und Arrays erzeugen (`update` mit Spread oder `map`).'
+  - 'Eine Methode im Template läuft bei **jeder** Prüfung ihrer Komponente. Eine reine Pipe nur bei neuem Eingabewert, `computed()` nur bei geänderten Signals.'
+  - '`markForCheck()` ist der Notausgang für Code ohne Signals. `detectChanges()` prüft sofort und synchron, ist für seltene Spezialfälle (oft mit `detach()`) und kein Ersatz für einen fehlenden Auslöser.'
+terms:
+  - { term: 'Change Detection', definition: 'Der Vorgang, in dem Angular die Bindings der Templates auswertet, mit den zuletzt geschriebenen Werten vergleicht und das DOM dort ändert, wo sich etwas geändert hat.' }
+  - { term: 'Lauf (Tick)', definition: 'Ein Durchgang der Change Detection durch den Komponentenbaum, von der Wurzel nach unten. Angular startet ihn über `ApplicationRef.tick()`.' }
+  - { term: 'Binding', definition: 'Eine Stelle im Template, deren Wert aus der Klasse kommt, zum Beispiel `{{ stand }}` oder `[item]="item"`. Angular merkt sich pro Binding den zuletzt geschriebenen Wert.' }
+  - { term: 'Eager', definition: 'Strategie `ChangeDetectionStrategy.Eager`: Die Komponente wird in jedem Lauf geprüft, der sie erreicht. Bis v21 hieß sie `Default` und war Standard.' }
+  - { term: 'OnPush', definition: 'Strategie `ChangeDetectionStrategy.OnPush`, Standard seit v22: Die Komponente wird nur geprüft, wenn sie markiert ist, ein neuer Input-Wert kommt oder ein Signal in ihrem Template sich ändert.' }
+  - { term: 'Markieren (dirty)', definition: 'Angular setzt an einer View ein Flag „muss geprüft werden“. Events und `markForCheck()` markieren die Komponente und alle Vorfahren.' }
+  - { term: 'Zoneless', definition: 'Change Detection ohne Zone.js. Angular startet einen Lauf nur nach einer Benachrichtigung. Standard seit v21.' }
+  - { term: 'Zone.js', definition: 'Bibliothek, die asynchrone Browser-APIs patcht. Damit startete Angular früher nach jedem Event, Timer oder Request einen Lauf ab der Wurzel. In v22 nur noch per `provideZoneChangeDetection()`.' }
+  - { term: 'Scheduler', definition: 'Der Teil von Angular, der Benachrichtigungen sammelt und einen Lauf einplant. Mehrere Benachrichtigungen kurz hintereinander führen zu einem Lauf.' }
+related:
+  - angular/signals-grundlagen
+  - angular/lifecycle-hooks
+  - angular/render-hooks-cleanup
+  - angular/inputs-outputs
+  - angular/template-bindings
+  - angular/control-flow
+  - angular/zone-zoneless
+  - angular/cdref-fehler
+  - angular/angular-performance
+  - angular/signals-und-rxjs
+  - angular/dynamische-komponenten
+interview:
+  - question: 'Was ist Change Detection in Angular?'
+    level: leicht
+    kind: Definition
+    short: |
+      Der Mechanismus, der das DOM mit dem State der Komponenten synchron hält. In einem Lauf geht Angular den Komponentenbaum von oben nach unten durch, wertet die Bindings der Templates aus, vergleicht sie mit dem zuletzt geschriebenen Wert und ändert das DOM nur dort, wo sich etwas geändert hat. Wann ein Lauf startet und welche Komponenten er prüft, sind zwei getrennte Fragen.
+    detail: |
+      **Wann:** In Angular 22 (zoneless seit v21) nach einer Benachrichtigung: Event-Listener im Template, Änderung eines im Template gelesenen Signals, `markForCheck()` (auch durch die `async`-Pipe), `ComponentRef.setInput()`. Mehrere Benachrichtigungen fasst der Scheduler zu einem Lauf zusammen.
+
+      **Welche:** Eager-Komponenten prüft der Lauf immer, wenn er sie erreicht. OnPush-Komponenten (Standard seit v22) nur, wenn sie markiert sind, einen neuen Input-Wert bekommen oder ein Signal in ihrem Template sich geändert hat.
+
+      Beim Build übersetzt der Compiler jedes Template in Update-Code. Zur Laufzeit führt Angular diesen Code aus und schreibt nur geänderte Werte ins DOM.
+    pitfalls:
+      - 'Zu glauben, Angular rendere bei jeder Änderung das ganze Template neu. Es schreibt nur geänderte Bindings.'
+      - 'Zu glauben, Angular beobachte Felder der Klasse. Ein Feld meldet nichts, nur Signals tun das.'
+  - question: 'Was macht OnPush genau?'
+    level: mittel
+    kind: Definition
+    short: |
+      OnPush sagt Angular: Prüf diese Komponente nur, wenn es einen Grund gibt. Gründe sind ein neuer Input-Wert (Vergleich per `Object.is`, also per Referenz), ein Event in ihr oder in einem Kind, ein geändertes Signal in ihrem Template oder `markForCheck()`, auch über die `async`-Pipe. Sonst überspringt Angular sie samt Teilbaum. Seit v22 ist OnPush der Standard.
+    detail: |
+      Technisch setzt ein Grund an der View ein Flag. Events und `markForCheck()` markieren die Komponente und alle Vorfahren, damit der Lauf von der Wurzel bis zu ihr kommt. Ein neuer Input-Wert markiert das Kind, während die Eltern geprüft werden. Ein Signal markiert nur die View, die es liest. Die Vorfahren werden durchlaufen, aber nicht geprüft.
+
+      Was OnPush **nicht** tut: Es verhindert keine Lifecycle Hooks wie `ngDoCheck`. Die ruft die Prüfung der Eltern-View auf. Und es macht Mutationen nicht sichtbar: Ein verändertes Objekt mit gleicher Referenz ist kein neuer Input.
+    pitfalls:
+      - 'Zu glauben, OnPush prüfe die Komponente „nur einmal“. Sie wird bei jedem Grund erneut geprüft.'
+      - 'Zu glauben, OnPush vergleiche Objekte tief. Es vergleicht nur die Referenz.'
+      - 'Zu glauben, OnPush schalte `ngDoCheck` ab.'
+  - question: 'Warum wird meine Änderung nicht angezeigt?'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-wetter',
+          template: '<p>{{ temp }} °C</p>',
+        })
+        export class Wetter {
+          temp = 12;
+          constructor() {
+            inject(HttpClient).get<{ temp: number }>('/api/wetter')
+              .subscribe((d) => (this.temp = d.temp));
+          }
+        }
+    short: |
+      Ich prüfe zwei Fragen. Erstens: Gab es überhaupt einen Lauf? Ein Feld, das in `subscribe`, `setTimeout` oder `fetch` gesetzt wird, meldet Angular nichts, und seit v21 gibt es kein Zone.js mehr, das das auffängt. Zweitens: Wurde die Komponente geprüft? Mit OnPush wird sie ohne Markierung übersprungen. Die Lösung ist ein Signal, hier `toSignal()` oder `httpResource()`, und bei Objekten immer eine neue Referenz.
+    detail: |
+      Im Code oben treffen beide Ursachen zu: Kein Auslöser plant einen Lauf, und selbst wenn ein Klick woanders einen Lauf startet, ist `Wetter` als OnPush-Komponente nicht markiert. Der Wert erscheint dann „zufällig“ irgendwann oder nie.
+
+      Reihenfolge beim Debuggen:
+
+      - **Kein Lauf?** Feld außerhalb eines Template-Events gesetzt → Signal nehmen, `async`-Pipe oder notfalls `markForCheck()`.
+      - **Übersprungen?** Objekt oder Array mutiert → neue Referenz erzeugen. Input im Code über die Instanz gesetzt → `setInput()`.
+      - **Nur im Dev-Modus Fehler NG0100?** Ein Wert ändert sich während des Laufs, siehe [ChangeDetectorRef und ExpressionChanged-Fehler](/angular/cdref-fehler/).
+    example:
+      lang: ts
+      code: |
+        export class Wetter {
+          private data = toSignal(inject(HttpClient).get<{ temp: number }>('/api/wetter'));
+          protected temp = computed(() => this.data()?.temp ?? 12);
+        }
+        // Template: <p>{{ temp() }} °C</p>
+    pitfalls:
+      - 'Als Erstes `detectChanges()` einzubauen. Das versteckt die Ursache.'
+      - 'Die Komponente auf Eager umzustellen. Ohne Lauf hilft das gar nicht.'
+  - question: 'Was zeigt Eintrag nach dem Klick? Alle Komponenten sind OnPush.'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // Dashboard
+        items = signal([{ name: 'Milch', qty: 1 }]);
+        mehrMilch() {
+          this.items()[0].qty++;
+        }
+        // Template Dashboard:
+        // <button (click)="mehrMilch()">+1</button>
+        // <app-liste [items]="items()" />
+
+        // Liste:   @for (item of items(); track item.name) { <app-eintrag [item]="item" /> }
+        // Eintrag: {{ item().name }} × {{ item().qty }}
+    short: |
+      Weiter „Milch × 1“. Der Klick markiert das Dashboard, also wird es geprüft. Aber `items()` liefert dasselbe Array wie vorher, das Signal hat nichts gemeldet, und für `[items]` ist der Wert per `Object.is` gleich. Die OnPush-Liste wird übersprungen, Eintrag gar nicht erreicht. In der Klasse steht 2, im DOM 1.
+    detail: |
+      Richtig ist ein neues Array mit einem neuen Objekt:
+
+      `this.items.update((list) => list.map((i) => i.name === 'Milch' ? { ...i, qty: i.qty + 1 } : i));`
+
+      Dann meldet das Signal eine Änderung, `[items]` ist neu, die Liste wird markiert und geprüft, `[item]` ist neu, Eintrag wird geprüft. Andere Einträge behalten ihr Objekt und werden übersprungen. Genau das macht OnPush schnell.
+    pitfalls:
+      - 'Zu glauben, der Klick sorge dafür, dass „alles“ geprüft wird. Er markiert nur das Dashboard und dessen Vorfahren.'
+  - question: 'Ein Signal ändert sich im Wetter-Widget. Welche Komponenten prüft Angular?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Laut angular.dev nur die Komponenten, die das Signal lesen, hier also das Wetter-Widget. Das Signal markiert nur diese View. Die Vorfahren bekommen ein Flag „unter mir ist etwas zu tun“ und werden durchlaufen, aber ihre Templates werden nicht ausgewertet. Geschwister wie Liste oder Header bleiben unberührt.
+    detail: |
+      Im Quelltext von Angular 22.3 heißt das `markAncestorsForTraversal`. Ein zoneless Lauf startet im „Targeted“-Modus: Geprüft werden nur Views mit Markierung oder geändertem Signal. Wird eine View geprüft, laufen ihre Kinder im normalen Modus weiter, dort gelten wieder Eager und OnPush.
+
+      Folgen:
+
+      - Auch Eager-Vorfahren werden bei einer reinen Signal-Änderung nicht geprüft (zoneless).
+      - Lifecycle Hooks der Wetter-Komponente wie `ngDoCheck` laufen nicht, weil die Eltern-View nicht geprüft wird.
+      - Mit Zone.js startet zusätzlich ein Lauf ab der Wurzel, dann werden Eager-Komponenten doch geprüft.
+    pitfalls:
+      - 'Zu glauben, Signals lösten „feingranulare“ DOM-Updates ohne Change Detection aus. Es ist weiter Change Detection, aber nur für diese View.'
+      - '„Interna“ als Vertrag zu behandeln. Dokumentiert ist: Angular aktualisiert nur die Komponenten, die das Signal lesen.'
+  - question: 'markForCheck() oder detectChanges(): Was ist der Unterschied?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `markForCheck()` markiert die Komponente und alle Vorfahren und plant einen Lauf. Geprüft wird später, zusammen mit allem anderen. `detectChanges()` prüft die Komponente und ihre Kinder sofort und synchron, ohne Rücksicht auf den Rest der App. Im Alltag reicht `markForCheck()`, besser noch ein Signal. `detectChanges()` brauche ich nur in Spezialfällen, etwa mit `detach()`.
+    detail: |
+      `detectChanges()` ruft die Prüfung genau dieser View auf, wann immer du es aufrufst. Wer es nach jeder Änderung aufruft, prüft dieselbe View oft mehrmals pro Frame. Und es hilft den Vorfahren nicht: Zeigt die Eltern-Komponente einen Wert aus derselben Quelle, bleibt sie alt.
+
+      `markForCheck()` ist billig: Es setzt nur Flags und meldet sich beim Scheduler. Die `async`-Pipe ruft es intern auf, wenn ein neuer Wert kommt.
+    pitfalls:
+      - '`detectChanges()` als allgemeine Reparatur zu benutzen.'
+      - 'Zu glauben, `markForCheck()` prüfe sofort.'
+  - question: 'Ein Projekt wechselt von Angular 20 mit Zone.js auf Angular 22. Worauf achtest du bei der Change Detection?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Zwei Standards ändern sich. Seit v21 ist die App zoneless, wenn niemand `provideZoneChangeDetection()` einträgt, und seit v22 ist jede Komponente ohne Angabe OnPush. Die Migration von `ng update` trägt dort `ChangeDetectionStrategy.Eager` ein, wo das alte Verhalten gilt. Danach suche ich Stellen, die Felder außerhalb von Template-Events setzen, und Mutationen von Inputs, und stelle sie auf Signals und neue Referenzen um. Erst dann entferne ich Eager und Zone.js schrittweise.
+    detail: |
+      Typische Fundstellen:
+
+      - `subscribe(...)` oder `setTimeout` setzt ein Feld → `toSignal()`, `async`-Pipe oder Signal.
+      - `NgZone.onStable`/`onMicrotaskEmpty` → laut Zoneless-Guide durch `afterNextRender`/`afterEveryRender` ersetzen.
+      - Reactive Forms: `valueChanges` plant laut Guide keinen Lauf → Signal oder `markForCheck()`.
+      - Bibliotheken, die eigene Komponenten per `ViewContainerRef.createComponent()` erstellen, brauchen laut Guide eventuell Eager.
+
+      `provideCheckNoChangesConfig({ exhaustive: true, interval: … })` (Developer Preview) findet im Dev-Modus Bindings, die sich ohne Benachrichtigung geändert haben.
+    pitfalls:
+      - 'Zone.js zu entfernen und Eager zu behalten. Ohne Lauf hilft Eager nicht.'
+      - 'Alles auf einmal umzustellen, statt Komponente für Komponente.'
+exercises:
+  - title: 'Vorhersage: Wer wird geprüft?'
+    task: |
+      Der Baum: Dashboard → Header, Liste → Eintrag, Wetter. Alle sind OnPush, nur Header ist Eager. Die App ist zoneless (Standard). Was wird in den drei Fällen geprüft, was übersprungen?
+
+      1. Klick auf einen Button im Template von Eintrag.
+      2. Wetter setzt `temp.set(13)` in einem Timer. Das Template liest `temp()`.
+      3. Wetter setzt das Feld `this.temp = 13` in einem Timer.
+    goal: |
+      Für jede Komponente in jedem Fall: geprüft, durchlaufen, übersprungen oder kein Lauf, mit Begründung.
+    hint: |
+      Erst fragen: Gibt es einen Lauf? Dann: Wer ist markiert? Eager zählt nur, wenn der Lauf die Komponente im normalen Modus erreicht.
+    solution:
+      lang: text
+      code: |
+        1. Klick in Eintrag: Eintrag, Liste, Dashboard markiert.
+           Dashboard geprüft, Header geprüft (Eager), Liste geprüft,
+           Eintrag geprüft, Wetter übersprungen (OnPush, nicht markiert).
+        2. Signal: Lauf geplant. Dashboard nur durchlaufen.
+           Header übersprungen (auch als Eager!), Liste übersprungen,
+           Eintrag nicht erreicht, Wetter geprüft.
+        3. Feld im Timer: kein Lauf. Nichts wird geprüft,
+           das DOM zeigt weiter den alten Wert.
+    explanation: |
+      Ein Event markiert die Komponente und alle Vorfahren. Dashboard wird geprüft, seine Kinder laufen im normalen Modus: Eager-Header wird geprüft, die markierte Liste auch, die nicht markierte OnPush-Komponente Wetter nicht.
+
+      Bei einem Signal werden die Vorfahren nur durchlaufen. Weil Dashboard selbst nicht geprüft wird, kommt der Header gar nicht im normalen Modus an. Darum bleibt er trotz Eager unberührt (Quelltext Angular 22.3, zoneless).
+
+      Ein Feld meldet nichts. Ohne Zone.js plant niemand einen Lauf.
+  - title: 'Fehler finden: Die Liste wächst nicht'
+    task: |
+      Nach dem Klick auf „Brot hinzufügen“ steht im Log der neue Eintrag, aber die Liste zeigt nur „Milch“. Alle Komponenten sind OnPush. Finde die Ursache und repariere den Code.
+    start:
+      lang: ts
+      code: |
+        export class Dashboard {
+          items = signal<Item[]>([{ name: 'Milch', qty: 1 }]);
+
+          brotHinzufuegen() {
+            this.items().push({ name: 'Brot', qty: 1 });
+            console.log(this.items());
+          }
+        }
+        // Template:
+        // <button (click)="brotHinzufuegen()">Brot hinzufügen</button>
+        // <app-liste [items]="items()" />
+    goal: |
+      Nach dem Klick erscheint „Brot“ in der Liste.
+    hint: |
+      Was liefert `items()` vor und nach dem Klick? Was vergleicht das Binding `[items]`?
+    solution:
+      lang: ts
+      code: |
+        brotHinzufuegen() {
+          this.items.update((list) => [...list, { name: 'Brot', qty: 1 }]);
+        }
+    explanation: |
+      `push` verändert das vorhandene Array. Das Signal hält danach dieselbe Referenz und meldet nichts. Der Klick markiert zwar das Dashboard, aber `[items]` bekommt per `Object.is` denselben Wert. Die OnPush-Liste wird übersprungen.
+
+      Mit `update` und Spread entsteht ein neues Array: Das Signal meldet die Änderung, `[items]` ist neu, Angular markiert die Liste und prüft sie. Das `@for` erstellt einen Eintrag für Brot, Milch behält seine View, weil `track item.name` gleich bleibt.
+  - title: 'Reparieren: Daten aus einem Observable'
+    task: |
+      Das Wetter-Widget bekommt seine Temperatur aus einem Service mit `temp$: Observable<number>`. Seit dem Update auf Angular 22 bleibt die Anzeige bei „– °C“. Baue die Komponente so um, dass sie ohne `ChangeDetectorRef` funktioniert. Nenne zwei Wege.
+    start:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-wetter',
+          template: '<p>{{ temp ?? "–" }} °C</p>',
+        })
+        export class Wetter {
+          temp?: number;
+          constructor() {
+            inject(WetterService).temp$
+              .pipe(takeUntilDestroyed())
+              .subscribe((t) => (this.temp = t));
+          }
+        }
+    goal: |
+      Jeder neue Wert aus `temp$` erscheint im DOM, mit OnPush und ohne Zone.js.
+    hint: |
+      Welche zwei Werkzeuge melden sich bei jedem neuen Wert bei Angular?
+    solution:
+      lang: ts
+      code: |
+        // Weg 1: toSignal
+        export class Wetter {
+          protected temp = toSignal(inject(WetterService).temp$);
+        }
+        // Template: <p>{{ temp() ?? '–' }} °C</p>
+
+        // Weg 2: async-Pipe (imports: [AsyncPipe])
+        export class Wetter {
+          protected temp$ = inject(WetterService).temp$;
+        }
+        // Template: <p>{{ (temp$ | async) ?? '–' }} °C</p>
+    explanation: |
+      Im Original setzt `subscribe` ein Feld. Das meldet Angular nichts, also gibt es keinen Lauf, und die OnPush-Komponente wäre ohnehin nicht markiert.
+
+      `toSignal()` schreibt jeden Wert in ein Signal, das Template liest es, also markiert jede Änderung genau diese View und plant einen Lauf. Die `async`-Pipe ruft bei jedem neuen Wert intern `markForCheck()` auf. Beide melden sich beim Zerstören der Komponente selbst ab, `takeUntilDestroyed` braucht es nicht mehr.
+  - title: 'Entscheiden: Welcher Weg passt?'
+    task: |
+      Entscheide für jeden Fall und begründe kurz:
+
+      1. Neue Komponente, Daten aus `httpResource()`.
+      2. Alte Komponente mit vielen Feldern, die eine Chart-Bibliothek per Callback setzt. Umbau dauert Wochen.
+      3. Ein Börsenticker bekommt 50 Werte pro Sekunde, die Anzeige soll höchstens einmal pro Sekunde aktualisieren.
+      4. Ein Kollege schlägt vor, alle Komponenten auf Eager zu stellen, „damit Änderungen sicher angezeigt werden“.
+    goal: |
+      Pro Fall ein Weg und ein Satz Begründung.
+    hint: |
+      Frag dich: Gibt es ein Signal? Wer meldet die Änderung? Muss die Anzeige gedrosselt werden?
+    solution:
+      lang: text
+      code: |
+        1. OnPush (Standard) + Signals: httpResource liefert Signals,
+           nichts weiter nötig.
+        2. Im Callback markForCheck() aufrufen, später auf Signals umbauen.
+        3. Werte sammeln und nur einmal pro Sekunde in ein Signal schreiben
+           (z. B. mit RxJS throttleTime + toSignal). Klassisch: detach()
+           und im Intervall detectChanges().
+        4. Ablehnen: Ohne Zone.js plant ein Feld keinen Lauf, Eager hilft
+           dann nicht. Mit Lauf prüft Eager unnötig viel und versteckt
+           Mutationen. Ursache beheben: Signals, neue Referenzen.
+    explanation: |
+      Der Standard (OnPush und Signals) deckt neue Komponenten ab. `markForCheck()` ist ein legitimer Zwischenschritt für Code ohne Signals. Beim Ticker ist nicht die Change Detection das Problem, sondern die Menge der Werte: Erst drosseln, dann anzeigen. `detach()` mit `detectChanges()` geht auch, ist aber schwerer zu warten. Eager als Pauschallösung löst den häufigsten Fehler (kein Lauf) gar nicht.
+quiz:
+  - question: 'Alle Komponenten sind OnPush (Standard v22). Im Template von Eintrag feuert ein Klick. Welche Komponenten prüft Angular?'
+    kind: Vorhersage
+    options:
+      - 'Nur Eintrag'
+      - 'Eintrag, Liste und Dashboard'
+      - 'Alle fünf'
+      - 'Keine, OnPush reagiert nur auf Inputs'
+    answer: 1
+    explanation: |
+      Ein Event markiert die Komponente und alle Vorfahren, damit der Lauf von der Wurzel bis zu ihr kommt. Header und Wetter sind nicht markiert und werden übersprungen. „Nur Eintrag“ übersieht, dass der Lauf immer oben beginnt. „Nur Inputs“ ist eine verbreitete, aber falsche Kurzfassung von OnPush: Events in der Komponente oder darunter zählen auch.
+  - question: 'Zoneless, Wetter ist Eager, alle anderen OnPush. Ein Timer setzt in Wetter `this.temp = 13` (Feld). Was zeigt das DOM?'
+    kind: Vorhersage
+    options:
+      - '13 °C, weil Eager immer prüft'
+      - 'Weiter 12 °C, weil kein Lauf geplant wird'
+      - '13 °C, aber erst nach dem nächsten Frame'
+      - 'Einen Fehler NG0100'
+    answer: 1
+    explanation: |
+      Eager entscheidet nur, **welche** Komponenten ein Lauf prüft, nicht **ob** einer stattfindet. Ein Feld meldet nichts, und ohne Zone.js plant niemand einen Lauf. Erst ein späterer Lauf, der Wetter erreicht, zeigt 13 °C. Das Missverständnis: Eager = „Angular passt immer auf“. Das galt nur mit Zone.js.
+  - question: 'Was plant in einer zoneless App einen Lauf? (Mehrere Antworten)'
+    options:
+      - '`(click)` im Template'
+      - '`set()` auf ein Signal, das ein Template liest'
+      - '`markForCheck()`'
+      - 'Ein Feld, das in `setTimeout` gesetzt wird'
+      - 'Ein neuer Wert in der `async`-Pipe'
+    answer: [0, 1, 2, 4]
+    explanation: |
+      Laut Zoneless-Guide planen Template- und Host-Listener, im Template gelesene Signals, `markForCheck()` (das die `async`-Pipe aufruft), `ComponentRef.setInput()` und das Anhängen markierter Views einen Lauf. Ein Feld in `setTimeout` meldet nichts. Das hat früher nur Zone.js aufgefangen.
+  - question: 'Der Button „Alle erledigt“ steht im Template der Liste. Danach zeigt kein Eintrag einen Haken. Liste und Eintrag sind OnPush. Was ist falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        // Liste
+        alleErledigt() {
+          this.items().forEach((i) => (i.done = true));
+        }
+        // Template Liste:
+        // <button (click)="alleErledigt()">Alle erledigt</button>
+        // @for (i of items(); track i.id) { <app-eintrag [item]="i" /> }
+    options:
+      - 'Nichts, der Klick markiert alles darunter'
+      - 'Die Objekte werden mutiert: Jeder Eintrag bekommt per Object.is denselben Input und wird übersprungen'
+      - '`track i.id` muss `track $index` heißen'
+      - 'Die Liste wird nicht geprüft'
+    answer: 1
+    explanation: |
+      Der Klick markiert Liste und Vorfahren, nicht die Kinder. Die Liste wird geprüft, aber jedes `[item]` ist dasselbe Objekt wie vorher. Die OnPush-Einträge werden übersprungen. Das Missverständnis: Ein Event markiere „alles darunter“. Es markiert nur nach oben. Richtig ist neuer State, zum Beispiel ein Output an die Eltern, die per `update` neue Objekte erzeugen. `track $index` hätte mit dem Problem nichts zu tun.
+  - question: '`ChangeDetectionStrategy.Default` gibt es in Angular 22 nicht mehr.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. `Default` existiert noch, ist aber deprecated und hat denselben Wert wie `Eager`. `Eager` kam in v21.2 als neuer Name dazu. Seit v22 ist ohne Angabe OnPush aktiv. Das Missverständnis: „Default“ hieße „der Standard“. Gemeint war immer die Strategie, die heute Eager heißt.
+  - question: 'OnPush verhindert, dass `ngDoCheck` der Komponente läuft.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. `ngDoCheck` eines Kinds ruft die Prüfung der Eltern-View auf. Wird die Eltern-Komponente geprüft, läuft `ngDoCheck` des Kinds, auch wenn dessen eigene View danach übersprungen wird. Mehr in [Lifecycle Hooks](/angular/lifecycle-hooks/).
+  - question: 'Liste (OnPush) zeigt `{{ gesamt() }}`, eine Methode, die über alle Einträge summiert. Ein Klick im Template von Header (OnPush, Geschwister von Liste) feuert. Wie oft läuft `gesamt()`?'
+    kind: Vorhersage
+    options:
+      - 'Gar nicht'
+      - 'Einmal'
+      - 'Zweimal im Dev-Modus'
+      - 'Für jeden Eintrag einmal'
+    answer: 0
+    explanation: |
+      Der Klick markiert Header und Dashboard, nicht Liste. Die OnPush-Liste wird übersprungen, ihr Template läuft nicht, also auch nicht die Methode. Wäre Liste Eager, liefe `gesamt()` bei jedem Lauf, der sie erreicht. Darum ist OnPush ein guter Standard, ersetzt aber `computed()` für teure Rechnungen nicht.
+  - question: 'Was tut `markForCheck()`?'
+    options:
+      - 'Es prüft die Komponente sofort'
+      - 'Es markiert die Komponente und alle Vorfahren und plant einen Lauf'
+      - 'Es markiert nur die Komponente selbst'
+      - 'Es hängt die Komponente aus der Change Detection aus'
+    answer: 1
+    explanation: |
+      `markForCheck()` setzt Flags bis zur Wurzel, damit der nächste Lauf den Weg zur Komponente prüft, und meldet sich beim Scheduler. Sofort prüft `detectChanges()`. Aushängen ist `detach()`. „Nur die Komponente“ reicht nicht: Wären die OnPush-Vorfahren nicht markiert, käme der Lauf nie bei ihr an.
+sources:
+  - { title: 'Angular: Skipping component subtrees (OnPush)', url: 'https://angular.dev/best-practices/skipping-subtrees' }
+  - { title: 'Angular: Zoneless', url: 'https://angular.dev/guide/zoneless' }
+  - { title: 'Angular: ChangeDetectionStrategy (API)', url: 'https://angular.dev/api/core/ChangeDetectionStrategy' }
+  - { title: 'Angular: ChangeDetectorRef (API)', url: 'https://angular.dev/api/core/ChangeDetectorRef' }
+  - { title: 'Angular: provideZonelessChangeDetection (API)', url: 'https://angular.dev/api/core/provideZonelessChangeDetection' }
+  - { title: 'Angular: provideZoneChangeDetection (API)', url: 'https://angular.dev/api/core/provideZoneChangeDetection' }
+  - { title: 'Angular: provideCheckNoChangesConfig (API)', url: 'https://angular.dev/api/core/provideCheckNoChangesConfig' }
+  - { title: 'Angular: AsyncPipe (API)', url: 'https://angular.dev/api/common/AsyncPipe' }
+  - { title: 'Angular: Pipes (reine und unreine Pipes)', url: 'https://angular.dev/guide/templates/pipes' }
+  - { title: 'Angular: Signals', url: 'https://angular.dev/guide/signals' }
+  - { title: 'Angular CHANGELOG (v21.2 Eager, v22.0 OnPush als Standard und Entfernung von checkNoChanges, v22.2.4 JIT)', url: 'https://github.com/angular/angular/blob/main/CHANGELOG.md' }
+  - { title: 'Angular-Quelltext 22.3: change_detection.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/render3/instructions/change_detection.ts' }
+  - { title: 'Angular-Quelltext 22.3: mark_view_dirty.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/render3/instructions/mark_view_dirty.ts' }
+  - { title: 'Angular-Quelltext 22.3: application_ref.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/application/application_ref.ts' }
+  - { title: 'Angular-Quelltext 22.3: zoneless_scheduling_impl.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/change_detection/scheduling/zoneless_scheduling_impl.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { WelcheKomponentenPlayground, AenderungSichtbarPlayground } from '@/components/react/demos/angular/ChangeDetectionPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Eine Komponente hat **State**: Felder und Signals in ihrer Klasse. Ihr Template zeigt diesen State an. Ändert sich der State, muss Angular das DOM nachziehen. Diesen Vorgang nennt man **Change Detection**.
+
+Das mentale Modell: Angular geht den Baum der Komponenten von oben nach unten durch, wertet in jedem Template die **Bindings** aus (zum Beispiel `{{ temp }}`), vergleicht jedes Ergebnis mit dem Wert, den es zuletzt ins DOM geschrieben hat, und ändert das DOM nur dort, wo ein Wert neu ist. Einen solchen Durchgang nennen wir **Lauf**.
+
+Dahinter stecken zwei getrennte Fragen. Fast jeder Fehler mit „wird nicht angezeigt“ lässt sich einer davon zuordnen:
+
+1. **Wann** läuft eine Prüfung? Was sagt Angular, dass sich etwas geändert haben könnte?
+2. **Welche** Komponenten prüft dieser Lauf? Alle oder nur bestimmte?
+
+Wir bauen dafür ein kleines Dashboard auf, das in jedem Schritt ein Stück wächst:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 158" role="img" aria-labelledby="ngcd-tree-title">
+    <title id="ngcd-tree-title">Komponentenbaum des Beispiels. Oben Dashboard mit der Liste items. Darunter drei Kinder: Header zeigt Hallo Ada, Liste zeigt Stand 10:00, Wetter-Widget zeigt 12 Grad. Unter Liste steht Eintrag mit Milch mal 1.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <g stroke="#8c7799" strokeWidth="1.3">
+        <path d="M180 42 L56 60" />
+        <path d="M180 42 L180 60" />
+        <path d="M180 42 L304 60" />
+        <path d="M180 98 L180 116" />
+      </g>
+      <rect x="120" y="4" width="120" height="38" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="180" y="20" textAnchor="middle" fontSize="12" fontWeight="700">Dashboard</text>
+      <text x="180" y="35" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">items</text>
+      <rect x="4" y="60" width="104" height="38" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="56" y="76" textAnchor="middle" fontSize="12" fontWeight="700">Header</text>
+      <text x="56" y="91" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">Hallo Ada</text>
+      <rect x="128" y="60" width="104" height="38" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="180" y="76" textAnchor="middle" fontSize="12" fontWeight="700">Liste</text>
+      <text x="180" y="91" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">Stand 10:00</text>
+      <rect x="252" y="60" width="104" height="38" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="304" y="76" textAnchor="middle" fontSize="12" fontWeight="700">Wetter-Widget</text>
+      <text x="304" y="91" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">12 °C</text>
+      <rect x="128" y="116" width="104" height="38" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="180" y="132" textAnchor="middle" fontSize="12" fontWeight="700">Eintrag</text>
+      <text x="180" y="147" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">Milch × 1</text>
+    </g>
+  </svg>
+  <figcaption>Das durchgehende Beispiel. Eintrag erscheint einmal pro Artikel in der Liste.</figcaption>
+</figure>
+
+## Schritt 1: Ein Feld und ein Klick
+
+Wir beginnen mit der Liste. Sie zeigt, wann sie zuletzt aktualisiert wurde, und hat einen Button dafür. Noch ohne Signals, mit einem normalen Feld:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-liste',
+  template: `
+    <p>Stand {{ stand }}</p>
+    <button (click)="aktualisieren()">Aktualisieren</button>
+  `,
+})
+export class Liste {
+  stand = '10:00';
+
+  aktualisieren() {
+    this.stand = '10:05'; // vereinfacht, sonst die aktuelle Uhrzeit
+  }
+}
+```
+
+</div>
+
+- **Zeile 4:** `{{ stand }}` ist ein Binding. Angular schreibt den Wert in einen Textknoten und **merkt sich** diesen Wert.
+- **Zeile 5:** `(click)` ist ein Event-Listener im Template. Angular legt ihn an und tut nach deinem Handler zwei Dinge: Es **markiert** die Liste und alle Komponenten darüber („muss geprüft werden“) und **plant einen Lauf**.
+- **Zeile 12:** Ein ganz normales Feld. Angular sieht diese Zuweisung nicht. Es funktioniert trotzdem, weil der Klick in Zeile 5 Angular schon Bescheid gesagt hat.
+- **Zur Laufzeit:** Kurz nach dem Klick kommt der Lauf an der Liste vorbei, wertet `stand` aus, findet `'10:05'` statt `'10:00'` und ändert genau diesen Textknoten. Der Button und alles andere bleiben unberührt.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="ngcd-run-title">
+    <title id="ngcd-run-title">Ein Lauf für die Liste, vorher, während, nachher. Vorher: In der Klasse steht stand gleich 10:05, gemerkt ist 10:00, das DOM zeigt Stand 10:00. Während: Angular liest stand und bekommt 10:05, vergleicht mit Object.is mit dem gemerkten 10:00, der Wert ist anders, also schreibt es den Textknoten. Nachher: gemerkt ist 10:05, das DOM zeigt Stand 10:05, nur dieser Text wurde geschrieben.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="58" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">vorher</text>
+      <text x="180" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">während</text>
+      <text x="302" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">nachher</text>
+
+      <rect x="4" y="22" width="108" height="140" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="12" y="42" fontSize="11" fontWeight="700">Klasse</text>
+      <text x="12" y="58" fontSize="10.5" fontFamily="ui-monospace, monospace">stand = '10:05'</text>
+      <text x="12" y="84" fontSize="11" fontWeight="700">gemerkt</text>
+      <text x="12" y="100" fontSize="10.5" fontFamily="ui-monospace, monospace">'10:00'</text>
+      <text x="12" y="126" fontSize="11" fontWeight="700">DOM</text>
+      <text x="12" y="142" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#a8380b">Stand 10:00</text>
+
+      <rect x="124" y="22" width="112" height="140" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="132" y="42" fontSize="11" fontWeight="700">Liste prüfen</text>
+      <text x="132" y="62" fontSize="10.5">1 stand lesen</text>
+      <text x="132" y="77" fontSize="10.5" fontFamily="ui-monospace, monospace">  → '10:05'</text>
+      <text x="132" y="99" fontSize="10.5">2 Object.is mit</text>
+      <text x="132" y="114" fontSize="10.5">  '10:00': anders</text>
+      <text x="132" y="136" fontSize="10.5" fill="#c21366">3 Textknoten</text>
+      <text x="132" y="151" fontSize="10.5" fill="#c21366">  schreiben</text>
+
+      <rect x="248" y="22" width="108" height="140" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="256" y="42" fontSize="11" fontWeight="700">gemerkt</text>
+      <text x="256" y="58" fontSize="10.5" fontFamily="ui-monospace, monospace">'10:05'</text>
+      <text x="256" y="84" fontSize="11" fontWeight="700">DOM</text>
+      <text x="256" y="100" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#0e5c4b">Stand 10:05</text>
+      <text x="256" y="126" fontSize="10.5">nur dieser Text</text>
+      <text x="256" y="141" fontSize="10.5">wurde geschrieben</text>
+
+      <path d="M112 92 L122 92" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngcd-a1)" />
+      <path d="M236 92 L246 92" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngcd-a1)" />
+    </g>
+    <defs>
+      <marker id="ngcd-a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Ein Binding während eines Laufs. Ist der Wert gleich, passiert in Schritt 3 nichts.</figcaption>
+</figure>
+
+Merksatz: **Angular rendert nicht „die Komponente neu“. Es prüft Bindings und schreibt nur, was sich geändert hat.**
+
+## Schritt 2: Ein Wert aus einem Timer
+
+Jetzt kommt das Wetter-Widget dazu. Die Temperatur soll sich nach einer Sekunde ändern, so wie später, wenn Daten vom Server eintreffen. Der erste Versuch, wieder mit einem Feld:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-wetter',
+  template: `<p>{{ temp }} °C</p>`,
+})
+export class Wetter {
+  temp = 12;
+
+  constructor() {
+    setTimeout(() => {
+      this.temp = 13; // kommt nicht im DOM an
+    }, 1000);
+  }
+}
+```
+
+</div>
+
+- **Zeile 3:** Das Binding wie in Schritt 1.
+- **Zeile 9–11:** Der Timer läuft außerhalb jedes Template-Events. Nach einer Sekunde steht in der Klasse 13.
+- **Zur Laufzeit:** Das DOM zeigt weiter **12 °C**. Genauso bei `fetch(...).then(d => this.temp = d.temp)` oder `http.get(...).subscribe(...)`.
+
+Der Grund: **Niemand sagt Angular Bescheid.** Ein Feld meldet keine Änderungen, und es gab kein Event im Template. Also plant Angular keinen Lauf. Seit v21 läuft Angular standardmäßig **zoneless**, also ohne die Bibliothek Zone.js, die früher nach jedem Timer automatisch einen Lauf gestartet hat (Stufe 2).
+
+Selbst wenn ein Klick in der Liste später einen Lauf auslöst, bleibt die Anzeige meist alt. Das ist die zweite Frage: Das Wetter-Widget wird dann gar nicht geprüft, dazu mehr in Schritt 4.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Klick setzt ein Feld</span></p>
+
+```ts
+// Template: (click)="aktualisieren()"
+aktualisieren() {
+  this.stand = '10:05';
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Timer setzt ein Feld</span></p>
+
+```ts
+setTimeout(() => {
+  this.temp = 13;
+}, 1000);
+```
+
+</div>
+</div>
+
+Beide Male wird nur ein Feld gesetzt. Links ist das Event im Template die Benachrichtigung: Angular markiert und plant. Rechts gibt es keine. Der Unterschied liegt also nicht in der Zuweisung, sondern darin, **wer Angular Bescheid sagt**.
+
+## Schritt 3: Signals sagen Bescheid
+
+Die Lösung ist ein Signal. Was Signals sind, erklärt [Signals](/angular/signals-grundlagen/). Hier zählt eine Eigenschaft: Ein Signal **meldet**, wenn es einen neuen Wert bekommt.
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-wetter',
+  template: `<p>{{ temp() }} °C</p>`,
+})
+export class Wetter {
+  temp = signal(12); // neu
+
+  constructor() {
+    setTimeout(() => this.temp.set(13), 1000); // neu
+  }
+}
+```
+
+</div>
+
+- **Zeile 3:** Das Template **liest** `temp()`. Beim Rendern merkt sich Angular: Dieses Template hängt von `temp` ab.
+- **Zeile 6:** Statt eines Felds ein Signal mit Startwert 12.
+- **Zeile 9:** `set(13)` gibt einen neuen Wert. Das Signal benachrichtigt alle Leser, hier das Template. Angular markiert die View des Wetter-Widgets und plant einen Lauf.
+- **Zur Laufzeit:** Im Lauf prüft Angular laut angular.dev **nur die Komponenten, die das Signal lesen**. Header, Liste und Eintrag bleiben unberührt.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Feld</span></p>
+
+```ts
+temp = 12;
+// …
+this.temp = 13;
+// Template: {{ temp }}
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Signal</span></p>
+
+```ts
+temp = signal(12);
+// …
+this.temp.set(13);
+// Template: {{ temp() }}
+```
+
+</div>
+</div>
+
+Gleich ist: Beide halten einen Wert, und das Template zeigt ihn. Anders ist: Ein Feld ist ein stummer Speicherplatz, ein Signal weiß, **wer es liest**, und benachrichtigt genau diese Leser. Darum funktioniert das Signal überall, im Klick, im Timer und in jedem Callback.
+
+## Schritt 4: Welche Komponenten werden geprüft?
+
+Jetzt die zweite Frage. Dafür setzen wir das Dashboard zusammen:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-dashboard',
+  imports: [Header, Liste, Wetter],
+  template: `
+    <app-header />
+    <app-liste [items]="items()" />
+    <app-wetter />
+  `,
+})
+export class Dashboard {
+  items = signal([{ name: 'Milch', qty: 1 }]);
+}
+```
+
+</div>
+
+- **Zeile 5–7:** Drei Kinder. Ein Lauf beginnt oben beim Dashboard und geht dann in dieser Reihenfolge nach unten.
+- **Zeile 6:** Die Liste bekommt `items` als Input. Sie zeigt für jeden Artikel einen Eintrag, das kommt in Schritt 5.
+- **Was fehlt:** Keine Komponente hat eine Angabe `changeDetection`. In Angular 22 heißt das: **OnPush**.
+
+Jede Komponente hat eine **Strategie**. Sie sagt, wann ein Lauf diese Komponente prüft:
+
+| Strategie | Wird geprüft … | Status (geprüft Dezember 2026, Angular 22.3) |
+|---|---|---|
+| `ChangeDetectionStrategy.OnPush` | nur mit Grund: Event in ihr oder darunter, neuer Input-Wert, geändertes Signal im Template, `markForCheck()` | **stabil**, **Standard seit v22** |
+| `ChangeDetectionStrategy.Eager` | in jedem Lauf, der sie erreicht | **stabil**, **neu in v21.2** als neuer Name |
+| `ChangeDetectionStrategy.Default` | wie Eager, gleicher Wert | **deprecated** (API-Seite), bis v21 der Standard |
+
+Eager setzt du ausdrücklich:
+
+<div className="code-num">
+
+```ts
+import { ChangeDetectionStrategy, Component } from '@angular/core';
+
+@Component({
+  selector: 'app-header',
+  template: `<h1>Hallo Ada</h1>`,
+  changeDetection: ChangeDetectionStrategy.Eager, // nur zum Vergleich
+})
+export class Header {}
+```
+
+</div>
+
+- **Zeile 6:** Ohne diese Zeile wäre der Header OnPush. Mit `Eager` prüft jeder Lauf, der ihn erreicht, sein Template, auch wenn sich nie etwas ändert.
+
+Was das ausmacht, zeigt derselbe Baum dreimal:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 400" role="img" aria-labelledby="ngcd-strat-title">
+    <title id="ngcd-strat-title">Drei Fälle im selben Baum. Erstens alle Eager, Klick in Liste: alle fünf Komponenten werden geprüft. Zweitens alle OnPush, Klick in Liste: Dashboard und Liste werden geprüft, Header, Eintrag und Wetter übersprungen, 2 von 5. Drittens alle OnPush, Signal in Wetter: Dashboard wird nur durchlaufen, Header und Liste übersprungen, Eintrag nicht erreicht, nur Wetter wird geprüft, 1 von 5.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <g>
+        <text x="4" y="13" fontWeight="700" fontSize="11.5" fill="#1e1226">1  Alle Eager · Klick in Liste</text>
+        <g stroke="#8c7799" strokeWidth="1.2"><path d="M180 46 L56 60" /><path d="M180 46 L180 60" /><path d="M180 46 L304 60" /><path d="M180 86 L180 98" /></g>
+        <rect x="130" y="20" width="100" height="26" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+        <text x="180" y="37" textAnchor="middle" fill="#1e1226">✓ Dashboard</text>
+        <rect x="6" y="60" width="100" height="26" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+        <text x="56" y="77" textAnchor="middle" fill="#1e1226">✓ Header</text>
+        <rect x="130" y="60" width="100" height="26" rx="7" fill="#dff3e4" stroke="#c21366" strokeWidth="2.5" />
+        <text x="180" y="77" textAnchor="middle" fill="#1e1226">✓ Liste</text>
+        <rect x="254" y="60" width="100" height="26" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+        <text x="304" y="77" textAnchor="middle" fill="#1e1226">✓ Wetter</text>
+        <rect x="130" y="98" width="100" height="26" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+        <text x="180" y="115" textAnchor="middle" fill="#1e1226">✓ Eintrag</text>
+        <text x="304" y="115" textAnchor="middle" fontWeight="700" fill="#0e5c4b">5 von 5 geprüft</text>
+      </g>
+      <g>
+        <text x="4" y="147" fontWeight="700" fontSize="11.5" fill="#1e1226">2  Alle OnPush (Standard v22) · Klick in Liste</text>
+        <g stroke="#8c7799" strokeWidth="1.2"><path d="M180 180 L56 194" /><path d="M180 180 L180 194" /><path d="M180 180 L304 194" /><path d="M180 220 L180 232" /></g>
+        <rect x="130" y="154" width="100" height="26" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+        <text x="180" y="171" textAnchor="middle" fill="#1e1226">✓ Dashboard</text>
+        <rect x="6" y="194" width="100" height="26" rx="7" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+        <text x="56" y="211" textAnchor="middle" fill="#5b4a63">– Header</text>
+        <rect x="130" y="194" width="100" height="26" rx="7" fill="#dff3e4" stroke="#c21366" strokeWidth="2.5" />
+        <text x="180" y="211" textAnchor="middle" fill="#1e1226">✓ Liste</text>
+        <rect x="254" y="194" width="100" height="26" rx="7" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+        <text x="304" y="211" textAnchor="middle" fill="#5b4a63">– Wetter</text>
+        <rect x="130" y="232" width="100" height="26" rx="7" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+        <text x="180" y="249" textAnchor="middle" fill="#5b4a63">– Eintrag</text>
+        <text x="56" y="249" textAnchor="middle" fontSize="10" fill="#5b4a63">Eintrag: Input gleich</text>
+        <text x="304" y="249" textAnchor="middle" fontWeight="700" fill="#0e5c4b">2 von 5 geprüft</text>
+      </g>
+      <g>
+        <text x="4" y="281" fontWeight="700" fontSize="11.5" fill="#1e1226">3  Alle OnPush · Signal in Wetter</text>
+        <g stroke="#8c7799" strokeWidth="1.2"><path d="M180 314 L56 328" /><path d="M180 314 L180 328" /><path d="M180 314 L304 328" /><path d="M180 354 L180 366" /></g>
+        <rect x="130" y="288" width="100" height="26" rx="7" fill="#ffffff" stroke="#c21366" strokeDasharray="4 3" />
+        <text x="180" y="305" textAnchor="middle" fill="#1e1226">↓ Dashboard</text>
+        <rect x="6" y="328" width="100" height="26" rx="7" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+        <text x="56" y="345" textAnchor="middle" fill="#5b4a63">– Header</text>
+        <rect x="130" y="328" width="100" height="26" rx="7" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+        <text x="180" y="345" textAnchor="middle" fill="#5b4a63">– Liste</text>
+        <rect x="254" y="328" width="100" height="26" rx="7" fill="#dff3e4" stroke="#c21366" strokeWidth="2.5" />
+        <text x="304" y="345" textAnchor="middle" fill="#1e1226">✓ Wetter</text>
+        <rect x="130" y="366" width="100" height="26" rx="7" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+        <text x="180" y="383" textAnchor="middle" fill="#5b4a63">· Eintrag</text>
+        <text x="304" y="383" textAnchor="middle" fontWeight="700" fill="#0e5c4b">1 von 5 geprüft</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>✓ geprüft, – übersprungen, ↓ nur durchlaufen, · nicht erreicht. Dicker Rand: hier geschah die Änderung. Nach angular.dev („Skipping component subtrees“) und dem Quelltext von Angular 22.3, zoneless.</figcaption>
+</figure>
+
+- **Fall 1:** Eager prüft alles, was der Lauf erreicht. Bei fünf Komponenten egal, bei 500 nicht.
+- **Fall 2:** Der Klick markiert Liste und Dashboard. Nur dieser Weg wird geprüft. Eintrag bekommt denselben Input wie vorher und wird übersprungen.
+- **Fall 3:** Das Signal markiert nur das Wetter-Widget. Das Dashboard wird nur **durchlaufen**, damit der Lauf unten ankommt, sein Template wird nicht ausgewertet.
+
+Beide Fragen zusammen entscheiden, ob du eine Änderung siehst. Probier im Modell die drei Arten, den Wert im Timer zu ändern, mit OnPush und Eager. „Zone.js“ schaltet das alte Verhalten bis v20 ein, Stufe 2 erklärt es:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AenderungSichtbarPlayground />
+</div>
+
+Drei Dinge solltest du sehen: Ohne Zone.js hilft Eager beim Feld nicht, es gibt gar keinen Lauf. Mit Zone.js gibt es einen Lauf, aber OnPush überspringt das Widget. Signal und `markForCheck()` funktionieren in jeder Kombination.
+
+## Schritt 5: OnPush und Inputs: Mutation oder neue Referenz
+
+Die Liste zeigt jetzt für jeden Artikel einen Eintrag. Beide bekommen ihre Daten als Input (das Feld `stand` aus Schritt 1 ist hier weggelassen):
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-liste',
+  imports: [Eintrag],
+  template: `
+    @for (item of items(); track item.name) {
+      <app-eintrag [item]="item" />
+    }
+  `,
+})
+export class Liste {
+  items = input.required<Item[]>();
+}
+
+@Component({
+  selector: 'app-eintrag',
+  template: `{{ item().name }} × {{ item().qty }}`,
+})
+export class Eintrag {
+  item = input.required<Item>();
+}
+```
+
+</div>
+
+- **Zeile 5:** `@for` erstellt pro Artikel einen Eintrag. `track item.name` ordnet Einträge über den Namen zu, siehe [Control Flow](/angular/control-flow/).
+- **Zeile 6:** Das Binding `[item]`. Wird die Liste geprüft, vergleicht Angular den neuen Wert mit dem letzten per `Object.is`. Ist er anders, setzt es das Input und **markiert** den OnPush-Eintrag.
+- **Zeile 11 und 19:** Signal-Inputs, siehe [Inputs und Outputs](/angular/inputs-outputs/).
+
+Das Dashboard bekommt einen Button „+1 Milch“. Der naheliegende Code ändert die Menge direkt im Objekt:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Objekt mutiert: gleiche Referenz, Liste und Eintrag werden übersprungen"
+  goodNote="neues Array, neues Objekt: Liste und Eintrag werden markiert und geprüft"
+  bad={`// Template Dashboard: <button (click)="mehrMilch()">+1 Milch</button>
+mehrMilch() {
+  this.items()[0].qty++;
+}`}
+  good={`mehrMilch() {
+  this.items.update((list) =>
+    list.map((i) => (i.name === 'Milch' ? { ...i, qty: i.qty + 1 } : i)),
+  );
+}`}
+/>
+
+**Was links passiert:** Der Klick markiert das Dashboard, es wird geprüft. `items()` liefert aber **dasselbe Array** wie vorher: Für `[items]` ist per `Object.is` nichts neu. Die OnPush-Liste wird übersprungen, der Eintrag gar nicht erreicht. In der Klasse steht `qty: 2`, im DOM `Milch × 1`.
+
+**Was rechts passiert:** `update` erzeugt ein neues Array, darin ein neues Objekt für Milch. Das Signal meldet die Änderung, `[items]` ist neu, die Liste wird markiert und geprüft. Dort ist `[item]` für Milch neu, also wird der Eintrag geprüft. Andere Einträge behalten ihr Objekt und werden übersprungen.
+
+Merksatz: **OnPush und Signals erkennen Änderungen an der Referenz. Wer ändert, erzeugt ein neues Objekt.** Mehr Varianten stehen in [Inputs nicht verändern](/angular/inputs-outputs/#inputs-nicht-verändern).
+
+Damit ist Stufe 1 komplett:
+
+| Frage | Antwort in Angular 22 |
+|---|---|
+| **Wann** gibt es einen Lauf? | Nach einer Benachrichtigung: Event im Template, Signal im Template, `markForCheck()`, `setInput()`. Ein Feld allein meldet nichts. |
+| **Welche** Komponenten prüft er? | OnPush: nur markierte, mit neuem Input oder geändertem Signal. Eager: jede, die er erreicht. |
+
+<Stufe nr={2} />
+
+## Wer markiert wen?
+
+Jede Komponente hat zur Laufzeit eine **View**: die Datenstruktur mit ihren DOM-Knoten und den gemerkten Binding-Werten. An dieser View setzt Angular Flags. Wer welches Flag setzt, entscheidet, welcher Weg im Baum geprüft wird.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 226" role="img" aria-labelledby="ngcd-mark-title">
+    <title id="ngcd-mark-title">Wer markiert wen, drei Spalten. Links Event in Eintrag: Eintrag, Liste und Dashboard werden markiert, die Pfeile gehen bis zur Wurzel, ein Lauf wird geplant. Mitte Signal in Wetter: Wetter bekommt Signal neu, Dashboard nur das Flag Kinder prüfen, ein Lauf wird geplant. Rechts neuer Input: Das Dashboard wird gerade geprüft, das Binding items ist neu, deshalb wird nur Liste markiert, während des Laufs, kein neuer Lauf nötig.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="60" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">Event in Eintrag</text>
+      <text x="180" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">Signal in Wetter</text>
+      <text x="300" y="13" textAnchor="middle" fontSize="11.5" fontWeight="700">neuer Input</text>
+
+      <rect x="10" y="26" width="100" height="36" rx="7" fill="#fbe3ee" stroke="#c21366" />
+      <text x="60" y="41" textAnchor="middle" fontSize="11" fontWeight="700">Dashboard</text>
+      <text x="60" y="55" textAnchor="middle" fontSize="10">markiert</text>
+      <rect x="10" y="88" width="100" height="36" rx="7" fill="#fbe3ee" stroke="#c21366" />
+      <text x="60" y="103" textAnchor="middle" fontSize="11" fontWeight="700">Liste</text>
+      <text x="60" y="117" textAnchor="middle" fontSize="10">markiert</text>
+      <rect x="10" y="150" width="100" height="36" rx="7" fill="#fbe3ee" stroke="#c21366" strokeWidth="2.5" />
+      <text x="60" y="165" textAnchor="middle" fontSize="11" fontWeight="700">Eintrag</text>
+      <text x="60" y="179" textAnchor="middle" fontSize="10">(click) · markiert</text>
+      <path d="M60 150 L60 128" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#ngcd-a2)" />
+      <path d="M60 88 L60 66" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#ngcd-a2)" />
+
+      <rect x="130" y="26" width="100" height="36" rx="7" fill="#ffffff" stroke="#c21366" strokeDasharray="4 3" />
+      <text x="180" y="41" textAnchor="middle" fontSize="11" fontWeight="700">Dashboard</text>
+      <text x="180" y="55" textAnchor="middle" fontSize="10">Kinder prüfen</text>
+      <rect x="130" y="150" width="100" height="36" rx="7" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="2.5" />
+      <text x="180" y="165" textAnchor="middle" fontSize="11" fontWeight="700">Wetter</text>
+      <text x="180" y="179" textAnchor="middle" fontSize="10">temp.set() · Signal neu</text>
+      <path d="M180 150 L180 66" stroke="#c21366" strokeWidth="1.4" strokeDasharray="4 3" markerEnd="url(#ngcd-a2)" />
+      <text x="186" y="104" fontSize="10" fill="#4a3a55">nur den</text>
+      <text x="186" y="117" fontSize="10" fill="#4a3a55">Weg merken</text>
+
+      <rect x="250" y="26" width="100" height="36" rx="7" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="300" y="41" textAnchor="middle" fontSize="11" fontWeight="700">Dashboard</text>
+      <text x="300" y="55" textAnchor="middle" fontSize="10">wird geprüft</text>
+      <path d="M270 62 L270 106" stroke="#0e5c4b" strokeWidth="1.6" markerEnd="url(#ngcd-a3)" />
+      <text x="278" y="82" fontSize="10" fontFamily="ui-monospace, monospace" fill="#0e5c4b">[items]</text>
+      <text x="278" y="95" fontSize="10" fill="#0e5c4b">ist neu</text>
+      <rect x="250" y="110" width="100" height="36" rx="7" fill="#fbe3ee" stroke="#c21366" strokeWidth="2.5" />
+      <text x="300" y="125" textAnchor="middle" fontSize="11" fontWeight="700">Liste</text>
+      <text x="300" y="139" textAnchor="middle" fontSize="10">markiert (nur sie)</text>
+
+      <text x="60" y="210" textAnchor="middle" fontSize="10.5" fill="#4a3a55">plant einen Lauf</text>
+      <text x="180" y="210" textAnchor="middle" fontSize="10.5" fill="#4a3a55">plant einen Lauf</text>
+      <text x="300" y="204" textAnchor="middle" fontSize="10.5" fill="#4a3a55">geschieht im Lauf,</text>
+      <text x="300" y="218" textAnchor="middle" fontSize="10.5" fill="#4a3a55">kein neuer nötig</text>
+    </g>
+    <defs>
+      <marker id="ngcd-a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#c21366" />
+      </marker>
+      <marker id="ngcd-a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Nach dem Quelltext von Angular 22.3 (<code>markViewDirty</code>, <code>markAncestorsForTraversal</code>, <code>markDirtyIfOnPush</code>).</figcaption>
+</figure>
+
+| Auslöser | Was markiert wird | Plant einen Lauf? |
+|---|---|---|
+| Event im Template oder Host, z. B. `(click)` | die Komponente und **alle Vorfahren** | ja |
+| `markForCheck()`, auch durch die `async`-Pipe | die Komponente und alle Vorfahren | ja |
+| `ComponentRef.setInput()` | die Komponente und alle Vorfahren | ja |
+| Signal, das ein Template liest | nur diese View; Vorfahren bekommen „Kinder prüfen“ | ja |
+| neuer Wert in einem Input-Binding | nur das OnPush-Kind, während die Eltern geprüft werden | nein, läuft schon |
+| Feld in `setTimeout`, `subscribe`, `fetch`, `addEventListener` | nichts | nein |
+
+Warum markieren Events den ganzen Weg nach oben? Weil ein Lauf immer an der Wurzel beginnt. Wäre nur der Eintrag markiert und die Liste OnPush und nicht markiert, käme der Lauf nie beim Eintrag an. Bei Signals reicht das schwächere Flag „Kinder prüfen“: Es sorgt dafür, dass der Lauf hindurchgeht, ohne die Templates der Vorfahren auszuwerten.
+
+## Ein Lauf von oben nach unten
+
+Ein Lauf folgt festen Regeln. Dokumentiert sind die Ergebnisse (welche Komponenten geprüft werden), die Reihenfolge stammt aus dem Quelltext:
+
+1. **Start an der Wurzel**, dann **von oben nach unten** in der Reihenfolge der Templates. Im Dashboard also Header, Liste mit ihren Einträgen, dann Wetter.
+2. **Pro Komponente eine Entscheidung:** prüfen, nur durchlaufen oder überspringen.
+3. **Prüfen** heißt: das Template auswerten, geänderte Werte ins DOM schreiben, Inputs der Kinder setzen (und OnPush-Kinder mit neuem Wert markieren), die Lifecycle Hooks der Kinder aufrufen, dann zu den Kindern.
+4. **Überspringen** heißt: Template und Kinder bleiben unberührt. Nur wenn darunter ein Signal neu ist, wird der Teilbaum noch durchlaufen.
+5. **Jede Komponente höchstens einmal.** Danach sind ihre Flags gelöscht.
+
+Probier es im Modell. Tippe auf „OnPush“ oder „Eager“, um die Strategie einer Komponente zu wechseln, und geh die Läufe Schritt für Schritt durch:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <WelcheKomponentenPlayground />
+</div>
+
+Achte auf drei Dinge: Beim Signal wird das Dashboard nur durchlaufen, selbst wenn es Eager ist. Bei der Mutation hängt alles davon ab, ob Liste und Eintrag Eager sind. Und nach „setTimeout setzt Feld“ zeigt ein späterer Klick den Wert nur, wenn Wetter in diesem Lauf geprüft wird.
+
+<Deeper title="Interna, Stand Angular 22.3">
+- `detectChangesInView` (in `change_detection.ts`) prüft eine View, wenn sie das Flag `RefreshView` hat oder ihr Template-Consumer ein geändertes Signal sieht. Im Modus **Global** zusätzlich, wenn sie Eager (`CheckAlways`) oder `Dirty` ist. Sonst wird sie bei `HasChildViewsToRefresh` nur durchlaufen.
+- Zoneless startet jeder Lauf im Modus **Targeted** (`application_ref.ts`). Die Kinder einer geprüften View laufen im Modus Global. Darum wird bei einer reinen Signal-Änderung ein Eager-Dashboard nicht geprüft, Eager-Kinder des Wetter-Widgets dagegen schon.
+- `markViewDirty` setzt außerhalb eines Laufs `Dirty` und `RefreshView` auf die View und alle Vorfahren. Ein Input-Binding setzt über `markDirtyIfOnPush` nur `Dirty` am Kind.
+- Ändert sich während eines Laufs ein Signal, das eine schon geprüfte View liest, prüft Angular diese View in einer Schleife nach (höchstens 100 Wiederholungen, sonst Fehler „Infinite change detection“). `markForCheck()` während eines Laufs löst diese Wiederholung laut Quelltext nicht aus.
+- Das sind Implementierungsdetails, keine API. Sie können sich ändern.
+</Deeper>
+
+## Wann läuft ein Lauf? Der Scheduler
+
+Ohne Zone.js entscheidet der **Scheduler**, wann ein Lauf startet. Laut Zoneless-Guide planen diese Benachrichtigungen einen Lauf:
+
+- `ChangeDetectorRef.markForCheck()` (ruft die `async`-Pipe automatisch auf)
+- `ComponentRef.setInput()`
+- eine Änderung an einem Signal, das ein Template liest
+- Callbacks von Template- oder Host-Listenern
+- das Anhängen einer View, die durch eins davon markiert wurde
+
+Der Scheduler **sammelt**: Zehn `set()`-Aufrufe hintereinander ergeben einen Lauf, nicht zehn. Dann startet er den Lauf über `ApplicationRef`, dieselbe Stelle, die auch `ApplicationRef.tick()` benutzt. Nach dem Lauf kommen die Render-Hooks wie `afterNextRender` und `afterEveryRender`, siehe [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 120" role="img" aria-labelledby="ngcd-sched-title">
+    <title id="ngcd-sched-title">Zeitleiste. Drei Benachrichtigungen kurz hintereinander: Klick, temp.set, markForCheck. Der Scheduler plant genau einen Lauf, beim ersten von setTimeout oder requestAnimationFrame. Dann folgt ein Lauf mit tick, danach die Render-Hooks. Ein Feld im Timer erzeugt keine Benachrichtigung.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <path d="M8 60 L352 60" stroke="#8c7799" strokeWidth="1.3" markerEnd="url(#ngcd-a4)" />
+      <text x="346" y="78" textAnchor="end" fontSize="10" fill="#4a3a55">Zeit</text>
+      <g fontSize="10" fontFamily="ui-monospace, monospace">
+        <rect x="8" y="22" width="56" height="24" rx="6" fill="#fbe3ee" stroke="#c21366" />
+        <text x="36" y="38" textAnchor="middle">(click)</text>
+        <rect x="70" y="22" width="56" height="24" rx="6" fill="#fbe3ee" stroke="#c21366" />
+        <text x="98" y="38" textAnchor="middle">set()</text>
+        <rect x="132" y="22" width="76" height="24" rx="6" fill="#fbe3ee" stroke="#c21366" />
+        <text x="170" y="38" textAnchor="middle">markForCheck</text>
+      </g>
+      <path d="M36 46 L36 58 M98 46 L98 58 M170 46 L170 58" stroke="#c21366" strokeWidth="1.3" />
+      <rect x="214" y="48" width="70" height="24" rx="6" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="249" y="64" textAnchor="middle" fontSize="10.5" fontWeight="700">ein Lauf</text>
+      <rect x="290" y="48" width="56" height="24" rx="6" fill="#ffffff" stroke="#0e5c4b" />
+      <text x="318" y="64" textAnchor="middle" fontSize="10">Hooks</text>
+      <text x="249" y="96" textAnchor="middle" fontSize="10" fill="#4a3a55">setTimeout oder rAF,</text>
+      <text x="249" y="109" textAnchor="middle" fontSize="10" fill="#4a3a55">was zuerst kommt</text>
+      <text x="8" y="96" fontSize="10" fill="#a8380b">this.temp = 13 im Timer:</text>
+      <text x="8" y="109" fontSize="10" fill="#a8380b">keine Benachrichtigung</text>
+    </g>
+    <defs>
+      <marker id="ngcd-a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#8c7799" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Nach dem Zoneless-Guide und <code>zoneless_scheduling_impl.ts</code> (Angular 22.3). Der genaue Zeitpunkt ist ein Implementierungsdetail.</figcaption>
+</figure>
+
+**Im Dev-Modus** prüft `tick()` nach dem Lauf noch einmal, ob sich ein gebundener Wert inzwischen geändert hat. Wenn ja, meldet Angular **NG0100** („ExpressionChanged<wbr />AfterItHasBeenChecked“). In Produktion gibt es diese zweite Prüfung nicht. Ursachen und Lösungen stehen in [ChangeDetectorRef und ExpressionChanged-Fehler](/angular/cdref-fehler/).
+
+<Deeper title="Interna, Stand Angular 22.3">
+- Der Scheduler plant den Lauf als Wettrennen zwischen `setTimeout` und `requestAnimationFrame` und nimmt, was zuerst kommt (`scheduleCallbackWithRafRace`).
+- Die zweite Prüfung im Dev-Modus wertet Eager-Views aus. OnPush-Views prüft sie standardmäßig nicht, darum fällt NG0100 in OnPush-Komponenten oft nicht auf. `provideCheckNoChangesConfig({ exhaustive: true })` (Developer Preview seit v20) prüft alle Views wie Eager.
+</Deeper>
+
+## Compile Time und Runtime
+
+**Beim Build** übersetzt der Compiler jedes Template in eine Funktion mit zwei Teilen: Elemente anlegen (einmal) und Bindings aktualisieren (bei jeder Prüfung). Für die Liste aus Schritt 1 sieht das etwa so aus (vereinfacht, Interna):
+
+<div className="code-num">
+
+```ts
+function Liste_Template(rf: number, ctx: Liste) {
+  if (rf & 1) {
+    ɵɵelementStart(0, 'p'); ɵɵtext(1); ɵɵelementEnd();
+  }
+  if (rf & 2) {
+    ɵɵadvance(1);
+    ɵɵtextInterpolate1('Stand ', ctx.stand);
+  }
+}
+```
+
+</div>
+
+- **Zeile 2–3:** Erstellmodus: einmal beim ersten Rendern. Das `p` und ein leerer Textknoten entstehen.
+- **Zeile 5–7:** Update-Modus: bei **jeder** Prüfung der Liste. `ɵɵtextInterpolate1` liest `ctx.stand`, vergleicht per `Object.is` mit dem gemerkten Wert und schreibt den Textknoten nur bei einem neuen Wert.
+- **Was das heißt:** „Prüfen“ ist das Ausführen von Zeile 5–7 für jedes Binding. Ein Lauf ohne Änderungen kostet keine DOM-Schreibzugriffe, aber jede Auswertung kostet Zeit. Darum sparen übersprungene Teilbäume Arbeit.
+
+**Zur Laufzeit** hält jede View ein Array mit den gemerkten Werten aller Bindings. Wie der Compiler arbeitet, steht in [Decorators, Compiler, AOT und JIT](/angular/compiler-build/).
+
+## Und Zone.js?
+
+Bis v20 war **Zone.js** Standard. Es patcht Browser-APIs wie `setTimeout`, `Promise` und `addEventListener`. Nach jeder abgeschlossenen asynchronen Aufgabe startete Angular automatisch einen Lauf ab der Wurzel, im Modus Global. Darum funktionierte `this.temp = 13` im Timer früher, solange die Komponente und ihre Vorfahren Eager waren.
+
+Der Preis: viele Läufe, auch für Timer und Requests, die nichts anzeigen, und Change Detection als „Magie“. In v22 aktivierst du Zone.js nur noch ausdrücklich mit `provideZoneChangeDetection()`. Wie Zone.js, `NgZone` und der Umstieg im Detail funktionieren, steht in [Zone.js, NgZone und Zoneless](/angular/zone-zoneless/).
+
+<Stufe nr={3} />
+
+## Schritt 6: Daten aus einem Observable: async-Pipe oder toSignal
+
+Echte Wetterdaten kommen aus einem Service, oft als Observable `temp$`. Der Code aus älteren Projekten abonniert und setzt ein Feld. Das ist Schritt 2 in neuer Verpackung, und es zeigt nichts an:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="subscribe setzt ein Feld: keine Benachrichtigung, OnPush nicht markiert"
+  goodNote="toSignal: jeder Wert landet in einem Signal, das Template liest es"
+  bad={`export class Wetter {
+  temp?: number;
+  constructor() {
+    inject(WetterService).temp$
+      .pipe(takeUntilDestroyed())
+      .subscribe((t) => (this.temp = t));
+  }
+}
+// Template: {{ temp }} °C`}
+  good={`export class Wetter {
+  protected temp = toSignal(inject(WetterService).temp$);
+}
+// Template: {{ temp() }} °C`}
+/>
+
+Die zweite Lösung ohne Signal ist die `async`-Pipe. Beide nebeneinander:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>async-Pipe</span></p>
+
+```ts
+// imports: [AsyncPipe]
+temp$ = inject(WetterService).temp$;
+// Template: {{ temp$ | async }} °C
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>toSignal()</span></p>
+
+```ts
+temp = toSignal(inject(WetterService).temp$);
+// Template: {{ temp() }} °C
+```
+
+</div>
+</div>
+
+Gleich ist: Beide abonnieren, melden sich beim Zerstören ab und sorgen dafür, dass jeder neue Wert im DOM ankommt. Anders ist der Weg: Die `async`-Pipe ruft bei jedem neuen Wert intern `markForCheck()` auf. `toSignal()` schreibt in ein Signal, das Template liest es. Das Signal kannst du außerdem in `computed()` weiterverwenden. Details zu `toSignal()` (stabil seit v20) stehen in [Signals im Einsatz](/angular/signals-und-rxjs/).
+
+## Schritt 7: markForCheck als Notausgang
+
+Manchmal gibt es kein Observable und keinen schnellen Umbau: Eine alte Komponente bekommt Werte aus einem WebSocket-Callback oder aus einer Bibliothek. Dann sagst du Angular selbst Bescheid:
+
+<div className="code-num">
+
+```ts
+export class Wetter {
+  private cdr = inject(ChangeDetectorRef);
+  temp = 12;
+
+  constructor() {
+    const socket = new WebSocket('wss://example.org/wetter');
+    socket.onmessage = (e) => {
+      this.temp = JSON.parse(e.data).temp;
+      this.cdr.markForCheck(); // neu
+    };
+    inject(DestroyRef).onDestroy(() => socket.close());
+  }
+}
+```
+
+</div>
+
+- **Zeile 2:** `ChangeDetectorRef` ist der Griff auf die View dieser Komponente.
+- **Zeile 8:** Das Feld ändert sich, Angular weiß davon nichts.
+- **Zeile 9:** `markForCheck()` markiert das Wetter-Widget und alle Vorfahren und plant einen Lauf. Es prüft **nicht sofort**, sondern im nächsten Lauf zusammen mit allem anderen.
+- **Zeile 11:** Aufräumen, siehe [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+
+Besser wäre `temp = signal(12)` und `this.temp.set(...)` in Zeile 8: Dann entfällt Zeile 9, und nur das Wetter-Widget wird geprüft statt des ganzen Wegs. `markForCheck()` bleibt richtig für Code, den du (noch) nicht umbauen kannst. Laut Zoneless-Guide gilt das auch für Reactive Forms: Änderungen am Formularmodell planen keinen Lauf.
+
+## Schritt 8: Rechnen im Template: Methode, reine Pipe oder computed
+
+Die Liste soll unten die Summe aller Mengen zeigen. Der schnellste Weg ist eine Methode im Template. Was sie kostet, hängt davon ab, wie oft die Liste geprüft wird:
+
+| Im Template | Läuft … | Bei OnPush-Liste |
+|---|---|---|
+| Methode `{{ gesamt() }}` mit `reduce` | bei **jeder** Prüfung der Liste, im Dev-Modus bei Eager zusätzlich in der zweiten Prüfung | nur bei Prüfungen der Liste, aber dann jedes Mal |
+| reine Pipe `{{ items() \| gesamt }}` | nur, wenn sich der Eingabewert ändert (`Object.is`, also neue Referenz) | wie links, Ergebnis wird wiederverwendet |
+| `computed()`: `gesamt = computed(() => …)` | nur, wenn sich ein gelesenes Signal ändert, beim nächsten Lesen | rechnet nur bei neuem `items()` |
+
+Laut Pipes-Guide sind Pipes standardmäßig rein (`pure`) und laufen nur bei neuem Eingabewert, Mutationen erkennen sie nicht. Ein Signal-Aufruf wie `items()` ist dagegen billig: Er liest nur einen gespeicherten Wert. Einen Zähler, der zeigt, wie oft Methode und `computed()` laufen, findest du in [Bindings: Performance im Template](/angular/template-bindings/#performance-im-template).
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="rechnet bei jeder Prüfung der Liste neu"
+  goodNote="rechnet nur bei einem neuen items()"
+  bad={`gesamt() {
+  return this.items().reduce((s, i) => s + i.qty, 0);
+}
+// Template: Gesamt: {{ gesamt() }}`}
+  good={`protected gesamt = computed(() =>
+  this.items().reduce((s, i) => s + i.qty, 0),
+);
+// Template: Gesamt: {{ gesamt() }}`}
+/>
+
+Bei einer Summe über drei Einträge ist das egal. Bei Filtern und Sortieren über Hunderte Zeilen in einer Eager-Komponente nicht.
+
+## Welche Strategie wann?
+
+| Weg | Verständlichkeit | Aufwand | Performance | Typischer Einsatz |
+|---|---|---|---|---|
+| OnPush + Signals (Standard v22) | hoch: wer liest, wird aktualisiert | gering bei neuem Code | gut, gezielte Prüfungen | jede neue Komponente |
+| OnPush + `async`-Pipe / `markForCheck()` | mittel: Auslöser muss man kennen | gering | gut | RxJS-lastiger oder älterer Code |
+| Eager | hoch, solange es Läufe gibt | keiner | schlechter bei großen Bäumen, jede Prüfung wertet alles aus | Altcode nach der Migration; laut Zoneless-Guide Bibliothekskomponenten, die fremde Komponenten per `createComponent()` einhängen |
+| Eager + Zone.js | „funktioniert einfach“, bis es nicht mehr tut | keiner | viele unnötige Läufe | Altprojekte, die noch nicht umgestellt sind |
+| `detach()` + `detectChanges()` | niedrig | hoch | sehr gezielt | seltene Spezialfälle: hohe Update-Frequenz, gedrosselte Anzeige |
+
+**Wann reicht das Einfache?** Fast immer: Standard lassen, Signals benutzen, neue Referenzen erzeugen. Eine eigene Change-Detection-Strategie brauchst du nur, wenn Messungen zeigen, dass eine Komponente zu oft oder zu teuer geprüft wird. Wie man das misst und gezielt optimiert, zeigt [Gezielte Updates](/angular/angular-performance/).
+
+## Typische Fehler
+
+### Ein Array mit push ändern
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="gleiches Array: Signal meldet nichts, OnPush-Liste bleibt alt"
+  goodNote="neues Array: Liste wird markiert und geprüft"
+  bad={`brotHinzufuegen() {
+  this.items().push({ name: 'Brot', qty: 1 });
+}`}
+  good={`brotHinzufuegen() {
+  this.items.update((list) => [...list, { name: 'Brot', qty: 1 }]);
+}`}
+/>
+
+**Warum falsch:** `push` verändert das vorhandene Array. Das Signal hält dieselbe Referenz, `[items]` bekommt per `Object.is` denselben Wert. **Folge:** Brot steht im State, aber nicht im DOM. Kommt später aus einem anderen Grund ein Lauf durch die Liste, erscheint es plötzlich: Der Fehler wirkt zufällig. **Warum die Korrektur geht:** Ein neues Array ist eine neue Referenz. Das Signal meldet sie, das Binding sieht sie, die Liste wird geprüft.
+
+### Ein Feld außerhalb eines Template-Events setzen
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Timer setzt ein Feld: kein Lauf"
+  goodNote="Timer setzt ein Signal: Lauf für genau diese View"
+  bad={`ngOnInit() {
+  setInterval(() => (this.uhrzeit = new Date()), 1000);
+}`}
+  good={`uhrzeit = signal(new Date());
+constructor() {
+  const id = setInterval(() => this.uhrzeit.set(new Date()), 1000);
+  inject(DestroyRef).onDestroy(() => clearInterval(id));
+}`}
+/>
+
+**Warum falsch:** Ein Feld meldet nichts. Ohne Zone.js plant niemand einen Lauf. **Folge:** Die Uhr steht. Mit Zone.js und Eager lief sie früher, darum taucht der Fehler oft erst beim Update auf v21 oder v22 auf. **Warum die Korrektur geht:** Das Signal benachrichtigt das Template, Angular plant einen Lauf und prüft nur diese Komponente. Nebenbei räumt die Korrektur das Intervall auf.
+
+### Teure Methoden im Template
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="sortiert bei jeder Prüfung, auch wenn sich nichts geändert hat"
+  goodNote="sortiert nur bei neuen items()"
+  bad={`// Template: @for (i of sortiert(); track i.name) { … }
+sortiert() {
+  return [...this.items()].sort((a, b) => a.name.localeCompare(b.name));
+}`}
+  good={`protected sortiert = computed(() =>
+  [...this.items()].sort((a, b) => a.name.localeCompare(b.name)),
+);`}
+/>
+
+**Warum falsch:** Das Template ruft die Methode bei jeder Prüfung auf und bekommt jedes Mal ein neues Array. **Folge:** Unnötige Rechenzeit, bei Eager in jedem Lauf. Gibst du das Ergebnis als Input weiter, ist es jedes Mal eine neue Referenz und markiert OnPush-Kinder ohne Grund. **Warum die Korrektur geht:** `computed()` merkt sich das Ergebnis und rechnet nur, wenn `items()` neu ist. Die Referenz bleibt sonst gleich.
+
+### detectChanges() überall
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="prüft sofort, an jeder Stelle, und versteckt die Ursache"
+  goodNote="die Änderung meldet sich selbst"
+  bad={`speichern() {
+  this.status = 'gespeichert';
+  this.cdr.detectChanges();
+}`}
+  good={`status = signal('offen');
+speichern() {
+  this.status.set('gespeichert');
+}`}
+/>
+
+**Warum falsch:** `detectChanges()` prüft diese Komponente und ihre Kinder sofort und synchron, egal was sonst geplant ist. **Folge:** Doppelte Prüfungen, schwer nachvollziehbare Reihenfolgen, und die Vorfahren bleiben trotzdem alt, wenn sie denselben Wert zeigen. Der eigentliche Fehler (keine Benachrichtigung) bleibt im Code. **Warum die Korrektur geht:** Das Signal plant einen Lauf und markiert genau die Views, die den Wert lesen, auch die Vorfahren, wenn sie ihn anzeigen.
+
+### Eager als Reparatur
+
+Eine OnPush-Komponente zeigt einen Wert nicht, also stellt jemand sie auf `ChangeDetectionStrategy.Eager`. **Warum falsch:** Eager beantwortet nur die Frage „welche Komponenten“, nicht „wann“. **Folge:** Ohne Zone.js ändert sich oft nichts, weil gar kein Lauf kommt. Mit einem Lauf erscheint der Wert manchmal, verzögert bis zum nächsten Klick, und die Komponente wird ab jetzt in jedem Lauf geprüft. **Richtig:** die Ursache aus Stufe 1 suchen: Fehlt die Benachrichtigung (Signal), oder wurde mutiert (neue Referenz)?
+
+<Stufe nr={4} />
+
+## ChangeDetectorRef im Überblick
+
+`ChangeDetectorRef` (stabil) bekommst du per `inject(ChangeDetectorRef)`. Er steht für die View der Komponente.
+
+| Methode | Was sie tut | Wann |
+|---|---|---|
+| `markForCheck()` | markiert die View und alle Vorfahren, plant einen Lauf | Code ohne Signals, Callbacks, Reactive Forms |
+| `detectChanges()` | prüft die View und ihre Kinder sofort, synchron | zusammen mit `detach()`, selten sonst |
+| `detach()` | hängt die View aus: Läufe prüfen sie nicht mehr, auch nicht, wenn sie markiert ist (laut API) | Anzeige gezielt drosseln |
+| `reattach()` | hängt die View wieder ein | Gegenstück zu `detach()` |
+| `checkNoChanges()` | **entfernt in v22** (deprecated seit v17), in Tests laut Changelog `fixture.detectChanges()` | – |
+
+Ein klassisches Muster aus der API-Doku, übertragen auf das Wetter-Widget: Ein Sensor liefert sehr oft neue Werte, die Anzeige soll nur alle fünf Sekunden aktualisieren:
+
+<div className="code-num">
+
+```ts
+export class Wetter {
+  private cdr = inject(ChangeDetectorRef);
+  temp = 12; // ein Sensor-Callback setzt das sehr oft
+
+  constructor() {
+    this.cdr.detach();
+    const id = setInterval(() => this.cdr.detectChanges(), 5000);
+    inject(DestroyRef).onDestroy(() => clearInterval(id));
+  }
+}
+```
+
+</div>
+
+- **Zeile 6:** Ab jetzt überspringt jeder Lauf das Widget, auch wenn ein Event darin es markiert.
+- **Zeile 7:** Alle fünf Sekunden prüft `detectChanges()` das Widget direkt.
+
+Heute geht das meist einfacher: Werte drosseln (zum Beispiel mit RxJS `throttleTime`) und dann in ein Signal schreiben. Mehr zu `ChangeDetectorRef`, NG0100 und dem Innenleben von Ivy steht in [ChangeDetectorRef und ExpressionChanged-Fehler](/angular/cdref-fehler/).
+
+## Zone oder Zoneless einstellen
+
+```ts
+// Angular 22: zoneless ist Standard, nichts zu tun
+bootstrapApplication(App, appConfig);
+
+// Altes Verhalten mit Zone.js (Opt-in)
+bootstrapApplication(App, {
+  providers: [provideZoneChangeDetection({ eventCoalescing: true })],
+});
+```
+
+**Status, geprüft Dezember 2026, Angular 22.3:**
+
+- `provideZonelessChangeDetection()`: **stabil seit v20.2**. Seit v21 laut API-Seite nicht mehr nötig, weil zoneless Standard ist.
+- `provideZoneChangeDetection()`: **stabil**. Zone.js muss dann auch in den `polyfills` stehen.
+- `provideCheckNoChangesConfig()`: **Developer Preview seit v20**. Mit `exhaustive: true` und `interval` prüft es im Dev-Modus regelmäßig, ob sich Bindings ohne Benachrichtigung geändert haben. Gut, um Zoneless-Fehler zu finden.
+
+Seit v21 bringt Angular laut Changelog keinen Scheduler für Zone.js mehr automatisch mit. Wer Zone.js will, trägt den Provider ein, die Migration von `ng update` erledigt das.
+
+## Default, Eager, OnPush: die Namen
+
+In älteren Artikeln, Projekten und Interviews heißt die Strategie, die alles prüft, `Default`. So hat sich das entwickelt:
+
+| Version | Was sich geändert hat (laut Changelog) |
+|---|---|
+| bis v21.1 | `Default` ist Standard, `OnPush` musst du setzen |
+| v21.2 | `ChangeDetectionStrategy.Eager` kommt als neuer Name für `Default` |
+| v22.0 | Ohne `changeDetection` ist eine Komponente **OnPush**. `ng update` trägt per Migration `Eager` ein, wo das alte Verhalten gebraucht wird. `Default` ist deprecated, gleicher Wert wie `Eager` |
+| v22.2.4 | Fix: Bibliotheken, die vor v22 gebaut wurden, bleiben im JIT-Modus bei Eager |
+
+Im Interview lohnt der Satz: „Default hieß nie *der Standard für immer*, sondern *alles prüfen*. Darum der neue Name Eager.“
+
+## OnPush und Signal-Inputs
+
+Mit `input()` hängen zwei Mechanismen zusammen, die beide zum selben Ergebnis führen:
+
+- **Das Binding:** Wird die Eltern-View geprüft und `[item]` hat einen neuen Wert, setzt Angular das Input und markiert das OnPush-Kind.
+- **Das Signal:** Ein Signal-Input ist ein Signal. Liest das Template `item()`, hängt es davon ab wie von jedem anderen Signal.
+
+Wichtiger sind die Fälle, in denen klassische Inputs von außen gesetzt werden. Laut „Skipping component subtrees“ markiert eine Zuweisung über die Instanz (etwa per `@ViewChild` und `child.item = …`) eine OnPush-Komponente **nicht**. Mit Signal-Inputs geht das gar nicht, sie sind von außen nur lesbar. Der richtige Weg im Code ist `ComponentRef.setInput()`: Es vergleicht per `Object.is`, setzt das Input und markiert die Komponente mit ihren Vorfahren. Mehr in [Inputs im Code setzen](/angular/inputs-outputs/#inputs-im-code-setzen-tests-und-dynamische-komponenten) und [Dynamische Komponenten](/angular/dynamische-komponenten/).
+
+## Klassisch: ngDoCheck als eigene Prüfung
+
+Vor Signals gab es für mutierte Inputs einen eigenen Weg: In `ngDoCheck` selbst vergleichen und bei Bedarf markieren. Du triffst das in älterem Code:
+
+<div className="code-num">
+
+```ts
+export class Eintrag implements DoCheck {
+  @Input() item!: Item; // klassisch
+  private cdr = inject(ChangeDetectorRef);
+  private letzteMenge = -1;
+
+  ngDoCheck() {
+    if (this.item.qty !== this.letzteMenge) {
+      this.letzteMenge = this.item.qty;
+      this.cdr.markForCheck();
+    }
+  }
+}
+```
+
+</div>
+
+- **Zeile 6:** `ngDoCheck` ruft die Prüfung der **Eltern-View** auf, bei jeder Prüfung der Liste, auch wenn Eintrag selbst OnPush ist.
+- **Zeile 9:** Während eines Laufs markiert `markForCheck()` den Eintrag, und der Lauf prüft ihn gleich danach.
+- **Die Grenze:** Wird die Liste selbst übersprungen, läuft `ngDoCheck` des Eintrags gar nicht. Die Mutation aus Schritt 5 bliebe also trotzdem unsichtbar.
+
+`ngDoCheck` läuft sehr oft und gehört zu den teuersten Hooks, siehe [Lifecycle Hooks](/angular/lifecycle-hooks/#ngdocheck-selten-und-teuer). Der moderne Ersatz ist der Weg aus Stufe 1: unveränderliche Daten, neue Referenzen und Signals.

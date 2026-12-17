@@ -1,0 +1,1430 @@
+---
+title: Operatoren und Marble-Diagramme
+navTitle: Operatoren und Marbles
+topic: angular
+group: rxjs
+summary: 'Pipeable Operators als Kern von RxJS, Schritt für Schritt an einer Haltestellensuche: Marble-Diagramme lesen, dann map, filter, debounceTime und distinctUntilChanged, bis pro Tipp-Pause ein sauberer Suchbegriff übrig bleibt. Danach, was beim subscribe() in der Kette passiert, wann der Timer von debounceTime läuft, warum die Reihenfolge zählt und wie ein eigener Operator entsteht. In der Praxis takeUntilDestroyed und toSignal, tap, scan und startWith, take, first und takeUntil, ein Ausblick auf switchMap und catchError, die Wahl zwischen Operatoren und Signals und typische Fehler. Zum Schluss throttleTime, auditTime, sampleTime, bufferTime, pairwise, Marble-Tests und deprecated Signaturen in RxJS 7. Geprüft Dezember 2026, RxJS 7.8.2 und Angular 22.3.'
+level: Fortgeschritten
+tags: [RxJS, Operatoren, Marble-Diagramme, debounceTime, pipe]
+cheatsheet:
+  - 'Ein Pipeable Operator ist eine Funktion: Observable rein, neues Observable raus. `a.pipe(op1, op2)` ist `op2(op1(a))`. Das ursprüngliche Observable bleibt unverändert.'
+  - 'Marble-Diagramm: Zeit nach rechts, oben Eingabe, Mitte Operator, unten Ausgabe. Murmel = Wert, `|` = complete, ✕ = error (im Test-String `#`).'
+  - 'Interview: Ohne `subscribe()` läuft nichts. Beim Abo abonniert jeder Operator die Stufe über sich: Abos und Abmeldungen wandern nach oben, Werte nach unten.'
+  - 'Interview: Jedes Abo führt die Kette neu aus, mit eigenem Timer und eigenem Gedächtnis (cold). Teilen geht mit `share()` oder `shareReplay()`.'
+  - 'Suche: `map` (aufräumen), `filter` (Mindestlänge), `debounceTime` (Pause abwarten), `distinctUntilChanged` (keine Dublette). Die Reihenfolge ändert das Ergebnis.'
+  - '`debounceTime` gibt erst nach Ruhe den letzten Wert weiter. Bei `complete` sofort, bei `unsubscribe` und `error` ist der gemerkte Wert verloren.'
+  - '`map` und `filter` bleiben rein, Nebenwirkungen in `tap` oder `subscribe()`. `scan` ist `reduce` mit Zwischenständen, `startWith` liefert den Wert vor dem ersten.'
+  - 'Interview: In Komponenten `toSignal()` (stabil seit v20) oder `takeUntilDestroyed()` (stabil seit v19) als letzter Operator. `first()` wirft `EmptyError`, `take(1)` nicht.'
+  - 'Abgrenzung: Ohne Zeitbezug reicht ein Signal mit `computed()`. RxJS lohnt sich bei Warten, Abbrechen, Wiederholen und Kombinieren. Imports aus `rxjs`, nicht `rxjs/operators` (deprecated seit 7.2).'
+terms:
+  - { term: 'Operator', definition: 'Eine Funktion aus RxJS, die ein Observable erzeugt oder aus einem Observable ein neues macht. rxjs.dev unterscheidet Pipeable Operators und Creation Operators.' }
+  - { term: 'Pipeable Operator', definition: 'Eine Funktion, die ein Observable nimmt und ein neues zurückgibt, zum Beispiel das Ergebnis von `map(fn)`. Sie steht in `pipe()`.' }
+  - { term: 'Creation Function (Creation Operator)', definition: 'Eine Funktion, die aus normalen Werten ein Observable macht, zum Beispiel `of`, `from`, `interval` oder `fromEvent`. Sie steht am Anfang einer Kette.' }
+  - { term: 'pipe()', definition: 'Als Methode `obs.pipe(op1, op2)` wendet sie Operatoren nacheinander an und liefert ein neues Observable. Als Funktion `pipe(op1, op2)` aus `rxjs` verbindet sie Operatoren zu einem eigenen Operator.' }
+  - { term: 'Marble-Diagramm', definition: 'Bild eines Observables als Zeitachse mit Werten (Murmeln), `|` für complete und ✕ für error. Zeigt Eingabe, Operator und Ausgabe untereinander.' }
+  - { term: 'Entprellen (Debounce)', definition: 'Erst reagieren, wenn eine Weile nichts Neues kam, und dann nur auf den letzten Wert. In RxJS `debounceTime(ms)`.' }
+  - { term: 'Drosseln (Throttle)', definition: 'Höchstens einmal pro Zeitfenster reagieren, unabhängig davon, ob Ruhe ist. In RxJS `throttleTime(ms)`, standardmäßig mit dem ersten Wert des Fensters.' }
+  - { term: 'Nebenwirkung (Side Effect)', definition: 'Etwas, das außerhalb der Kette wirkt: loggen, ein Signal setzen, speichern. Gehört in `tap` oder `subscribe()`, nicht in `map`.' }
+  - { term: 'Virtuelle Zeit', definition: 'Zeit, die ein Scheduler wie der `TestScheduler` nur simuliert. Timer laufen sofort und in fester Reihenfolge ab, ideal für Tests von Zeit-Operatoren.' }
+related:
+  - angular/rxjs-grundlagen
+  - angular/subjects
+  - angular/higher-order-mapping
+  - angular/rxjs-kombinieren
+  - angular/rxjs-fehler-cleanup
+  - angular/signals-und-rxjs
+  - angular/signals-grundlagen
+  - angular/resource
+  - angular/kommunikation-strategien
+  - angular/reactive-forms
+  - angular/async-tests
+  - angular/httpclient
+interview:
+  - question: 'Was ist ein Pipeable Operator, und was macht pipe()?'
+    level: leicht
+    kind: Definition
+    short: |
+      Ein Pipeable Operator ist eine Funktion, die ein Observable nimmt und ein neues Observable zurückgibt, zum Beispiel `map(fn)` oder `debounceTime(300)`. `pipe()` wendet mehrere davon nacheinander an: `a.pipe(op1, op2)` ist `op2(op1(a))`, nur lesbar. Das ursprüngliche Observable ändert sich nie, und es läuft nichts, bis jemand das Ergebnis abonniert.
+    detail: |
+      rxjs.dev unterscheidet zwei Arten: Pipeable Operators stehen in `pipe()` und verwandeln ein Observable. Creation Operators wie `of`, `interval` oder `fromEvent` erzeugen ein Observable aus normalen Werten.
+
+      Weil Operatoren Funktionen sind, kann man sie mit der Funktion `pipe()` zu eigenen Operatoren zusammensetzen, etwa `toSearchTerm()` aus `map`, `filter`, `debounceTime` und `distinctUntilChanged`.
+    pitfalls:
+      - 'Zu glauben, `obs.pipe(map(...))` verändere `obs`. Man muss das Ergebnis verwenden.'
+      - 'Creation Functions wie `interval` in `pipe()` zu schreiben.'
+  - question: 'Was gibt diese Kette aus, und wann?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // Eingaben (virtuelle Zeit):
+        // 0 ms 'z', 100 ms 'zo', 500 ms 'zoo', 600 ms 'zoo '
+        input$.pipe(
+          map((t) => t.trim()),
+          debounceTime(300),
+          distinctUntilChanged(),
+        ).subscribe((q) => console.log(q));
+    short: |
+      `'zo'` bei 400 ms und `'zoo'` bei 900 ms, sonst nichts. `'z'` wird von `'zo'` nach 100 ms abgelöst. Nach `'zo'` kommen 400 ms Ruhe, also geht es bei 100 + 300 ms raus. `'zoo'` und `'zoo '` liegen 100 ms auseinander, nur der letzte Wert zählt: nach `map` wieder `'zoo'`, raus bei 600 + 300 ms. `distinctUntilChanged` vergleicht `'zoo'` mit `'zo'`: verschieden, also durch.
+    detail: |
+      `debounceTime` merkt sich immer nur den letzten Wert und zählt die 300 ms ab dem letzten Wert. Die Ausgabe ist also gegenüber der letzten Eingabe um genau 300 ms verschoben.
+
+      Mit dem `TestScheduler` lässt sich das exakt prüfen: Eingabe `'a 99ms b 399ms c 99ms d'`, erwartet `'400ms x 499ms y'`.
+    pitfalls:
+      - 'Zu erwarten, dass `debounceTime` den ersten Wert einer Gruppe weitergibt. Das macht `throttleTime`.'
+      - 'Zu glauben, `distinctUntilChanged` unterdrücke `zoo`, weil vorher schon `zoo` getippt wurde. Es vergleicht nur mit dem letzten durchgelassenen Wert.'
+  - question: 'Array.map und filter oder RxJS map und filter: Was ist gleich, was anders?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Gleich ist die Regel pro Wert: `map` wandelt jeden Wert um, `filter` lässt nur passende durch. Anders ist alles rund um Zeit: Ein Array ist eine fertige Sammlung, die Methoden laufen sofort. Ein Observable ist eine Anleitung für künftige Werte. Die Operatoren laufen erst nach `subscribe()`, für jeden Wert, wenn er ankommt, eventuell unendlich lange, und für jeden Abonnenten neu.
+    detail: |
+      Daraus folgt, wo der Vergleich bricht:
+
+      - Zeit-Operatoren wie `debounceTime` haben kein Array-Gegenstück.
+      - `reduce` liefert auf einem Observable erst beim `complete` ein Ergebnis, auf `valueChanges` also nie. Für Zwischenstände gibt es `scan`.
+      - Zwei Leser eines Arrays lesen dasselbe. Zwei Abonnenten einer Kette führen sie zweimal aus.
+    pitfalls:
+      - 'Zu glauben, ein Operator wie `map` laufe schon beim Aufruf von `pipe()`.'
+  - question: 'Was passiert in einer Operator-Kette beim subscribe() und beim unsubscribe()?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Jeder Pipeable Operator liefert ein Observable, das beim Abonnieren seine Quelle abonniert. Ein `subscribe()` am Ende baut also eine Kette von Abos nach oben auf, bis zur Quelle. Werte fließen dann nach unten durch jeden Operator. `unsubscribe()` wandert ebenfalls nach oben: Jeder Operator meldet sich bei seiner Quelle ab und räumt auf, etwa den Timer von `debounceTime`, und die Quelle entfernt ihren Listener.
+    detail: |
+      Laut Operator-Guide gilt: Wer das Ausgabe-Observable abonniert, abonniert auch das Eingabe-Observable. Zustand wie der Timer oder der letzte Wert von `distinctUntilChanged` entsteht pro Abo. Darum hat jeder Abonnent seine eigene Kette.
+
+      `error` und `complete` laufen nach unten. Ein Fehler oben beendet also die ganze Kette, wenn ihn kein `catchError` abfängt.
+    pitfalls:
+      - 'Zu glauben, Operatoren seien geteilte Objekte mit einem gemeinsamen Zustand für alle Abonnenten.'
+  - question: 'Was ist hier falsch? Die Suche schickt trotz debounceTime einen Request pro Taste.'
+    level: schwer
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        this.stops = toSignal(
+          this.query.valueChanges.pipe(
+            map((t) => t.trim()),
+            switchMap((q) => this.api.findStops(q)),
+            debounceTime(300),
+          ),
+          { initialValue: [] },
+        );
+    short: |
+      `debounceTime` steht hinter `switchMap`. Operatoren wirken nur auf das, was über ihnen herauskommt. `switchMap` startet für jede Taste einen Request, `debounceTime` entprellt nur die Antworten. Richtig ist `debounceTime(300)` vor `switchMap`, dann kommt pro Tipp-Pause ein Begriff und ein Request.
+    detail: |
+      `switchMap` bricht zwar alte Requests ab, sie gehen aber trotzdem raus und belasten den Server. Dazu würde ich `filter` für eine Mindestlänge und `distinctUntilChanged` vor `switchMap` setzen, damit gleiche Begriffe nicht neu laden.
+
+      Wo genau `filter` steht, ist eine Entscheidung: vor `debounceTime` kann ein veralteter Begriff durchkommen, danach zählt nur der letzte Stand im Feld.
+    pitfalls:
+      - 'Das Problem mit einem größeren Wert für `debounceTime` lösen zu wollen.'
+  - question: 'Suchfeld mit Treffern: RxJS-Kette oder Signals?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Kommt es auf Zeit an, also Tipp-Pause abwarten und alte Requests abbrechen, nehme ich eine RxJS-Kette mit `debounceTime`, `distinctUntilChanged` und `switchMap` und mache das Ergebnis mit `toSignal()` zum Signal. Filtert die Suche nur eine schon geladene Liste, reicht ein `computed()` aus Suchtext und Liste, ganz ohne RxJS.
+    detail: |
+      Signals halten Zustand, RxJS beschreibt Abläufe über die Zeit. Seit v22 gibt es `debounced()` mit `httpResource()` als Weg ohne RxJS, `debounced()` ist aber experimentell. Wichtig ist in jedem Fall: ein klares Ende für Abos (`toSignal()` oder `takeUntilDestroyed()` am Ende der Kette) und keine Nebenwirkungen in `map`.
+    pitfalls:
+      - 'RxJS für reine Umrechnungen ohne Zeitbezug einzusetzen.'
+      - '`effect()` mit `subscribe()` darin als Brücke zu bauen.'
+  - question: 'debounceTime, throttleTime und auditTime: Wann nimmst du welchen?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `debounceTime` wartet auf Ruhe und gibt dann den letzten Wert weiter: gut für Suchfelder. `throttleTime` gibt den ersten Wert weiter und sperrt dann für die Dauer: gut, um häufige Ereignisse zu drosseln. `auditTime` wartet ab dem ersten Wert die Dauer ab und gibt dann den letzten weiter: regelmäßig der neueste Stand, etwa bei Größenänderungen.
+    detail: |
+      Der wichtigste Unterschied zeigt sich bei Dauerfeuer: `debounceTime` gibt nichts weiter, solange die Ereignisse nicht pausieren. `throttleTime` und `auditTime` liefern regelmäßig. `throttleTime` hat laut Quelltext standardmäßig `leading: true, trailing: false`.
+    pitfalls:
+      - '`debounceTime` für Scroll-Ereignisse: Beim Scrollen ohne Pause passiert nichts.'
+exercises:
+  - title: 'Vorhersage: filter vor oder nach debounceTime'
+    task: |
+      Im Feld wird schnell „Zo“ getippt, dann sofort das „o“ gelöscht. Danach Ruhe. Werte nach `map`: `'zo'` bei 100 ms, `'z'` bei 250 ms. Was kommt bei A und bei B heraus, und wann?
+    start:
+      lang: ts
+      code: |
+        // A
+        input$.pipe(filter((q) => q.length >= 2), debounceTime(300));
+        // B
+        input$.pipe(debounceTime(300), filter((q) => q.length >= 2));
+    goal: |
+      Du kannst für A und B Wert und Zeitpunkt nennen und sagen, welche Variante zum Feld passt.
+    hint: |
+      Welche Werte sieht `debounceTime` jeweils überhaupt?
+    solution:
+      lang: text
+      code: |
+        A: 'zo' bei 400 ms.
+           filter verwirft 'z', debounceTime kennt nur 'zo'.
+        B: nichts.
+           debounceTime gibt 'z' bei 550 ms weiter, filter verwirft es.
+        Zum Feld (dort steht 'z') passt B.
+    explanation: |
+      Jeder Operator sieht nur die Ausgabe des vorigen. In A erfährt `debounceTime` nie vom gelöschten „o“ und sucht nach einem Begriff, der nicht mehr im Feld steht. In B entprellt `debounceTime` alle Tasten und gibt den wirklich letzten Stand weiter, erst dann entscheidet `filter`. Keine Variante ist falsch, aber du musst die Folge kennen.
+  - title: 'Fehler finden: Der Verlauf zeigt undefined'
+    task: |
+      Unter dem Suchfeld soll der Verlauf stehen. Stattdessen zeigt die Liste `undefined`, und nach dem Verlassen der Seite erscheinen weiter Logs. Finde beide Fehler und repariere den Code.
+    start:
+      lang: ts
+      code: |
+        constructor() {
+          this.query.valueChanges.pipe(
+            toSearchTerm(),
+            map((q) => {
+              console.log('Suche', q);
+            }),
+            scan((list: string[], q) => [q, ...list].slice(0, 3), []),
+          ).subscribe((list) => this.history.set(list));
+        }
+    goal: |
+      Der Verlauf enthält die letzten drei Begriffe, es wird weiter geloggt, und nach dem Zerstören der Komponente kommt nichts mehr.
+    hint: |
+      Was gibt `map` weiter, wenn die Funktion nichts zurückgibt? Und wann endet `valueChanges`?
+    solution:
+      lang: ts
+      code: |
+        constructor() {
+          this.query.valueChanges.pipe(
+            toSearchTerm(),
+            tap((q) => console.log('Suche', q)),
+            scan((list: string[], q) => [q, ...list].slice(0, 3), []),
+            takeUntilDestroyed(),
+          ).subscribe((list) => this.history.set(list));
+        }
+    explanation: |
+      `map` gibt weiter, was die Funktion zurückgibt. Ohne `return` ist das `undefined`, also landet `undefined` im Verlauf. Fürs Loggen ist `tap` da: Es ruft die Funktion auf und gibt den Wert unverändert weiter.
+
+      `valueChanges` endet nie, und der Timer von `debounceTime` in `toSearchTerm()` feuert auch nach dem Zerstören noch. `takeUntilDestroyed()` am Ende beendet die Kette mit der Komponente, im Konstruktor ist der nötige Injection Context da. Noch kürzer: `history = toSignal(…, { initialValue: [] })`.
+  - title: 'Code vervollständigen: ein eigener Operator'
+    task: |
+      Die Liniensuche braucht dieselbe Logik wie die Haltestellensuche, aber mit mindestens einem Zeichen und 200 ms. Schreib `toSearchTerm(minLength, ms)` als eigenen Operator, ohne `new Observable`.
+    start:
+      lang: ts
+      code: |
+        import { /* … */ } from 'rxjs';
+
+        export function toSearchTerm(minLength = 2, ms = 300) {
+          // …
+        }
+
+        const lineQuery$ = this.lineQuery.valueChanges.pipe(toSearchTerm(1, 200));
+    goal: |
+      `toSearchTerm()` lässt sich in `pipe()` einsetzen und trimmt, filtert, entprellt und unterdrückt Dubletten.
+    hint: |
+      Es gibt `pipe` auch als Funktion, nicht nur als Methode.
+    solution:
+      lang: ts
+      code: |
+        import { pipe, map, filter, debounceTime, distinctUntilChanged } from 'rxjs';
+
+        export function toSearchTerm(minLength = 2, ms = 300) {
+          return pipe(
+            map((text: string) => text.trim().toLowerCase()),
+            filter((q) => q.length >= minLength),
+            debounceTime(ms),
+            distinctUntilChanged(),
+          );
+        }
+    explanation: |
+      Die Funktion `pipe()` aus `rxjs` verbindet Operatoren zu einer neuen Funktion von Observable zu Observable, also zu einem Operator. Laut rxjs.dev ist das der empfohlene Weg für eigene Operatoren. `new Observable` braucht man nur, wenn sich das Verhalten nicht aus vorhandenen Operatoren zusammensetzen lässt.
+  - title: 'Entscheiden: Welcher Operator passt?'
+    task: |
+      Wähle für jeden Fall einen Operator (oder gar keinen) und begründe in einem Satz:
+
+      1. Die Karte soll beim Verschieben höchstens alle 250 ms die sichtbaren Haltestellen neu berechnen.
+      2. Ein Autosave für eine Notiz zur Haltestelle, wenn der Nutzer aufhört zu tippen.
+      3. Die Anzahl der Treffer einer schon geladenen Liste anzeigen, passend zum Suchtext.
+      4. Erkennen, ob die Nutzerin in der Liste nach oben oder nach unten scrollt.
+    goal: |
+      Vier Entscheidungen mit Begründung, bei Fall 3 ausdrücklich die einfachste Lösung.
+    hint: |
+      Frag jeweils: Muss Ruhe abgewartet werden, soll es regelmäßig laufen, oder gibt es gar keinen Zeitbezug?
+    solution:
+      lang: text
+      code: |
+        1. auditTime(250) oder throttleTime(250): regelmäßig auch
+           während des Verschiebens. debounceTime würde erst
+           nach dem Loslassen rechnen.
+        2. debounceTime(...): erst speichern, wenn Ruhe ist.
+        3. Kein Operator: computed() aus Suchtext-Signal und Liste.
+        4. pairwise(): [vorher, jetzt] der Scroll-Position vergleichen.
+    explanation: |
+      Der Unterschied zwischen Fall 1 und 2 ist die Ruhe: Beim Verschieben gibt es keine Pause, `debounceTime` würde nichts liefern. `auditTime` gibt am Ende jedes Fensters den neuesten Stand weiter, `throttleTime` den ersten. Fall 3 hat keinen Zeitbezug, ein Signal ist dort einfacher und synchron. `pairwise` liefert ab dem zweiten Wert immer das Paar aus vorigem und aktuellem Wert.
+quiz:
+  - question: 'Was steht in der Konsole?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        const result$ = of('Zoo', 'Dom').pipe(
+          map((s) => { console.log('map', s); return s.toLowerCase(); }),
+        );
+        console.log('fertig');
+    options:
+      - '`map Zoo`, `map Dom`, `fertig`'
+      - 'Nur `fertig`'
+      - '`fertig`, dann `map Zoo`, `map Dom`'
+      - 'Ein Fehler, weil `subscribe()` fehlt'
+    answer: 1
+    explanation: |
+      `pipe()` baut nur ein neues Observable, abonniert wird es nie. Ohne `subscribe()` läuft die Funktion in `map` gar nicht. Das Missverständnis hinter der ersten Antwort: Operatoren laufen nicht wie Array-Methoden sofort. Ein Fehler entsteht auch nicht, ein nie abonniertes Observable ist erlaubt.
+  - question: '`obs.pipe(filter(…))` verändert `obs`, sodass spätere Abonnenten von `obs` nur noch gefilterte Werte bekommen.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Laut rxjs.dev ändern Pipeable Operators das vorhandene Observable nicht, sie liefern ein neues. Wer `obs` abonniert, bekommt weiter alle Werte. Darum muss man das Ergebnis von `pipe()` verwenden oder speichern.
+  - question: 'Die Kette sendet `{ q: ''zoo'' }`, dann wieder `{ q: ''zoo'' }` als neues Objekt. Was lässt `distinctUntilChanged()` ohne Argument durch?'
+    kind: Vorhersage
+    options:
+      - 'Nur das erste Objekt'
+      - 'Beide Objekte'
+      - 'Keins'
+      - 'Nur das zweite Objekt'
+    answer: 1
+    explanation: |
+      Standardmäßig vergleicht `distinctUntilChanged` mit `===`. Zwei verschiedene Objekte sind nie `===`, auch mit gleichem Inhalt. Das Missverständnis: „gleich“ heißt hier nicht „inhaltlich gleich“. Abhilfe: ein Vergleicher, `distinctUntilKeyChanged('q')` oder vorher per `map` auf den String reduzieren.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        stopQuery$.pipe(
+          map((q) => { this.loading.set(true); }),
+          switchMap((q) => this.api.findStops(q)),
+        )
+    options:
+      - '`switchMap` bekommt `undefined` statt des Suchbegriffs.'
+      - '`map` darf keine Signals setzen, Angular wirft einen Fehler.'
+      - 'Nichts, der Begriff geht unverändert weiter.'
+      - '`switchMap` muss vor `map` stehen.'
+    answer: 0
+    explanation: |
+      `map` gibt das Ergebnis der Funktion weiter. Ein Block ohne `return` liefert `undefined`, also sucht `findStops(undefined)`. Angular wirft dabei nichts. Für Nebenwirkungen wie das Setzen eines Lade-Signals ist `tap` gedacht, es gibt den Wert unverändert weiter.
+  - question: 'Die Quelle sendet `''zoo''` und meldet 100 ms später `complete`. Was macht `debounceTime(300)`?'
+    kind: Vorhersage
+    options:
+      - 'Es gibt `zoo` bei 300 ms weiter, dann complete.'
+      - 'Es gibt `zoo` sofort beim complete weiter, dann complete.'
+      - 'Es verwirft `zoo` und meldet nur complete.'
+      - 'Es wartet ewig, weil kein Timer mehr läuft.'
+    answer: 1
+    explanation: |
+      Laut Quelltext (RxJS 7.8.2) gibt `debounceTime` beim `complete` einen gemerkten Wert sofort weiter und meldet danach selbst `complete`. Verworfen wird der Wert nur bei `unsubscribe()` oder `error`. Im Test: Eingabe `'a 99ms |'`, Ausgabe `'100ms (a|)'`.
+  - question: 'Welche Funktionen sind Creation Functions, die am Anfang einer Kette stehen? (Mehrere Antworten)'
+    options:
+      - '`of`'
+      - '`interval`'
+      - '`map`'
+      - '`fromEvent`'
+      - '`debounceTime`'
+    answer: [0, 1, 3]
+    explanation: |
+      `of`, `interval` und `fromEvent` nehmen normale Werte und erzeugen daraus ein Observable: `of` beliebige Werte, `interval` eine Zahl, `fromEvent` ein Element und einen Eventnamen. `map` und `debounceTime` sind Pipeable Operators: Sie nehmen ein Observable und stehen in `pipe()`.
+  - question: '`history$ = suche$.pipe(scan(merken, []))`. Was liefert `history$` direkt nach dem Abo, bevor gesucht wurde?'
+    kind: Vorhersage
+    options:
+      - 'Eine leere Liste `[]`'
+      - 'Nichts, der erste Wert kommt nach der ersten Suche'
+      - '`undefined`'
+      - 'Einen Fehler'
+    answer: 1
+    explanation: |
+      `scan` nutzt den Startwert nur als Ausgangsstand und sendet ihn nicht selbst. Erst der erste Begriff erzeugt einen Wert. Wer sofort eine leere Liste braucht, ergänzt `startWith([])`. Das Missverständnis: Der Startwert von `scan` sei wie ein `initialValue`.
+  - question: 'Die Quelle endet, ohne je einen Wert zu senden. Was melden `first()` und `take(1)`?'
+    options:
+      - 'Beide nur complete'
+      - '`first()` einen Fehler (`EmptyError`), `take(1)` nur complete'
+      - '`first()` nur complete, `take(1)` einen Fehler'
+      - 'Beide einen Fehler'
+    answer: 1
+    explanation: |
+      Laut Quelltext ist `first()` `take(1)` plus eine Prüfung, die bei leerem Ende `EmptyError` wirft. `take(1)` reicht das `complete` einfach durch. Wenn „kein Wert“ in Ordnung ist, ist `take(1)` die passende Wahl.
+sources:
+  - { title: 'RxJS: Operators (Guide, inkl. Marble-Diagramme und eigene Operatoren)', url: 'https://rxjs.dev/guide/operators' }
+  - { title: 'RxJS: Testing RxJS Code with Marble Diagrams', url: 'https://rxjs.dev/guide/testing/marble-testing' }
+  - { title: 'RxJS: Importing instructions (rxjs/operators deprecated seit 7.2)', url: 'https://rxjs.dev/guide/importing' }
+  - { title: 'RxJS: Deprecation Subscribe Arguments', url: 'https://rxjs.dev/deprecations/subscribe-arguments' }
+  - { title: 'RxJS: Deprecation Scheduler Argument', url: 'https://rxjs.dev/deprecations/scheduler-argument' }
+  - { title: 'RxJS API: map', url: 'https://rxjs.dev/api/operators/map' }
+  - { title: 'RxJS API: filter', url: 'https://rxjs.dev/api/operators/filter' }
+  - { title: 'RxJS API: debounceTime', url: 'https://rxjs.dev/api/operators/debounceTime' }
+  - { title: 'RxJS API: distinctUntilChanged', url: 'https://rxjs.dev/api/operators/distinctUntilChanged' }
+  - { title: 'RxJS API: tap', url: 'https://rxjs.dev/api/operators/tap' }
+  - { title: 'RxJS API: scan', url: 'https://rxjs.dev/api/operators/scan' }
+  - { title: 'RxJS API: startWith', url: 'https://rxjs.dev/api/operators/startWith' }
+  - { title: 'RxJS API: first', url: 'https://rxjs.dev/api/operators/first' }
+  - { title: 'RxJS API: takeUntil', url: 'https://rxjs.dev/api/operators/takeUntil' }
+  - { title: 'RxJS API: throttleTime', url: 'https://rxjs.dev/api/operators/throttleTime' }
+  - { title: 'RxJS API: auditTime', url: 'https://rxjs.dev/api/operators/auditTime' }
+  - { title: 'RxJS API: sampleTime', url: 'https://rxjs.dev/api/operators/sampleTime' }
+  - { title: 'RxJS API: bufferTime', url: 'https://rxjs.dev/api/operators/bufferTime' }
+  - { title: 'RxJS API: pairwise', url: 'https://rxjs.dev/api/operators/pairwise' }
+  - { title: 'RxJS-Quelltext 7.x: debounceTime.ts', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/operators/debounceTime.ts' }
+  - { title: 'RxJS-Quelltext 7.x: throttle.ts (leading/trailing)', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/operators/throttle.ts' }
+  - { title: 'Angular API: takeUntilDestroyed (stabil seit v19)', url: 'https://angular.dev/api/core/rxjs-interop/takeUntilDestroyed' }
+  - { title: 'Angular: RxJS interop with Angular signals (toSignal)', url: 'https://angular.dev/ecosystem/rxjs-interop' }
+  - { title: 'Angular: Reactive forms (valueChanges)', url: 'https://angular.dev/guide/forms/reactive-forms' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { OperatorKettePlayground, ZeitOperatorenPlayground } from '@/components/react/demos/angular/RxjsOperatorenPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Ein **Operator** ist eine Funktion, die aus einem Observable ein neues Observable macht. Mit Operatoren beschreibst du, was mit den Werten eines Stroms passieren soll: umwandeln, aussortieren, warten, zusammenfassen, beenden. rxjs.dev nennt sie den Teil, der RxJS erst nützlich macht.
+
+Warum braucht man das? Ein Observable liefert Werte über die Zeit (siehe [Observables, Observer und Subscription](/angular/rxjs-grundlagen/)). Fast nie willst du jeden Wert roh verarbeiten. Du willst Leerzeichen entfernen, zu kurze Eingaben ignorieren, auf eine Tipp-Pause warten. Ohne Operatoren landet all das als Hilfsvariablen und Timer im `subscribe()`-Callback.
+
+Diese Lektion baut dafür ein Beispiel Schritt für Schritt auf: eine **Haltestellensuche** in einer Smart-City-App. Jede Taste im Suchfeld ist ein Wert. Wir verfeinern diesen Strom mit einem Operator nach dem anderen, bis am Ende pro Tipp-Pause genau ein sinnvoller Suchbegriff übrig bleibt.
+
+## Schritt 1: Jede Taste ist ein Wert
+
+Das Suchfeld ist ein `FormControl`. Sein Observable `valueChanges` sendet bei jeder Änderung den neuen Text (vereinfacht, ohne Styles):
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-stop-search',
+  imports: [ReactiveFormsModule],
+  template: `<input [formControl]="query" placeholder="Haltestelle" />`,
+})
+export class StopSearch {
+  query = new FormControl('', { nonNullable: true });
+
+  constructor() {
+    this.query.valueChanges.subscribe((text) => console.log(text));
+  }
+}
+```
+
+</div>
+
+- **Zeile 4:** Das Input-Element ist mit dem `FormControl` verbunden. Mehr zu Formularen in [Reactive Forms](/angular/reactive-forms/).
+- **Zeile 7:** `nonNullable: true` sorgt dafür, dass der Wert immer ein `string` ist. Darum ist `valueChanges` ein `Observable<string>`.
+- **Zeile 10:** `valueChanges` sendet bei **jeder** Änderung, also bei jeder Taste. Es endet nie von selbst. Ums Abmelden kümmert sich Schritt 8.
+
+Tippt jemand „Zoo “ (mit Leerzeichen am Ende), steht in der Konsole:
+
+```text
+Z
+Zo
+Zoo
+Zoo
+```
+
+Die letzte Zeile ist `'Zoo '` mit Leerzeichen. Für eine Suche ist das roh nicht zu gebrauchen: „Z“ ist zu kurz, Groß- und Kleinschreibung stören, und vier Anfragen für eine Eingabe sind zu viel.
+
+## Schritt 2: Der naive Weg, alles im Callback
+
+Der erste Gedanke: Alles, was fehlt, kommt in den `subscribe()`-Callback. `search(q)` steht hier für die eigentliche Suche:
+
+<div className="code-num">
+
+```ts
+let timer: ReturnType<typeof setTimeout> | undefined;
+let last = '';
+
+this.query.valueChanges.subscribe((text) => {
+  const q = text.trim().toLowerCase();
+  if (q.length < 2) return;
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    if (q === last) return;
+    last = q;
+    this.search(q);
+  }, 300);
+});
+```
+
+</div>
+
+- **Zeile 1–2:** Zwei Variablen außerhalb des Callbacks merken sich Zustand zwischen den Werten: den laufenden Timer und den letzten Suchbegriff.
+- **Zeile 5–6:** Aufräumen und zu kurze Eingaben ignorieren.
+- **Zeile 7–8:** Bei jeder Taste den alten Timer löschen und einen neuen starten. Erst nach 300 ms Ruhe läuft Zeile 9.
+- **Zeile 9:** Denselben Begriff nicht zweimal suchen.
+
+Das funktioniert, tut aber weh:
+
+- **Alles in einer Funktion:** Umwandeln, Aussortieren, Warten und Vergleichen sind ineinander verschachtelt. Wer eine Regel ändern will, muss den ganzen Block verstehen.
+- **Zustand von Hand:** `timer` und `last` gehören niemandem. Nutzt eine zweite Stelle dieselbe Logik, kopiert sie beides.
+- **Aufräumen vergessen:** Wird die Komponente zerstört, während der Timer läuft, sucht sie 300 ms später trotzdem.
+
+Operatoren zerlegen diesen Block in kleine, benannte Schritte. Jeder hat seinen Zustand selbst und räumt ihn selbst ab. Damit du sie lesen kannst, kommt zuerst das wichtigste Werkzeug: das Marble-Diagramm.
+
+## Marble-Diagramme lesen
+
+Viele Operatoren hängen von der **Zeit** ab. Text beschreibt das schlecht. Darum zeigt rxjs.dev jeden Operator als **Marble-Diagramm** (marble: Murmel): eine Zeitachse pro Strom, die Werte als Murmeln darauf.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 212" role="img" aria-labelledby="ngop-f1-title">
+    <title id="ngop-f1-title">Anatomie eines Marble-Diagramms. Oben die Zeitachse eingabe$, die Zeit läuft nach rechts. Darauf drei Werte: Zo, Zoo mit Leerzeichen, Hafen, danach ein senkrechter Strich für complete. In der Mitte ein Kasten mit dem Operator map, q trim toLowerCase. Darunter die Ausgabe ausgabe$ mit zo, zoo, hafen zu denselben Zeitpunkten und ebenfalls complete. Unten ein zweites Beispiel fehler$: ein Wert Zo, dann ein rotes Kreuz für error. Ein gestrichelter Wert danach kommt nie an.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="352" y="12" fontSize="10.5" textAnchor="end" fontWeight="700">Zeit →</text>
+      <text x="120" y="24" fontSize="10.5" textAnchor="middle" fill="#4a3a55">Wert (next)</text>
+      <text x="330" y="24" fontSize="10.5" textAnchor="middle" fill="#4a3a55">Ende</text>
+      <path d="M120 54 V102" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <path d="M200 54 V102" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <path d="M282 54 V102" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <path d="M330 56 V100" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <text x="4" y="48" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">eingabe$</text>
+      <path d="M84 44 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f1-arr)" />
+      <rect x="109.4" y="34" width="21.2" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="120" y="47.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">Zo</text>
+      <rect x="183.3" y="34" width="33.4" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="200" y="47.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">Zoo␣</text>
+      <rect x="262.3" y="34" width="39.5" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="282" y="47.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">Hafen</text>
+      <path d="M330 33 V55" stroke="#1e1226" strokeWidth="3" />
+      <text x="4" y="82" fontSize="10.5" fill="#4a3a55">Operator</text>
+      <rect x="84" y="67" width="268" height="22" rx="5" fill="#ffffff" stroke="#1e1226" />
+      <text x="218" y="82" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">map((q) =&gt; q.trim().toLowerCase())</text>
+      <text x="4" y="116" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">ausgabe$</text>
+      <path d="M84 112 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f1-arr)" />
+      <rect x="109.4" y="102" width="21.2" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="120" y="115.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zo</text>
+      <rect x="186.3" y="102" width="27.3" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="200" y="115.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="262.3" y="102" width="39.5" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="282" y="115.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">hafen</text>
+      <path d="M330 101 V123" stroke="#1e1226" strokeWidth="3" />
+      <path d="M4 136 H356" stroke="#8c7799" strokeWidth="0.8" />
+      <text x="4" y="164" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">fehler$</text>
+      <path d="M84 160 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f1-arr)" />
+      <rect x="109.4" y="150" width="21.2" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="120" y="163.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">Zo</text>
+      <path d="M193 153 L207 167 M193 167 L207 153" stroke="#b91c1c" strokeWidth="3" />
+      <rect x="268.4" y="150" width="27.3" height="20" rx="10" fill="#ffffff" stroke="#8c7799" strokeWidth="1.4" strokeDasharray="3 2" />
+      <text x="282" y="163.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#8c7799">Zoo</text>
+      <text x="200" y="188" fontSize="10.5" textAnchor="middle" fill="#b91c1c" fontWeight="700">Fehler (error)</text>
+      <text x="282" y="188" fontSize="10.5" textAnchor="middle" fill="#4a3a55">kommt nie an</text>
+      <text x="4" y="206" fontSize="10.5" fill="#4a3a55">Nach | (complete) oder ✕ (error) kommt nichts mehr.</text>
+    </g>
+    <defs>
+      <marker id="ngop-f1-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Lesart nach dem Operator-Guide von rxjs.dev: Zeit nach rechts, oben die Eingabe, in der Mitte der Operator, unten die Ausgabe.</figcaption>
+</figure>
+
+So liest du es:
+
+- **Jede waagerechte Linie ist ein Observable.** Die Zeit läuft nach rechts. Was weiter rechts steht, passiert später.
+- **Murmeln sind Werte** (`next`). Hier sind sie Pillen mit dem Text darin.
+- **Ein senkrechter Strich `|`** heißt `complete`: Der Strom ist fertig.
+- **Ein Kreuz ✕** heißt `error`. Danach kommt nichts mehr, auch kein `complete`. Das ist der Vertrag aus [Schritt 5 der Grundlagen](/angular/rxjs-grundlagen/#schritt-5-ende-und-fehler).
+- **Oben die Eingabe, in der Mitte der Operator, unten die Ausgabe.** Stehen Murmeln oben und unten genau übereinander, passiert beides zur selben Zeit.
+
+In Tests und Kommentaren gibt es dieselben Diagramme als Text, zum Beispiel `--a--b--|`. Jedes `-` ist ein Zeitschritt, `a` und `b` sind Werte, `|` ist complete, und für error steht dort `#` statt ✕. Mehr dazu in [Stufe 4](#marble-tests-mit-dem-testscheduler).
+
+## Schritt 3: map und pipe
+
+Der erste Operator räumt den Text auf. Neu sind Zeile 1 und Zeile 4–6:
+
+<div className="code-num">
+
+```ts
+import { map } from 'rxjs';
+
+this.query.valueChanges
+  .pipe(
+    map((text) => text.trim().toLowerCase()),
+  )
+  .subscribe((q) => console.log(q));
+```
+
+</div>
+
+- **Zeile 1:** Seit RxJS 7.2 kommen Operatoren direkt aus `'rxjs'`.
+- **Zeile 4:** `pipe()` nimmt Operatoren und hängt sie hintereinander. Es gibt ein **neues** Observable zurück. `valueChanges` selbst bleibt unverändert.
+- **Zeile 5:** `map(fn)` ruft `fn` für jeden Wert auf und schickt das Ergebnis weiter, zur selben Zeit. Aus `'Zoo '` wird `'zoo'`.
+- **Zeile 7:** Abonniert wird das Ergebnis von `pipe()`. Erst dieses `subscribe()` setzt die Kette in Gang.
+
+Das Wichtigste daran ist das **mentale Modell**: `map(fn)` ist eine Fabrik. Sie liefert eine Funktion, die ein Observable nimmt und ein neues Observable zurückgibt. `pipe()` ruft diese Funktionen nacheinander auf: `a.pipe(op1, op2)` ist dasselbe wie `op2(op1(a))`, nur lesbarer. Laut rxjs.dev bleibt das alte Observable dabei immer unverändert.
+
+Bekannt und neu nebeneinander:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Array: alle Werte jetzt</span></p>
+
+```ts
+['Z', 'Zo', 'Zoo ']
+  .map((t) => t.trim().toLowerCase());
+// sofort: ['z', 'zo', 'zoo']
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Observable: Werte über die Zeit</span></p>
+
+```ts
+valueChanges.pipe(
+  map((t) => t.trim().toLowerCase()),
+);
+// später, Taste für Taste: 'z', 'zo', 'zoo'
+```
+
+</div>
+</div>
+
+Gleich ist die Idee: Eine Funktion wird auf jeden Wert angewandt, das Ergebnis ist ein neuer Container. Anders ist das **Wann**: `Array.map` läuft sofort über Werte, die alle schon da sind. RxJS-`map` läuft für jeden Wert in dem Moment, in dem er ankommt, und erst, wenn jemand abonniert hat. Wo der Vergleich ganz bricht, zeigt [die Tabelle nach Schritt 6](#array-methoden-und-operatoren-wo-der-vergleich-bricht).
+
+## Schritt 4: filter, erst ab zwei Zeichen
+
+Ein Buchstabe ist als Suche zu ungenau. `filter` lässt nur Werte durch, für die eine Bedingung gilt. Neu ist Zeile 3:
+
+<div className="code-num">
+
+```ts
+this.query.valueChanges.pipe(
+  map((text) => text.trim().toLowerCase()),
+  filter((q) => q.length >= 2),
+)
+```
+
+</div>
+
+- **Zeile 3:** Für jeden Wert, den `map` liefert, prüft `filter` die Bedingung. Ist sie `true`, geht der Wert unverändert weiter. Ist sie `false`, ist er weg. Es kommt nichts an seiner Stelle.
+- **Woher die Daten kommen:** `filter` sieht nicht den Text aus dem Feld, sondern das Ergebnis von `map`. Jeder Operator bekommt die Ausgabe des vorigen.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 128" role="img" aria-labelledby="ngop-f2-title">
+    <title id="ngop-f2-title">Marble-Diagramm zu filter. Eingabe nach map: z, zo, zoo, später wieder z. Operator filter q length mindestens 2. Ausgabe: nur zo und zoo zu denselben Zeitpunkten. Die beiden z sind gestrichelt dargestellt und fallen weg.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <path d="M170 32 V74" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <path d="M230 32 V74" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <text x="4" y="26" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">rein</text>
+      <path d="M84 22 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f2-arr)" />
+      <rect x="100.0" y="12" width="20.0" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="110" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">z</text>
+      <rect x="159.4" y="12" width="21.2" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="170" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zo</text>
+      <rect x="216.3" y="12" width="27.3" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="230" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="300.0" y="12" width="20.0" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="310" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">z</text>
+      <rect x="84" y="40" width="268" height="22" rx="5" fill="#ffffff" stroke="#1e1226" />
+      <text x="218" y="55" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">filter((q) =&gt; q.length &gt;= 2)</text>
+      <text x="4" y="88" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">raus</text>
+      <path d="M84 84 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f2-arr)" />
+      <rect x="100.0" y="74" width="20.0" height="20" rx="10" fill="#ffffff" stroke="#8c7799" strokeWidth="1.4" strokeDasharray="3 2" />
+      <text x="110" y="87.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#8c7799">z</text>
+      <rect x="159.4" y="74" width="21.2" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="170" y="87.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zo</text>
+      <rect x="216.3" y="74" width="27.3" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="230" y="87.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="300.0" y="74" width="20.0" height="20" rx="10" fill="#ffffff" stroke="#8c7799" strokeWidth="1.4" strokeDasharray="3 2" />
+      <text x="310" y="87.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#8c7799">z</text>
+      <text x="4" y="120" fontSize="10.5" fill="#4a3a55">„z“ ist zu kurz und fällt weg. Was durchkommt, bleibt unverändert.</text>
+    </g>
+    <defs>
+      <marker id="ngop-f2-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Gestrichelt: Werte, die filter verwirft. Sie erscheinen in echten Marble-Diagrammen gar nicht.</figcaption>
+</figure>
+
+## Schritt 5: debounceTime, auf die Tipp-Pause warten
+
+Jetzt das, was im naiven Weg der Timer war. `debounceTime(300)` gibt einen Wert erst weiter, wenn danach 300 ms lang **kein neuer** kam. Neu ist Zeile 4:
+
+<div className="code-num">
+
+```ts
+this.query.valueChanges.pipe(
+  map((text) => text.trim().toLowerCase()),
+  filter((q) => q.length >= 2),
+  debounceTime(300),
+)
+```
+
+</div>
+
+- **Zeile 4:** Kommt ein Wert an, merkt sich `debounceTime` ihn und wartet. Kommt innerhalb von 300 ms ein neuer, gilt die Wartezeit ab diesem neuen Wert. Erst nach 300 ms Ruhe geht der **zuletzt** gemerkte Wert weiter.
+- **Zur Laufzeit:** Die Ausgabe kommt also **später** als die Eingabe, um genau 300 ms nach der letzten Taste. Das ist der erste Operator in dieser Lektion, der die Zeit verändert.
+- **Was du nicht mehr brauchst:** `timer`, `clearTimeout` und `setTimeout` aus Schritt 2. Den Timer verwaltet der Operator.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 178" role="img" aria-labelledby="ngop-f3-title">
+    <title id="ngop-f3-title">Marble-Diagramm zu debounceTime 300. Eingabe: zo bei 0,15 Sekunden, zoo bei 0,3 Sekunden, nach einer Pause zoo bei 0,95 Sekunden. Darunter die Timer: Der Timer von zo wird nach 150 Millisekunden durch zoo neu gestartet. Der Timer von zoo läuft 300 Millisekunden ab, bei 0,6 Sekunden kommt zoo heraus. Der Timer des dritten Werts läuft ebenfalls ab, bei 1,25 Sekunden kommt zoo heraus.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="4" y="26" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">rein</text>
+      <path d="M84 22 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f3-arr)" />
+      <rect x="101.7" y="12" width="21.2" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="112.3" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zo</text>
+      <rect x="126.9" y="12" width="27.3" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="140.6" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="249.5" y="12" width="27.3" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="263.2" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <text x="4" y="52" fontSize="10.5" fontSize="10" fill="#a8380b" fontWeight="700">Timer</text>
+      <path d="M112.3 48 H140.6" stroke="#8c7799" strokeWidth="2" strokeDasharray="4 2" />
+      <path d="M140.6 44 V52" stroke="#8c7799" strokeWidth="2" />
+      <path d="M140.6 48 H197.2" stroke="#a8380b" strokeWidth="2" />
+      <path d="M197.2 44 V52" stroke="#a8380b" strokeWidth="2" />
+      <path d="M263.2 48 H319.8" stroke="#a8380b" strokeWidth="2" />
+      <path d="M319.8 44 V52" stroke="#a8380b" strokeWidth="2" />
+      <text x="126.4" y="64" fontSize="10.5" textAnchor="middle" fontSize="9.5" fill="#4a3a55">neu</text>
+      <rect x="84" y="70" width="268" height="22" rx="5" fill="#ffffff" stroke="#1e1226" />
+      <text x="218" y="85" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">debounceTime(300)</text>
+      <text x="4" y="118" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">raus</text>
+      <path d="M84 114 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f3-arr)" />
+      <path d="M197.2 52 V104" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <path d="M319.8 52 V104" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <rect x="183.5" y="104" width="27.3" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="197.2" y="117.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="306.2" y="104" width="27.3" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="319.8" y="117.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <g fontSize="10" fill="#4a3a55" textAnchor="middle">
+        <text x="84" y="142" textAnchor="start">0 s</text><text x="178.3" y="142">0,5 s</text><text x="272.6" y="142">1 s</text>
+      </g>
+      <text x="4" y="168" fontSize="10.5" fill="#4a3a55">Jeder neue Wert startet die 300 ms neu. Erst nach Ruhe kommt der letzte.</text>
+    </g>
+    <defs>
+      <marker id="ngop-f3-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Virtuelle Zeit, wie in der Operator-Kette unten. Nach dem Quelltext von debounceTime (RxJS 7.8.2).</figcaption>
+</figure>
+
+## Schritt 6: distinctUntilChanged, keine doppelte Suche
+
+Im Bild oben kommt zweimal `'zoo'` heraus: einmal für „Zoo“, einmal für „Zoo “ mit Leerzeichen, das `map` zu `'zoo'` gemacht hat. Die zweite Suche wäre überflüssig. Neu ist Zeile 5:
+
+<div className="code-num">
+
+```ts
+const stopQuery$ = this.query.valueChanges.pipe(
+  map((text) => text.trim().toLowerCase()),
+  filter((q) => q.length >= 2),
+  debounceTime(300),
+  distinctUntilChanged(),
+);
+```
+
+</div>
+
+- **Zeile 5:** `distinctUntilChanged()` vergleicht jeden Wert mit dem **letzten, den es durchgelassen hat**. Ist er gleich, fällt er weg. Laut Quelltext (RxJS 7.8.2) vergleicht es standardmäßig mit `===`.
+- **Zeile 1:** Die Kette bekommt einen Namen. `stopQuery$` ist ein Observable wie jedes andere: Es läuft erst, wenn jemand abonniert.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 128" role="img" aria-labelledby="ngop-f4-title">
+    <title id="ngop-f4-title">Marble-Diagramm zu distinctUntilChanged. Eingabe: zoo, noch einmal zoo, dann zo. Ausgabe: zoo und zo. Das zweite zoo ist gestrichelt, weil es gleich dem vorigen Wert ist.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <path d="M130 32 V74" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <path d="M300 32 V74" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <text x="4" y="26" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">rein</text>
+      <path d="M84 22 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f4-arr)" />
+      <rect x="116.3" y="12" width="27.3" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="130" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="206.3" y="12" width="27.3" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="220" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="289.4" y="12" width="21.2" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="300" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zo</text>
+      <rect x="84" y="40" width="268" height="22" rx="5" fill="#ffffff" stroke="#1e1226" />
+      <text x="218" y="55" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">distinctUntilChanged()</text>
+      <text x="4" y="88" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">raus</text>
+      <path d="M84 84 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f4-arr)" />
+      <rect x="116.3" y="74" width="27.3" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="130" y="87.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="206.3" y="74" width="27.3" height="20" rx="10" fill="#ffffff" stroke="#8c7799" strokeWidth="1.4" strokeDasharray="3 2" />
+      <text x="220" y="87.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#8c7799">zoo</text>
+      <rect x="289.4" y="74" width="21.2" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="300" y="87.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zo</text>
+      <text x="4" y="120" fontSize="10.5" fill="#4a3a55">Gleich wie vorher: fällt weg. Ein anderer Wert danach kommt wieder durch.</text>
+    </g>
+    <defs>
+      <marker id="ngop-f4-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Verglichen wird nur mit dem letzten durchgelassenen Wert, standardmäßig mit ===.</figcaption>
+</figure>
+
+Damit macht die Kette dasselbe wie der Callback aus Schritt 2, aber jede Regel steht in einer eigenen Zeile. Probier es aus. Die Zeit ist virtuell: Eine Taste zählt 150 ms, „Pause“ 500 ms. Das Beispiel ist schon getippt: Z, o, o, Pause, Leerzeichen, Pause. Die Zahl in jeder Murmel ist die Nummer der Eingabe. Schalte einzelne Operatoren aus und achte auf die untere Bahn:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <OperatorKettePlayground />
+</div>
+
+Drei Dinge solltest du sehen: Ohne `debounceTime` kommt fast jede Taste unten an. Ohne `map` sind „Zoo“ und „Zoo␣“ verschieden, und `distinctUntilChanged` lässt beide durch. Und tippst du nach einer Pause schnell weiter, startet der gestrichelte Timer neu.
+
+## Array-Methoden und Operatoren: wo der Vergleich bricht
+
+`map` und `filter` heißen wie die Array-Methoden und tun pro Wert dasselbe. Das hilft beim Einstieg. An vier Stellen trägt der Vergleich aber nicht:
+
+| Frage | Array (`[].map().filter()`) | Observable mit Operatoren |
+|---|---|---|
+| Wann laufen die Funktionen? | sofort beim Aufruf | erst nach `subscribe()`, dann pro Wert, wenn er ankommt |
+| Wie viele Werte? | fest, alle schon da | offen, vielleicht unendlich (`valueChanges` endet nie) |
+| Spielt Zeit eine Rolle? | nein | ja, Operatoren wie `debounceTime` haben kein Array-Gegenstück |
+| Was ist das Ergebnis? | ein neues Array mit Werten | ein neues Observable, also eine Anleitung |
+| Zwei Leser? | lesen dasselbe Array | jedes `subscribe()` führt die Kette neu aus (Stufe 2) |
+
+**Der Grund für alle Unterschiede:** Ein Array ist eine Sammlung, die **existiert**. Ein Observable mit Operatoren ist eine **Beschreibung**, was mit künftigen Werten geschehen soll. Darum kann ein Operator wie `reduce` auf einem endlosen Strom nie ein Ergebnis liefern, denn er wartet auf ein Ende, das nicht kommt.
+
+<Stufe nr={2} />
+
+## Was beim subscribe() in der Kette passiert
+
+Schritt 3 hat gesagt: `pipe()` gibt ein neues Observable zurück. Was steckt in diesem neuen Observable? So sieht `map` im Kern aus (vereinfacht, die echte Fassung in RxJS 7 ist kürzer, tut aber dasselbe):
+
+<div className="code-num">
+
+```ts
+function myMap<A, B>(fn: (value: A) => B) {
+  return (source: Observable<A>) =>
+    new Observable<B>((subscriber) => {
+      const sub = source.subscribe({
+        next: (value) => subscriber.next(fn(value)),
+        error: (err) => subscriber.error(err),
+        complete: () => subscriber.complete(),
+      });
+      return () => sub.unsubscribe();
+    });
+}
+```
+
+</div>
+
+- **Zeile 1–2:** `myMap(fn)` liefert eine Funktion von Observable zu Observable. Genau das nimmt `pipe()`.
+- **Zeile 3:** Das Ergebnis ist ein **neues** Observable. Wie jedes Observable tut es nichts, bis jemand abonniert.
+- **Zeile 4:** Abonniert jemand das neue Observable, abonniert es **seinerseits** die Quelle. So entsteht beim `subscribe()` eine Kette von Abos, von unten nach oben.
+- **Zeile 5:** Kommt oben ein Wert an, wandelt `fn` ihn um und gibt ihn nach unten weiter.
+- **Zeile 6–7:** Fehler und Ende reicht der Operator unverändert durch. Darum beendet ein Fehler in der Quelle die ganze Kette.
+- **Zeile 9:** Meldet sich unten jemand ab, meldet sich der Operator oben ab. Das Abmelden wandert ebenfalls nach oben.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 232" role="img" aria-labelledby="ngop-f5-title">
+    <title id="ngop-f5-title">Eine Kette aus valueChanges, map, debounceTime und subscribe in drei Zuständen. Vorher, nach pipe: alle Glieder gestrichelt, es gibt nur einen Bauplan, kein Abo, keinen Timer, keinen Listener. Während: subscribe abonniert debounceTime, debounceTime abonniert map, map abonniert valueChanges, das Abo wandert also nach oben. Werte wandern von valueChanges nach unten bis zum subscribe. Nachher: unsubscribe wandert ebenfalls nach oben, debounceTime löscht seinen Timer, die Quelle entfernt ihren Listener.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="60" y="13" fontSize="10.5" textAnchor="middle" fontWeight="700" fontSize="11.5">vorher</text>
+      <text x="180" y="13" fontSize="10.5" textAnchor="middle" fontWeight="700" fontSize="11.5">während</text>
+      <text x="300" y="13" fontSize="10.5" textAnchor="middle" fontWeight="700" fontSize="11.5">nachher</text>
+      <rect x="18" y="24" width="84" height="26" rx="6" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="60" y="41" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">valueChanges</text>
+      <rect x="18" y="68" width="84" height="26" rx="6" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="60" y="85" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">map</text>
+      <rect x="18" y="112" width="84" height="26" rx="6" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="60" y="129" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">debounceTime</text>
+      <rect x="18" y="156" width="84" height="26" rx="6" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="60" y="173" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">subscribe()</text>
+      <rect x="138" y="24" width="84" height="26" rx="6" fill="#e3efff" stroke="#1e1226" />
+      <text x="180" y="41" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">valueChanges</text>
+      <rect x="138" y="68" width="84" height="26" rx="6" fill="#ffffff" stroke="#1e1226" />
+      <text x="180" y="85" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">map</text>
+      <rect x="138" y="112" width="84" height="26" rx="6" fill="#ffffff" stroke="#1e1226" />
+      <text x="180" y="129" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">debounceTime</text>
+      <rect x="138" y="156" width="84" height="26" rx="6" fill="#dff3e4" stroke="#1e1226" />
+      <text x="180" y="173" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">subscribe()</text>
+      <rect x="258" y="24" width="84" height="26" rx="6" fill="#f3eef6" stroke="#8c7799" />
+      <text x="300" y="41" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">valueChanges</text>
+      <rect x="258" y="68" width="84" height="26" rx="6" fill="#f3eef6" stroke="#8c7799" />
+      <text x="300" y="85" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">map</text>
+      <rect x="258" y="112" width="84" height="26" rx="6" fill="#f3eef6" stroke="#8c7799" />
+      <text x="300" y="129" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">debounceTime</text>
+      <rect x="258" y="156" width="84" height="26" rx="6" fill="#f3eef6" stroke="#8c7799" />
+      <text x="300" y="173" textAnchor="middle" fontSize="10" fontFamily="ui-monospace, monospace">subscribe()</text>
+      <path d="M148 68 V52" stroke="#1d5fa8" strokeWidth="1.6" markerEnd="url(#ngop-f5-up)" />
+      <path d="M212 50 V66" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#ngop-f5-down)" />
+      <path d="M300 68 V52" stroke="#a8380b" strokeWidth="1.6" markerEnd="url(#ngop-f5-org)" />
+      <path d="M148 112 V96" stroke="#1d5fa8" strokeWidth="1.6" markerEnd="url(#ngop-f5-up)" />
+      <path d="M212 94 V110" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#ngop-f5-down)" />
+      <path d="M300 112 V96" stroke="#a8380b" strokeWidth="1.6" markerEnd="url(#ngop-f5-org)" />
+      <path d="M148 156 V140" stroke="#1d5fa8" strokeWidth="1.6" markerEnd="url(#ngop-f5-up)" />
+      <path d="M212 138 V154" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#ngop-f5-down)" />
+      <path d="M300 156 V140" stroke="#a8380b" strokeWidth="1.6" markerEnd="url(#ngop-f5-org)" />
+      <text x="4" y="196" fontSize="10.5" fontSize="10">pipe(): nur ein Bauplan.</text>
+      <text x="4" y="210" fontSize="10.5" fontSize="10">Kein Abo, kein Timer,</text>
+      <text x="4" y="224" fontSize="10.5" fontSize="10">kein Listener.</text>
+      <text x="124" y="196" fontSize="10.5" fontSize="10" fill="#1d5fa8">Abo wandert nach oben,</text>
+      <text x="124" y="210" fontSize="10.5" fontSize="10" fill="#c21366">Werte nach unten.</text>
+      <text x="124" y="224" fontSize="10.5" fontSize="10">Timer läuft bei Bedarf.</text>
+      <text x="244" y="196" fontSize="10.5" fontSize="10" fill="#a8380b">unsubscribe() wandert</text>
+      <text x="244" y="210" fontSize="10.5" fontSize="10" fill="#a8380b">nach oben: Timer weg,</text>
+      <text x="244" y="224" fontSize="10.5" fontSize="10" fill="#a8380b">Listener entfernt.</text>
+    </g>
+    <defs>
+      <marker id="ngop-f5-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+      <marker id="ngop-f5-up" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#1d5fa8" /></marker>
+      <marker id="ngop-f5-down" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#c21366" /></marker>
+      <marker id="ngop-f5-org" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#a8380b" /></marker>
+    </defs>
+  </svg>
+  <figcaption>Vereinfacht: zwei Operatoren. Nach dem Operator-Guide von rxjs.dev: Wer das Ergebnis abonniert, abonniert auch die Eingabe.</figcaption>
+</figure>
+
+Daraus folgen drei Regeln, die du im Interview brauchst:
+
+1. **Ohne `subscribe()` läuft nichts.** Kein Listener, kein Timer, keine Funktion in `map`.
+2. **Werte fließen nach unten, Abos und Abmeldungen nach oben.** Meldest du dich am Ende ab, hört jedes Glied auf, bis hin zur Quelle.
+3. **Was ein Operator sich merkt, lebt im Abo,** nicht im Operator. Der Timer von `debounceTime` und der letzte Wert von `distinctUntilChanged` entstehen pro `subscribe()` neu.
+
+<Deeper title="Interna, Stand RxJS 7.8.2">
+- Die echten Operatoren nutzen die interne Hilfsfunktion `operate()`, die das neue Observable über `source.lift()` baut, und einen `OperatorSubscriber`, der `error` und `complete` automatisch durchreicht. Das ist ein Implementierungsdetail und kann sich in RxJS 8 ändern.
+- rxjs.dev beschreibt nur das Verhalten: Ein Pipeable Operator ist eine reine Funktion, und wer die Ausgabe abonniert, abonniert auch die Eingabe.
+</Deeper>
+
+## Wann der Timer von debounceTime läuft
+
+Mit diesem Modell lässt sich genau sagen, wann `debounceTime(300)` einen Timer hat:
+
+| Zeitpunkt | Was `debounceTime` tut |
+|---|---|
+| `subscribe()` | abonniert die Quelle, **startet noch keinen Timer** |
+| erster Wert | merkt sich den Wert und startet einen Timer über 300 ms |
+| weiterer Wert vor Ablauf | merkt sich nur den neuen Wert. Die 300 ms zählen ab jetzt |
+| 300 ms Ruhe | gibt den gemerkten Wert weiter, kein Timer mehr |
+| Quelle meldet `complete` | gibt einen gemerkten Wert **sofort** weiter, dann `complete` |
+| `unsubscribe()` | löscht den Timer, der gemerkte Wert ist verloren |
+| Quelle meldet `error` | gibt den Fehler sofort weiter, der gemerkte Wert ist verloren |
+
+Die Zeile zu `complete` ist eine beliebte Vorhersagefrage: Endet die Quelle während der Wartezeit, wartet `debounceTime` nicht weiter.
+
+<Deeper title="Interna, Stand RxJS 7.8.2">
+Im Quelltext startet `debounceTime` den Timer nur beim ersten Wert. Weitere Werte überschreiben den gemerkten Wert und seinen Zeitstempel. Läuft der Timer ab, prüft der Operator, ob seit dem letzten Wert schon 300 ms vergangen sind. Wenn nicht, plant er sich für die Restzeit neu ein. Das Ergebnis ist dasselbe wie „bei jedem Wert neu starten“, spart aber Timer. Die Zeit kommt vom Scheduler (`asyncScheduler`, im Test der `TestScheduler`).
+</Deeper>
+
+## Reihenfolge zählt: filter vor oder nach debounceTime
+
+Operatoren sehen nur, was der vorige ihnen gibt. Darum ändert die Reihenfolge das Ergebnis. Ein Fall, den man leicht übersieht: Jemand tippt „Zo“ und löscht schnell das „o“ wieder.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="ngop-f6-title">
+    <title id="ngop-f6-title">Zwei Reihenfolgen mit derselben Eingabe. Eingabe: zo bei 0,1 Sekunden, nach Rücktaste z bei 0,25 Sekunden, dann Ruhe. A, erst filter, dann debounceTime 300: filter verwirft z, debounceTime gibt bei 0,4 Sekunden zo weiter, obwohl im Feld nur noch z steht. B, erst debounceTime, dann filter: debounceTime gibt bei 0,55 Sekunden z weiter, filter verwirft es, es kommt nichts heraus.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="4" y="26" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">rein</text>
+      <path d="M84 22 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f6-arr)" />
+      <rect x="103.4" y="12" width="21.2" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="114" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zo</text>
+      <rect x="149.0" y="12" width="20.0" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="159" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">z</text>
+      <text x="84" y="52" fontSize="10.5" fontSize="10" fontFamily="ui-monospace, monospace" fill="#4a3a55">A: filter, dann debounceTime(300)</text>
+      <text x="4" y="74" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">A</text>
+      <path d="M84 70 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f6-arr)" />
+      <rect x="193.4" y="60" width="21.2" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="204" y="73.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zo</text>
+      <text x="222" y="74" fontSize="10.5" fontSize="10" fill="#b91c1c">← veraltet</text>
+      <text x="84" y="100" fontSize="10.5" fontSize="10" fontFamily="ui-monospace, monospace" fill="#4a3a55">B: debounceTime(300), dann filter</text>
+      <text x="4" y="122" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">B</text>
+      <path d="M84 118 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f6-arr)" />
+      <rect x="239.0" y="108" width="20.0" height="20" rx="10" fill="#ffffff" stroke="#8c7799" strokeWidth="1.4" strokeDasharray="3 2" />
+      <text x="249" y="121.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#8c7799">z</text>
+      <text x="265" y="122" fontSize="10.5" fontSize="10" fill="#4a3a55">nichts</text>
+      <g fontSize="10" fill="#4a3a55" textAnchor="middle">
+        <text x="84" y="146" textAnchor="start">0 s</text><text x="234" y="146">0,5 s</text>
+      </g>
+      <text x="4" y="164" fontSize="10.5" fill="#4a3a55">Im Feld steht „z“. A sucht trotzdem nach „zo“, B sucht nichts.</text>
+    </g>
+    <defs>
+      <marker id="ngop-f6-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Gleiche Operatoren, andere Reihenfolge, anderes Ergebnis. Gestrichelt: verworfen.</figcaption>
+</figure>
+
+- **A, `filter` vor `debounceTime`** (unsere Kette): `filter` verwirft „z“. `debounceTime` hat „z“ nie gesehen und gibt nach 300 ms „zo“ weiter. Gesucht wird ein Begriff, der nicht mehr im Feld steht.
+- **B, `debounceTime` vor `filter`:** `debounceTime` sieht beide Werte und gibt den letzten weiter, „z“. Den verwirft `filter`. Es wird nichts gesucht, und das passt zum Feld.
+
+Keine der beiden ist immer richtig. A lässt weniger Werte zum Timer durch, B richtet sich strikt nach dem letzten Stand im Feld. Wichtig ist, dass du die Folge vorhersagen kannst. Ein ähnlicher Fall ist `distinctUntilChanged` vor `debounceTime`: Dann vergleicht es jede einzelne Taste statt der Begriffe nach der Pause.
+
+## Jeder Abonnent hat seine eigene Kette
+
+Regel 3 von oben hat eine Folge: Abonnieren zwei Stellen `stopQuery$`, gibt es **zwei** Ketten mit zwei Timern und zwei Gedächtnissen für `distinctUntilChanged`.
+
+<div className="code-num">
+
+```ts
+stopQuery$.subscribe((q) => this.search(q));       // Kette 1
+stopQuery$.subscribe((q) => this.history.add(q));  // Kette 2
+```
+
+</div>
+
+- **Zeile 1 und 2:** Jedes `subscribe()` baut die Abo-Kette aus Stufe 2 neu auf. `map`, `filter` und `debounceTime` laufen pro Taste zweimal.
+- **Warum es hier trotzdem passt:** `valueChanges` ist eine geteilte Quelle (hot). Beide Ketten bekommen dieselben Tasten und liefern dasselbe Ergebnis, nur doppelt gerechnet.
+
+Teuer wird es, wenn oben eine Quelle steht, die pro Abo **Arbeit startet** (cold), zum Beispiel ein HTTP-Request: Dann gehen zwei Requests raus. Wie du eine Kette teilst (`share()`, `shareReplay()`), zeigt [Subject, BehaviorSubject, ReplaySubject und Multicasting](/angular/subjects/). Cold und hot erklärt [Observables, Observer und Subscription](/angular/rxjs-grundlagen/#schritt-6-zwei-abonnenten-zwei-ausführungen).
+
+## Creation Functions, Pipeable Operators und eigene Operatoren
+
+rxjs.dev unterscheidet zwei Arten von Operatoren. Beide heißen Operator, tun aber verschiedene Dinge:
+
+| Art | Was sie nimmt | Was sie liefert | Beispiele | Wo sie steht |
+|---|---|---|---|---|
+| Creation Function (Erzeugungs-Operator) | normale Werte: Zahlen, Arrays, Events | ein neues Observable | `of`, `from`, `interval`, `timer`, `fromEvent` | am Anfang einer Kette |
+| Pipeable Operator | ein Observable | ein neues Observable | `map`, `filter`, `debounceTime`, `scan`, `take` | in `pipe()` |
+
+Die Kombinations-Funktionen `combineLatest`, `merge` und `forkJoin` gehören zur ersten Art. Sie kommen in [combineLatest, forkJoin, zip, merge und withLatestFrom](/angular/rxjs-kombinieren/).
+
+## Schritt 7: Ein eigener Operator für die Suche
+
+Die Kette aus Schritt 6 brauchst du vielleicht auch in der Liniensuche. Weil Operatoren nur Funktionen sind, kannst du mehrere zu einem neuen zusammenfassen. Dafür gibt es die **Funktion** `pipe()` (ohne Observable davor):
+
+<div className="code-num">
+
+```ts
+import { pipe, map, filter, debounceTime, distinctUntilChanged } from 'rxjs';
+
+export function toSearchTerm(minLength = 2, ms = 300) {
+  return pipe(
+    map((text: string) => text.trim().toLowerCase()),
+    filter((q) => q.length >= minLength),
+    debounceTime(ms),
+    distinctUntilChanged(),
+  );
+}
+
+// in der Komponente:
+const stopQuery$ = this.query.valueChanges.pipe(toSearchTerm());
+```
+
+</div>
+
+- **Zeile 1:** Die Funktion `pipe` kommt aus `'rxjs'`. Sie verbindet Operatoren zu einem neuen Operator, ohne schon ein Observable zu haben.
+- **Zeile 3:** Eine Fabrik mit Parametern, genau wie `debounceTime(300)` selbst.
+- **Zeile 13:** Der eigene Operator steht in `pipe()` wie jeder eingebaute. Er lässt sich einzeln testen und an mehreren Stellen nutzen.
+
+Nur wenn sich ein Verhalten **nicht** aus vorhandenen Operatoren zusammensetzen lässt, schreibst du einen Operator mit `new Observable` wie `myMap` oben. Laut rxjs.dev ist das selten. Dann musst du selbst `next`, `error` und `complete` weiterreichen und im Teardown alles abräumen.
+
+<Stufe nr={3} />
+
+## Schritt 8: In der Komponente, ohne Leck
+
+Bisher stand `subscribe()` im Konstruktor, ohne Ende. `valueChanges` endet nie von selbst. Gehört das `FormControl` der Komponente, stirbt die Quelle zwar mit ihr. Ein laufender Timer von `debounceTime` feuert aber noch nach dem Zerstören, und spätestens wenn die Kette einen Request startet oder die Quelle aus einem Service kommt, ist es ein echtes Leck. Darum gilt: Jedes manuelle Abo braucht ein Ende.
+
+Zwei Wege, beide mit Angular-Werkzeugen. `analytics` steht für einen beliebigen Service:
+
+<div className="code-num">
+
+```ts
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+
+export class StopSearch {
+  query = new FormControl('', { nonNullable: true });
+  private stopQuery$ = this.query.valueChanges.pipe(toSearchTerm());
+
+  // Weg A: als Signal für das Template
+  term = toSignal(this.stopQuery$, { initialValue: '' });
+
+  // Weg B: manuelles Abo für eine Nebenwirkung
+  constructor() {
+    this.stopQuery$
+      .pipe(takeUntilDestroyed()) // neu
+      .subscribe((q) => this.analytics.track('stop-search', q));
+  }
+}
+```
+
+</div>
+
+- **Zeile 5:** Die Kette ist ein Feld. Noch läuft nichts.
+- **Zeile 8:** `toSignal()` abonniert sofort und meldet sich ab, wenn die Komponente zerstört wird. Das Template liest `term()`. Status: **stabil seit v20**. Details in [Signals im Einsatz](/angular/signals-und-rxjs/).
+- **Zeile 13:** `takeUntilDestroyed()` beendet die Kette, sobald die Komponente zerstört wird. Ohne Argument braucht es einen Injection Context, hier den Konstruktor. Außerhalb gibst du ihm eine `DestroyRef` mit. Status: **stabil seit v19** (geprüft Dezember 2026, Angular 22.3).
+- **Zeile 13, Position:** Es steht **am Ende** der Kette, direkt vor `subscribe()`. Warum, steht bei [Typische Fehler](#typische-fehler).
+
+Klassisch nimmt man statt `toSignal()` die `async`-Pipe im Template: `term$ | async`. Sie abonniert und meldet sich ebenfalls selbst ab.
+
+## Schritt 9: tap für Logging und Nebenwirkungen
+
+Beim Testen willst du sehen, welcher Begriff wann durch die Kette läuft. Dafür gibt es `tap`. Es ruft eine Funktion auf und gibt den Wert **unverändert** weiter:
+
+<div className="code-num">
+
+```ts
+const stopQuery$ = this.query.valueChanges.pipe(
+  tap((text) => console.debug('roh', text)),        // neu
+  toSearchTerm(),
+  tap((q) => console.debug('Suchbegriff', q)),      // neu
+);
+```
+
+</div>
+
+- **Zeile 2 und 4:** Zwei Messpunkte, vor und nach dem eigenen Operator. Was `tap` zurückgibt, wird ignoriert.
+- **Zur Laufzeit:** Wie alle Operatoren läuft `tap` erst nach `subscribe()` und pro Abo. Zwei Abonnenten loggen also doppelt.
+
+**Wohin gehören Nebenwirkungen?** Eine Nebenwirkung ist alles, was nach außen wirkt: loggen, ein Signal setzen, `localStorage` schreiben, ein Tracking-Aufruf. Die Faustregel:
+
+- **`map` und `filter` bleiben rein:** Sie berechnen nur aus dem Wert ein Ergebnis. So bleibt die Kette vorhersagbar und testbar.
+- **`tap`** für Nebenwirkungen **mitten in der Kette**, die den Wert nicht ändern: Logging, Debugging, einen Ladezustand setzen.
+- **`subscribe()`** (oder `toSignal()`) für das, wofür die Kette eigentlich da ist: das Ergebnis verwenden.
+
+## Schritt 10: scan und startWith, der Suchverlauf
+
+Unter dem Feld sollen die letzten drei Suchen stehen. Das braucht ein Gedächtnis über alle bisherigen Werte. `scan` ist dafür das Werkzeug: wie `Array.reduce`, aber es sendet **nach jedem Wert** den neuen Zwischenstand.
+
+<div className="code-num">
+
+```ts
+const history$ = stopQuery$.pipe(
+  scan((list: string[], q) => [q, ...list.filter((x) => x !== q)].slice(0, 3), []),
+  startWith([] as string[]),
+);
+```
+
+</div>
+
+- **Zeile 2:** `scan(fn, [])` beginnt mit `[]`. Für jeden Begriff ruft es `fn(bisherigeListe, q)` auf: neuen Begriff vorn, alte Dublette raus, höchstens drei. Das Ergebnis geht weiter **und** wird der Stand für den nächsten Wert.
+- **Zeile 3:** `scan` sendet seinen Startwert **nicht**. Ohne `startWith` hätte `history$` bis zur ersten Suche keinen Wert. `startWith([])` sendet sofort beim Abo eine leere Liste.
+- **Pro Abo:** Der Stand von `scan` lebt im Abo. Ein zweiter Abonnent beginnt wieder bei `[]`.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 128" role="img" aria-labelledby="ngop-f7-title">
+    <title id="ngop-f7-title">Marble-Diagramm zu scan und startWith. Eingabe suche$: zoo, dom, zoo. Operatoren: scan merken mit Startwert leere Liste, dann startWith leere Liste. Ausgabe verlauf$: sofort beim Abo eine leere Liste, dann Liste mit zoo, dann dom und zoo, dann zoo und dom.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <path d="M150 32 V78" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <path d="M230 32 V78" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <path d="M310 32 V78" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <text x="4" y="26" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">suche$</text>
+      <path d="M84 22 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f7-arr)" />
+      <rect x="136.3" y="12" width="27.3" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="150" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="216.3" y="12" width="27.3" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="230" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">dom</text>
+      <rect x="296.4" y="12" width="27.3" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="310" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="84" y="40" width="268" height="22" rx="5" fill="#ffffff" stroke="#1e1226" />
+      <text x="218" y="55" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace">scan(merken, []), startWith([])</text>
+      <text x="4" y="92" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">verlauf$</text>
+      <path d="M84 88 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f7-arr)" />
+      <rect x="87.4" y="78" width="21.2" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="98" y="91.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">[]</text>
+      <rect x="130.3" y="78" width="39.5" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="150" y="91.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">[zoo]</text>
+      <rect x="195.0" y="78" width="70.0" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="230" y="91.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">[dom, zoo]</text>
+      <rect x="275.0" y="78" width="70.0" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="310" y="91.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">[zoo, dom]</text>
+      <text x="4" y="120" fontSize="10.5" fill="#4a3a55">[] kommt sofort beim Abo, danach ein Stand pro Suche.</text>
+    </g>
+    <defs>
+      <marker id="ngop-f7-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>scan sendet nach jedem Wert den neuen Stand, seinen Startwert sendet es selbst nicht. Den liefert startWith.</figcaption>
+</figure>
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>reduce: ein Ergebnis am Ende</span></p>
+
+```ts
+['zoo', 'dom', 'zoo'].reduce(merken, []);
+// ['zoo', 'dom']
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>scan: Zwischenstand nach jedem Wert</span></p>
+
+```ts
+suche$.pipe(scan(merken, []));
+// ['zoo'], ['dom', 'zoo'], ['zoo', 'dom']
+```
+
+</div>
+</div>
+
+Der Unterschied hat denselben Grund wie in Stufe 1: Ein Array hat ein Ende, `valueChanges` nicht. `reduce` gibt es in RxJS auch, es sendet aber erst beim `complete`, also hier nie.
+
+<Deeper>
+- Im Template genügt danach `history = toSignal(history$, { requireSync: true })`: Dank `startWith` gibt es sofort einen Wert. Ohne `startWith` würde `requireSync` einen Fehler werfen.
+- Für einen Verlauf, den mehrere Komponenten sehen oder der Neuladen überlebt, gehört er in einen Service mit Signal. Siehe [Kommunikation über Services, Signals und Observables](/angular/kommunikation-strategien/).
+</Deeper>
+
+## Schritt 11: Beenden mit take, first und takeUntil
+
+`valueChanges` endet nie. Manchmal soll eine Kette aber nach einer Bedingung aufhören. Drei Operatoren beenden sie selbst, mit `complete`, und räumen dabei die Kette nach oben ab:
+
+<div className="code-num">
+
+```ts
+// Tipp-Hinweis nur bis zur ersten Suche zeigen
+stopQuery$.pipe(first()).subscribe(() => this.showHint.set(false));
+
+// die ersten zwei Suchen messen
+stopQuery$.pipe(take(2)).subscribe((q) => this.analytics.track('early', q));
+
+// Suche im Overlay: Ende, wenn das Overlay schließt
+stopQuery$.pipe(takeUntil(this.closed$)).subscribe((q) => this.search(q));
+```
+
+</div>
+
+- **Zeile 2:** `first()` gibt den ersten Wert weiter und meldet sofort `complete`. Ohne Bedingung ist es fast dasselbe wie `take(1)`, siehe Fehler unten.
+- **Zeile 5:** `take(n)` gibt `n` Werte weiter, dann `complete`.
+- **Zeile 8:** `takeUntil(notifier$)` gibt Werte weiter, bis `notifier$` **einen Wert** sendet. Dann `complete`. `takeUntilDestroyed()` aus Schritt 8 ist genau das, mit dem Zerstören der Komponente als Signal.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 196" role="img" aria-labelledby="ngop-f8-title">
+    <title id="ngop-f8-title">Marble-Diagramm zum Beenden. suche$ sendet zoo, dom und ring und endet nie. first: zoo und sofort complete. take 2: zoo, dom, dann complete. close$ sendet einen Wert zwischen dom und ring. takeUntil close$: zoo, dom, dann complete zum Zeitpunkt von close$.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="4" y="26" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">suche$</text>
+      <path d="M84 22 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f8-arr)" />
+      <rect x="116.3" y="12" width="27.3" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="130" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="206.3" y="12" width="27.3" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="220" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">dom</text>
+      <rect x="293.3" y="12" width="33.4" height="20" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="310" y="25.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">ring</text>
+      <text x="4" y="62" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">first()</text>
+      <path d="M84 58 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f8-arr)" />
+      <rect x="116.3" y="48" width="27.3" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="130" y="61.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <path d="M154 47 V69" stroke="#1e1226" strokeWidth="3" />
+      <text x="4" y="98" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">take(2)</text>
+      <path d="M84 94 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f8-arr)" />
+      <rect x="116.3" y="84" width="27.3" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="130" y="97.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="206.3" y="84" width="27.3" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="220" y="97.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">dom</text>
+      <path d="M244 83 V105" stroke="#1e1226" strokeWidth="3" />
+      <text x="4" y="134" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">close$</text>
+      <path d="M84 130 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f8-arr)" />
+      <rect x="258.0" y="120" width="20.0" height="20" rx="10" fill="#ffffff" stroke="#8c7799" strokeWidth="1.4" />
+      <text x="268" y="133.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">x</text>
+      <text x="4" y="170" fontSize="10.5" fontFamily="ui-monospace, monospace" fontWeight="700">takeUntil</text>
+      <path d="M84 166 H352" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngop-f8-arr)" />
+      <rect x="116.3" y="156" width="27.3" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="130" y="169.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">zoo</text>
+      <rect x="206.3" y="156" width="27.3" height="20" rx="10" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="220" y="169.8" textAnchor="middle" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#1e1226">dom</text>
+      <path d="M268 155 V177" stroke="#1e1226" strokeWidth="3" />
+      <path d="M268 140 V156" stroke="#8c7799" strokeWidth="1" strokeDasharray="2 3" />
+      <text x="4" y="192" fontSize="10.5" fill="#4a3a55">takeUntil(close$): Ende, sobald close$ einen Wert sendet.</text>
+    </g>
+    <defs>
+      <marker id="ngop-f8-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Alle drei beenden das Abo selbst: complete, danach räumt RxJS die Kette nach oben ab.</figcaption>
+</figure>
+
+**Unterschied `first()` und `take(1)`:** Endet die Quelle, bevor ein Wert kam, meldet `take(1)` einfach `complete`. `first()` meldet laut API einen Fehler (`EmptyError`). Das ist gewollt: `first()` behauptet, dass ein Wert kommt.
+
+## Schritt 12: Ausblick, Request und Fehler
+
+Am Ende soll die Suche Haltestellen vom Server laden. Der naheliegende Versuch mit `map`:
+
+```ts
+stopQuery$.pipe(map((q) => this.api.findStops(q)));
+// Observable<Observable<Stop[]>>: ein Strom von Strömen
+```
+
+`findStops()` liefert selbst ein Observable. `map` packt es nur ein, niemand abonniert es, kein Request geht raus. Für diesen Fall gibt es die **Higher-Order-Mapping**-Operatoren. Für eine Suche ist `switchMap` die übliche Wahl: Es abonniert den Request und bricht den alten ab, sobald ein neuer Begriff kommt:
+
+```ts
+stops = toSignal(
+  stopQuery$.pipe(switchMap((q) => this.api.findStops(q))),
+  { initialValue: [] as Stop[] },
+);
+```
+
+Wie `switchMap`, `mergeMap`, `concatMap` und `exhaustMap` sich unterscheiden, ist eine eigene Lektion: [switchMap, mergeMap, concatMap und exhaustMap](/angular/higher-order-mapping/).
+
+Und Fehler? Schlägt ein Request fehl, reicht `switchMap` den Fehler durch, und wie in Stufe 2 beendet `error` die **ganze** Kette. Danach sucht das Feld nie wieder. `catchError` fängt den Fehler und ersetzt ihn durch einen Wert. Wo es stehen muss (innen im `switchMap`, nicht außen), zeigt [Fehlerbehandlung, Subscription-Management und Race Conditions](/angular/rxjs-fehler-cleanup/).
+
+## Welcher Weg wann?
+
+Nicht jedes Eingabefeld braucht RxJS. Eigene Einschätzung auf Basis der Doku:
+
+| Aufgabe | Werkzeug | Warum |
+|---|---|---|
+| Wert anzeigen, umrechnen, filtern, ohne Zeit | Signal + `computed()` | synchron, kein Abo, kein Aufräumen. Siehe [Signals](/angular/signals-grundlagen/) |
+| Einmal reagieren, z. B. Klick auf „Suchen“ | Event-Handler im Template | eine Methode, kein Strom nötig |
+| Auf Tipp-Pausen warten, Duplikate unterdrücken | RxJS-Kette, am Ende `toSignal()` | Zeit-Operatoren sind die Stärke von RxJS |
+| Pause abwarten, dann laden | `debounced()` + `httpResource()` oder `debounceTime` + `switchMap` | `debounced()` ist **experimentell** (v22). Siehe [Resource](/angular/resource/) |
+| Ströme kombinieren, abbrechen, wiederholen | RxJS | `switchMap`, `retry`, `combineLatest` |
+
+**Wann reicht ein Signal?** Wenn es keinen Zeitbezug gibt. „Zeige die Treffer aus einer geladenen Liste, die zum Suchtext passen“ ist ein `computed()` über zwei Signals, ganz ohne Operator. Eine RxJS-Kette dafür wäre Overengineering. Sobald „warte 300 ms“ oder „brich das Alte ab“ dazukommt, lohnt sich RxJS. Die Brücken zwischen beiden Welten zeigt [Signals im Einsatz](/angular/signals-und-rxjs/).
+
+## Typische Fehler
+
+### Nebenwirkung in map
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="map ohne return: Unten kommt undefined an"
+  goodNote="map rechnet, tap loggt"
+  bad={`stopQuery$.pipe(
+  map((q) => {
+    console.log('Suche', q);
+    this.loading.set(true);
+  }),
+)`}
+  good={`stopQuery$.pipe(
+  tap((q) => console.log('Suche', q)),
+  tap(() => this.loading.set(true)),
+)`}
+/>
+
+**Warum falsch:** `map` gibt weiter, was die Funktion **zurückgibt**. Ein Block ohne `return` liefert `undefined`. **Folge:** Alle späteren Operatoren und der Abonnent bekommen `undefined`, TypeScript zeigt `Observable<void>`. Und selbst mit `return q` versteckt sich eine Nebenwirkung an einer Stelle, wo niemand sie erwartet. **Warum die Korrektur geht:** `tap` gibt den Wert immer unverändert weiter. Jeder sieht sofort: Hier passiert etwas außerhalb der Kette.
+
+### debounceTime an der falschen Stelle
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="entprellt die Antworten, nicht die Requests"
+  goodNote="erst Pause abwarten, dann ein Request"
+  bad={`this.query.valueChanges.pipe(
+  switchMap((q) => this.api.findStops(q)),
+  debounceTime(300),
+)`}
+  good={`this.query.valueChanges.pipe(
+  debounceTime(300),
+  switchMap((q) => this.api.findStops(q)),
+)`}
+/>
+
+**Warum falsch:** Operatoren wirken nur auf das, was über ihnen herauskommt. Hier startet `switchMap` für jede Taste einen Request, `debounceTime` wartet danach nur bei den Antworten. **Folge:** Genauso viele Requests wie vorher, die alten werden zwar abgebrochen, belasten aber den Server. **Warum die Korrektur geht:** Erst wenn 300 ms Ruhe war, kommt ein Begriff bei `switchMap` an. Ein Request pro Pause.
+
+### distinctUntilChanged mit Objekten
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="neues Objekt bei jedem Wert: nie gleich"
+  goodNote="vergleicht das Feld, nicht das Objekt"
+  bad={`filters$.pipe(
+  map((f) => ({ q: f.q.trim(), line: f.line })),
+  distinctUntilChanged(),
+)`}
+  good={`filters$.pipe(
+  map((f) => ({ q: f.q.trim(), line: f.line })),
+  distinctUntilChanged((a, b) => a.q === b.q && a.line === b.line),
+)`}
+/>
+
+**Warum falsch:** Ohne Argument vergleicht `distinctUntilChanged` mit `===`. Zwei Objekte mit gleichem Inhalt sind nicht `===`, wenn `map` jedes Mal ein neues baut. **Folge:** Der Operator lässt alles durch und wirkt, als sei er kaputt. **Warum die Korrektur geht:** Der Vergleicher prüft den Inhalt. Für ein einzelnes Feld geht es kürzer: `distinctUntilKeyChanged('q')`, oder vorher per `map` auf einen String reduzieren.
+
+### Abo ohne Ende oder takeUntil in der Mitte
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="takeUntil vor switchMap: der innere Request läuft weiter"
+  goodNote="Ende-Operator zuletzt, direkt vor subscribe"
+  bad={`this.query.valueChanges.pipe(
+  toSearchTerm(),
+  takeUntilDestroyed(),
+  switchMap((q) => this.api.findStops(q)),
+).subscribe((list) => this.stops.set(list));`}
+  good={`this.query.valueChanges.pipe(
+  toSearchTerm(),
+  switchMap((q) => this.api.findStops(q)),
+  takeUntilDestroyed(),
+).subscribe((list) => this.stops.set(list));`}
+/>
+
+**Warum falsch:** `takeUntilDestroyed` beendet nur das, was **über** ihm liegt. Beim Zerstören meldet es `complete` nach unten. `switchMap` wartet nach einem `complete` von oben aber, bis sein innerer Request fertig ist. **Folge:** Ein laufender Request schreibt noch in die zerstörte Komponente. Ganz ohne `takeUntilDestroyed` wäre es schlimmer: Bei einer Quelle aus einem Service läuft das Abo ewig. **Warum die Korrektur geht:** Ganz unten beendet es das Abo der ganzen Kette, und das Abmelden wandert nach oben bis in den inneren Request. Noch einfacher: `toSignal()` statt `subscribe()`, siehe Schritt 8. Mehr zum Aufräumen in [Fehlerbehandlung, Subscription-Management und Race Conditions](/angular/rxjs-fehler-cleanup/).
+
+Kürzer:
+
+- **Operator-Ergebnis vergessen:** `query.valueChanges.pipe(...)` ohne die Rückgabe zu nutzen, ändert nichts. `pipe()` verändert nie das ursprüngliche Observable.
+- **`subscribe()` in `subscribe()`:** Ein Abo im Callback eines anderen hat kein gemeinsames Ende und keinen Abbruch. Dafür gibt es `switchMap` und Co.
+- **`first()` auf eine Quelle, die leer enden kann:** `EmptyError`. Wenn „kein Wert“ in Ordnung ist, `take(1)` nehmen.
+
+<Stufe nr={4} />
+
+## Seltener gebraucht: throttleTime, auditTime, sampleTime, bufferTime, pairwise
+
+`debounceTime` wartet auf Ruhe. Andere Zeit-Operatoren arbeiten mit festen Fenstern. Bei einer Suche sind sie meist falsch, bei Scrollen, Größenänderungen oder Sensordaten oft richtig. Probier alle vier mit denselben Tasten aus. Die Zahlen sind die Nummern der Eingaben, die Flächen zeigen das Ruhe- bzw. Sperrfenster, die Striche den Takt von `sampleTime`. Mit dem Regler gehst du durch die Zeit:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ZeitOperatorenPlayground />
+</div>
+
+| Operator | Gibt weiter | Typischer Einsatz |
+|---|---|---|
+| `debounceTime(d)` | den letzten Wert, wenn danach `d` lang Ruhe war | Suchfeld, Autosave nach dem Tippen |
+| `throttleTime(d)` | den **ersten** Wert, dann `d` lang nichts | Doppelklicks abfangen, Scroll-Ereignisse drosseln |
+| `auditTime(d)` | ab dem ersten Wert `d` warten, dann den **letzten** | Größenänderung: regelmäßig den neuesten Stand |
+| `sampleTime(d)` | alle `d` den neuesten Wert, falls seit dem letzten Takt einer kam | Sensorwerte im festen Takt anzeigen |
+| `bufferTime(d)` | alle `d` ein **Array** mit allen Werten des Fensters, auch leere | Ereignisse sammeln und gebündelt senden |
+| `pairwise()` | ab dem zweiten Wert `[vorher, jetzt]` | Richtung erkennen, z. B. Scroll nach oben oder unten |
+
+Achte im Playground auf „Dauertippen“: `debounceTime` gibt dann **nichts** weiter, solange die Eingabe nicht pausiert. Die anderen liefern regelmäßig. Das ist der Hauptgrund, für Scroll-Ereignisse kein `debounceTime` zu nehmen.
+
+<Deeper>
+- `throttleTime(d, scheduler, { leading, trailing })`: Laut Quelltext (RxJS 7.8.2) ist der Standard `leading: true, trailing: false`. Mit `trailing: true` kommt am Ende des Fensters zusätzlich der letzte Wert.
+- `sampleTime(d)` ist `sample(interval(d))`. Der Takt läuft ab dem Abo, unabhängig von den Werten.
+- Für Klicks auf „Speichern“ ist meist nicht `throttleTime` die beste Wahl, sondern `exhaustMap`: Es ignoriert Klicks, **solange** der Request läuft, statt für eine feste Zeit. Siehe [switchMap, mergeMap, concatMap und exhaustMap](/angular/higher-order-mapping/).
+</Deeper>
+
+## Marble-Tests mit dem TestScheduler
+
+Zeit-Operatoren in Tests mit echten Timern zu prüfen, ist langsam und wackelig. RxJS bringt dafür den `TestScheduler` mit. In `run()` läuft die Zeit virtuell, und die Marble-Diagramme aus Stufe 1 werden zu Strings:
+
+<div className="code-num">
+
+```ts
+import { TestScheduler } from 'rxjs/testing';
+
+it('sucht erst nach der Tipp-Pause', () => {
+  const scheduler = new TestScheduler((actual, expected) => expect(actual).toEqual(expected));
+  scheduler.run(({ cold, expectObservable }) => {
+    const input$ = cold('a 99ms b 499ms c', { a: 'Z', b: 'Zo', c: 'Zoo ' });
+    expectObservable(input$.pipe(toSearchTerm())).toBe('400ms x 499ms y', { x: 'zo', y: 'zoo' });
+  });
+});
+```
+
+</div>
+
+- **Zeile 4:** Der `TestScheduler` bekommt eine Vergleichsfunktion deines Test-Frameworks (hier Vitest oder Jasmine).
+- **Zeile 5:** In `run()` ist laut Guide ein Zeichen `-` ein Frame, also eine virtuelle Millisekunde. Operatoren wie `debounceTime` nutzen dort **automatisch** den TestScheduler, du musst ihn nicht übergeben.
+- **Zeile 6:** `a` bei 0 ms, `b` bei 100 ms, `c` bei 600 ms. Ein Wert-Zeichen verbraucht selbst einen Frame, darum `99ms` statt `100ms`.
+- **Zeile 7:** Erwartet: `'zo'` bei 400 ms (300 ms nach `b`, `a` fiel bei `filter` raus), `'zoo'` bei 900 ms. Leerzeichen trennen nur die Zeitangaben, sie zählen nicht als Zeit.
+
+Weitere Zeichen: `|` complete, `#` error, `^` Abo-Beginn bei `hot()`, `()` mehrere Ereignisse im selben Frame. Wie Marble-Tests in einen Angular-Test passen, zeigt [Asynchrone Tests, Observables und Marble Testing](/angular/async-tests/).
+
+## RxJS 7: Importe und deprecated Signaturen
+
+In bestehenden Projekten triffst du ältere Schreibweisen. **Status, geprüft Dezember 2026, RxJS 7.8.2** (rxjs.dev und die `@deprecated`-Hinweise im Paket):
+
+| Alt | Status | Heute |
+|---|---|---|
+| `import { map } from 'rxjs/operators'` | Importpfad **deprecated seit 7.2**, funktioniert noch | `import { map } from 'rxjs'` |
+| `subscribe(next, error, complete)` als drei Funktionen | **deprecated** (seit RxJS 6.4), „wird in v8 entfernt“ | `subscribe({ next, error, complete })` |
+| `tap(next, error, complete)` als drei Funktionen | **deprecated**, wie bei `subscribe` | `tap({ next, error, complete })` |
+| `pluck('a', 'b')` | **deprecated**, „wird in v8 entfernt“ | `map((x) => x?.a?.b)` |
+| `mapTo(wert)` | **deprecated**, „wird in v9 entfernt“ | `map(() => wert)` |
+| `startWith(…, scheduler)`, `of(…, scheduler)` | Scheduler-Argument **deprecated** | `scheduled(…)` |
+| `throwError(fehler)` mit Wert | **deprecated** | `throwError(() => fehler)` |
+| `obs.toPromise()` | **deprecated** | `firstValueFrom(obs)` oder `lastValueFrom(obs)` |
+
+Noch älter (RxJS 5) ist die **Punktschreibweise** `obs.map(...).filter(...)`. Seit RxJS 6 gibt es nur noch Pipeable Operators in `pipe()`. Wer im Interview gefragt wird, warum: Pipeable Operators sind einzeln importierte Funktionen, die der Bundler bei Nichtgebrauch entfernen kann, und eigene Operatoren sehen genauso aus wie eingebaute.
+
+<Deeper title="Wie prüfe ich den Status selbst?">
+- Die API-Seiten auf rxjs.dev markieren deprecated Signaturen und verlinken auf die Seiten unter `rxjs.dev/deprecations`.
+- Im Paket selbst stehen die Hinweise als `@deprecated` in den Typdateien. Editoren streichen solche Aufrufe durch.
+- Ob und wann eine neue Hauptversion von RxJS erscheint und welche Version Angular dann voraussetzt, steht in den Release Notes. Diese Lektion behandelt nur RxJS 7.
+</Deeper>

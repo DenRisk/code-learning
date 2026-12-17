@@ -1,0 +1,1236 @@
+---
+title: 'Subject, BehaviorSubject, ReplaySubject und Multicasting'
+navTitle: Subjects
+topic: angular
+group: rxjs
+summary: 'Wie bekommen Karte, Liste und Kopfzeile eines Parkhaus-Dashboards dieselben Daten, ohne drei Requests? Schritt für Schritt: ein Subject im Service, BehaviorSubject für späte Abonnenten, asObservable(), dann share() und shareReplay() statt eigener Subjects, einmal lesen im Template, Live-Daten ohne Leck mit refCount und Neuladen auf Knopfdruck. Dazu was ein Subject intern tut, das Verhalten nach complete und error, getValue(), Puffer und Speicher, typische Fehler und in der Vertiefung connectable(), AsyncSubject und die deprecated Operatoren multicast, publish und refCount.'
+level: Fortgeschritten
+tags: [Subject, BehaviorSubject, ReplaySubject, Multicasting, shareReplay]
+cheatsheet:
+  - 'Ein Subject ist Observable und Observer zugleich: `subscribe()` trägt nur in eine Liste ein, `next()` schickt den Wert an alle Einträge. Eine Ausführung, viele Empfänger heißt Multicasting.'
+  - 'Interview: Ein normales Observable ist unicast. `http.get()` startet für jedes Abo einen eigenen Request. Ein Subject oder `share()` dazwischen lässt die Quelle einmal laufen.'
+  - 'Interview: Später Abonnent bekommt bei `Subject` nichts, bei `BehaviorSubject` sofort den aktuellen Wert, bei `ReplaySubject(n)` die letzten n Werte, bei `AsyncSubject` erst bei `complete` den letzten Wert.'
+  - 'Nach `complete` geben Subject und BehaviorSubject Späten nur `complete`, keinen Wert. ReplaySubject spielt den Puffer ab. Nach `error` bekommen alle den Fehler.'
+  - 'Subjects im Service `private`, nach außen `asObservable()`. Für Zustand in neuem Code oft ein Signal, für Ereignisse und RxJS-Ketten ein Subject.'
+  - '`share()`: teilt, solange jemand zuhört. Späte bekommen nichts Altes, nach Ende oder bei 0 Abonnenten startet das nächste Abo neu. `shareReplay(1)`: teilt und merkt sich den letzten Wert, eine fertige Antwort bleibt gespeichert.'
+  - 'Interview: `shareReplay` hat standardmäßig `refCount: false`. Auf endlosen Quellen (Polling, WebSocket) immer `shareReplay({ bufferSize: 1, refCount: true })`, sonst läuft die Quelle ewig.'
+  - 'Zwei `async`-Pipes auf dasselbe kalte Observable sind zwei Abos. Einmal lesen mit `@let x = obs$ | async;` oder `toSignal()`.'
+  - 'Deprecated in RxJS 7, Entfernung in v8 angekündigt: `multicast`, `publish*`, `ConnectableObservable`, `toPromise()`. Der Operator `refCount()` ist ebenfalls deprecated. Ersatz: `share()`, `connectable()`, `firstValueFrom()`, `lastValueFrom()`.'
+terms:
+  - { term: 'Subject', definition: 'Ein Observable, das du von außen mit `next()`, `error()` und `complete()` fütterst. Es leitet jeden Wert an alle aktuellen Abonnenten weiter.' }
+  - { term: 'Multicasting', definition: 'Eine Ausführung der Quelle wird an viele Abonnenten verteilt. Gegenteil: Unicast, jedes Abo hat seine eigene Ausführung.' }
+  - { term: 'BehaviorSubject', definition: 'Subject mit Startwert. Merkt sich den letzten Wert und gibt ihn jedem neuen Abonnenten sofort. `getValue()` liest ihn synchron.' }
+  - { term: 'ReplaySubject', definition: 'Subject mit Puffer. Gibt neuen Abonnenten die letzten `bufferSize` Werte, optional nur die, die jünger als `windowTime` ms sind.' }
+  - { term: 'AsyncSubject', definition: 'Subject, das nur den letzten Wert sendet, und zwar erst bei `complete()`. Auch später Kommende bekommen genau diesen Wert.' }
+  - { term: 'Reference Counting (refCount)', definition: 'Zählen der Abonnenten. Fällt die Zahl auf 0, kann der Operator die Quelle abmelden. Bei `share()` heißt die Option `resetOnRefCountZero`, bei `shareReplay()` `refCount`.' }
+  - { term: 'Connector', definition: 'Die Funktion, die bei `share()` oder `connectable()` das verteilende Subject erzeugt, z.B. `() => new ReplaySubject(1)`.' }
+  - { term: 'asObservable()', definition: 'Gibt ein neues Observable zurück, das nur die Werte des Subjects weitergibt. Es hat kein `next()`, `error()` oder `complete()`.' }
+related:
+  - angular/rxjs-grundlagen
+  - angular/kommunikation-strategien
+  - angular/signals-und-rxjs
+  - angular/rxjs-operatoren
+  - angular/higher-order-mapping
+  - angular/rxjs-kombinieren
+  - angular/rxjs-fehler-cleanup
+  - angular/resource
+  - angular/inputs-outputs
+  - angular/template-bindings
+  - angular/httpclient
+  - angular/async-tests
+  - performance/requests-planen
+  - performance/speicher-memory-leaks
+interview:
+  - question: 'Was ist ein Subject, und was bedeutet Multicasting?'
+    level: leicht
+    kind: Definition
+    short: |
+      Ein Subject ist Observable und Observer zugleich. Man kann es abonnieren, und man kann ihm von außen mit `next()` Werte geben. Jeder Wert geht an alle, die gerade abonniert haben. Das ist Multicasting: eine Ausführung, viele Empfänger. Ein normales Observable ist unicast, jedes Abo startet eine eigene Ausführung.
+    detail: |
+      rxjs.dev beschreibt ein Subject als besondere Art Observable, die Werte an viele Observer verteilt. Intern führt es eine Liste seiner Abonnenten. `subscribe()` trägt nur in diese Liste ein, es startet keine Arbeit. `next(v)` ruft synchron jeden Eintrag auf, in der Reihenfolge des Abonnierens.
+
+      Weil ein Subject ein Observer ist, kannst du es an `subscribe()` einer kalten Quelle geben: `source$.subscribe(subject)`. Dann läuft die Quelle einmal, und das Subject verteilt. Genau das machen `share()` und `shareReplay()` intern, mit einem Subject aus dem `connector`.
+    pitfalls:
+      - 'Glauben, ein Subject merke sich Werte. Das tun erst BehaviorSubject, ReplaySubject und AsyncSubject.'
+      - 'Glauben, `subscribe()` auf ein Subject starte irgendetwas. Es trägt nur in die Liste ein.'
+  - question: 'Worin unterscheiden sich Subject, BehaviorSubject, ReplaySubject und AsyncSubject?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      In dem, was ein später Abonnent bekommt. Subject: nichts, erst das nächste `next()`. BehaviorSubject: sofort den aktuellen Wert, darum braucht es einen Startwert. ReplaySubject: die letzten n Werte aus seinem Puffer. AsyncSubject: nichts, bis `complete()` kommt, dann nur den letzten Wert, auch an alle Späteren.
+    detail: |
+      Nach dem Ende unterscheiden sie sich auch, geprüft mit RxJS 7.8.2:
+
+      - **Nach complete:** Subject und BehaviorSubject geben Späten nur `complete`, keinen Wert. ReplaySubject spielt den Puffer ab und dann `complete`. AsyncSubject gibt den letzten Wert und `complete`.
+      - **Nach error:** Alle geben den Fehler weiter. Nur das ReplaySubject spielt vorher noch seinen Puffer ab.
+
+      Einsatz: Subject für Ereignisse („gespeichert“), BehaviorSubject für Zustand mit aktuellem Wert (in neuem Angular-Code oft ein Signal), `ReplaySubject(1)` für „letzter Wert, aber anfangs keiner“, AsyncSubject selten, für genau ein Endergebnis.
+    pitfalls:
+      - 'Glauben, ein BehaviorSubject gebe nach `complete` noch seinen letzten Wert. Es gibt nur `complete`.'
+      - '`new ReplaySubject()` ohne Größe nehmen. Das puffert alles, für immer.'
+  - question: 'Was gibt dieser Code aus?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        const b = new BehaviorSubject(1);
+        const r = new ReplaySubject<number>(2);
+        const a = new AsyncSubject<number>();
+        [b, r, a].forEach((s) => { s.next(2); s.next(3); s.complete(); });
+
+        b.subscribe((v) => console.log('B', v));
+        r.subscribe((v) => console.log('R', v));
+        a.subscribe((v) => console.log('A', v));
+    short: |
+      `R 2`, `R 3`, `A 3`. Vom BehaviorSubject kommt nichts: Nach `complete` bekommt ein später Abonnent nur noch `complete`, nicht den letzten Wert.
+    detail: |
+      Laut Quellcode prüft ein Subject beim Abonnieren zuerst, ob es schon beendet ist. Dann ruft es nur `complete` (oder `error`) und trägt den Abonnenten nicht mehr ein. Das BehaviorSubject sendet seinen Wert nur, wenn das Abo noch offen ist, also nicht nach `complete`.
+
+      Das ReplaySubject spielt zuerst seinen Puffer ab (2, 3) und meldet dann `complete`. Das AsyncSubject hat sich die 3 gemerkt und gibt sie jedem, der nach `complete` kommt. Wir haben das mit RxJS 7.8.2 ausgeführt.
+    pitfalls:
+      - '`B 3` erwarten, weil man das BehaviorSubject für einen Wert-Speicher hält, der immer antwortet.'
+  - question: 'Was ist der Unterschied zwischen share() und shareReplay(), und warum ist shareReplay(1) auf einem Polling gefährlich?'
+    level: schwer
+    kind: Vergleich
+    short: |
+      Beide teilen eine Ausführung. `share()` nutzt ein `Subject`: Späte bekommen nichts Altes, und bei 0 Abonnenten wird die Quelle abgemeldet. `shareReplay(1)` nutzt ein `ReplaySubject(1)` und gibt Späten den letzten Wert. Sein Standard ist aber `refCount: false`: Die Quelle bleibt abonniert, auch wenn niemand mehr zuhört. Ein Polling läuft dann ewig.
+    detail: |
+      Im Quellcode von RxJS 7.8.2 ist `shareReplay` nur ein `share()` mit festen Optionen: `connector: () => new ReplaySubject(bufferSize, windowTime, scheduler)`, `resetOnError: true`, `resetOnComplete: false`, `resetOnRefCountZero: refCount`. `refCount` ist `false`, wenn du es nicht angibst. Die Kurzform `shareReplay(1)` kennt kein `refCount`.
+
+      Für Quellen, die nie enden (`interval`, WebSocket, `valueChanges`, ein Polling mit `timer(0, 10_000)`), heißt das: Die Arbeit läuft weiter, nachdem die Komponente zerstört ist. Lösung: `shareReplay({ bufferSize: 1, refCount: true })`.
+
+      Für einen einzelnen HTTP-Request ist `refCount: false` meist harmlos, weil der Request endet. Es kann sogar gewollt sein: Die Antwort bleibt als Cache gespeichert.
+    example:
+      lang: ts
+      code: |
+        readonly lots$ = timer(0, 10_000).pipe(
+          switchMap(() => this.http.get<Parking[]>('/api/parking')),
+          shareReplay({ bufferSize: 1, refCount: true }), // stoppt bei 0 Abonnenten
+        );
+    pitfalls:
+      - 'Glauben, `shareReplay(1)` melde sich wie `share()` bei 0 Abonnenten ab.'
+      - 'Glauben, `refCount: true` lösche eine fertige HTTP-Antwort. Nach `complete` bleibt sie gespeichert.'
+  - question: 'Was ist hier falsch? Im Network-Tab erscheinen zwei Requests.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-header',
+          template: `
+            <p>{{ (lots$ | async)?.length }} Parkhäuser</p>
+            <p>{{ freeTotal(lots$ | async) }} freie Plätze</p>
+          `,
+        })
+        export class Header {
+          protected readonly lots$ = inject(ParkingApi).getAll(); // http.get()
+        }
+    short: |
+      Jede `async`-Pipe ist ein eigenes Abo, und `http.get()` ist cold. Zwei Pipes heißen zwei Requests. Lies den Wert einmal, z.B. `@let lots = lots$ | async;`, oder mit `toSignal()` in der Klasse. Brauchen mehrere Komponenten denselben Wert, teile im Service mit `shareReplay`.
+    detail: |
+      Laut angular.dev sendet jedes Abo auf ein HttpClient-Observable einen eigenen Request. `@let` (stabil seit v19.0) hält eine Pipe und damit ein Abo. `toSignal()` (stabil seit v20) abonniert einmal und meldet sich beim Zerstören ab.
+
+      Ein `shareReplay` direkt in der Komponente hilft auch, ist aber ein Umweg. Es lohnt sich erst, wenn mehrere Stellen in der App dasselbe Observable aus einem Service teilen.
+    example:
+      lang: html
+      code: |
+        @let lots = lots$ | async;
+        <p>{{ lots?.length }} Parkhäuser</p>
+        <p>{{ freeTotal(lots) }} freie Plätze</p>
+    pitfalls:
+      - 'Glauben, die `async`-Pipe teile Abos automatisch.'
+      - '`share()` statt `shareReplay` nehmen: Kommt die zweite Pipe erst nach der Antwort dazu, startet sie einen neuen Request.'
+  - question: 'Was ersetzt in RxJS 7 multicast, publish, publishReplay, refCount und toPromise?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Laut Quellcode-Doku sind alle deprecated. Für `multicast` und die `publish`-Familie steht „Will be removed in v8“. Ersatz: `share()` mit passendem `connector` (oder `shareReplay()`), `connectable()` für ein Observable mit manuellem `connect()`, und der Operator `connect()`. Statt `toPromise()` nimmst du `firstValueFrom()` oder `lastValueFrom()`.
+    detail: |
+      Die alten Operatoren gaben ein `ConnectableObservable` zurück, das man mit `connect()` oder dem Operator `refCount()` startete. RxJS 7 fasst das in `share()` zusammen. Die Quellcode-Doku nennt für jeden alten Operator die genaue Entsprechung. Beispiel aus `publishReplay.ts`:
+
+      `publishReplay(size, time, scheduler), refCount()` entspricht `share({ connector: () => new ReplaySubject(size, time, scheduler), resetOnError: false, resetOnComplete: false, resetOnRefCountZero: false })`.
+
+      In Migrationen nimmt man meist `shareReplay({ bufferSize: 1, refCount: true })` und prüft dabei bewusst, ob die Quelle bei 0 Abonnenten stoppen soll.
+
+      `toPromise()` liefert bei einem leeren Observable `undefined`. `firstValueFrom()` und `lastValueFrom()` werfen dann einen `EmptyError`, außer du gibst `defaultValue` an.
+    pitfalls:
+      - 'Glauben, RxJS 8 sei erschienen. Laut npm gab es nur Alphas, die Deprecations gelten in 7.8.2 weiter.'
+exercises:
+  - title: 'Vorhersage: drei Subjects nach complete'
+    task: |
+      Lies den Code und schreib auf, welche Zeilen in der Konsole erscheinen. Ohne ausführen.
+    start:
+      lang: ts
+      code: |
+        const s = new Subject<number>();
+        const b = new BehaviorSubject(0);
+        const r = new ReplaySubject<number>(1);
+        for (const x of [s, b, r]) { x.next(5); x.complete(); }
+
+        s.subscribe({ next: (v) => console.log('S', v), complete: () => console.log('S fertig') });
+        b.subscribe({ next: (v) => console.log('B', v), complete: () => console.log('B fertig') });
+        r.subscribe({ next: (v) => console.log('R', v), complete: () => console.log('R fertig') });
+    goal: |
+      Du kannst für jedes Subject sagen, ob ein später Abonnent nach `complete` noch einen Wert bekommt.
+    hint: |
+      Nur einer der drei hat nach `complete` noch einen Wert für Späte. Welcher hat einen Puffer?
+    solution:
+      lang: text
+      code: |
+        S fertig
+        B fertig
+        R 5
+        R fertig
+    explanation: |
+      Ein beendetes Subject trägt neue Abonnenten nicht mehr ein, es meldet ihnen sofort `complete`. Das BehaviorSubject sendet seinen Wert nur an offene Abos, darum kommt keine 5. Nur das ReplaySubject spielt vorher seinen Puffer ab. Mit RxJS 7.8.2 ausgeführt.
+  - title: Endloses Polling reparieren
+    task: |
+      Der `ParkingService` lädt alle 10 s neu. Nach dem Verlassen der Dashboard-Seite laufen die Requests weiter, für immer. Repariere ihn so, dass die Abfrage stoppt, wenn niemand mehr zuhört.
+    start:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class ParkingService {
+          private readonly http = inject(HttpClient);
+
+          readonly lots$ = timer(0, 10_000).pipe(
+            switchMap(() => this.http.get<Parking[]>('/api/parking')),
+            shareReplay(1),
+          );
+        }
+    goal: |
+      Mehrere Komponenten teilen sich eine Abfrage. Ist keine mehr da, gehen keine Requests mehr raus. Kommt später wieder eine, startet die Abfrage neu.
+    hint: |
+      Welchen Standard hat `refCount` bei `shareReplay`, und wie gibst du es an?
+    solution:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class ParkingService {
+          private readonly http = inject(HttpClient);
+
+          readonly lots$ = timer(0, 10_000).pipe(
+            switchMap(() => this.http.get<Parking[]>('/api/parking')),
+            // bei 0 Abonnenten abmelden: timer stoppt
+            shareReplay({ bufferSize: 1, refCount: true }),
+          );
+        }
+    explanation: |
+      `shareReplay(1)` hat `refCount: false`. Es bleibt bei der Quelle angemeldet, auch ohne Abonnenten. `timer(0, 10_000)` endet nie, also laufen die Requests weiter. Der Service ist `providedIn: 'root'` und lebt so lange wie die App. Mit `refCount: true` meldet `shareReplay` die Quelle ab, sobald der letzte Abonnent geht. `share()` allein wäre auch kein Leck, aber eine Komponente, die später dazukommt, müsste bis zur nächsten Antwort warten.
+  - title: Zwei Requests aus einem Template
+    task: |
+      Die Kopfzeile zeigt die Zahl der Parkhäuser und die freien Plätze. Im Network-Tab stehen zwei Requests. Sorge für genau einen, ohne den Service zu ändern.
+    start:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-header',
+          template: `
+            <p>{{ (lots$ | async)?.length }} Parkhäuser</p>
+            <p>{{ freeTotal(lots$ | async) }} freie Plätze</p>
+          `,
+        })
+        export class Header {
+          protected readonly lots$ = inject(ParkingApi).getAll();
+          protected freeTotal(lots: Parking[] | null) {
+            return (lots ?? []).reduce((sum, l) => sum + l.free, 0);
+          }
+        }
+    goal: |
+      Ein Request. Die Komponente meldet sich beim Zerstören selbst ab. Kein `subscribe()` von Hand.
+    hint: |
+      Lies den Wert einmal und benutze ihn zweimal. Das geht im Template oder in der Klasse.
+    solution:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-header',
+          template: `
+            @let lots = lots$ | async;
+            <p>{{ lots?.length }} Parkhäuser</p>
+            <p>{{ freeTotal(lots) }} freie Plätze</p>
+          `,
+        })
+        export class Header {
+          protected readonly lots$ = inject(ParkingApi).getAll();
+          protected freeTotal(lots: Parking[] | null) {
+            return (lots ?? []).reduce((sum, l) => sum + l.free, 0);
+          }
+        }
+    explanation: |
+      Jede `async`-Pipe abonniert einzeln, und HttpClient ist cold. Mit `@let` (stabil seit v19.0) steht die Pipe einmal im Template, also ein Abo. Die Pipe meldet sich beim Zerstören selbst ab. Ebenso gut: `lots = toSignal(inject(ParkingApi).getAll())` in der Klasse (stabil seit v20) und im Template `lots()`.
+  - title: Cache mit Invalidierung bauen
+    task: |
+      Die Liste der Parkhaus-Standorte ändert sich selten. Mehrere Komponenten rufen `getLocations()` auf, jede löst einen Request aus. Baue einen Cache: Alle teilen sich eine Antwort, bis `invalidate()` gerufen wird. Ein fehlgeschlagener Request soll beim nächsten Aufruf neu versucht werden.
+    start:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class LocationService {
+          private readonly http = inject(HttpClient);
+
+          getLocations(): Observable<Location[]> {
+            return this.http.get<Location[]>('/api/locations');
+          }
+        }
+    goal: |
+      Ein Request für alle Aufrufer, auch wenn sie später kommen. Nach `invalidate()` lädt der nächste Aufruf neu. Nach einem Fehler auch.
+    hint: |
+      Speichere das geteilte Observable in einem Feld. Welcher Operator merkt sich eine fertige Antwort, und was macht er nach einem Fehler?
+    solution:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class LocationService {
+          private readonly http = inject(HttpClient);
+          private cache$?: Observable<Location[]>;
+
+          getLocations(): Observable<Location[]> {
+            // einmal anlegen, dann für alle dasselbe Observable
+            this.cache$ ??= this.http.get<Location[]>('/api/locations').pipe(shareReplay(1));
+            return this.cache$;
+          }
+
+          invalidate(): void {
+            this.cache$ = undefined; // nächster Aufruf lädt neu
+          }
+        }
+    explanation: |
+      `shareReplay(1)` hat `resetOnComplete: false`: Die fertige Antwort bleibt im `ReplaySubject` und geht an jeden, der später abonniert. Es hat aber `resetOnError: true`: Nach einem Fehler startet das nächste Abo einen neuen Request. Beides haben wir mit RxJS 7.8.2 ausgeführt.
+
+      `refCount: true` ist hier nicht nötig, denn ein HTTP-Request endet von selbst. Mit `refCount: true` würde sogar ein Aufrufer mit `firstValueFrom()` den Cache jedes Mal verwerfen (siehe Fehler „firstValueFrom und refCount“).
+quiz:
+  - question: 'Ein `ReplaySubject<number>(2)` bekommt `next(1)`, `next(2)`, `next(3)`, dann `error(e)`. Was bekommt ein Abonnent, der danach kommt?'
+    kind: Vorhersage
+    options:
+      - 'Nur den Fehler.'
+      - '2, 3 und dann den Fehler.'
+      - '1, 2, 3 und dann den Fehler.'
+      - 'Nichts, das Subject ist geschlossen.'
+    answer: 1
+    explanation: |
+      Das ReplaySubject spielt zuerst seinen Puffer ab (die letzten zwei Werte) und meldet dann den Fehler. „Nur den Fehler“ gilt für Subject, BehaviorSubject und AsyncSubject. „1, 2, 3“ übersieht die Puffergröße 2. „Nichts“ verwechselt `error()` mit `unsubscribe()` auf dem Subject. Geprüft mit RxJS 7.8.2.
+  - question: 'Ein `AsyncSubject` bekommt `next(1)` und `next(2)`. Dann abonniert A. Was sieht A?'
+    kind: Vorhersage
+    options:
+      - '1 und 2'
+      - 'Nur 2'
+      - 'Nichts, solange kein `complete()` kommt'
+      - 'Einen Fehler'
+    answer: 2
+    explanation: |
+      Ein AsyncSubject merkt sich nur den letzten Wert und sendet ihn erst bei `complete()`. „Nur 2“ wäre richtig, wenn danach `complete()` käme, oder bei einem `ReplaySubject(1)`. „1 und 2“ passt zu einem ReplaySubject ohne Grenze.
+  - question: 'Welchen Standardwert hat `refCount` bei `shareReplay` in RxJS 7.8.2?'
+    options:
+      - '`true`'
+      - '`false`'
+      - 'Es gibt die Option nicht.'
+      - 'Hängt von der Quelle ab.'
+    answer: 1
+    explanation: |
+      Laut Quellcode und API-Doku ist `refCount` standardmäßig `false`. Die Quelle bleibt abonniert, auch wenn niemand mehr zuhört. Die Kurzform `shareReplay(1)` hat immer `refCount: false`. Wer `true` erwartet, schließt von `share()` auf `shareReplay()`. Die Option gibt es seit RxJS 6.4 in der Objekt-Form.
+  - question: 'Welche Aussagen über die Standardwerte von `share()` stimmen?'
+    options:
+      - '`resetOnError` ist `true`.'
+      - '`resetOnComplete` ist `true`.'
+      - '`resetOnRefCountZero` ist `true`.'
+      - 'Der `connector` erzeugt ein `ReplaySubject(1)`.'
+    answer: [0, 1, 2]
+    explanation: |
+      Im Quellcode: `connector = () => new Subject()`, alle drei Resets `true`. Darum bekommen Späte bei `share()` keinen alten Wert, und nach Ende oder bei 0 Abonnenten startet das nächste Abo die Quelle neu. Das `ReplaySubject` ist der Connector von `shareReplay`, das verwechselt man leicht.
+  - question: 'Richtig oder falsch: `multicast` und `publish` sind in RxJS 7 deprecated, die Quellcode-Doku kündigt ihre Entfernung in v8 an.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 0
+    explanation: |
+      Beide tragen in RxJS 7.8.2 `@deprecated Will be removed in v8`. Ersatz sind `share()`, `connectable()` und der Operator `connect()`. Dass RxJS 8 nie stabil erschien, ändert nichts am Status in 7.8.2.
+  - question: '`loadName()` läuft zweimal nacheinander. Wie viele Requests gehen raus?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        readonly user$ = this.http
+          .get<User>('/api/me')
+          .pipe(shareReplay({ bufferSize: 1, refCount: true }));
+
+        async loadName() {
+          const user = await firstValueFrom(this.user$);
+          return user.name;
+        }
+    options:
+      - 'Einer, die Antwort ist gespeichert.'
+      - 'Zwei. `firstValueFrom()` meldet sich nach dem ersten Wert ab, noch vor `complete`. Der Zähler fällt auf 0, und `refCount: true` setzt den Speicher zurück.'
+      - 'Keiner, `firstValueFrom()` abonniert nicht.'
+      - 'Unendlich viele, `shareReplay` wiederholt den Request.'
+    answer: 1
+    explanation: |
+      `share()` setzt bei 0 Abonnenten nur zurück, wenn die Quelle noch nicht beendet ist. `firstValueFrom()` meldet sich direkt beim ersten Wert ab, also bevor `complete` ankommt. Mit RxJS 7.8.2 ausgeführt: zwei Requests. „Einer“ stimmt nur ohne `refCount` oder wenn der Abonnent bis `complete` bleibt (z.B. `lastValueFrom()`). `firstValueFrom()` abonniert sehr wohl, sonst gäbe es kein Ergebnis.
+  - question: 'Ein `BehaviorSubject` hat `error(new Error(''x''))` bekommen. Was macht danach `getValue()`?'
+    options:
+      - 'Gibt den letzten Wert zurück.'
+      - 'Gibt `undefined` zurück.'
+      - 'Wirft den Fehler `x`.'
+      - 'Gibt den Startwert zurück.'
+    answer: 2
+    explanation: |
+      Laut Quellcode prüft `getValue()` zuerst, ob ein Fehler da ist, und wirft ihn. „Letzter Wert“ gilt nach `complete`, nicht nach `error`. Einen Rückfall auf `undefined` oder den Startwert gibt es nicht.
+sources:
+  - { title: 'RxJS: Subject (Guide)', url: 'https://rxjs.dev/guide/subject' }
+  - { title: 'RxJS: BehaviorSubject (API)', url: 'https://rxjs.dev/api/index/class/BehaviorSubject' }
+  - { title: 'RxJS: ReplaySubject (API)', url: 'https://rxjs.dev/api/index/class/ReplaySubject' }
+  - { title: 'RxJS: AsyncSubject (API)', url: 'https://rxjs.dev/api/index/class/AsyncSubject' }
+  - { title: 'RxJS: share (API)', url: 'https://rxjs.dev/api/index/function/share' }
+  - { title: 'RxJS: shareReplay (API)', url: 'https://rxjs.dev/api/index/function/shareReplay' }
+  - { title: 'RxJS: connectable (API)', url: 'https://rxjs.dev/api/index/function/connectable' }
+  - { title: 'RxJS: connect (API)', url: 'https://rxjs.dev/api/index/function/connect' }
+  - { title: 'RxJS: Deprecation Multicasting', url: 'https://rxjs.dev/deprecations/multicasting' }
+  - { title: 'RxJS: Deprecation toPromise', url: 'https://rxjs.dev/deprecations/to-promise' }
+  - { title: 'RxJS 7.x Quellcode: share.ts', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/operators/share.ts' }
+  - { title: 'RxJS 7.x Quellcode: shareReplay.ts', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/operators/shareReplay.ts' }
+  - { title: 'RxJS 7.x Quellcode: Subject.ts', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/Subject.ts' }
+  - { title: 'RxJS 7.x Quellcode: BehaviorSubject.ts', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/BehaviorSubject.ts' }
+  - { title: 'RxJS 7.x Quellcode: multicast.ts (Deprecation)', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/operators/multicast.ts' }
+  - { title: 'Angular: EventEmitter (API)', url: 'https://angular.dev/api/core/EventEmitter' }
+  - { title: 'Angular: Making HTTP requests (HTTP Observables)', url: 'https://angular.dev/guide/http/making-requests' }
+  - { title: 'Angular: RxJS interop with Angular signals', url: 'https://angular.dev/ecosystem/rxjs-interop' }
+  - { title: 'Angular: Variables in templates (@let)', url: 'https://angular.dev/guide/templates/variables' }
+  - { title: 'Angular: AsyncPipe (API)', url: 'https://angular.dev/api/common/AsyncPipe' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Analogy from '@/components/site/Analogy';
+import Stufe from '@/components/site/Stufe';
+import { SubjectVergleichPlayground, ShareLaborPlayground } from '@/components/react/demos/angular/SubjectsPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Ein **Subject** ist ein Observable, das du selbst füttern kannst. Du rufst `next(wert)` auf, und **alle**, die gerade abonniert haben, bekommen diesen Wert. Einen Wert an viele zu verteilen, heißt **Multicasting**.
+
+Wozu? Weil ein normales Observable das nicht tut. Jedes Abo startet dort eine eigene Ausführung. Lesen drei Komponenten dieselben Daten über `http.get()`, gehen drei Requests raus. Und eine Komponente kann den anderen nicht sagen: „Es gibt neue Daten.“
+
+Diese Lektion baut dafür ein Beispiel Schritt für Schritt auf: das **Parkhaus-Dashboard** einer Smart-City-App. Karte, Liste und Kopfzeile zeigen die freien Plätze aller Parkhäuser. Am Ende teilen sie sich eine Live-Abfrage, die nichts verschwendet und nach dem Verlassen der Seite stoppt.
+
+Was ein Observable ist und was cold und hot bedeuten, steht in [Observables, Observer und Subscription](/angular/rxjs-grundlagen/#cold-und-hot). Diese Lektion baut darauf auf.
+
+## Schritt 1: Jede Komponente holt selbst
+
+Der Service liefert die Parkhäuser direkt aus `HttpClient`:
+
+<div className="code-num">
+
+```ts
+// parking.service.ts
+export interface Parking { id: string; name: string; free: number }
+
+@Injectable({ providedIn: 'root' })
+export class ParkingService {
+  private readonly http = inject(HttpClient);
+
+  getAll() {
+    return this.http.get<Parking[]>('/api/parking');
+  }
+}
+```
+
+</div>
+
+Karte, Liste und Kopfzeile lesen es gleich:
+
+<div className="code-num">
+
+```ts
+// parking-map.ts (Liste und Kopfzeile genauso)
+export class ParkingMap {
+  protected readonly lots = toSignal(inject(ParkingService).getAll());
+}
+```
+
+</div>
+
+- **Zeile 9 (Service):** `http.get()` schickt noch nichts. Es liefert ein **kaltes** Observable: eine Beschreibung des Requests. Erst ein Abo startet ihn.
+- **Zeile 3 (Komponente):** `toSignal()` abonniert. Jede der drei Komponenten ruft `getAll()` und abonniert ein eigenes Observable.
+- **Zur Laufzeit:** Drei Abos heißen drei Requests an `/api/parking`, mit derselben Antwort. Laut angular.dev startet jedes Abo auf ein HttpClient-Observable einen eigenen Request.
+- **Was fehlt:** Lädt die Karte neu, wissen Liste und Kopfzeile nichts davon. Jede hat ihre eigene Kopie.
+
+## Schritt 2: Ein Subject verteilt
+
+Der Service lädt jetzt **einmal** und verteilt das Ergebnis über ein Subject. Die Komponenten abonnieren das Subject statt `http.get()`.
+
+<div className="code-num">
+
+```ts
+@Injectable({ providedIn: 'root' })
+export class ParkingService {
+  private readonly http = inject(HttpClient);
+  readonly lots$ = new Subject<Parking[]>(); // neu
+
+  load() {
+    this.http.get<Parking[]>('/api/parking')
+      .subscribe((lots) => this.lots$.next(lots)); // neu: ein Request, an alle
+  }
+}
+```
+
+</div>
+
+- **Zeile 4:** Ein `Subject` aus `rxjs`. Es hat beide Seiten: `subscribe()` wie jedes Observable und `next()` zum Senden.
+- **Zeile 6–8:** `load()` macht genau einen Request. Kommt die Antwort, ruft der Service `next(lots)`. Das Subject gibt die Liste an **alle** weiter, die in diesem Moment abonniert haben.
+- **Woher kommen die Daten?** Aus dem einen Request in `load()`. Die Komponenten rufen `toSignal(service.lots$)` und warten auf das nächste `next()`.
+- **Wer ruft `load()`?** Zum Beispiel die Dashboard-Seite beim Start. Ruft sie es später noch einmal, bekommen alle drei die neue Liste.
+
+Bekannt und neu nebeneinander:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>kaltes Observable</span></p>
+
+```ts
+const a = http.get(url).subscribe(); // Request 1
+const b = http.get(url).subscribe(); // Request 2
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Subject</span></p>
+
+```ts
+lots$.subscribe(map);   // nur eingetragen
+lots$.subscribe(list);  // nur eingetragen
+lots$.next(data);       // beide bekommen data
+```
+
+</div>
+</div>
+
+Beide sind Observables, beide abonnierst du mit `subscribe()`. Der Unterschied liegt darin, **wer die Arbeit startet**: Beim kalten Observable startet jedes Abo die Quelle. Beim Subject startet das Abo nichts. Es trägt dich nur in eine Liste ein. Die Arbeit passiert außerhalb, und `next()` verteilt das Ergebnis.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 120" role="img" aria-labelledby="ngsj-k-title">
+    <title id="ngsj-k-title">Links ein Request, der einmal die Liste der Parkhäuser liefert. Ein Pfeil mit next führt zum Subject in der Mitte. Vom Subject gehen drei Pfeile zu Karte, Liste und Kopfzeile. Alle drei bekommen dieselbe Liste.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="12">
+      <rect x="6" y="44" width="78" height="32" rx="8" fill="#fdecd9" stroke="#a14a00" strokeWidth="1.5" />
+      <text x="45" y="64" textAnchor="middle" fill="#1e1226">1 Request</text>
+      <path d="M86 60 L128 60" stroke="#1e1226" strokeWidth="1.4" markerEnd="url(#ngsj-k-arr)" />
+      <text x="107" y="52" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10" fill="#1e1226">next</text>
+      <rect x="132" y="40" width="88" height="40" rx="10" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.6" />
+      <text x="176" y="65" textAnchor="middle" fontWeight="700" fill="#1e1226">Subject</text>
+      <path d="M222 56 L262 22 M222 60 L262 60 M222 64 L262 98" stroke="#1e1226" strokeWidth="1.4" markerEnd="url(#ngsj-k-arr)" />
+      <g fill="#fbe3ee" stroke="#c21366" strokeWidth="1.4">
+        <rect x="266" y="8" width="88" height="26" rx="6" />
+        <rect x="266" y="47" width="88" height="26" rx="6" />
+        <rect x="266" y="86" width="88" height="26" rx="6" />
+      </g>
+      <g textAnchor="middle" fill="#1e1226">
+        <text x="310" y="25">Karte</text>
+        <text x="310" y="64">Liste</text>
+        <text x="310" y="103">Kopfzeile</text>
+      </g>
+    </g>
+    <defs>
+      <marker id="ngsj-k-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Ein Request, ein `next()`, drei Empfänger.</figcaption>
+</figure>
+
+Zwei Lücken bleiben: Eine Komponente, die **nach** der Antwort entsteht (die Detailansicht eines Parkhauses), bekommt nichts. Und jede Komponente könnte selbst `lots$.next([])` aufrufen. Schritt 3 und 4 schließen beide.
+
+## Schritt 3: Wer zu spät kommt: BehaviorSubject
+
+Ein `Subject` hat kein Gedächtnis. Was vor dem Abo gesendet wurde, ist weg. Für Daten wie die Parkhaus-Liste brauchst du aber immer einen **aktuellen Wert**. Dafür gibt es das `BehaviorSubject`. Nur eine Zeile ändert sich:
+
+<div className="code-num">
+
+```ts
+readonly lots$ = new BehaviorSubject<Parking[]>([]); // neu: Startwert []
+```
+
+</div>
+
+- **Zeile 1:** Ein `BehaviorSubject` braucht einen **Startwert**, hier eine leere Liste. Es merkt sich danach immer den letzten Wert.
+- **Zur Laufzeit:** Wer abonniert, bekommt **sofort** den aktuellen Wert. Die Detailansicht, die erst nach der Antwort entsteht, sieht sofort die geladene Liste. Wer vor der Antwort kommt, sieht erst `[]` und dann die Liste.
+- **Ohne sinnvollen Startwert:** Nimm `new ReplaySubject<Parking[]>(1)`. Es merkt sich den letzten Wert, sendet aber nichts, bevor der erste kommt.
+
+Es gibt vier Subjects. Sie unterscheiden sich in genau dieser Frage: Was bekommt jemand, der später abonniert?
+
+| Typ | Startwert | Später Abonnent bekommt | Typischer Einsatz |
+|---|---|---|---|
+| `Subject` | nein | nichts, erst das nächste `next()` | Ereignisse: „gespeichert“, „Toast zeigen“ |
+| `BehaviorSubject(init)` | ja, Pflicht | sofort den aktuellen Wert | Zustand mit aktuellem Wert |
+| `ReplaySubject(n)` | nein | die letzten n Werte | „letzter Wert, aber anfangs keiner“, Verlauf |
+| `AsyncSubject` | nein | erst bei `complete()` den letzten Wert | genau ein Endergebnis (selten, Stufe 4) |
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 168" role="img" aria-labelledby="ngsj-late-title">
+    <title id="ngsj-late-title">Oben die Aufrufe next 1, next 2, next 3, danach abonniert C. Darunter für jedes Subject, was C sofort bekommt. Subject: nichts. BehaviorSubject mit Startwert 0: die 3. ReplaySubject mit Puffer 2: die 2 und die 3. AsyncSubject: nichts, erst bei complete die 3.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <text x="6" y="16" fill="#4a3a55">Aufrufe:</text>
+      <g fontFamily="ui-monospace, monospace" fontSize="11" fill="#1e1226">
+        <text x="62" y="16">next(1)</text>
+        <text x="120" y="16">next(2)</text>
+        <text x="178" y="16">next(3)</text>
+      </g>
+      <path d="M244 4 L244 160" stroke="#8a3fb0" strokeWidth="2.2" strokeDasharray="4 3" />
+      <text x="250" y="16" fontWeight="700" fill="#8a3fb0">C abonniert</text>
+      <g fontFamily="ui-monospace, monospace" fill="#1e1226">
+        <text x="6" y="46">Subject</text>
+        <text x="6" y="80">Behavior(0)</text>
+        <text x="6" y="114">Replay(2)</text>
+        <text x="6" y="148">Async</text>
+      </g>
+      <path d="M100 36 L354 36 M100 70 L354 70 M100 104 L354 104 M100 138 L354 138" stroke="#e2d6ea" strokeWidth="1" />
+      <text x="256" y="46" fill="#4a3a55">nichts</text>
+      <circle cx="262" cy="76" r="10" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+      <text x="262" y="80" textAnchor="middle" fontFamily="ui-monospace, monospace" fill="#1e1226">3</text>
+      <circle cx="262" cy="110" r="10" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+      <circle cx="288" cy="110" r="10" fill="#f4e6fb" stroke="#8a3fb0" strokeWidth="1.5" />
+      <text x="262" y="114" textAnchor="middle" fontFamily="ui-monospace, monospace" fill="#1e1226">2</text>
+      <text x="288" y="114" textAnchor="middle" fontFamily="ui-monospace, monospace" fill="#1e1226">3</text>
+      <text x="256" y="148" fill="#4a3a55">nichts, bis complete</text>
+    </g>
+  </svg>
+  <figcaption>Was ein später Abonnent sofort bekommt. Alle vier hatten vorher dieselben drei `next()`.</figcaption>
+</figure>
+
+Probier es aus. Vier echte Subjects bekommen dieselben Meldungen des Services. A ist die Karte (von Anfang an da), B die Liste, die später dazukommt. Die Knöpfe `complete()` und `error()` brauchst du erst in Stufe 2.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <SubjectVergleichPlayground />
+</div>
+
+<Analogy>
+Ein Subject ist ein Radiosender: Wer einschaltet, hört ab jetzt. Ein BehaviorSubject ist die Anzeigetafel am Parkhaus, sie zeigt immer den aktuellen Stand. Ein ReplaySubject wiederholt beim Einschalten die letzten Durchsagen.
+</Analogy>
+
+## Schritt 4: Nur der Service sendet: asObservable()
+
+Noch ist `lots$` öffentlich. Jede Komponente könnte `lots$.next([])` aufrufen und allen eine leere Liste schicken, oder mit `complete()` den Strom für alle beenden. Darum wird das Subject `private`, und nach außen gibt es nur ein Observable:
+
+<div className="code-num">
+
+```ts
+@Injectable({ providedIn: 'root' })
+export class ParkingService {
+  private readonly http = inject(HttpClient);
+  private readonly lots = new BehaviorSubject<Parking[]>([]); // neu: private
+  readonly lots$ = this.lots.asObservable();                  // neu: nur lesen
+
+  load() {
+    this.http.get<Parking[]>('/api/parking').subscribe((l) => this.lots.next(l));
+  }
+}
+```
+
+</div>
+
+- **Zeile 4:** Das Subject heißt jetzt `lots` und ist `private`. Nur Code im Service kann `next()` rufen.
+- **Zeile 5:** `asObservable()` gibt ein **neues** Observable zurück, das nur die Werte des Subjects weitergibt. Es hat kein `next()`, kein `error()` und kein `complete()`.
+- **In der Komponente** ändert sich nichts: `toSignal(service.lots$, { requireSync: true })`. `requireSync` geht, weil ein BehaviorSubject beim Abonnieren sofort sendet.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 118" role="img" aria-labelledby="ngsj-ao-title">
+    <title id="ngsj-ao-title">Der ParkingService als Kasten. Innen ein privates BehaviorSubject, nur die Methode load darf next aufrufen. Nach außen führt ein Pfeil mit der Beschriftung asObservable zur Komponente. Die Komponente darf nur abonnieren. Ein durchgestrichener Pfeil zeigt: next von außen geht nicht.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <rect x="6" y="10" width="192" height="98" rx="10" fill="#faf6fc" stroke="#8c7799" strokeWidth="1.3" />
+      <text x="16" y="28" fontWeight="700" fill="#1e1226">ParkingService</text>
+      <rect x="16" y="40" width="96" height="26" rx="6" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4" />
+      <text x="64" y="57" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">private lots</text>
+      <text x="16" y="90" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">load() ruft next()</text>
+      <path d="M114 53 L262 53" stroke="#1e1226" strokeWidth="1.4" markerEnd="url(#ngsj-ao-arr)" />
+      <text x="208" y="46" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">asObservable()</text>
+      <rect x="266" y="38" width="88" height="30" rx="8" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.4" />
+      <text x="310" y="57" textAnchor="middle" fill="#1e1226">Karte</text>
+      <path d="M266 92 L204 92" stroke="#b91c1c" strokeWidth="1.4" strokeDasharray="4 3" markerEnd="url(#ngsj-ao-arr2)" />
+      <path d="M228 84 L242 100 M228 100 L242 84" stroke="#b91c1c" strokeWidth="2.2" />
+      <text x="262" y="106" fill="#b91c1c" fontFamily="ui-monospace, monospace" fontSize="10.5">next() von außen</text>
+    </g>
+    <defs>
+      <marker id="ngsj-ao-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+      <marker id="ngsj-ao-arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#b91c1c" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Nur der Service sendet. Alle anderen hören zu.</figcaption>
+</figure>
+
+Für Zustand wie diese Liste nimmst du in neuem Angular-Code oft ein **Signal** statt eines BehaviorSubjects. Das Muster ist dasselbe (privat schreiben, öffentlich lesen). Wann Signal und wann Subject, steht in [Kommunikation über Services](/angular/kommunikation-strategien/#geteilter-service-mit-rxjs). Subjects bleiben wichtig für Ereignisse, für RxJS-Ketten und in bestehendem Code. Und für das Teilen in Stufe 3.
+
+<Deeper>
+**Typ allein reicht nicht:** `readonly lots$: Observable<Parking[]> = this.lots;` versteckt `next()` nur für TypeScript. Zur Laufzeit ist es dasselbe Subject, und `(svc.lots$ as BehaviorSubject<Parking[]>).next([])` funktioniert. `asObservable()` erzeugt laut Quellcode ein neues Observable. Es hat kein `next()` und ist keine Instanz von `Subject` (mit RxJS 7.8.2 geprüft). Das Gegenstück bei Signals ist `asReadonly()`.
+</Deeper>
+
+<Stufe nr={2} />
+
+## Was ein Subject intern tut
+
+Ein Subject führt eine **Liste seiner Abonnenten**. Mehr Gedächtnis hat das einfache Subject nicht.
+
+- `subscribe(observer)` hängt den Observer an die Liste. Es startet keine Arbeit.
+- `next(v)` geht die Liste durch und ruft jeden Observer auf, **synchron** und in der Reihenfolge, in der sie abonniert haben. Wenn `next()` zurückkehrt, haben alle den Wert.
+- `complete()` und `error(e)` gehen ebenso an alle. Danach ist das Subject beendet. Es startet nie neu.
+
+Weil ein Subject auch ein **Observer** ist (es hat `next`, `error`, `complete`), kannst du es direkt einer Quelle als Empfänger geben. Unser `load()` aus Schritt 4 lässt sich darum kürzer schreiben:
+
+<div className="code-num">
+
+```ts
+load() {
+  this.http.get<Parking[]>('/api/parking').subscribe(this.lots);
+}
+```
+
+</div>
+
+- **Zeile 2:** Das Subject ist der Observer. Die Antwort landet per `next()` darin. **Achtung:** Auch `complete()` landet darin. Danach ist das Subject beendet, und ein zweites `load()` erreicht niemanden mehr. Für einen einzelnen Wert bleibt darum `subscribe((l) => this.lots.next(l))` die sichere Form.
+
+Das ist der Kern von Multicasting: Die Quelle läuft **einmal**, das Subject verteilt.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="ngsj-mc-title">
+    <title id="ngsj-mc-title">Oben Unicast: Karte und Liste haben je eine eigene Ausführung des Requests, also zwei Ausführungen. Unten Multicast: Der Request läuft einmal, seine Antwort geht an ein Subject, und das Subject verteilt an Karte und Liste.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <text x="6" y="16" fontWeight="700" fill="#1e1226">Unicast: jedes Abo eine Ausführung</text>
+      <rect x="10" y="26" width="104" height="24" rx="6" fill="#fdecd9" stroke="#a14a00" strokeWidth="1.4" />
+      <text x="62" y="42" textAnchor="middle" fill="#1e1226">Request 1</text>
+      <rect x="10" y="56" width="104" height="24" rx="6" fill="#fdecd9" stroke="#a14a00" strokeWidth="1.4" />
+      <text x="62" y="72" textAnchor="middle" fill="#1e1226">Request 2</text>
+      <path d="M116 38 L176 38 M116 68 L176 68" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngsj-mc-arr)" />
+      <g fill="#1e1226">
+        <text x="184" y="42">Karte</text>
+        <text x="184" y="72">Liste</text>
+      </g>
+      <text x="250" y="58" fill="#4a3a55">2× Arbeit</text>
+      <text x="6" y="104" fontWeight="700" fill="#1e1226">Multicast: eine Ausführung, ein Subject</text>
+      <rect x="10" y="128" width="104" height="24" rx="6" fill="#fdecd9" stroke="#a14a00" strokeWidth="1.4" />
+      <text x="62" y="144" textAnchor="middle" fill="#1e1226">Request 1</text>
+      <path d="M116 140 L150 140" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngsj-mc-arr)" />
+      <rect x="154" y="126" width="70" height="28" rx="8" fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.5" />
+      <text x="189" y="144" textAnchor="middle" fontWeight="700" fill="#1e1226">Subject</text>
+      <path d="M226 134 L262 118 M226 146 L262 162" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngsj-mc-arr)" />
+      <g fill="#1e1226">
+        <text x="268" y="122">Karte</text>
+        <text x="268" y="166">Liste</text>
+      </g>
+      <text x="306" y="144" fill="#4a3a55">1× Arbeit</text>
+    </g>
+    <defs>
+      <marker id="ngsj-mc-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Vorher zwei Requests, nachher einer: Das Subject sitzt zwischen Quelle und Abonnenten.</figcaption>
+</figure>
+
+Die Begriffe hängen so zusammen:
+
+| Begriff | Was es ist | Im Parkhaus-Beispiel |
+|---|---|---|
+| Kaltes Observable | Beschreibung, jedes Abo startet eine eigene Ausführung | `http.get('/api/parking')` |
+| Subject | Liste von Abonnenten plus `next()` zum Verteilen | `lots` im Service |
+| Multicasting | eine Ausführung, über ein Subject an viele | ein Request, drei Komponenten |
+| `share()`, `shareReplay()` | Operatoren, die das Subject für dich anlegen und Abonnenten zählen | Stufe 3 |
+
+<Deeper>
+- **Fehler in einem Abonnenten:** Wirft ein Observer in `next`, fängt RxJS 7 den Fehler ab und meldet ihn asynchron. Die anderen Abonnenten bekommen den Wert trotzdem (mit 7.8.2 ausgeführt).
+- **`observed`:** `subject.observed` ist `true`, solange jemand abonniert hat. Die Liste `observers` ist laut Quellcode deprecated („Will be made internal in v8“), ebenso `Subject.create()`.
+- **`complete()` oder `unsubscribe()`?** `complete()` beendet den Strom sauber für alle. `subject.unsubscribe()` schließt das Subject selbst. Danach werfen `next()` und `subscribe()` einen `ObjectUnsubscribedError`. Im App-Code brauchst du das fast nie.
+</Deeper>
+
+## Nach complete und error
+
+Spannend wird es, wenn jemand **nach dem Ende** abonniert. Laut Quellcode prüft ein Subject beim Abonnieren zuerst, ob es schon beendet ist. Wenn ja, meldet es nur noch das Ende. Wir haben jede Zeile mit RxJS 7.8.2 ausgeführt. Im Playground oben kannst du es nachstellen: erst `complete()` oder `error()`, dann „B abonniert“.
+
+| Später Abonnent … | nach `complete()` | nach `error()` |
+|---|---|---|
+| `Subject` | nur `complete` | nur `error` |
+| `BehaviorSubject` | nur `complete`, **kein Wert** | nur `error` |
+| `ReplaySubject(n)` | Puffer, dann `complete` | Puffer, dann `error` |
+| `AsyncSubject` | letzter Wert, dann `complete` | nur `error` |
+
+`next()` nach dem Ende wird still ignoriert: kein Fehler, kein Wert.
+
+<div className="code-num">
+
+```ts
+const lots = new BehaviorSubject<Parking[]>([]);
+lots.next([hafen]);
+lots.complete();
+lots.subscribe({ next: (l) => console.log(l), complete: () => console.log('fertig') });
+// Ausgabe: nur „fertig“
+```
+
+</div>
+
+- **Zeile 3:** Ab hier ist das Subject beendet.
+- **Zeile 4:** Der neue Abonnent bekommt nur `complete`. Das BehaviorSubject sendet seinen Wert nur an offene Abos. Darum darf ein Zustands-Subject im Service nie `complete()` bekommen, solange die App es braucht.
+
+### getValue(): den Wert synchron lesen
+
+Ein BehaviorSubject hat `getValue()` und die Eigenschaft `value`. Beide lesen den aktuellen Wert **sofort**, ohne Abo. Laut Quellcode gilt:
+
+- normal und nach `complete()`: der letzte Wert,
+- nach `error(e)`: `getValue()` wirft genau diesen Fehler,
+- nach `unsubscribe()` auf dem Subject: `ObjectUnsubscribedError`.
+
+Im Service ist `getValue()` in Ordnung, zum Beispiel um ein Parkhaus in der aktuellen Liste zu ersetzen und die neue Liste mit `next()` zu schicken. In Komponenten ist es meist ein Fehler, siehe [Typische Fehler](#typische-fehler).
+
+<Deeper>
+**Kurios, aber echt (Interna, mit 7.8.2 ausgeführt):** Nach `complete()` wird ein weiteres `next(4)` nicht mehr gesendet. `getValue()` gibt danach aber 4 zurück, weil `next()` den Wert speichert, bevor es prüft, ob der Strom zu ist. Verlass dich nicht darauf. Im Playground siehst du es, wenn du nach `complete()` noch `next()` klickst.
+</Deeper>
+
+### Puffer und Speicher beim ReplaySubject
+
+`new ReplaySubject(bufferSize, windowTime)` merkt sich die letzten `bufferSize` Werte. Mit `windowTime` (in Millisekunden) gibt es nur Werte weiter, die jünger sind. Beide sind ohne Angabe `Infinity`.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 96" role="img" aria-labelledby="ngsj-buf-title">
+    <title id="ngsj-buf-title">Ein Puffer mit drei Plätzen, gefüllt mit 4, 5 und 6. Ein neues next 6 kam von rechts hinein, die 3 fiel links heraus. Darunter: ReplaySubject ohne Größe, der Puffer wächst ohne Ende.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5">
+      <text x="6" y="14" fontWeight="700" fill="#1e1226">ReplaySubject(3)</text>
+      <g fill="#e3efff" stroke="#1d5fa8" strokeWidth="1.4">
+        <rect x="110" y="24" width="36" height="28" rx="5" />
+        <rect x="150" y="24" width="36" height="28" rx="5" />
+        <rect x="190" y="24" width="36" height="28" rx="5" />
+      </g>
+      <g textAnchor="middle" fontFamily="ui-monospace, monospace" fill="#1e1226">
+        <text x="128" y="42">4</text>
+        <text x="168" y="42">5</text>
+        <text x="208" y="42">6</text>
+      </g>
+      <circle cx="80" cy="38" r="10" fill="none" stroke="#8c7799" strokeWidth="1.4" strokeDasharray="3 2" />
+      <text x="80" y="42" textAnchor="middle" fontFamily="ui-monospace, monospace" fill="#8c7799">3</text>
+      <text x="20" y="42" fill="#4a3a55">fällt raus</text>
+      <path d="M300 38 L232 38" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngsj-buf-arr)" />
+      <text x="304" y="42" fontFamily="ui-monospace, monospace" fill="#1e1226">next(6)</text>
+      <text x="6" y="84" fill="#b91c1c">new ReplaySubject(): kein Limit, der Puffer wächst mit jedem next()</text>
+    </g>
+    <defs>
+      <marker id="ngsj-buf-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#1e1226" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Der Puffer hält nur die neuesten Werte. Ohne Größe hält er alle.</figcaption>
+</figure>
+
+Ein Subject in einem Root-Service lebt so lange wie die App. Ein unbegrenzter Puffer darin wächst also die ganze Sitzung. Wie du solche Lecks findest, steht in [Speicher und Memory Leaks](/performance/speicher-memory-leaks/).
+
+<Stufe nr={3} />
+
+## Schritt 5: share() statt eigenem Subject
+
+Unser Service legt das Subject von Hand an und ruft `load()` auf. Das geht kürzer: Der Operator `share()` legt beim ersten Abo selbst ein Subject an, abonniert damit die Quelle und hängt alle weiteren Abonnenten an dieses Subject.
+
+<div className="code-num">
+
+```ts
+@Injectable({ providedIn: 'root' })
+export class ParkingService {
+  private readonly http = inject(HttpClient);
+
+  readonly lots$ = this.http.get<Parking[]>('/api/parking').pipe(
+    share(), // neu: statt eigenem Subject und load()
+  );
+}
+```
+
+</div>
+
+- **Zeile 5:** Noch passiert nichts. `lots$` ist eine Beschreibung.
+- **Zeile 6:** Abonniert die Karte, legt `share()` ein Subject an und startet **einen** Request. Abonnieren Liste und Kopfzeile, solange er läuft, hängen sie sich nur an.
+- **Reference Counting:** `share()` zählt die Abonnenten. Fällt die Zahl auf 0, meldet es die Quelle ab. Bei HTTP bricht das einen laufenden Request ab.
+- **Nach der Antwort:** Der Request endet (`complete`). `share()` setzt sich zurück. Die Detailansicht, die **danach** abonniert, startet einen **neuen** Request und sieht bis zur Antwort nichts.
+
+Diese Optionen hat `share()`, mit den Standardwerten aus dem Quellcode von RxJS 7.8.2:
+
+| Option | Standard | Bedeutung |
+|---|---|---|
+| `connector` | `() => new Subject()` | welches Subject verteilt |
+| `resetOnError` | `true` | nach `error` startet das nächste Abo neu |
+| `resetOnComplete` | `true` | nach `complete` startet das nächste Abo neu |
+| `resetOnRefCountZero` | `true` | bei 0 Abonnenten die Quelle abmelden |
+
+Für unser Dashboard ist `share()` nur halb richtig: Gleichzeitige Abonnenten teilen, späte nicht. Wir wollen die Antwort **behalten**.
+
+## Schritt 6: shareReplay(): teilen und merken
+
+<div className="code-num">
+
+```ts
+readonly lots$ = this.http.get<Parking[]>('/api/parking').pipe(
+  shareReplay(1), // neu: letzte Antwort merken
+);
+```
+
+</div>
+
+- **Zeile 2:** Wie `share()`, aber mit einem `ReplaySubject(1)` als Connector. Die Detailansicht bekommt die gespeicherte Antwort **sofort**, ohne neuen Request.
+- **Was dahinter steht:** Im Quellcode ist `shareReplay` nur ein `share()` mit festen Optionen:
+
+<div className="code-num">
+
+```ts
+// gekürzt aus shareReplay.ts, RxJS 7.8.2
+share({
+  connector: () => new ReplaySubject(bufferSize, windowTime, scheduler),
+  resetOnError: true,
+  resetOnComplete: false,        // fertige Antwort bleibt gespeichert
+  resetOnRefCountZero: refCount, // Standard: false
+});
+```
+
+</div>
+
+- **Zeile 3:** Späte Abonnenten bekommen den Puffer. `shareReplay()` ohne Zahl puffert, wie `new ReplaySubject()`, **alle** Werte.
+- **Zeile 4:** Nach einem Fehler versucht das nächste Abo es neu. Ein Fehler wird nicht gespeichert.
+- **Zeile 5:** Eine fertige Antwort bleibt, solange `lots$` existiert. Im Root-Service also bis zum Neuladen der Seite.
+- **Zeile 6:** Ohne Angabe bleibt die Quelle abonniert, auch wenn niemand mehr zuhört. Bei einem Request, der ohnehin endet, ist das harmlos. In Schritt 8 wird es zum Problem.
+
+Im Labor siehst du das mit echtem RxJS und virtueller Zeit: Die Zeit läuft nur, wenn du „1 s weiter“ klickst. Probier alle vier Operatoren mit der Quelle „HTTP“: Füge Karte und Liste hinzu, lass die Antwort kommen, füge dann eine dritte Komponente hinzu.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ShareLaborPlayground />
+</div>
+
+## Schritt 7: Im Template nur einmal lesen
+
+Die Kopfzeile zeigt zwei Zahlen aus derselben Liste. Steht das Observable zweimal mit `async` im Template, sind das zwei Abos. Mit `shareReplay` im Service kostet das keinen zweiten Request mehr. Ohne Teilen (Schritt 1) wären es zwei Requests.
+
+<CodeCompare
+  lang="html"
+  badNote="zwei Abos; ohne Teilen zwei Requests"
+  goodNote="ein Abo, Wert zweimal benutzt"
+  bad={`<p>{{ (lots$ | async)?.length }} Parkhäuser</p>
+<p>{{ freeTotal(lots$ | async) }} freie Plätze</p>`}
+  good={`@let lots = lots$ | async;
+<p>{{ lots?.length }} Parkhäuser</p>
+<p>{{ freeTotal(lots) }} freie Plätze</p>`}
+/>
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 126" role="img" aria-labelledby="ngsj-ap-title">
+    <title id="ngsj-ap-title">Links ein Template mit zweimal lots Dollar Pipe async. Jede Pipe hat einen eigenen Pfeil zum Server, also zwei Requests, wenn nicht geteilt wird. Rechts ein Template mit einem at-let, das einmal async liest. Ein Pfeil zum Server, ein Request, und der Wert wird an zwei Stellen benutzt.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <text x="6" y="14" fontWeight="700" fill="#b91c1c">zwei Pipes</text>
+      <rect x="6" y="22" width="150" height="52" rx="8" fill="#faf6fc" stroke="#8c7799" strokeWidth="1.2" />
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">
+        <text x="14" y="42">(lots$ | async)</text>
+        <text x="14" y="64">(lots$ | async)</text>
+      </g>
+      <path d="M118 38 L118 100 M136 60 L136 100" stroke="#b91c1c" strokeWidth="1.4" markerEnd="url(#ngsj-ap-arr)" />
+      <text x="6" y="118" fill="#b91c1c">2 Abos</text>
+      <text x="196" y="14" fontWeight="700" fill="#0e7a5f">einmal lesen</text>
+      <rect x="196" y="22" width="158" height="52" rx="8" fill="#faf6fc" stroke="#8c7799" strokeWidth="1.2" />
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#1e1226">
+        <text x="204" y="42">@let lots = lots$ | async;</text>
+        <text x="204" y="64">lots?.length  lots</text>
+      </g>
+      <path d="M326 46 L326 100" stroke="#0e7a5f" strokeWidth="1.4" markerEnd="url(#ngsj-ap-arr2)" />
+      <text x="196" y="118" fill="#0e7a5f">1 Abo</text>
+    </g>
+    <defs>
+      <marker id="ngsj-ap-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#b91c1c" />
+      </marker>
+      <marker id="ngsj-ap-arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#0e7a5f" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Jede `async`-Pipe ist ein eigenes Abo. Einmal lesen heißt ein Abo.</figcaption>
+</figure>
+
+Drei Wege, einmal zu lesen (geprüft Dezember 2026, Angular 22.3):
+
+- **`@let`** (stabil seit v19.0): eine Pipe, ein Abo, im ganzen Template nutzbar. Details in [Bindings](/angular/template-bindings/).
+- **`toSignal()`** (stabil seit v20) in der Klasse: ein Abo, Abmelden beim Zerstören. Im Template `lots()`.
+- **`@if (lots$ | async; as lots)`**: klassisch. Der Inhalt erscheint erst, wenn ein Wert da ist.
+
+## Schritt 8: Live-Daten ohne Leck
+
+Die freien Plätze ändern sich ständig. Das Dashboard soll alle 10 s neu laden. Der naheliegende Code hat einen Fehler:
+
+<CodeCompare
+  lang="ts"
+  badNote="lädt ewig, auch wenn niemand mehr zuhört"
+  goodNote="stoppt beim letzten Abmelden, startet beim nächsten Abo neu"
+  bad={`readonly lots$ = timer(0, 10_000).pipe(
+  switchMap(() => this.http.get<Parking[]>('/api/parking')),
+  shareReplay(1),
+);`}
+  good={`readonly lots$ = timer(0, 10_000).pipe(
+  switchMap(() => this.http.get<Parking[]>('/api/parking')),
+  shareReplay({ bufferSize: 1, refCount: true }),
+);`}
+/>
+
+- **Warum falsch:** `timer(0, 10_000)` sendet sofort und dann alle 10 s, und es **endet nie**. `switchMap` macht aus jedem Tick einen Request (Details in [switchMap und Co.](/angular/higher-order-mapping/)). `shareReplay(1)` hat `refCount: false`: Es bleibt bei der Quelle angemeldet, auch wenn alle Komponenten zerstört sind.
+- **Folge:** Verlässt der Nutzer das Dashboard, gehen weiter alle 10 s Requests raus, bis der Tab schließt. Das ist eines der häufigsten Lecks in Angular-Apps.
+- **Warum die Korrektur geht:** Mit `refCount: true` meldet `shareReplay` die Quelle ab, sobald der letzte Abonnent geht. Der Timer stoppt. Öffnet der Nutzer das Dashboard wieder, startet ein neuer Timer.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="ngsj-rc-title">
+    <title id="ngsj-rc-title">Zeitachse. Oben die Zahl der Abonnenten: 0, dann 1, dann 2, dann 1, dann wieder 0. Darunter zwei Balken für die Quelle. Bei share und bei refCount true läuft die Quelle nur, solange mindestens ein Abonnent da ist, und stoppt bei 0. Bei shareReplay 1 ohne refCount läuft die Quelle ab dem ersten Abo endlos weiter, auch bei 0 Abonnenten.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11">
+      <text x="6" y="16" fontWeight="700" fill="#1e1226">Abonnenten</text>
+      <path d="M110 44 L140 44 L140 30 L190 30 L190 16 L240 16 L240 30 L280 30 L280 44 L350 44" fill="none" stroke="#8a3fb0" strokeWidth="2" />
+      <g fontFamily="ui-monospace, monospace" fill="#8a3fb0">
+        <text x="118" y="58">0</text>
+        <text x="158" y="26">1</text>
+        <text x="208" y="12">2</text>
+        <text x="252" y="26">1</text>
+        <text x="300" y="58">0</text>
+      </g>
+      <text x="6" y="92" fill="#1e1226">share(),</text>
+      <text x="6" y="106" fill="#1e1226">refCount: true</text>
+      <rect x="140" y="88" width="140" height="14" rx="4" fill="#0e7a5f" opacity="0.8" />
+      <path d="M280 82 L280 108" stroke="#1e1226" strokeWidth="2.4" />
+      <text x="286" y="100" fill="#0e7a5f">stoppt</text>
+      <text x="6" y="140" fill="#1e1226">shareReplay(1)</text>
+      <text x="6" y="154" fill="#1e1226">refCount: false</text>
+      <rect x="140" y="136" width="200" height="14" rx="4" fill="#b91c1c" opacity="0.75" />
+      <path d="M340 143 L354 143" stroke="#b91c1c" strokeWidth="2" markerEnd="url(#ngsj-rc-arr)" />
+      <text x="286" y="166" fill="#b91c1c">läuft weiter</text>
+    </g>
+    <defs>
+      <marker id="ngsj-rc-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#b91c1c" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Vorher, während, nachher: Mit Reference Counting stoppt die Quelle, wenn der letzte Abonnent geht. Ohne läuft sie weiter.</figcaption>
+</figure>
+
+Im Labor mit der Quelle „Live“ (`interval` statt Timer, Prinzip gleich): Füge zwei Komponenten hinzu, melde beide ab und klick weiter auf „1 s weiter“. Achte auf „laufen gerade“.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ShareLaborPlayground initialKind="interval" title="Labor: Live-Daten" />
+</div>
+
+Faustregel: Endet die Quelle nie (Timer, WebSocket, `valueChanges`, `Router.events`), nimm `refCount: true`. Endet sie von selbst (ein einzelner Request), darf `refCount` `false` bleiben, wenn du das Ergebnis als Cache behalten willst.
+
+<Deeper>
+- **Abbrechen:** Mit `refCount: true` bricht ein HTTP-Request ab, wenn alle vor der Antwort gehen. Mit `refCount: false` läuft er zu Ende, und die Antwort landet im Puffer (im Labor mit „HTTP“ nachzustellen).
+- **Fehler:** `resetOnError: true` heißt: Der Fehler wird nicht gespeichert, das nächste Abo versucht es neu. Ein gespeicherter Fehler würde jeden späteren Abonnenten sofort scheitern lassen. Wie du Fehler im Polling abfängst, ohne dass der ganze Strom endet, steht in [Fehlerbehandlung](/angular/rxjs-fehler-cleanup/).
+- **Testen:** Wie man so etwas mit Marble-Tests prüft, steht in [Asynchrone Tests und Marble Testing](/angular/async-tests/).
+</Deeper>
+
+## Schritt 9: Neu laden auf Knopfdruck
+
+Zum Schluss bekommt das Dashboard einen Knopf „Aktualisieren“. Er soll sofort laden und den 10-s-Takt neu starten. Dafür kommt ein Subject zurück, diesmal als **Auslöser**:
+
+<div className="code-num">
+
+```ts
+@Injectable({ providedIn: 'root' })
+export class ParkingService {
+  private readonly http = inject(HttpClient);
+  private readonly reload$ = new BehaviorSubject<void>(undefined); // neu
+
+  readonly lots$ = this.reload$.pipe(
+    switchMap(() => timer(0, 10_000)),                             // neu
+    switchMap(() => this.http.get<Parking[]>('/api/parking')),
+    shareReplay({ bufferSize: 1, refCount: true }),
+  );
+
+  reload() { this.reload$.next(); }                                 // neu
+}
+```
+
+</div>
+
+- **Zeile 4:** Ein `BehaviorSubject<void>`. Der Startwert sorgt dafür, dass beim ersten Abo sofort geladen wird. Es ist `private`, nur `reload()` sendet.
+- **Zeile 7:** Jedes Signal von `reload$` startet einen neuen Timer. `switchMap` meldet den alten Timer ab. Der Takt beginnt also nach jedem Klick von vorn.
+- **Zeile 8:** Jeder Tick wird zu einem Request. Kommt ein neuer Tick, bevor die Antwort da ist, bricht `switchMap` den alten Request ab.
+- **Zeile 9:** Alle Komponenten teilen sich diese eine Kette. Gehen alle, wird alles abgemeldet: Timer, Request, das Abo auf `reload$`.
+- **Zeile 12:** Die Komponente ruft `service.reload()`. Sie sieht nie ein Subject.
+
+Damit ist das Beispiel fertig: Karte, Liste, Kopfzeile und Detailansicht teilen einen Datenstrom. Späte Komponenten sehen sofort die letzte Liste. Nach dem Verlassen der Seite gehen keine Requests mehr raus.
+
+## Welcher Weg wann?
+
+| Weg | Späte Abonnenten | Quelle stoppt bei 0 Abos | Gut für | Reicht schon, wenn … |
+|---|---|---|---|---|
+| Signal im Service | lesen immer den aktuellen Wert | – (keine Quelle) | Zustand, den Komponenten lesen und ändern | ja, für reinen Zustand ohne Zeitlogik meist die einfachste Lösung |
+| `BehaviorSubject` | aktueller Wert | – | Zustand in RxJS-Code, Auslöser mit Start | du ohnehin mit RxJS-Ketten arbeitest |
+| `Subject` | nichts | – | Ereignisse: „gespeichert“, „neu laden“ | nur zählt, wer gerade zuhört |
+| `share()` | nichts Altes | ja | gleichzeitige Abonnenten einer laufenden Quelle | alle Abonnenten ungefähr gleichzeitig kommen |
+| `shareReplay(1)` | letzter Wert | nein | Cache für eine Quelle, die von selbst endet (ein Request) | die Daten sich während der Sitzung kaum ändern |
+| `shareReplay({ bufferSize: 1, refCount: true })` | letzter Wert, solange jemand zuhört | ja | endlose Quellen: Polling, WebSocket | – |
+| `httpResource()` | – (Signal) | – | Daten, die eine Komponente lädt | nur eine Komponente die Daten braucht, siehe [Asynchrone Daten](/angular/resource/) |
+
+Kein Teilen nötig ist, wenn nur **eine** Stelle die Daten liest. Dann ist `toSignal(http.get(…))` oder `httpResource()` einfacher als jeder Operator. Wie Requests allgemein geplant werden (gleiche nur einmal, veraltete abbrechen), steht in [Requests planen](/performance/requests-planen/).
+
+## Typische Fehler
+
+### getValue() in der Komponente
+
+<CodeCompare
+  lang="ts"
+  badNote="einmal gelesen, danach nie aktualisiert"
+  goodNote="abonniert, Ableitung bleibt aktuell"
+  bad={`// Kopfzeile
+readonly count = inject(ParkingStore).lots.getValue().length;`}
+  good={`// Kopfzeile
+private readonly lots = toSignal(inject(ParkingStore).lots$, {
+  requireSync: true, // BehaviorSubject sendet sofort
+});
+readonly count = computed(() => this.lots().length);`}
+/>
+
+- **Warum falsch:** `getValue()` liest einen Schnappschuss beim Erzeugen der Komponente. Spätere `next()`-Aufrufe erreichen das Feld nie.
+- **Folge:** Die Kopfzeile zeigt dauerhaft 0 (der Startwert), während die Karte die Parkhäuser zeigt. Nebenbei muss das Subject dafür öffentlich sein.
+- **Warum die Korrektur geht:** `toSignal()` abonniert und übernimmt jeden neuen Wert. `computed()` rechnet neu, wenn sich die Liste ändert.
+
+### firstValueFrom() und refCount: true
+
+<CodeCompare
+  lang="ts"
+  badNote="jeder Aufruf ein neuer Request"
+  goodNote="Antwort bleibt gespeichert"
+  bad={`readonly locations$ = this.http.get<Location[]>('/api/locations')
+  .pipe(shareReplay({ bufferSize: 1, refCount: true }));
+
+async first() { return (await firstValueFrom(this.locations$))[0]; }`}
+  good={`readonly locations$ = this.http.get<Location[]>('/api/locations')
+  .pipe(shareReplay(1));
+
+async first() { return (await firstValueFrom(this.locations$))[0]; }`}
+/>
+
+- **Warum falsch:** `firstValueFrom()` (ebenso `take(1)` und `first()`) meldet sich beim ersten Wert ab, **noch vor** `complete`. Der Zähler fällt auf 0, die Quelle ist noch nicht beendet, also verwirft `refCount: true` das ReplaySubject.
+- **Folge:** Jeder Aufruf startet einen neuen Request. Mit RxJS 7.8.2 ausgeführt: zwei Aufrufe, zwei Requests.
+- **Warum die Korrektur geht:** Ohne `refCount` bleibt die fertige Antwort gespeichert. Für einen Request, der ohnehin endet, ist das kein Leck.
+
+### Puffer ohne Grenze
+
+<CodeCompare
+  lang="ts"
+  badNote="speichert jede Meldung der Sitzung"
+  goodNote="höchstens 20 Meldungen, höchstens 10 min alt"
+  bad={`private readonly alerts = new ReplaySubject<Alert>();`}
+  good={`private readonly alerts = new ReplaySubject<Alert>(20, 600_000);`}
+/>
+
+- **Warum falsch:** Ohne Argumente ist `bufferSize` `Infinity`. Dasselbe gilt für `shareReplay()` ohne Zahl.
+- **Folge:** Im Root-Service wächst der Speicher mit jeder Meldung, und jede neue Komponente bekommt beim Abonnieren alle alten Meldungen auf einmal.
+- **Warum die Korrektur geht:** Der Puffer hält nur die neuesten 20 Werte, und nur solche, die jünger als 10 Minuten sind.
+
+### share() als Cache erwartet
+
+<CodeCompare
+  lang="ts"
+  badNote="nach der Antwort startet jedes neue Abo einen Request"
+  goodNote="die Antwort bleibt für Späte"
+  bad={`readonly locations$ = this.http.get<Location[]>('/api/locations').pipe(share());`}
+  good={`readonly locations$ = this.http.get<Location[]>('/api/locations').pipe(shareReplay(1));`}
+/>
+
+- **Warum falsch:** `share()` hat `resetOnComplete: true`. Nach der Antwort ist der geteilte Zustand weg.
+- **Folge:** Nur Komponenten, die **während** des Requests abonnieren, teilen. Jede spätere sendet einen eigenen Request.
+- **Warum die Korrektur geht:** `shareReplay` hat `resetOnComplete: false` und einen Puffer.
+
+### Ein beendetes Subject weiterverwenden
+
+Ruft irgendwo `this.lots.complete()` auf (z.B. in `ngOnDestroy` einer Komponente, die das Subject gar nicht besitzt), ist das Subject für immer beendet. Neue Abonnenten bekommen nur `complete`, `next()` wird still ignoriert. Die Folge: Das Dashboard bleibt leer, ohne Fehlermeldung. Abhilfe: Subject `private` (Schritt 4), `complete()` nur durch den Besitzer. Zum Aufräumen in Komponenten meldet man **das eigene Abo** ab, nicht das Subject, siehe [Subscription-Management](/angular/rxjs-fehler-cleanup/).
+
+<Stufe nr={4} />
+
+## share() mit eigenem connector und Gnadenfrist
+
+Statt `true` darfst du für die Reset-Optionen eine Funktion angeben, die ein Observable liefert. Zurückgesetzt wird erst, wenn dieses Observable einen Wert sendet. So baust du eine Gnadenfrist:
+
+<div className="code-num">
+
+```ts
+readonly lots$ = this.reload$.pipe(
+  switchMap(() => timer(0, 10_000)),
+  switchMap(() => this.http.get<Parking[]>('/api/parking')),
+  share({
+    connector: () => new ReplaySubject(1),  // wie shareReplay(1)
+    resetOnRefCountZero: () => timer(2000), // erst nach 2 s ohne Abonnenten abmelden
+  }),
+);
+```
+
+</div>
+
+- **Zeile 5:** Ein eigener Connector. Damit lässt sich jedes Verhalten von `shareReplay` nachbauen und feiner einstellen.
+- **Zeile 6:** Wechselt der Nutzer zwischen zwei Routen, die beide das Dashboard zeigen, wird die Komponente kurz zerstört und neu erzeugt. Kommt innerhalb von 2 s ein neues Abo, läuft die alte Ausführung weiter, ohne neuen Request (mit 7.8.2 ausgeführt).
+
+## connectable() und connect()
+
+Manchmal willst du **selbst** bestimmen, wann die Quelle startet, unabhängig von der Zahl der Abonnenten. Dafür gibt es `connectable()`:
+
+<div className="code-num">
+
+```ts
+const shared = connectable(source$, { connector: () => new Subject() });
+shared.subscribe(logger);
+shared.subscribe(view);
+const connection = shared.connect(); // jetzt läuft source$ genau einmal
+connection.unsubscribe();            // später: Quelle abmelden
+```
+
+</div>
+
+- **Zeile 1–3:** Abonnieren startet nichts.
+- **Zeile 4:** Erst `connect()` abonniert die Quelle. Beide Abonnenten bekommen alle Werte, auch synchrone.
+
+Der Operator `connect()` teilt eine Quelle **innerhalb** eines `pipe()`: `source$.pipe(connect((shared$) => merge(shared$.pipe(filter(isFull)), shared$.pipe(filter(isFree)))))`. Beide Zweige hören auf dieselbe Ausführung. Mehr zu `merge` in [Kombinieren](/angular/rxjs-kombinieren/).
+
+## AsyncSubject und windowTime
+
+Ein **AsyncSubject** merkt sich nur den letzten Wert und sendet ihn erst bei `complete()`, an alle, auch an spätere. Ohne `complete()` bleibt es still. Kam vorher ein Fehler, gibt es nur den Fehler weiter. Es ähnelt einer Promise. In Angular-Code siehst du es selten. Für „gib mir das Endergebnis“ ist `lastValueFrom()` meist klarer.
+
+**`windowTime`** beim ReplaySubject (und bei `shareReplay`) begrenzt das Alter der Werte: `new ReplaySubject(10, 5000)` gibt neuen Abonnenten höchstens 10 Werte, die jünger als 5 s sind. Geprüft wird beim Abonnieren und bei jedem `next()`.
+
+## Klassisch: multicast, publish, refCount und toPromise
+
+In älterem Code findest du die Vorgänger von `share()`. Status laut `@deprecated` im Quellcode von RxJS 7.8.2:
+
+| API | Status | Ersatz |
+|---|---|---|
+| `multicast` | deprecated, Entfernung in v8 angekündigt | `connectable()`, `connect()`, `share()` |
+| `publish`, `publishBehavior`, `publishLast`, `publishReplay` | deprecated, Entfernung in v8 angekündigt | `connectable()` mit passendem `connector`, `share()` |
+| `refCount()` (Operator) | deprecated | `share()` |
+| `ConnectableObservable` | deprecated, Entfernung in v8 angekündigt | `connectable()` |
+| `toPromise()` | deprecated, Entfernung in v8 angekündigt | `firstValueFrom()`, `lastValueFrom()` |
+
+RxJS 8 ist nie stabil erschienen. Die Deprecations gelten in 7.8.2 weiter, siehe [RxJS-Versionen](/angular/rxjs-grundlagen/#rxjs-versionen).
+
+<CodeCompare
+  lang="ts"
+  badNote="klassisch, deprecated seit RxJS 7"
+  goodNote="ein Operator, Verhalten bewusst gewählt"
+  bad={`readonly lots$ = this.http.get<Parking[]>('/api/parking').pipe(
+  publishReplay(1),
+  refCount(),
+);`}
+  good={`readonly lots$ = this.http.get<Parking[]>('/api/parking').pipe(
+  shareReplay({ bufferSize: 1, refCount: true }),
+);`}
+/>
+
+Die Quellcode-Doku nennt für jeden alten Operator eine genaue Entsprechung mit `share()`. Die stimmt nicht immer mit dem guten Beispiel oben überein. Prüf beim Umstellen darum bewusst: Soll die Quelle bei 0 Abonnenten stoppen? Soll ein fertiges Ergebnis bleiben?
+
+`toPromise()` hat noch einen Haken: Bei einem leeren Observable liefert es `undefined`. `firstValueFrom()` und `lastValueFrom()` werfen dann einen `EmptyError`, außer du gibst `{ defaultValue }` an.
+
+### EventEmitter ist ein Subject
+
+Laut angular.dev erweitert `EventEmitter` das RxJS-`Subject` um die Methode `emit()` (Status: stabil). Gedacht ist er für Komponenten mit `@Output()` (klassisch). Moderne Komponenten nehmen `output()`. Das ist kein Observable, `outputToObservable()` macht eins daraus, siehe [Inputs und Outputs](/angular/inputs-outputs/).
+
+Im Service hat `EventEmitter` nichts zu suchen: Er sagt dem Leser „Output“, ist öffentlich, und jeder kann `emit()` rufen. Nimm ein privates `Subject` mit `asObservable()` wie in Schritt 4. Ausführlich in [Kein EventEmitter im Service](/angular/kommunikation-strategien/#kein-eventemitter-im-service).
