@@ -16,8 +16,15 @@ export function ScrollTable(props: TableHTMLAttributes<HTMLTableElement>) {
     const el = ref.current;
     if (!el) return;
     // Eindeutiger Name aus den Spaltenköpfen, damit mehrere Tabellen auf einer Seite unterscheidbar sind
-    const heads = [...el.querySelectorAll('thead th')].map((th) => th.textContent?.trim()).filter(Boolean);
-    if (heads.length) setLabel(`Tabelle: ${heads.join(', ')}`);
+    const headsOf = (box: Element) =>
+      [...box.querySelectorAll('thead th')].map((th) => th.textContent?.trim()).filter(Boolean).join(', ');
+    const heads = headsOf(el);
+    if (heads) {
+      // Gleiche Spaltenköpfe weiter oben auf der Seite: durchnummerieren, damit die Namen eindeutig bleiben
+      const same = [...document.querySelectorAll('.table-scroll')].filter((box) => headsOf(box) === heads);
+      const nr = same.indexOf(el) + 1;
+      setLabel(`Tabelle: ${heads}${same.length > 1 ? ` (${nr} von ${same.length})` : ''}`);
+    }
     const check = () => setScrolls(el.scrollWidth > el.clientWidth + 1);
     check();
     const ro = new ResizeObserver(check);

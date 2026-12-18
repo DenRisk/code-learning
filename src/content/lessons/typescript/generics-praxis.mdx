@@ -1,0 +1,1471 @@
+---
+title: Generics in der Praxis
+navTitle: Generics in der Praxis
+topic: typescript
+group: generics
+summary: 'Generics im echten Projekt: Suchen und Sortieren für alle Listen, API-Antworten mit Prüfung, Datenstrukturen, Repositories und wann eine Abstraktion zu viel ist.'
+level: Fortgeschritten
+tags: [Generics, Filter, Sortierung, API-Antworten, Repository, Datenstrukturen, Overengineering]
+cheatsheet:
+  - 'Listenhelfer: `sortBy<T>(items: readonly T[], getKey: (item: T) => string | number): T[]`. TypeScript leitet `T` aus der Liste ab und typisiert danach den Callback. Ein Tippfehler im Feld ist TS2551, ein Schlüssel vom falschen Typ TS2322.'
+  - 'Schlüsselfunktion oder Feldname: `(o) => o.subtotal + o.shipping` kann rechnen und braucht einen Typparameter. Ein Feldname mit `K extends keyof T` passt, wenn der Name von außen kommt, etwa aus dem Tabellenkopf oder der URL.'
+  - '`readonly T[]` als Parameter: Der Helfer nimmt veränderbare und readonly Listen an und darf sie nicht ändern. `items.sort(…)` ist dann TS2339. Kopiere mit `[...items].sort(…)` oder nimm `toSorted` (ES2023).'
+  - 'Interview: Ehrlicher API-Helfer: `request<T>(url, parse: (data: unknown) => T)`. `T` kommt aus dem Parser, und der prüft zur Laufzeit. `request<T>(url): Promise<T>` ohne Parser ist eine versteckte Type Assertion.'
+  - 'Datenstrukturen ohne Fachwissen sind gute Generics: `indexById` liefert `Map<number, T>`, `EditHistory<T>` merkt sich Zustände für Rückgängig. Startet die Klasse mit einem Literal oder `null`, gib das Typargument an: `new EditHistory<OrderStatus>(''open'')`.'
+  - 'Interview: Generischer Kern, konkreter Rand. `Repository<T>` kapselt Laden und Speichern für jede Ressource, ein Produkt-Service enthält die Regeln des Shops. Fachlogik gehört nicht in generischen Code.'
+  - 'Warnsignale für Overengineering: Ein Typparameter kommt nur einmal vor. Aufrufer müssen Typargumente oder Annotationen hinschreiben, damit es kompiliert. Im Rumpf steht `as T`. Es gibt nur eine Verwendung.'
+  - 'Interview: Entscheidungshilfe. Kennt beim Build niemand den Typ: `unknown` und prüfen. Nur ein Typ: konkret. Verzweigt die Funktion nach Typ: Union. Gleiche Logik für viele Typen und `T` verbindet Ein- und Ausgabe: Generic.'
+  - '`{ ...input, id }` ist kein `T` (TS2322, „could be instantiated with a different subtype“), weil `T` engere Felder haben kann. Nicht mit `as T` zudecken, sondern die ID vom Server vergeben lassen oder den Rückgabetyp ehrlich schreiben.'
+terms:
+  - { term: 'Schlüsselfunktion (Selektor)', definition: 'Eine Funktion, die aus einem Element den Wert holt, mit dem gearbeitet wird, etwa `(p) => p.price` zum Sortieren. Der Helfer selbst kennt dadurch keine Feldnamen.' }
+  - { term: 'Prädikat', definition: 'Eine Funktion, die für ein Element `true` oder `false` liefert, etwa für `filter`. Typ: `(item: T) => boolean`.' }
+  - { term: 'Contextual Typing', definition: 'TypeScript leitet den Typ eines Callback-Parameters aus der Stelle ab, an der der Callback steht. Bei `sortBy(products, (p) => …)` ist `p` ein `Product`, ohne Annotation.' }
+  - { term: 'Parser', definition: 'Eine Funktion `(data: unknown) => T`, die unbekannte Daten zur Laufzeit prüft und bei Erfolg einen Wert vom Typ `T` liefert, sonst einen Fehler wirft. Ein Zod-Schema hat mit `.parse` genau diese Form.' }
+  - { term: 'Repository', definition: 'Ein Objekt, das Laden und Speichern einer Ressource kapselt, etwa mit `getAll`, `getById` und `create`. Der Rest der Anwendung kennt keine URLs.' }
+  - { term: 'Service', definition: 'Code mit den fachlichen Regeln der Anwendung, etwa „die günstigsten Produkte“. Er nutzt ein Repository und ist selbst meist nicht generisch.' }
+  - { term: 'Overengineering', definition: 'Mehr Abstraktion, als der Code braucht: Typparameter ohne zweite Verwendung, Signaturen, die schwerer zu lesen sind als der Rumpf, Flexibilität für Fälle, die es nicht gibt.' }
+related:
+  - typescript/generics-einfuehrung
+  - typescript/generische-typen
+  - typescript/generic-constraints
+  - typescript/keyof-typeof
+  - typescript/utility-objekte
+  - typescript/arrays-tuples
+  - typescript/union-types
+  - typescript/type-guards
+  - typescript/runtime-safety
+  - typescript/api-kommunikation
+  - typescript/state-management
+interview:
+  - question: 'Wo setzt du Generics in einer Webanwendung typischerweise ein?'
+    level: leicht
+    kind: Definition
+    short: |
+      Überall dort, wo Code Daten weiterreicht, ohne sie fachlich zu kennen: Listenhelfer zum Suchen, Sortieren und Blättern, Hüllen für API-Antworten und Ergebnisse, Datenstrukturen wie ein Cache oder ein Verlauf und generische Repositories für Laden und Speichern. Die fachlichen Regeln, etwa Preise berechnen, schreibe ich konkret.
+    detail: |
+      Gemeinsam ist allen Fällen: Dieselbe Logik gilt für Produkte, Kunden und Bestellungen, und der Typ soll durch die Funktion hindurch erhalten bleiben. `sortBy(products, (p) => p.price)` liefert `Product[]`, `sortBy(users, (u) => u.fullName)` liefert `User[]`.
+
+      Vieles davon ist in der Standardbibliothek schon generisch: `Array.prototype.filter`, `map`, `Map<K, V>`, `Promise<T>`. Einen eigenen Helfer schreibe ich erst, wenn sich Logik darüber wiederholt.
+    pitfalls:
+      - 'Fachlogik generisch zu machen, etwa `sumPrices<T>`. Die Funktion braucht `price`, kennt also nur Produkte.'
+      - 'Generische Helfer für Dinge zu bauen, die `filter` oder `map` schon können.'
+    followups:
+      - 'Was ist ein Repository? Ein Objekt, das Laden und Speichern einer Ressource kapselt, sodass der Rest der Anwendung keine URLs kennt.'
+  - question: 'Sortierhelfer: Schlüsselfunktion `(p) => p.price` oder Feldname `''price''` mit `keyof`?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Meist die Schlüsselfunktion. Sie braucht nur einen Typparameter, kann berechnete Werte liefern (`o.subtotal + o.shipping`), und der Rückgabetyp `string | number` stellt sicher, dass man sinnvoll vergleichen kann. Den Feldnamen mit `K extends keyof T` nehme ich, wenn der Name von außen kommt, etwa aus einem Tabellenkopf oder aus `?sort=price` in der URL.
+    detail: |
+      Beide prüfen Tippfehler: Bei der Funktion meldet TypeScript `p.prcie` als TS2551, beim Feldnamen `'prcie'` als TS2345, weil es kein Schlüssel von `Product` ist.
+
+      Der Feldname hat eine Lücke: `keyof T` erlaubt jeden Schlüssel, auch einen, dessen Wert ein Array oder Objekt ist. Den Vergleich mit `<` verbietet TypeScript dann nicht. Das zu verhindern, braucht mehr Typlogik. Die Schlüsselfunktion begrenzt dagegen schon mit ihrem Rückgabetyp, was verglichen wird.
+    pitfalls:
+      - 'Zu glauben, `keyof T` sorge dafür, dass die Werte vergleichbar sind. Es prüft nur den Namen.'
+    followups:
+      - 'Wie bekommst du aus `?sort=price` einen gültigen Schlüssel? Mit einer Prüfung gegen eine Liste erlaubter Namen, denn der Wert aus der URL ist ein beliebiger String.'
+  - question: 'Was ist der Unterschied zwischen diesen beiden Signaturen?'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        interface ApiError { status: number; message: string }
+        type Result<T, E = Error> = { ok: true; value: T } | { ok: false; error: E };
+        // ---cut---
+        declare function requestUnchecked<T>(url: string): Promise<T>;
+        declare function request<T>(url: string, parse: (data: unknown) => T): Promise<Result<T, ApiError>>;
+    short: |
+      Bei der ersten steht `T` nur im Rückgabetyp. Der Aufrufer behauptet mit `requestUnchecked<Product>(…)` einen Typ, und niemand prüft ihn. Bei der zweiten kommt `T` aus dem Rückgabetyp des Parsers. Der Parser läuft zur Laufzeit und prüft die Daten, `T` wird abgeleitet und muss nicht hingeschrieben werden.
+    detail: |
+      Faustregel aus dem Handbuch: Ein Typparameter sollte mindestens zweimal vorkommen. In `request` verbindet `T` den Parser mit dem Ergebnis, in `requestUnchecked` verbindet er nichts.
+
+      Dazu meldet `request` Fehler als `Result`. Der Aufrufer muss `ok` prüfen, bevor er an `value` kommt. Ein Zod-Schema passt direkt als Parser: `request(url, ProductSchema.parse)`.
+    pitfalls:
+      - 'Ein Typargument für eine Prüfung zu halten.'
+    followups:
+      - 'Was passiert, wenn der Parser wirft? Dann lehnt das Promise ab. Wer auch das als `Result` will, fängt den Fehler in `request` ab.'
+  - question: 'Was meldet der Compiler, und was hat `T` damit zu tun?'
+    level: schwer
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        // @errors: 2322
+        function createLocal<T extends { id: number }>(input: Omit<T, 'id'>, id: number): T {
+          return { ...input, id };
+        }
+    short: |
+      TS2322: `Omit<T, "id"> & { id: number }` ist nicht `T`. Der Grund: `T` muss `{ id: number }` nur erfüllen, darf aber enger sein, etwa `{ id: 7; name: string }`. Dann wäre ein beliebiges `number` als `id` falsch. Der Compiler hat recht, `as T` würde diese Lücke nur verstecken.
+    detail: |
+      Die Meldung sagt es wörtlich: „'T' could be instantiated with a different subtype of constraint '{ id: number; }'“. Im Rumpf einer generischen Funktion muss der Code für **jedes** passende `T` stimmen, nicht nur für `Product`.
+
+      Saubere Wege: Den Server die ID vergeben lassen und die Antwort mit einem Parser prüfen, oder den Rückgabetyp ehrlich als `Omit<T, 'id'> & { id: number }` schreiben.
+    pitfalls:
+      - '`as T` zu schreiben, weil es „ja eigentlich stimmt“.'
+      - 'Zu glauben, ein Constraint lege `T` auf genau diesen Typ fest. Er ist eine Untergrenze.'
+    followups:
+      - 'Wo begegnet dir das noch? Überall, wo generischer Code ein `T` selbst baut statt es durchzureichen, etwa beim Zusammensetzen von Standardwerten.'
+  - question: 'Welchen Typ hat `statusHistory`, und kompiliert die letzte Zeile?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        class EditHistory<T> {
+          private current: T;
+          constructor(initial: T) {
+            this.current = initial;
+          }
+          push(next: T): void {
+            this.current = next;
+          }
+        }
+        // ---cut---
+        const statusHistory = new EditHistory('open');
+        statusHistory.push('opne');
+    short: |
+      `EditHistory<string>`, und die letzte Zeile kompiliert. Aus dem String-Literal im Konstruktor leitet TypeScript hier den allgemeinen Typ `string` ab. Der Tippfehler `'opne'` ist also ein gültiger String. Mit `new EditHistory<OrderStatus>('open')` wäre er TS2345.
+    detail: |
+      Wie bei Arrays (bei `firstItem(['open'])` wird `T` zu `string`) wird ein Literal beim Ableiten oft zum allgemeinen Typ. Für eine Klasse ist das meist gewollt, denn der Verlauf soll später andere Werte aufnehmen.
+
+      Ein zweiter Fall derselben Art: `new EditHistory({ query: '', maxPrice: null })` leitet `maxPrice: null` ab, später ist `2000` ein Fehler. Auch hier hilft das Typargument.
+    example:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2345
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        class EditHistory<T> {
+          private current: T;
+          constructor(initial: T) {
+            this.current = initial;
+          }
+          push(next: T): void {
+            this.current = next;
+          }
+        }
+        // ---cut---
+        const statusHistory = new EditHistory('open');
+        //    ^?
+        statusHistory.push('opne');
+
+        const checked = new EditHistory<OrderStatus>('open');
+        checked.push('opne');
+    pitfalls:
+      - 'Zu erwarten, dass TypeScript bei `new` den Literal-Typ behält.'
+    followups:
+      - 'Warum ist `identity(''open'')` dann `"open"`? Dort steht `T` direkt als Rückgabetyp, siehe Einführung in Generics.'
+  - question: 'Ein Kollege schlägt eine Funktion `loadList<TEntity, TFilter, TResponse>` für alle Listen vor. Bisher gibt es nur die Produktliste. Was sagst du?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Abwarten. Drei Typparameter für eine einzige Verwendung machen die Signatur schwer lesbar und bringen nichts. Dazu kommt `TResponse` nur an einer Stelle vor: Der Aufrufer muss den Antworttyp per Annotation behaupten, geprüft wird er nicht. Ich schreibe `loadProducts(filter: ProductFilter)` konkret. Kommt die zweite und dritte Liste dazu, ziehe ich das Gemeinsame heraus, mit einem Typparameter, der aus einem Parser abgeleitet wird.
+    detail: |
+      Warnsignale für Overengineering: Typparameter, die nur einmal vorkommen; Aufrufer, die Typargumente oder Annotationen hinschreiben müssen; `as T` im Rumpf; nur eine Verwendung; Fehlermeldungen, die niemand mehr lesen kann.
+
+      Die Handbuch-Regeln dazu: so wenige Typparameter wie möglich, und jeder sollte mindestens zweimal vorkommen.
+    pitfalls:
+      - 'Abstraktion „für später“, bevor es einen zweiten Fall gibt.'
+      - 'Das Gegenteil: dieselbe Funktion zum dritten Mal kopieren, statt das Gemeinsame herauszuziehen.'
+    followups:
+      - 'Woran merkst du, dass es Zeit für die Abstraktion ist? Wenn zwei oder drei echte Verwendungen dieselbe Logik haben und sich nur im Typ unterscheiden.'
+exercises:
+  - title: 'Refaktorieren: zwei Suchfunktionen zu einer'
+    difficulty: Grundlagen
+    task: |
+      Im Admin-Bereich gibt es eine Suche für Produkte und eine für Kunden. Mach daraus eine generische Funktion `searchItems`, die für jede Liste funktioniert.
+    start:
+      lang: ts
+      code: |
+        interface Product { id: number; name: string; price: number }
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+        // ---cut---
+        function searchProducts(items: Product[], query: string): Product[] {
+          const q = query.trim().toLowerCase();
+          return items.filter((p) => p.name.toLowerCase().includes(q));
+        }
+
+        function searchUsers(items: User[], query: string): User[] {
+          const q = query.trim().toLowerCase();
+          return items.filter((u) => u.fullName.toLowerCase().includes(q));
+        }
+    goal: |
+      `searchItems(users, 'mara', (u) => u.fullName)` liefert `User[]`, und ein Tippfehler wie `u.fulName` ist ein Compilerfehler.
+    hint: |
+      Was unterscheidet die beiden Funktionen außer dem Typ? Nur das Feld, in dem gesucht wird. Lass den Aufrufer dieses Feld mit einer Funktion auswählen.
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+        declare const users: User[];
+        // ---cut---
+        function searchItems<T>(items: readonly T[], query: string, getText: (item: T) => string): T[] {
+          const q = query.trim().toLowerCase();
+          return items.filter((item) => getText(item).toLowerCase().includes(q));
+        }
+
+        const hits = searchItems(users, 'mara', (u) => u.fullName);
+        //    ^?
+    explanation: |
+      **Schritte:**
+
+      1. Den gemeinsamen Teil finden: kleinschreiben, `includes`, `filter`. Verschieden sind nur der Typ und das Feld.
+      2. Den Typ durch `<T>` ersetzen: `items: readonly T[]`, Rückgabe `T[]`.
+      3. Das Feld durch eine Schlüsselfunktion `getText: (item: T) => string` ersetzen.
+
+      **Warum es geht:** TypeScript leitet `T = User` aus `users` ab und typisiert danach den Callback, `u` ist ein `User`. `T` verbindet Liste, Callback und Rückgabe.
+
+      **Konzepte:** generische Funktion, Contextual Typing, `readonly` an der Funktionsgrenze.
+
+      **Typischer Fehler:** `getText: (item: any) => string`. Dann ist `u` im Callback `any`, und `u.fulName` fällt nicht auf.
+
+      **Alternative:** Für eine einzige Liste reicht `users.filter(…)` direkt. Der Helfer lohnt sich, weil die Suche auf jeder Liste gleich funktioniert.
+  - title: 'Fehler finden: Die Liste sortiert sich von selbst'
+    difficulty: Fortgeschritten
+    task: |
+      Nach dem Sortieren der Bestellübersicht ist auch die Originalliste im Dashboard umsortiert. Finde die Ursache und sorge dafür, dass der Compiler solche Fehler in Zukunft meldet.
+    start:
+      lang: ts
+      code: |
+        function sortBy<T>(items: T[], getKey: (item: T) => number): T[] {
+          return items.sort((a, b) => getKey(a) - getKey(b));
+        }
+    goal: |
+      `sortBy` liefert eine sortierte Kopie, die Eingabe bleibt unverändert, und ein `items.sort(…)` im Rumpf wäre ein Compilerfehler.
+    hint: |
+      Was macht `Array.prototype.sort` mit dem Array, auf dem es aufgerufen wird? Und welcher Arraytyp hat gar keine Methode `sort`?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        function sortBy<T>(items: readonly T[], getKey: (item: T) => number): T[] {
+          return [...items].sort((a, b) => getKey(a) - getKey(b));
+        }
+    explanation: |
+      **Ursache:** `sort` sortiert das Array **an Ort und Stelle** und gibt dasselbe Array zurück. Das ist JavaScript, TypeScript sieht darin keinen Fehler.
+
+      **Schritte:**
+
+      1. Den Parameter auf `readonly T[]` ändern. Jetzt hat `items` keine Methode `sort` mehr, ein Aufruf wäre TS2339.
+      2. Eine Kopie sortieren: `[...items].sort(…)`.
+
+      **Warum es geht:** `readonly T[]` nimmt veränderbare und readonly Arrays an, verbietet aber alles, was das Array ändert. So meldet der Compiler die Ursache, nicht erst der Fehler im Dashboard.
+
+      **Typischer Fehler:** nur die Kopie einzubauen und `T[]` stehen zu lassen. Dann schützt dich beim nächsten Umbau nichts.
+
+      **Alternative:** `items.toSorted(…)` (ES2023) liefert direkt eine sortierte Kopie und geht auch auf `readonly T[]`.
+  - title: 'Bauen: ein ehrlicher API-Helfer'
+    difficulty: Fortgeschritten
+    task: |
+      Dieser Helfer gibt vor, typsicher zu sein. Bau ihn so um, dass `T` aus einer Prüffunktion kommt und der Aufrufer kein Typargument mehr braucht.
+    start:
+      lang: ts
+      code: |
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+        // ---cut---
+        async function getJson<T>(url: string): Promise<T> {
+          const response = await fetch(url);
+          return response.json();
+        }
+
+        const user = await getJson<User>('/api/users/7');
+    goal: |
+      `getJson('/api/users/7', parseUser)` hat den Typ `Promise<User>`, und `parseUser(data: unknown): User` prüft die Daten zur Laufzeit.
+    hint: |
+      Wo steht `T` bisher? Nur im Rückgabetyp. Gib `getJson` einen zweiten Parameter, in dem `T` ebenfalls vorkommt.
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+        declare function parseUser(data: unknown): User;
+        // ---cut---
+        async function getJson<T>(url: string, parse: (data: unknown) => T): Promise<T> {
+          const response = await fetch(url);
+          return parse(await response.json());
+        }
+
+        const user = await getJson('/api/users/7', parseUser);
+        //    ^?
+    explanation: |
+      **Schritte:**
+
+      1. Erkennen, dass `T` nur im Rückgabetyp steht. Dann ist `getJson<User>` nur eine Behauptung.
+      2. Einen Parameter `parse: (data: unknown) => T` ergänzen. `unknown`, weil niemand weiß, was der Server schickt.
+      3. Die Antwort durch den Parser schicken: `parse(await response.json())`.
+
+      **Warum es geht:** `T` kommt jetzt zweimal vor und wird aus dem Rückgabetyp von `parseUser` abgeleitet. Der Parser läuft wirklich im Browser und wirft, wenn die Daten nicht passen.
+
+      **Konzepte:** Typparameter, die zweimal vorkommen; `unknown` für Daten von außen; Parser.
+
+      **Typischer Fehler:** `parse: (data: T) => T`. Dann behauptet die Signatur wieder, die Daten hätten schon den richtigen Typ.
+
+      **Alternative:** Ein Zod-Schema als Parser: `getJson(url, UserSchema.parse)`. Mehr in [Runtime Safety](/typescript/runtime-safety/).
+  - title: 'Entscheiden: Generic, Union, konkret oder unknown?'
+    difficulty: Herausforderung
+    task: |
+      Entscheide für jede Funktion und begründe in einem Satz:
+
+      1. `paginate(items, page, size)` bildet Seiten für Produkte, Kunden und Bestellungen.
+      2. `shippingCosts(order)` berechnet die Versandkosten einer Bestellung.
+      3. `formatCell(value)` zeigt Preise (Zahlen) und Namen (Strings) in einer Tabelle.
+      4. `readFilterFromUrl(search)` liest die Filter einer Liste aus der URL.
+      5. `loadOrders(filter)` ist bisher die einzige Ladefunktion für Bestellungen.
+    goal: |
+      Für jeden Fall eine Signatur und ein Satz Begründung.
+    hint: |
+      Drei Fragen: Kennt beim Build jemand den Typ? Gibt es mehrere Typen mit gleicher Logik? Verbindet der Typ Eingabe und Ausgabe?
+    solution:
+      lang: text
+      code: |
+        1. Generic: paginate<T>(items: readonly T[], page: number,
+           size: number): Paginated<T>. Gleiche Logik, T rein und raus.
+        2. Konkret: shippingCosts(order: Order): number.
+           Braucht Felder einer Bestellung, kennt nur einen Typ.
+        3. Union: formatCell(value: string | number): string.
+           Verzweigt nach Typ, die Rückgabe ist immer string.
+        4. unknown oder string, dann prüfen: Die URL kann alles
+           enthalten, der Filter entsteht erst nach der Prüfung.
+        5. Konkret: loadOrders(filter: OrderFilter): Promise<Order[]>.
+           Nur eine Verwendung, Abstraktion erst beim zweiten Fall.
+    explanation: |
+      Fall 1 ist der klassische Listenhelfer: `T` verbindet die Eingabe mit der Seite, die herauskommt. Fall 2 braucht Fachwissen über Bestellungen und gehört in den konkreten Code. Fall 3 sieht nach Generic aus, aber die Funktion verzweigt nach `typeof`, und die Rückgabe hängt nicht von `T` ab. Eine Union sagt genauer, welche Typen erlaubt sind. Fall 4: Text aus der URL ist eine Eingabe von außen, genau wie Serverdaten. Fall 5: Eine Abstraktion für eine Verwendung kostet Lesbarkeit und bringt nichts.
+
+      **Typische Fehler:** bei Fall 3 `formatCell<T>(value: T)` zu schreiben. Dann ist auch `formatCell({ id: 3 })` erlaubt und liefert `[object Object]`. Bei Fall 5 schon jetzt `loadList<TEntity, TFilter>` zu bauen.
+quiz:
+  - question: 'Welchen Typ hat `sorted`?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+        declare const orders: Order[];
+        function sortBy<T>(items: readonly T[], getKey: (item: T) => string | number): T[] {
+          return [...items].sort((a, b) => (getKey(a) < getKey(b) ? -1 : getKey(a) > getKey(b) ? 1 : 0));
+        }
+        // ---cut---
+        const sorted = sortBy(orders, (o) => o.status);
+    options:
+      - '`Order[]`'
+      - '`OrderStatus[]`'
+      - '`(string | number)[]`'
+      - '`any[]`'
+    answer: 0
+    explanation: |
+      `T` kommt aus der Liste: `orders` ist `Order[]`, also `T = Order`, und die Rückgabe `T[]` ist `Order[]`. Die Schlüsselfunktion bestimmt nur, **wonach** sortiert wird, nicht, was herauskommt. `OrderStatus` ist der Typ des Schlüssels, `string | number` die Obergrenze dafür.
+  - question: 'Welcher Aufruf ist ein Compilerfehler?'
+    kind: Compilerfehler
+    code:
+      lang: ts
+      code: |
+        // @errors: 2322
+        interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+        interface Product { id: number; name: string; price: number }
+        interface Order { id: number; userId: number; subtotal: number; shipping: number }
+        declare const users: User[];
+        declare const products: Product[];
+        declare const orders: Order[];
+        declare function sortBy<T>(items: readonly T[], getKey: (item: T) => string | number): T[];
+        // ---cut---
+        sortBy(products, (p) => p.price);              // (1)
+        sortBy(users, (u) => u.role);                  // (2)
+        sortBy(users, (u) => u.role === 'admin');      // (3)
+        sortBy(orders, (o) => o.subtotal + o.shipping); // (4)
+    options:
+      - '(1)'
+      - '(2)'
+      - '(3)'
+      - '(4)'
+    answer: 2
+    explanation: |
+      In (3) liefert die Schlüsselfunktion einen `boolean`. Der Parameter erwartet aber eine Funktion, die `string | number` liefert: TS2322. (2) ist erlaubt, `'admin' | 'customer'` passt zu `string`. (4) rechnet einen Schlüssel aus, auch das ist eine Zahl.
+  - question: 'Welchen Typ hat `p` im Callback?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        // @errors: 18046
+        type Predicate<T> = (item: T) => boolean;
+        function allOf<T>(...predicates: Predicate<T>[]): Predicate<T> {
+          return (item) => predicates.every((check) => check(item));
+        }
+        // ---cut---
+        const cheap = allOf((p) => p.price < 2000);
+    options:
+      - '`unknown`, und `p.price` ist ein Fehler'
+      - '`Product`'
+      - '`any`'
+      - '`{ price: number }`'
+    answer: 0
+    explanation: |
+      `T` kommt nur in den Callbacks vor. Aus einem Callback ohne annotierten Parameter kann TypeScript keinen Kandidaten gewinnen, also wird `T` zu `unknown`, und `p.price` ist TS18046. Abhilfe: `allOf<Product>(…)` oder `(p: Product) => …`. Aus der Verwendung von `p.price` schließt TypeScript nicht auf einen Typ.
+  - question: 'Richtig oder falsch: `requestUnchecked<Product>(''/api/products/3'')` mit der Signatur `requestUnchecked<T>(url: string): Promise<T>` prüft, ob der Server ein Produkt schickt.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. `T` steht nur im Rückgabetyp, das Typargument ist eine Behauptung. Im JavaScript ist es gelöscht, geprüft wird nichts. Eine Prüfung gibt es erst mit einem Parser-Parameter, der zur Laufzeit läuft.
+  - question: 'Was passiert in der letzten Zeile?'
+    kind: Codeverständnis
+    code:
+      lang: ts
+      code: |
+        // @errors: 2322
+        class EditHistory<T> {
+          private current: T;
+          constructor(initial: T) {
+            this.current = initial;
+          }
+          push(next: T): void {
+            this.current = next;
+          }
+        }
+        // ---cut---
+        const filters = new EditHistory({ query: '', maxPrice: null });
+        filters.push({ query: 'Tasse', maxPrice: 2000 });
+    options:
+      - 'Compilerfehler: `maxPrice` wurde als `null` abgeleitet, `2000` passt nicht.'
+      - 'Kein Fehler, `maxPrice` ist `number | null`.'
+      - 'Kein Fehler, `T` ist `any`, weil `null` keinen Typ hat.'
+      - 'Laufzeitfehler, weil `push` den Typ prüft.'
+    answer: 0
+    explanation: |
+      Aus `{ query: '', maxPrice: null }` leitet TypeScript `{ query: string; maxPrice: null }` ab. Mit `strict` ist `null` ein eigener Typ, und `2000` passt nicht hinein: TS2322. Abhilfe: `new EditHistory<ProductFilter>(…)` mit `maxPrice: number | null`. Zur Laufzeit prüft niemand etwas.
+  - question: 'Welche Punkte sind Warnsignale für ein überladenes Generic?'
+    options:
+      - 'Ein Typparameter kommt nur an einer Stelle vor.'
+      - 'Aufrufer müssen Typargumente oder Annotationen hinschreiben, damit es kompiliert.'
+      - 'Die Funktion wird mit Produkten, Kunden und Bestellungen aufgerufen.'
+      - 'Im Rumpf steht `as T`.'
+    answer: [0, 1, 3]
+    explanation: |
+      Ein Typparameter, der nur einmal vorkommt, verbindet nichts. Müssen Aufrufer Typen hinschreiben, leitet die Signatur nichts ab und behauptet meist etwas. `as T` deckt eine Lücke zu, die der Compiler gefunden hat. Drei verschiedene Typen mit derselben Logik sind dagegen genau der Fall, für den Generics gedacht sind.
+  - question: 'Eine Tabellenzelle zeigt Preise (Zahlen) und Namen (Strings). Welche Signatur passt am besten?'
+    kind: Codeverständnis
+    options:
+      - '`formatCell(value: string | number): string`'
+      - '`formatCell<T>(value: T): string`'
+      - '`formatCell(value: any): string`'
+      - '`formatCell<T extends string | number>(value: T): T`'
+    answer: 0
+    explanation: |
+      Die Funktion verzweigt nach `typeof` und liefert immer einen String. Die Union sagt genau, welche Typen erlaubt sind. `formatCell<T>` erlaubt jeden Typ, auch Objekte, und `T` kommt nur einmal vor. `any` schaltet die Prüfung ab. Die letzte Fassung verspricht, denselben Typ zurückzugeben, die Funktion liefert aber einen String.
+sources:
+  - { title: 'TypeScript Handbook: Generics', url: 'https://www.typescriptlang.org/docs/handbook/2/generics.html' }
+  - { title: 'TypeScript Handbook: More on Functions (Guidelines for Writing Good Generic Functions)', url: 'https://www.typescriptlang.org/docs/handbook/2/functions.html#guidelines-for-writing-good-generic-functions' }
+  - { title: 'TypeScript Handbook: Narrowing (The in operator narrowing)', url: 'https://www.typescriptlang.org/docs/handbook/2/narrowing.html#the-in-operator-narrowing' }
+  - { title: 'TypeScript 5.5 Release Notes (Inferred Type Predicates)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-5.html#inferred-type-predicates' }
+  - { title: 'Announcing TypeScript 7.1', url: 'https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/' }
+  - { title: 'MDN: Array.prototype.sort()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort' }
+  - { title: 'MDN: Array.prototype.toSorted()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/toSorted' }
+  - { title: 'MDN: String.prototype.localeCompare()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/localeCompare' }
+  - { title: 'MDN: Map', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map' }
+  - { title: 'Zod: Basic usage (Parsing data)', url: 'https://zod.dev/basics' }
+---
+
+import Callout from '@/components/site/Callout';
+import Deeper from '@/components/site/Deeper';
+import { TsPlayground } from '@/components/react/TsPlayground';
+import { SortByPlayground, GenerischOderNichtPlayground } from '@/components/react/demos/typescript/GenericsPraxisPlaygrounds';
+
+## Kurz gesagt
+
+Wie Generics funktionieren, weißt du aus den letzten Lektionen. Hier geht es um die Frage, **wo** sie sich in einer echten Anwendung lohnen: bei Helfern für Listen, bei API-Antworten, bei Datenstrukturen und bei Services. Und um die Gegenfrage, wann ein Generic mehr schadet als hilft.
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+declare const products: Product[];
+declare const users: User[];
+declare function sortBy<T>(items: readonly T[], getKey: (item: T) => string | number): T[];
+// ---cut---
+const byPrice = sortBy(products, (p) => p.price);
+//    ^?
+const byName = sortBy(users, (u) => u.fullName);
+//    ^?
+```
+
+Eine Sortierfunktion für alle Listen im Admin-Bereich. Bei jedem Aufruf weiß TypeScript, welche Liste herauskommt, und prüft, ob es das Feld gibt, nach dem du sortierst. Wie man so eine Funktion baut und wo die Grenzen liegen, zeigt diese Lektion.
+
+Nach dieser Lektion kannst du:
+
+- generische Such- und Sortierfunktionen schreiben, bei denen TypeScript alle Typen selbst ableitet,
+- API-Antworten generisch verarbeiten, ohne dass ein Typparameter nur eine Type Assertion versteckt,
+- wiederverwendbare Datenstrukturen und ein generisches Repository bauen und vom fachlichen Code trennen,
+- ein überladenes Generic erkennen und mit einer Entscheidungshilfe begründen, wann ein konkreter Typ, eine Union oder `unknown` besser passt.
+
+Die Grundlagen setzt die Lektion voraus: [Einführung in Generics](/typescript/generics-einfuehrung/), [Generische Types, Interfaces und Klassen](/typescript/generische-typen/) und [Generic Constraints](/typescript/generic-constraints/).
+
+## Das Problem: dieselbe Logik für jede Liste
+
+### Drei Listen, drei Funktionen
+
+Stell dir den Admin-Bereich unseres Shops vor. Es gibt eine Produktliste, eine Kundenliste und eine Bestellübersicht. Jede soll sich sortieren lassen. Der erste Ansatz: eine Funktion pro Liste.
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+function sortProductsByPrice(items: Product[]): Product[] {
+  return [...items].sort((a, b) => a.price - b.price);
+}
+
+function sortUsersByName(items: User[]): User[] {
+  return [...items].sort((a, b) => a.fullName.localeCompare(b.fullName));
+}
+```
+
+Beide Funktionen sind korrekt typisiert. `[...items]` legt eine Kopie an, denn `sort` ändert das Array, auf dem es aufgerufen wird ([MDN: sort](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort)). Das Problem ist die Menge. Die Bestellungen brauchen eine dritte Funktion, Produkte nach Name eine vierte, Kunden nach Rolle eine fünfte. Dabei ist die Logik immer dieselbe: einen Wert aus jedem Element holen und die Werte vergleichen. Nur der Typ und das Feld ändern sich.
+
+### Der schnelle Ausweg: Feldname als String
+
+Also eine Funktion für alles. Der Feldname kommt als String, die Liste als `any[]`:
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+declare const products: Product[];
+// ---cut---
+function sortAny(items: any[], key: string): any[] {
+  return [...items].sort((a, b) => (a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : 0));
+}
+
+const sorted = sortAny(products, 'prcie');
+//    ^?
+```
+
+Das kompiliert, trotz Tippfehler. Zur Laufzeit ist `a['prcie']` bei jedem Produkt `undefined`. `undefined < undefined` ist `false`, `undefined > undefined` auch, also gilt jedes Paar als gleich, und die Liste bleibt, wie sie war. Kein Absturz, keine Meldung, nur eine Tabelle, die nicht sortiert. Solche Fehler fallen oft erst Tage später auf.
+
+Dazu kommt das Ergebnis: `any[]`. Ab hier prüft TypeScript auch alles nicht mehr, was mit der sortierten Liste passiert. Was wir eigentlich wollen: **eine** Funktion, die den Feldzugriff prüft und den Typ der Liste behält. Das ist die Aufgabe für Generics.
+
+## Generische Filter- und Sortierfunktionen
+
+### Die Standardbibliothek ist schon generisch
+
+Bevor du einen eigenen Helfer schreibst, lohnt ein Blick auf das, was es schon gibt. Die Array-Methoden sind selbst generisch deklariert:
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+declare const products: Product[];
+// ---cut---
+const cheap = products.filter((p) => p.price < 2000);
+//    ^?
+```
+
+`filter` weiß, dass `products` ein `Product[]` ist, und gibt wieder ein `Product[]` zurück. Auch `p` im Callback ist ohne Annotation ein `Product`. Für ein einzelnes Filterkriterium brauchst du also keinen eigenen Helfer. Ein eigener Helfer lohnt sich erst, wenn sich **Logik** über mehrere Listen wiederholt, etwa die Suche, die auf jeder Seite des Admin-Bereichs gleich funktionieren soll.
+
+### Eine Suche für jede Liste
+
+Die Suche soll in einem Textfeld des Elements suchen, ohne Rücksicht auf Groß- und Kleinschreibung. Welches Feld das ist, unterscheidet sich je Liste: bei Produkten `name`, bei Kunden `fullName`. Deshalb bekommt die Funktion einen dritten Parameter, eine Funktion, die das Feld auswählt:
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+declare const users: User[];
+// ---cut---
+function searchItems<T>(items: readonly T[], query: string, getText: (item: T) => string): T[] {
+  const q = query.trim().toLowerCase();
+  return items.filter((item) => getText(item).toLowerCase().includes(q));
+}
+
+const hits = searchItems(users, 'mara', (u) => u.fullName);
+//    ^?
+```
+
+Schauen wir uns die Signatur genauer an. `items: readonly T[]` ist eine Liste von Elementen des Typs `T`. Das `readonly` verspricht dem Aufrufer, dass die Funktion seine Liste nicht verändert. Trotzdem darfst du ein normales `User[]` übergeben ([readonly an der Funktionsgrenze](/typescript/arrays-tuples/#readonly-an-der-funktionsgrenze)). `getText: (item: T) => string` ist eine **Schlüsselfunktion** (auch Selektor): Sie bekommt ein Element und liefert den Text, in dem gesucht wird. Die Rückgabe `T[]` sagt: Heraus kommen Elemente desselben Typs.
+
+`T` steht damit an drei Stellen und verbindet sie: Liste, Callback und Ergebnis. `searchItems` selbst weiß nichts über Kunden. Welches Feld zählt, entscheidet der Aufrufer.
+
+### Wie TypeScript den Callback versteht
+
+Im Aufruf steht `(u) => u.fullName` ohne Typ an `u`. Trotzdem kennt TypeScript `fullName`:
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+declare const users: User[];
+declare function searchItems<T>(items: readonly T[], query: string, getText: (item: T) => string): T[];
+// ---cut---
+searchItems(users, 'mara', (u) => u.fullName);
+//                          ^?
+```
+
+TypeScript geht in zwei Schritten vor. Zuerst schaut es auf die Argumente ohne Callback: `users` ist `User[]`, also ist `T = User`. Danach setzt es dieses `T` in den Parametertyp `(item: T) => string` ein und gibt dem Callback-Parameter `u` den Typ `User`. Das heißt **Contextual Typing**: Der Typ von `u` ergibt sich aus der Stelle, an der der Callback steht. Deshalb sind generische Helfer mit Callbacks so angenehm zu benutzen. Du schreibst keinen einzigen Typ hin.
+
+### Sortieren mit einer Schlüsselfunktion
+
+Nach demselben Muster entsteht `sortBy`. Diesmal liefert die Schlüsselfunktion den Wert, nach dem sortiert wird, und ein dritter Parameter legt die Richtung fest:
+
+```ts twoslash
+function sortBy<T>(
+  items: readonly T[],
+  getKey: (item: T) => string | number,
+  direction: 'asc' | 'desc' = 'asc',
+): T[] {
+  const factor = direction === 'asc' ? 1 : -1;
+  return [...items].sort((a, b) => {
+    const keyA = getKey(a);
+    const keyB = getKey(b);
+    return keyA < keyB ? -factor : keyA > keyB ? factor : 0;
+  });
+}
+```
+
+Neu gegenüber `searchItems` ist der Rückgabetyp der Schlüsselfunktion: `string | number`. Er legt fest, was verglichen werden darf. Zahlen und Strings lassen sich mit `<` und `>` sinnvoll vergleichen, Objekte oder Arrays nicht. `direction` hat einen Standardwert, also darf der Aufrufer ihn weglassen. Der Rumpf ist reines JavaScript: Kopie anlegen, Schlüssel holen, vergleichen.
+
+Ein Hinweis zu Strings: `<` vergleicht Zeichen nach ihrem Code, nicht nach deutschem Alphabet. Bei Namen mit Umlauten liefert `localeCompare` die bessere Reihenfolge ([MDN: localeCompare](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/localeCompare)). Für die Typen ändert das nichts.
+
+### Ein Aufruf für jede Liste
+
+Jetzt sortieren wir alle drei Listen mit derselben Funktion:
+
+```ts twoslash
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+interface Product { id: number; name: string; price: number }
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+declare const products: Product[];
+declare const users: User[];
+declare const orders: Order[];
+declare function sortBy<T>(items: readonly T[], getKey: (item: T) => string | number, direction?: 'asc' | 'desc'): T[];
+// ---cut---
+const byPrice = sortBy(products, (p) => p.price);
+//    ^?
+const byRole = sortBy(users, (u) => u.role);
+//    ^?
+const byTotal = sortBy(orders, (o) => o.subtotal + o.shipping, 'desc');
+//    ^?
+```
+
+Bei jedem Aufruf leitet TypeScript `T` aus der Liste ab, und die Rückgabe hat genau diesen Typ. Die Schlüsselfunktion bestimmt nur, **wonach** sortiert wird, nicht, was herauskommt. Bei `byRole` liefert sie `'admin' | 'customer'`, das passt zu `string`. Und bei `byTotal` siehst du eine Stärke der Schlüsselfunktion: Sie kann rechnen. Den Gesamtbetrag einer Bestellung gibt es als Feld gar nicht, die Funktion bildet ihn aus Zwischensumme und Versand.
+
+### Fehlerfall: Tippfehler und falscher Schlüssel
+
+Jetzt der Test, an dem `sortAny` gescheitert ist:
+
+```ts twoslash
+// @errors: 2551 2322
+interface Product { id: number; name: string; price: number }
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+declare const products: Product[];
+declare const users: User[];
+declare function sortBy<T>(items: readonly T[], getKey: (item: T) => string | number, direction?: 'asc' | 'desc'): T[];
+// ---cut---
+sortBy(products, (p) => p.prcie);
+sortBy(users, (u) => u.role === 'admin');
+```
+
+Der Tippfehler fällt jetzt beim Build auf. Weil `p` ein `Product` ist, kennt TypeScript alle Felder und schlägt sogar `price` vor (TS2551).
+
+Der zweite Fehler ist subtiler. Die Idee war, Admins nach oben zu holen. Die Schlüsselfunktion liefert aber einen `boolean`, und der Parameter verlangt eine Funktion, die `string | number` liefert. Das meldet TypeScript als TS2322. In JavaScript würde `true < false` sogar funktionieren, das Ergebnis wäre nur schwer vorherzusagen. Die Lösung ist ein Schlüssel, der die gewünschte Reihenfolge als Zahl ausdrückt: `(u) => (u.role === 'admin' ? 0 : 1)`.
+
+Probier es selbst. Wähle eine Liste und eine Schlüsselfunktion, und sieh dir an, was TypeScript ableitet und was herauskommt:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <SortByPlayground />
+</div>
+
+### Schlüsselname statt Funktion
+
+Manchmal kommt das Sortierfeld von außen: Jemand klickt auf den Tabellenkopf „Preis“, oder in der URL steht `?sort=price`. Dann hast du einen Namen, keine Funktion. Dafür gibt es eine zweite Bauart mit `keyof`:
+
+```ts twoslash
+// @errors: 2345
+interface Product { id: number; name: string; price: number }
+declare const products: Product[];
+// ---cut---
+function sortByKey<T, K extends keyof T>(items: readonly T[], key: K): T[] {
+  return [...items].sort((a, b) => (a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : 0));
+}
+
+sortByKey(products, 'price');
+sortByKey(products, 'prcie');
+```
+
+`keyof T` ist die Union aller Eigenschaftsnamen von `T`, bei `Product` also `"id" | "name" | "price"`. `K extends keyof T` heißt: Der zweite Parameter muss einer dieser Namen sein. Deshalb ist `'prcie'` ein Fehler. Mehr zu `keyof` steht in [keyof und typeof](/typescript/keyof-typeof/), zu Typparametern, die voneinander abhängen, in [Generic Constraints](/typescript/generic-constraints/).
+
+Beide Bauarten prüfen Tippfehler. Trotzdem unterscheiden sie sich:
+
+| Merkmal | Schlüsselfunktion `(p) => p.price` | Schlüsselname `'price'` |
+|---|---|---|
+| Typparameter | einer | zwei, mit `keyof` |
+| Berechnete Werte wie `subtotal + shipping` | ja | nein, nur vorhandene Felder |
+| Was verglichen wird | nur `string` oder `number`, das prüft der Rückgabetyp | jeder Feldtyp, auch Arrays und Objekte |
+| Name kommt aus Tabellenkopf oder URL | umständlich | passt direkt |
+| Passt, wenn | du im Code sortierst | der Name von außen kommt |
+
+Die dritte Zeile ist die Falle: `keyof T` prüft nur den **Namen**. Ein Feld, dessen Wert eine Liste ist, wäre auch erlaubt, und `<` auf zwei Arrays verbietet TypeScript in diesem generischen Rumpf nicht. Das sauber zu verhindern, braucht mehr Typlogik. Wenn du die Wahl hast, ist die Schlüsselfunktion die einfachere und sicherere Bauart.
+
+<Deeper title="Und ein Name aus der URL?">
+
+Ein Wert aus der URL ist ein beliebiger `string`, kein `keyof Product`. Bevor du ihn an `sortByKey` gibst, musst du ihn prüfen, etwa gegen eine Liste erlaubter Namen. Das ist dieselbe Regel wie bei Serverdaten: Was von außen kommt, ist erst nach einer Prüfung ein bekannter Typ. Wie man so eine Liste mit `as const` typisiert, zeigt [as const und satisfies](/typescript/as-const-satisfies/).
+
+</Deeper>
+
+### Praxis: suchen, sortieren, Seite bilden
+
+Im Admin-Bereich laufen die Helfer hintereinander: erst suchen, dann sortieren, dann die aktuelle Seite ausschneiden. Für die Seite nehmen wir den Typ `Paginated<T>` aus [Generische Typen](/typescript/generische-typen/):
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+declare const products: Product[];
+declare function searchItems<T>(items: readonly T[], query: string, getText: (item: T) => string): T[];
+declare function sortBy<T>(items: readonly T[], getKey: (item: T) => string | number, direction?: 'asc' | 'desc'): T[];
+// ---cut---
+type Paginated<T> = { items: T[]; page: number; total: number };
+
+function paginate<T>(items: readonly T[], page: number, size: number): Paginated<T> {
+  const start = (page - 1) * size;
+  return { items: items.slice(start, start + size), page, total: items.length };
+}
+
+const found = searchItems(products, 'tasse', (p) => p.name);
+const sorted = sortBy(found, (p) => p.price);
+const firstPage = paginate(sorted, 1, 20);
+//    ^?
+```
+
+Jeder Schritt reicht den Typ an den nächsten weiter. `found` ist `Product[]`, `sorted` auch, und `firstPage` ist `Paginated<Product>`. Keiner der drei Helfer kennt Produkte. Morgen läuft dieselbe Kette für Kunden, mit `(u) => u.fullName` statt `(p) => p.name`. Das ist das Kennzeichen eines guten generischen Helfers: Er reicht Daten durch und sortiert sie um, das Fachwissen kommt vom Aufrufer.
+
+## Generische API-Antworten
+
+### Die Hülle kennst du schon
+
+In [Generische Types, Interfaces und Klassen](/typescript/generische-typen/#generische-interfaces) hast du die Hülle `ApiResponse<T>` gebaut: die Daten als `data: T`, dazu Statuscode und Zeitpunkt. Den Typ wiederholen wir hier nicht. Es geht um die **Funktionen**, die mit solchen Antworten arbeiten, und um eine Frage, die bei API-Code immer kommt: Woher weiß TypeScript eigentlich, was der Server geschickt hat?
+
+### Daten in der Hülle umwandeln
+
+Ein Auswahlfeld im Formular braucht nur die Produktnamen, nicht die ganzen Produkte. Die Hülle mit Status und Zeitpunkt soll erhalten bleiben. Dafür eine Funktion, die nur `data` umwandelt:
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+interface ApiResponse<T> { data: T; status: number; receivedAt: string }
+declare const productResponse: ApiResponse<Product[]>;
+// ---cut---
+function mapResponse<T, U>(response: ApiResponse<T>, transform: (data: T) => U): ApiResponse<U> {
+  return { ...response, data: transform(response.data) };
+}
+
+const names = mapResponse(productResponse, (list) => list.map((p) => p.name));
+//    ^?
+```
+
+Die Funktion hat zwei Typparameter, und jeder kommt zweimal vor. `T` ist der Typ der Daten vorher: Er steht in der Antwort und im Parameter von `transform`. `U` ist der Typ danach: Er steht in der Rückgabe von `transform` und in der neuen Antwort. TypeScript leitet beide ab, `T = Product[]` aus der Antwort und `U = string[]` aus dem, was der Callback zurückgibt. `{ ...response, data: … }` kopiert Status und Zeitpunkt und ersetzt nur die Daten.
+
+### Laden mit Prüfung
+
+Jetzt zum eigentlichen Laden. In [Einführung in Generics](/typescript/generics-einfuehrung/#der-typparameter-steht-nur-im-rückgabetyp) hast du gesehen, warum `loadJson<T>(url): Promise<T>` täuscht: `T` steht nur im Rückgabetyp, das Typargument ist eine Behauptung. Die ehrliche Fassung bekommt eine Funktion, die die Daten prüft, einen **Parser**:
+
+```ts twoslash
+interface ApiError { status: number; message: string }
+type Result<T, E = Error> = { ok: true; value: T } | { ok: false; error: E };
+// ---cut---
+async function request<T>(url: string, parse: (data: unknown) => T): Promise<Result<T, ApiError>> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    return { ok: false, error: { status: response.status, message: response.statusText } };
+  }
+  return { ok: true, value: parse(await response.json()) };
+}
+```
+
+Der Parser hat die Form `(data: unknown) => T`. Er bekommt, was der Server geschickt hat, als `unknown`, denn das kennt beim Build niemand. Er prüft die Daten zur Laufzeit und gibt bei Erfolg einen Wert vom Typ `T` zurück, sonst wirft er einen Fehler. Damit kommt `T` zweimal vor: in der Rückgabe des Parsers und im Ergebnis. Den Typ `Result<T, E>` kennst du ebenfalls aus [Generische Typen](/typescript/generische-typen/): Erfolg mit `value` oder Fehler mit `error`.
+
+### Woher T jetzt kommt
+
+Beim Aufruf übergibst du die Prüffunktion für Produkte. Ein Typargument brauchst du nicht:
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+interface ApiError { status: number; message: string }
+type Result<T, E = Error> = { ok: true; value: T } | { ok: false; error: E };
+declare function request<T>(url: string, parse: (data: unknown) => T): Promise<Result<T, ApiError>>;
+declare function parseProduct(data: unknown): Product;
+// ---cut---
+const result = await request('/api/products/3', parseProduct);
+//    ^?
+
+if (result.ok) {
+  console.log(result.value.name);
+} else {
+  console.log(result.error.message);
+}
+```
+
+TypeScript legt den Typ von `parseProduct`, also `(data: unknown) => Product`, neben `(data: unknown) => T` und liest ab: `T = Product`. Der Typ kommt also nicht aus einer Behauptung des Aufrufers, sondern aus einer Funktion, die wirklich im Browser läuft und prüft. Danach grenzt `if (result.ok)` das Ergebnis ein: Im ersten Zweig gibt es `value`, im zweiten `error` ([Discriminated Unions](/typescript/discriminated-unions/)).
+
+Wirft `parseProduct`, weil die Daten nicht passen, lehnt das Promise von `request` ab. Willst du auch diesen Fall als `Result`, fängst du den Fehler in `request` mit `try`/`catch` ab.
+
+<Deeper title="Wie sieht parseProduct aus?">
+
+Ein Parser von Hand prüft jedes Feld. Auf `unknown` geht das mit `typeof` und `in`:
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+// ---cut---
+function parseProduct(data: unknown): Product {
+  if (
+    typeof data === 'object' && data !== null &&
+    'id' in data && typeof data.id === 'number' &&
+    'name' in data && typeof data.name === 'string' &&
+    'price' in data && typeof data.price === 'number'
+  ) {
+    return { id: data.id, name: data.name, price: data.price };
+  }
+  throw new Error('Kein gültiges Produkt');
+}
+```
+
+Jede Prüfung grenzt `data` weiter ein, bis TypeScript alle drei Felder kennt ([Narrowing mit in](https://www.typescriptlang.org/docs/handbook/2/narrowing.html#the-in-operator-narrowing), [Type Guards](/typescript/type-guards/)). Im Projekt schreibt man das selten von Hand. Ein Schema mit Zod hat mit `ProductSchema.parse` genau die Form `(data: unknown) => Product` und passt direkt als Parser ([Zod: Basic usage](https://zod.dev/basics)). Mehr dazu in [Runtime Safety](/typescript/runtime-safety/).
+
+</Deeper>
+
+### Behauptet oder geprüft
+
+Stell die beiden Signaturen nebeneinander. Der Unterschied steckt in einem einzigen Parameter:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Behauptet <span>T nur im Rückgabetyp</span></p>
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+declare function requestUnchecked<T>(url: string): Promise<T>;
+// ---cut---
+const product = await requestUnchecked<Product>(
+  '/api/products/3',
+);
+```
+
+</div>
+<div>
+<p className="pair-label">Geprüft <span>T aus dem Parser</span></p>
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+declare function requestChecked<T>(url: string, parse: (data: unknown) => T): Promise<T>;
+declare function parseProduct(data: unknown): Product;
+// ---cut---
+const product = await requestChecked(
+  '/api/products/3',
+  parseProduct,
+);
+```
+
+</div>
+</div>
+
+Links schreibt der Aufrufer `<Product>` hin, und niemand prüft es. Rechts schreibt er gar keinen Typ hin, und trotzdem ist das Ergebnis ein `Product`, weil es aus dem Parser kommt. Daran erkennst du einen ehrlichen generischen API-Helfer: Der Typparameter wird aus einem Argument abgeleitet, das zur Laufzeit etwas tut.
+
+Probier es mit dem echten Compiler aus. Ersetze den Parser durch `(data) => data` oder lass ihn weg, und sieh dir an, was aus `product` wird:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TsPlayground
+    title="Woher kommt T?"
+    code={`
+      interface Product { id: number; name: string; price: number }
+      declare function parseProduct(data: unknown): Product;
+
+      async function request<T>(url: string, parse: (data: unknown) => T): Promise<T> {
+        const response = await fetch(url);
+        return parse(await response.json());
+      }
+
+      const product = await request('/api/products/3', parseProduct);
+      //    ^?
+    `}
+  />
+</div>
+
+<Callout type="interview" title="Im Interview: Wie typisierst du einen generischen API-Client?">
+„Mit einem Parser-Parameter: `request<T>(url, parse: (data: unknown) => T)`. Dann leitet TypeScript `T` aus dem Parser ab, und der prüft die Daten zur Laufzeit. Ein `request<T>(url): Promise<T>` ohne Parser sieht typsicher aus, ist aber nur eine Type Assertion.“
+</Callout>
+
+## Wiederverwendbare Datenstrukturen
+
+### Nachschlagen nach ID
+
+Die Bestellübersicht soll zu jeder Bestellung den Namen des Kunden zeigen. Jedes Mal `users.find(…)` zu rufen, durchsucht die ganze Liste. Schneller ist eine Tabelle zum Nachschlagen, eine `Map` von der ID zum Element ([MDN: Map](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Map)). So eine Tabelle braucht man für Kunden, Produkte und Bestellungen, also generisch:
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+interface Order { id: number; userId: number; subtotal: number; shipping: number }
+declare const users: User[];
+declare const order: Order;
+// ---cut---
+function indexById<T extends { id: number }>(items: readonly T[]): Map<number, T> {
+  return new Map(items.map((item) => [item.id, item]));
+}
+
+const usersById = indexById(users);
+const buyer = usersById.get(order.userId);
+//    ^?
+```
+
+Die Funktion liest `item.id`, also muss `T` eine `id` haben. Das sagt der Constraint `T extends { id: number }`, ausführlich erklärt in [Generic Constraints](/typescript/generic-constraints/). Wichtig für die Praxis: `T` bleibt trotzdem der genaue Typ. `usersById` ist eine `Map<number, User>`, und `get` liefert `User | undefined`. Das `undefined` ist ehrlich, denn zu einer ID muss es keinen Kunden geben.
+
+### Ein Verlauf mit Rückgängig
+
+Die Produktliste hat Filter: ein Suchfeld und einen Höchstpreis. Ein Knopf „Zurück“ soll die vorherigen Filter wiederherstellen. Dafür brauchst du einen Verlauf, der sich frühere Zustände merkt. Dasselbe Muster passt für einen Formularentwurf oder einen Bestellstatus. Die Daten ändern sich, das Verhalten nicht. Deshalb wird es eine generische Klasse:
+
+```ts twoslash
+class EditHistory<T> {
+  private past: T[] = [];
+  private current: T;
+
+  constructor(initial: T) {
+    this.current = initial;
+  }
+  get value(): T {
+    return this.current;
+  }
+  push(next: T): void {
+    this.past.push(this.current);
+    this.current = next;
+  }
+  undo(): T {
+    this.current = this.past.pop() ?? this.current;
+    return this.current;
+  }
+}
+```
+
+`T` ist der Typ eines Zustands. Die Klasse speichert den aktuellen Zustand und eine Liste der früheren. `push` legt den aktuellen Zustand ab und übernimmt den neuen, `undo` holt den letzten zurück. Ist nichts mehr da, liefert `pop()` `undefined`, und `??` behält den aktuellen Zustand. Nirgends greift die Klasse auf Felder von `T` zu. Sie braucht deshalb keinen Constraint. Wie generische Klassen grundsätzlich funktionieren, zeigt [Generische Typen](/typescript/generische-typen/#generische-klassen).
+
+So sieht die Verwendung für die Filter aus:
+
+```ts twoslash
+class EditHistory<T> {
+  private past: T[] = [];
+  private current: T;
+  constructor(initial: T) { this.current = initial; }
+  get value(): T { return this.current; }
+  push(next: T): void { this.past.push(this.current); this.current = next; }
+  undo(): T { this.current = this.past.pop() ?? this.current; return this.current; }
+}
+// ---cut---
+interface ProductFilter { query: string; maxPrice: number | null }
+
+const filters = new EditHistory<ProductFilter>({ query: '', maxPrice: null });
+filters.push({ query: 'Tasse', maxPrice: 2000 });
+const previous = filters.undo();
+//    ^?
+```
+
+Das Typargument `<ProductFilter>` steht hier mit Absicht. Warum, zeigt der nächste Abschnitt.
+
+### Fehlerfall: T wird zu eng oder zu weit abgeleitet
+
+Lässt du das Typargument weg, leitet TypeScript `T` aus dem Startwert ab. Der Startwert ist aber oft ein Sonderfall:
+
+```ts twoslash
+// @errors: 2322
+class EditHistory<T> {
+  private past: T[] = [];
+  private current: T;
+  constructor(initial: T) { this.current = initial; }
+  get value(): T { return this.current; }
+  push(next: T): void { this.past.push(this.current); this.current = next; }
+  undo(): T { this.current = this.past.pop() ?? this.current; return this.current; }
+}
+// ---cut---
+const filters = new EditHistory({ query: '', maxPrice: null });
+//    ^?
+filters.push({ query: 'Tasse', maxPrice: 2000 });
+```
+
+Aus `maxPrice: null` wird der Typ `null`. Mit `strict` ist `null` ein eigener Typ, und `2000` passt nicht hinein. TypeScript kann nicht wissen, dass später auch Zahlen kommen sollen. `T` ist hier also **zu eng**.
+
+Auch das Gegenteil kommt vor. Ein Verlauf für den Bestellstatus, gestartet mit `'open'`:
+
+```ts twoslash
+// @errors: 2345
+type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+class EditHistory<T> {
+  private past: T[] = [];
+  private current: T;
+  constructor(initial: T) { this.current = initial; }
+  get value(): T { return this.current; }
+  push(next: T): void { this.past.push(this.current); this.current = next; }
+  undo(): T { this.current = this.past.pop() ?? this.current; return this.current; }
+}
+// ---cut---
+const statusHistory = new EditHistory('open');
+//    ^?
+statusHistory.push('opne');
+
+const checkedHistory = new EditHistory<OrderStatus>('open');
+checkedHistory.push('opne');
+```
+
+Aus dem String-Literal wird beim Ableiten `string`, wie bei `firstItem(['open'])` in der [Einführung](/typescript/generics-einfuehrung/#wie-typescript-t-ableitet). Damit ist der Tippfehler `'opne'` ein gültiger Wert, `T` ist **zu weit**. Mit dem Typargument `<OrderStatus>` meldet TypeScript ihn als TS2345.
+
+Die Regel für Datenstrukturen: Ist der Startwert typisch für alle späteren Werte, darf TypeScript ableiten. Ist er ein Sonderfall (leer, `null`, ein einzelnes Literal), schreib das Typargument hin.
+
+### Was eine gute generische Datenstruktur ausmacht
+
+`indexById`, `EditHistory` und der `MemoryCache` aus [Generische Typen](/typescript/generische-typen/#generische-klassen) haben etwas gemeinsam: Sie speichern, ordnen und liefern Daten, ohne zu wissen, was die Daten bedeuten. Höchstens ein Feld wie `id` brauchen sie, und das steht dann im Constraint. Sobald eine Datenstruktur anfängt, Preise zu summieren oder Status zu prüfen, ist sie keine allgemeine Datenstruktur mehr, sondern Fachlogik. Dann gehört sie in konkreten Code.
+
+## Generische Services
+
+### Ein Repository für jede Ressource
+
+Größere Anwendungen bündeln den Zugriff auf eine API in einem **Repository**: einem Objekt, das Laden und Speichern einer Ressource kapselt. Der Rest der Anwendung ruft `productRepo.getById(3)` auf und kennt keine URLs. Weil Produkte, Kunden und Bestellungen auf dieselbe Weise geladen werden, ist die Beschreibung generisch:
+
+```ts twoslash
+interface Repository<T extends { id: number }> {
+  getAll(): Promise<T[]>;
+  getById(id: number): Promise<T | undefined>;
+  create(input: Omit<T, 'id'>): Promise<T>;
+}
+```
+
+`getAll` und `getById` liefern Elemente vom Typ `T`. Neu ist `Omit<T, 'id'>` bei `create`: Das ist der Typ `T` ohne das Feld `id`. Ein neues Produkt hat noch keine ID, die vergibt der Server. `Omit` ist ein eingebauter Utility Type, er kommt ausführlich in [Utility Types für Objekte](/typescript/utility-objekte/).
+
+### Die Umsetzung mit fetch
+
+Eine einzige Funktion erzeugt das Repository für jede Ressource. Sie braucht die Adresse und einen Parser:
+
+```ts twoslash
+interface Repository<T extends { id: number }> {
+  getAll(): Promise<T[]>;
+  getById(id: number): Promise<T | undefined>;
+  create(input: Omit<T, 'id'>): Promise<T>;
+}
+// ---cut---
+function createRepository<T extends { id: number }>(
+  baseUrl: string,
+  parse: (data: unknown) => T,
+): Repository<T> {
+  return {
+    async getAll() {
+      const data: unknown = await (await fetch(baseUrl)).json();
+      return Array.isArray(data) ? data.map(parse) : [];
+    },
+    async getById(id) {
+      const response = await fetch(`${baseUrl}/${id}`);
+      return response.ok ? parse(await response.json()) : undefined;
+    },
+    async create(input) {
+      const response = await fetch(baseUrl, { method: 'POST', body: JSON.stringify(input) });
+      return parse(await response.json());
+    },
+  };
+}
+```
+
+Es ist dasselbe Muster wie bei `request`: `T` kommt aus dem Parser, und jede Antwort des Servers läuft durch ihn hindurch, bevor sie als `T` gilt. Bei `getAll` prüft `Array.isArray` zuerst, ob überhaupt eine Liste ankam, dann prüft `map(parse)` jedes Element. Die Methoden selbst haben keine Typannotationen. Weil der Rückgabetyp `Repository<T>` feststeht, weiß TypeScript, dass `id` eine `number` ist und `input` ein `Omit<T, 'id'>`. Das ist wieder Contextual Typing.
+
+Ein Aufruf pro Ressource, und jedes Repository hat den richtigen Typ:
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+interface Repository<T extends { id: number }> {
+  getAll(): Promise<T[]>;
+  getById(id: number): Promise<T | undefined>;
+  create(input: Omit<T, 'id'>): Promise<T>;
+}
+declare function createRepository<T extends { id: number }>(baseUrl: string, parse: (data: unknown) => T): Repository<T>;
+declare function parseProduct(data: unknown): Product;
+// ---cut---
+const productRepo = createRepository('/api/products', parseProduct);
+//    ^?
+const mug = await productRepo.getById(3);
+//    ^?
+```
+
+### Fehlerfall: ein neues Produkt ohne Preis
+
+Weil `create` den Typ `Omit<Product, 'id'>` erwartet, prüft TypeScript neue Produkte genau:
+
+```ts twoslash
+// @errors: 2345 2353
+interface Product { id: number; name: string; price: number }
+interface Repository<T extends { id: number }> {
+  getAll(): Promise<T[]>;
+  getById(id: number): Promise<T | undefined>;
+  create(input: Omit<T, 'id'>): Promise<T>;
+}
+declare const productRepo: Repository<Product>;
+// ---cut---
+productRepo.create({ name: 'Kaffeetasse', price: 1299 });
+productRepo.create({ name: 'Kaffeetasse' });
+productRepo.create({ id: 4, name: 'Kaffeetasse', price: 1299 });
+```
+
+Die erste Zeile passt. In der zweiten fehlt `price`, in der dritten steht eine `id`, die es in `Omit<Product, 'id'>` nicht gibt (TS2353). Beim fehlenden Preis hängt der Fehlercode von der Version ab: TypeScript 6.0, mit dem diese Seite prüft, meldet TS2345 und nennt TS2741 als Detail. `tsc` 7.1 meldet direkt TS2741 („Property 'price' is missing …“). Gefunden wird der Fehler in beiden Versionen.
+
+### Fachliche Logik gehört in einen konkreten Service
+
+Das Repository weiß nichts über Produkte. Die Regeln des Shops brauchen aber Wissen über Produkte: die günstigsten Artikel für die Startseite, Preise mit Rabatt, Produkte ohne Bestand. Diese Regeln schreibst du in einen **Service**, und der ist konkret:
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+interface Repository<T extends { id: number }> {
+  getAll(): Promise<T[]>;
+  getById(id: number): Promise<T | undefined>;
+  create(input: Omit<T, 'id'>): Promise<T>;
+}
+declare function sortBy<T>(items: readonly T[], getKey: (item: T) => string | number): T[];
+// ---cut---
+function createProductService(repo: Repository<Product>) {
+  return {
+    async cheapest(limit: number): Promise<Product[]> {
+      const all = await repo.getAll();
+      return sortBy(all, (p) => p.price).slice(0, limit);
+    },
+  };
+}
+```
+
+`createProductService` hat keinen Typparameter. Es arbeitet mit `Repository<Product>` und darf deshalb `p.price` benutzen. Das Repository kommt als Parameter herein. So kannst du in einem Test ein Objekt übergeben, das Produkte aus einem Array liefert, ohne Server. TypeScript prüft, dass dieses Objekt alle drei Methoden von `Repository<Product>` hat.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 252" role="img" aria-labelledby="tgp-layers-title">
+    <title id="tgp-layers-title">{'Drei Schichten einer API-Anbindung. Oben der ProductService, konkret: kennt Preise und Regeln des Shops. Er nutzt darunter Repository<Product>, generisch: getAll, getById und create für jeden Typ T. Ganz unten fetch und parseProduct zur Laufzeit: laden und prüfen die Daten.'}</title>
+    <rect x="12" y="10" width="336" height="60" rx="8" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5" />
+    <rect x="12" y="96" width="336" height="60" rx="8" fill="#e1effb" stroke="#1f6fb8" strokeWidth="1.5" />
+    <rect x="12" y="182" width="336" height="60" rx="8" fill="#e3f4ee" stroke="#0e5c4b" strokeWidth="1.5" />
+    <g fill="#5b4a63">
+      <path d="M180 72 L180 86" stroke="#5b4a63" strokeWidth="1.5" />
+      <path d="M175 86 L185 86 L180 93 Z" />
+      <path d="M180 158 L180 172" stroke="#5b4a63" strokeWidth="1.5" />
+      <path d="M175 172 L185 172 L180 179 Z" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="11" fill="#5b4a63">
+      <text x="190" y="87">nutzt</text>
+      <text x="190" y="173">nutzt</text>
+    </g>
+    <g fontFamily="ui-monospace, monospace" fontSize="13" fontWeight="700" fill="#1e1226">
+      <text x="26" y="34">ProductService</text>
+      <text x="26" y="120">{'Repository<Product>'}</text>
+      <text x="26" y="206">fetch + parseProduct</text>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">
+      <text x="26" y="56">konkret: kennt Preise und Regeln des Shops</text>
+      <text x="26" y="142">generisch: getAll, getById, create für jedes T</text>
+      <text x="26" y="228">Laufzeit: lädt die Daten und prüft sie</text>
+    </g>
+  </svg>
+  <figcaption>Generischer Kern, konkreter Rand: Nur das Repository ist generisch. Der Service darüber kennt den Shop, der Parser darunter prüft zur Laufzeit.</figcaption>
+</figure>
+
+Diese Aufteilung ist der wichtigste Gedanke für generische Services. Generisch ist der Teil, der für alle Ressourcen gleich ist: Adresse, Laden, Speichern, Prüfen mit dem übergebenen Parser. Konkret ist alles, was eine Ressource besonders macht. Versuchst du, auch die Fachlogik generisch zu machen, landest du bei Prüfungen wie `if ('price' in item)` im generischen Code. Das ist ein sicheres Zeichen, dass die Grenze falsch gezogen ist.
+
+<Callout type="interview" title="Im Interview: Generisches Repository oder konkreter Service?">
+„Beides, mit klarer Grenze. Das Repository ist generisch, weil Laden und Speichern für jede Ressource gleich ist. `T` kommt aus einem Parser, der die Serverdaten prüft. Fachregeln wie Preise oder Rabatte stehen in einem konkreten Service, der ein `Repository<Product>` bekommt. So bleibt der generische Teil klein und der fachliche testbar.“
+</Callout>
+
+## Sinnvolle Abstraktion oder Overengineering?
+
+### Zu generisch: ein Lader für alles
+
+Generics machen Code flexibel. Flexibilität hat aber einen Preis: Die Signatur wird länger, Fehlermeldungen werden schwerer zu lesen, und jeder, der den Code liest, muss die Abstraktion erst verstehen. **Overengineering** heißt: mehr Abstraktion, als der Code braucht. Ein Beispiel, wie es in vielen Projekten entsteht. Es gibt eine Produktliste, und jemand denkt schon an alle künftigen Listen:
+
+```ts twoslash
+interface ProductFilter { query: string; maxPrice: number | null }
+// ---cut---
+async function loadList<TEntity, TFilter, TResponse>(
+  endpoint: string,
+  filter: TFilter,
+  toQuery: (filter: TFilter) => string,
+  unwrap: (response: TResponse) => TEntity[],
+): Promise<TEntity[]> {
+  const response = await fetch(`${endpoint}?${toQuery(filter)}`);
+  return unwrap(await response.json());
+}
+```
+
+Drei Typparameter, vier Parameter, und das für eine einzige Liste. Schlimmer ist, was beim Aufruf passiert:
+
+```ts twoslash
+// @errors: 18046
+interface Product { id: number; name: string; price: number }
+interface ProductFilter { query: string; maxPrice: number | null }
+interface ApiResponse<T> { data: T; status: number; receivedAt: string }
+declare const filter: ProductFilter;
+declare function toProductQuery(filter: ProductFilter): string;
+declare function loadList<TEntity, TFilter, TResponse>(endpoint: string, filter: TFilter, toQuery: (filter: TFilter) => string, unwrap: (response: TResponse) => TEntity[]): Promise<TEntity[]>;
+// ---cut---
+const a = await loadList('/api/products', filter, toProductQuery, (res) => res.data);
+const b = await loadList('/api/products', filter, toProductQuery, (res: ApiResponse<Product[]>) => res.data);
+//    ^?
+```
+
+`TResponse` kommt nur an einer Stelle vor, im Parameter von `unwrap`. Ohne Annotation gibt es keinen Kandidaten, `res` wird `unknown`, und der Zugriff ist TS18046. Also schreibt der Aufrufer `res: ApiResponse<Product[]>` hin. Das kompiliert, ist aber eine Behauptung: `response.json()` liefert `any`, und `any` passt zu jedem `TResponse`. Die Abstraktion ist kompliziert **und** versteckt eine ungeprüfte Annahme.
+
+### Die einfache Fassung
+
+Dieselbe Aufgabe ohne Generics:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Zu generisch <span>3 Typparameter, 1 Verwendung</span></p>
+
+```ts twoslash
+interface ProductFilter { query: string; maxPrice: number | null }
+// ---cut---
+declare function loadList<
+  TEntity, TFilter, TResponse
+>(
+  endpoint: string,
+  filter: TFilter,
+  toQuery: (filter: TFilter) => string,
+  unwrap: (response: TResponse) => TEntity[],
+): Promise<TEntity[]>;
+```
+
+</div>
+<div>
+<p className="pair-label">Passend <span>konkret, geprüft</span></p>
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+interface ProductFilter { query: string; maxPrice: number | null }
+declare function toProductQuery(filter: ProductFilter): string;
+declare function parseProductList(data: unknown): Product[];
+// ---cut---
+async function loadProducts(
+  filter: ProductFilter,
+): Promise<Product[]> {
+  const query = toProductQuery(filter);
+  const response = await fetch(`/api/products?${query}`);
+  return parseProductList(await response.json());
+}
+```
+
+</div>
+</div>
+
+Rechts steht in der Signatur alles, was man wissen muss: Filter rein, Produkte raus. Der Parser prüft die Antwort. Wer den Code liest, muss keine Typparameter auflösen. Und es fehlt nichts: Die linke Fassung kann nichts, was die rechte für diesen einen Fall nicht auch kann.
+
+### Wann die Abstraktion sich lohnt
+
+Was passiert, wenn später die Kundenliste und die Bestellübersicht dazukommen? Dann wiederholt sich der Teil „Adresse bauen, laden, prüfen“ dreimal. Jetzt lohnt sich eine Abstraktion, aber eine kleine: Sie hast du mit `request` und `createRepository` schon gebaut. Ein Typparameter, abgeleitet aus dem Parser, und der prüft wirklich. Die Filter bleiben konkret, denn ein Produktfilter sieht anders aus als ein Kundenfilter.
+
+Das ist die Reihenfolge, die in der Praxis gut funktioniert: erst konkret schreiben, beim zweiten oder dritten echten Fall das Gemeinsame herausziehen, und dabei nur so viele Typparameter einführen, wie die Fälle wirklich brauchen.
+
+### Woran du Overengineering erkennst
+
+Diese Warnsignale helfen beim Code-Review:
+
+- **Ein Typparameter kommt nur einmal vor.** Er verbindet nichts. Das Handbuch empfiehlt, ihn dann zu überdenken.
+- **Aufrufer müssen Typargumente oder Annotationen hinschreiben**, damit es kompiliert. Meist behaupten sie dabei etwas, das niemand prüft.
+- **Im Rumpf steht `as T`.** Der Compiler hat eine Lücke gefunden, und die Assertion deckt sie zu (Beispiel unter [Typische Fehler](#as-t-damit-es-kompiliert)).
+- **Es gibt nur eine Verwendung.** Die Flexibilität ist für Fälle gebaut, die es noch nicht gibt.
+- **Die Signatur ist länger als der Rumpf**, und Fehlermeldungen füllen mehrere Zeilen.
+
+Das Handbuch fasst es in drei Regeln für gute generische Funktionen: den Typparameter selbst benutzen statt ihn unnötig einzuschränken, so wenige Typparameter wie möglich, und jeder Typparameter sollte mindestens zweimal vorkommen.
+
+### Entscheidungshilfe: Generic oder nicht?
+
+Wenn du vor einer neuen Funktion stehst, helfen drei Fragen in dieser Reihenfolge:
+
+1. **Ist der Typ beim Build bekannt?** Kommen die Daten von außen (Server, `JSON.parse`, URL, `catch`), kennt ihn niemand. Dann `unknown` und prüfen. Ein Generic macht aus unbekannten Daten keine geprüften, außer ein Parser liefert `T`.
+2. **Gibt es mehrere Typen mit derselben Logik?** Wenn nicht, schreib den konkreten Typ. Eine Funktion, die nur Bestellungen kennt, heißt `sumOrders(orders: readonly Order[])`.
+3. **Verbindet der Typ Eingabe und Ausgabe?** Wenn ja, ist ein Generic richtig. Wenn nicht, reicht ein Parametertyp: eine Union, falls die Funktion nach Typ verzweigt, oder ein Objekttyp wie `{ id: number }`.
+
+Probier die Fragen an typischen Fällen aus dem Shop aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <GenerischOderNichtPlayground />
+</div>
+
+<Callout type="interview" title="Im Interview: Wann machst du etwas generisch?">
+„Wenn dieselbe Logik für mehrere Typen gilt und der Typ durch die Funktion hindurch erhalten bleiben soll, also mindestens zweimal in der Signatur vorkommt. Nicht für eine einzige Verwendung, nicht für Fachlogik und nicht für Daten von außen, die erst geprüft werden müssen. Ich schreibe erst konkret und abstrahiere beim zweiten oder dritten echten Fall.“
+</Callout>
+
+## Was zur Laufzeit bleibt
+
+Alle Typparameter dieser Lektion verschwinden beim Kompilieren, auch die Constraints. Ein generisches Interface wie `Repository<T>` verschwindet sogar vollständig. Hier `createRepository`, auf eine Methode gekürzt, und was `tsc` 7.1 daraus macht:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">TypeScript <span>was der Compiler sieht</span></p>
+
+```ts
+export interface Repository<T extends { id: number }> {
+  getById(id: number): Promise<T | undefined>;
+}
+
+export function createRepository<T extends { id: number }>(
+  baseUrl: string,
+  parse: (data: unknown) => T,
+): Repository<T> {
+  return {
+    async getById(id) {
+      const response = await fetch(`${baseUrl}/${id}`);
+      return response.ok ? parse(await response.json()) : undefined;
+    },
+  };
+}
+```
+
+</div>
+<div>
+<p className="pair-label">JavaScript <span>Ausgabe von tsc 7.1</span></p>
+
+```js
+export function createRepository(baseUrl, parse) {
+    return {
+        async getById(id) {
+            const response = await fetch(`${baseUrl}/${id}`);
+            return response.ok ? parse(await response.json()) : undefined;
+        },
+    };
+}
+```
+
+</div>
+</div>
+
+Vom Interface ist nichts übrig, von `<T extends { id: number }>` auch nicht. Was bleibt, ist `parse`: ein ganz normaler Funktionsparameter. Das ist der Grund, warum der Parser so wichtig ist. Er ist das einzige Stück der Typsicherheit, das im Browser wirklich etwas tut. Alles andere hat der Compiler beim Build geprüft, also den Code, den du geschrieben hast. Die Daten, die zur Laufzeit ankommen, prüft nur der Parser.
+
+Auch generische Klassen wie `EditHistory` bleiben normale JavaScript-Klassen, ohne `<T>`. Ein Verlauf für Filter und einer für Bestellstatus sind zur Laufzeit Instanzen derselben Klasse. Welchen Typ sie speichern, weiß nur der Compiler.
+
+## Typische Fehler
+
+### Die Eingabeliste verändern
+
+Ein Sortierhelfer, wie er oft zuerst geschrieben wird:
+
+```ts twoslash
+function sortBy<T>(items: T[], getKey: (item: T) => number): T[] {
+  return items.sort((a, b) => getKey(a) - getKey(b));
+}
+```
+
+Das kompiliert und sortiert auch. Aber `sort` sortiert **an Ort und Stelle**: Die Liste des Aufrufers ist danach umsortiert. Hat das Dashboard dieselbe Liste an anderer Stelle in Gebrauch, ändert sich dort plötzlich die Reihenfolge. TypeScript sieht darin keinen Fehler, denn `T[]` erlaubt Änderungen.
+
+Mit `readonly T[]` als Parametertyp meldet der Compiler genau diese Stelle:
+
+```ts twoslash
+// @errors: 2339
+function sortBy<T>(items: readonly T[], compare: (a: T, b: T) => number): T[] {
+  return items.sort(compare);
+}
+```
+
+Ein `readonly`-Array hat keine Methoden, die es verändern, also auch kein `sort`. Die Lösung ist eine Kopie: `[...items].sort(…)`, oder `items.toSorted(…)` aus ES2023, das direkt eine sortierte Kopie liefert ([MDN: toSorted](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/toSorted)). Generische Helfer, die Listen bekommen, sollten fast immer `readonly T[]` nehmen.
+
+### as T, damit es kompiliert
+
+Ein Repository soll für Tests ohne Server funktionieren. Neue Elemente bekommen ihre ID dann lokal:
+
+```ts twoslash
+// @errors: 2322
+function createLocal<T extends { id: number }>(input: Omit<T, 'id'>, id: number): T {
+  return { ...input, id };
+}
+```
+
+Die Meldung sieht zunächst falsch aus. `input` ist `T` ohne `id`, dazu kommt eine `id`, das ergibt doch `T`? Lies den zweiten Teil der Meldung: `T` „could be instantiated with a different subtype“ des Constraints. `T extends { id: number }` ist eine **Untergrenze**. `T` darf enger sein, zum Beispiel ein Typ, bei dem `id` nur `1 | 2 | 3` sein darf. Für so ein `T` wäre eine beliebige Zahl als `id` falsch. Der Rumpf einer generischen Funktion muss aber für **jedes** erlaubte `T` stimmen.
+
+Die Versuchung ist `return { ...input, id } as T`. Das kompiliert, versteckt aber genau die Lücke, die der Compiler gefunden hat. Ehrliche Wege: Lass den Server die ID vergeben und prüfe seine Antwort mit dem Parser, wie in `createRepository`. Oder schreib den Rückgabetyp so, wie er wirklich ist: `Omit<T, 'id'> & { id: number }`.
+
+### Ein Generic, wo eine Union gemeint ist
+
+Eine Tabellenzelle zeigt Preise und Namen. Weil sie „mit verschiedenen Typen“ funktionieren soll, wird sie generisch:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Generic <span>jeder Typ erlaubt</span></p>
+
+```ts twoslash
+function formatCell<T>(value: T): string {
+  if (typeof value === 'number') {
+    return (value / 100).toFixed(2);
+  }
+  return String(value);
+}
+
+formatCell({ id: 3 }); // "[object Object]"
+```
+
+</div>
+<div>
+<p className="pair-label">Union <span>genau diese Typen</span></p>
+
+```ts twoslash
+// @errors: 2345
+function formatCell(value: string | number): string {
+  if (typeof value === 'number') {
+    return (value / 100).toFixed(2);
+  }
+  return value;
+}
+
+formatCell({ id: 3 });
+```
+
+</div>
+</div>
+
+Links ist jeder Typ erlaubt, auch ein Objekt, das dann als `[object Object]` in der Tabelle landet. `T` kommt nur einmal vor, die Rückgabe ist immer `string`. Das Generic verbindet also nichts. Rechts sagt die Union genau, welche Werte erlaubt sind, und ein Objekt ist TS2345. Die Faustregel: Verzweigt eine Funktion nach dem Typ ihres Arguments, beschreibt eine [Union](/typescript/union-types/) die erlaubten Typen. Ein Generic heißt „jeder Typ, und ich gebe ihn weiter“.
+
+Weitere typische Fehler mit Generics, etwa einen Typparameter nur im Rückgabetyp, findest du in [Einführung in Generics](/typescript/generics-einfuehrung/#typische-fehler).
+
+## Für Fortgeschrittene
+
+### Wenn T nur in Callbacks steht
+
+Filter lassen sich kombinieren: Ein Produkt soll günstig **und** passend zur Suche sein. Ein kleiner Helfer verbindet mehrere Prädikate, also Funktionen, die `true` oder `false` liefern:
+
+```ts twoslash
+// @errors: 18046
+interface Product { id: number; name: string; price: number }
+// ---cut---
+type Predicate<T> = (item: T) => boolean;
+
+function allOf<T>(...predicates: Predicate<T>[]): Predicate<T> {
+  return (item) => predicates.every((check) => check(item));
+}
+
+const cheapMugs = allOf((p) => p.price < 2000, (p) => p.name.includes('Tasse'));
+```
+
+Hier hilft die Ableitung nicht. `T` kommt nur in den Parametern der Callbacks vor, und die haben keine Typen. TypeScript hat keinen Kandidaten für `T`, setzt `unknown` ein, und jeder Zugriff auf `p` ist TS18046. Dass `p.price` benutzt wird, verrät TypeScript nichts: Aus der Verwendung eines Parameters im Rumpf leitet es keinen Typ ab.
+
+Die Lösung ist eines von beiden: ein Typargument oder eine Annotation am ersten Callback.
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+declare const products: Product[];
+type Predicate<T> = (item: T) => boolean;
+declare function allOf<T>(...predicates: Predicate<T>[]): Predicate<T>;
+// ---cut---
+const cheapMugs = allOf<Product>((p) => p.price < 2000, (p) => p.name.includes('Tasse'));
+const result = products.filter(cheapMugs);
+//    ^?
+```
+
+Das ist einer der seltenen Fälle, in denen ein Typargument kein Warnsignal ist. Der Typ ist dem Aufrufer bekannt, er steckt nur in keinem Wert, den TypeScript ansehen könnte.
+
+### Filtern, das den Typ eingrenzt (neu in 5.5)
+
+`filter` liefert normalerweise denselben Elementtyp, den die Liste hat. Für die Bestellübersicht holen wir zu jeder Bestellung den Kunden. `Map.get` kann `undefined` liefern, und diese Lücken sollen raus:
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+interface Order { id: number; userId: number; subtotal: number; shipping: number }
+declare const orders: Order[];
+declare const usersById: Map<number, User>;
+// ---cut---
+const maybeBuyers = orders.map((o) => usersById.get(o.userId));
+//    ^?
+const buyers = maybeBuyers.filter((u) => u !== undefined);
+//    ^?
+```
+
+`maybeBuyers` enthält Lücken, `buyers` nicht mehr: Das Ergebnis ist `User[]`, ohne `undefined`. Seit TypeScript 5.5 erkennt der Compiler, dass der Callback `u !== undefined` eine Typprüfung ist, und behandelt ihn wie einen Type Guard (Inferred Type Predicates). Möglich ist das, weil `filter` in der Standardbibliothek eine zweite generische Signatur hat: `filter<S extends T>(predicate: (value: T, …) => value is S): S[]`. Liefert das Prädikat `value is S`, kommt `S[]` heraus statt `T[]`. Eigene Filter-Helfer können dasselbe Muster nutzen. Type Predicates selbst erklärt [Type Guards](/typescript/type-guards/).
+
+Vor 5.5 war das Ergebnis `(User | undefined)[]`, und man musste den Guard selbst schreiben: `.filter((u): u is User => u !== undefined)`.
+
+## Wie es weitergeht
+
+- **Typen aus Typen bilden:** `keyof`, `typeof` und Zugriffe wie `T[K]`, mit denen `sortByKey` arbeitet, in [keyof und typeof](/typescript/keyof-typeof/) und [Indexed Access Types](/typescript/indexed-access/).
+- **Utility Types:** `Omit`, `Pick`, `Partial` und `Record` für Eingabetypen wie bei `create` in [Utility Types für Objekte](/typescript/utility-objekte/).
+- **Daten von außen prüfen:** Parser, Type Guards und Zod-Schemas in [Compile-Time und Runtime Safety](/typescript/runtime-safety/).
+- **Die ganze API-Schicht:** Clients, Fehlerbehandlung und Pagination in [Typsichere API-Kommunikation](/typescript/api-kommunikation/), Zustände mit Verlauf in [Typsicheres State Management](/typescript/state-management/).

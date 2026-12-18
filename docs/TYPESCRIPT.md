@@ -98,7 +98,7 @@ const anzahl: number = '3';
 node scripts/check-twoslash.mjs typescript/<slug>
 ```
 
-Prüft alle `ts`/`tsx`-Blöcke im MDX und alle Code-Objekte im Frontmatter mit TypeScript 6.0 (die bisherige JavaScript-API; 7.0 hatte keine, 7.1 bringt eine neue, andere API, die Twoslash nicht nutzt). Muss vor jedem Abschluss ohne Fehler durchlaufen. Wo 6.0 und 7.0 sich unterscheiden können (Optionen, Standardwerte), zusätzlich mit `npx -p typescript@7.1.2 tsc` in einem eigenen Ordner prüfen und den Unterschied in der Lektion nennen.
+Prüft alle `ts`/`tsx`-Blöcke im MDX und alle Code-Objekte im Frontmatter mit TypeScript 6.0 (die bisherige JavaScript-API; 7.0 hatte keine, 7.1 bringt eine neue, andere API, die Twoslash nicht nutzt). Muss vor jedem Abschluss ohne Fehler durchlaufen. Es meldet auch angekündigte Fehler (`// @errors: …`), die gar nicht auftreten. In `.d.ts`-Blöcken prüft Twoslash Fehler nur mit `// @skipLibCheck: false`. Wo 6.0 und 7.0 sich unterscheiden können (Optionen, Standardwerte), zusätzlich mit `npx -p typescript@7.1.2 tsc` in einem eigenen Ordner prüfen und den Unterschied in der Lektion nennen.
 
 ### Live-Prüfung im Browser
 

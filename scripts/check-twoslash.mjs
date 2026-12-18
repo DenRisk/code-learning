@@ -63,7 +63,12 @@ for (const f of files) {
     }
     checked++;
     try {
-      twoslasher(b.code, b.lang, opts);
+      const result = twoslasher(b.code, b.lang, opts);
+      // Twoslash meldet nur unerwartete Fehler. Angekündigte, aber ausgebliebene Fehler prüfen wir selbst.
+      const announced = [...b.code.matchAll(/^\s*\/\/ @errors:\s*([\d\s]+)$/gm)].flatMap((m) => m[1].trim().split(/\s+/).map(Number));
+      const actual = new Set(result.errors.map((e) => Number(e.code)));
+      const missing = [...new Set(announced)].filter((c) => !actual.has(c));
+      if (missing.length) throw new Error(`Angekündigt, aber nicht aufgetreten: ${missing.map((c) => `TS${c}`).join(', ')} (tatsächlich: ${[...actual].map((c) => `TS${c}`).join(', ') || 'keine'})`);
     } catch (e) {
       failed++;
       console.log(`\n✗ ${topic}/${f} – ${b.where}\n${String(e.message ?? e).trim()}`);

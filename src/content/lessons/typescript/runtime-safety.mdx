@@ -1,0 +1,1363 @@
+---
+title: Compile-Time und Runtime Safety
+navTitle: Runtime Safety
+topic: typescript
+group: typsicherheit
+summary: 'Warum TypeScript Daten von außen nicht prüft und wie du API-Antworten, localStorage, URL-Parameter und Formulare mit Type Guards oder einem Zod-Schema sicher machst.'
+level: Fortgeschritten
+tags: [Runtime Safety, Validierung, unknown, Type Guards, Zod, Schema Validation, API-Daten]
+cheatsheet:
+  - 'Compile-Time Safety: Der Compiler prüft beim Build den Code, den er sieht. Runtime Safety: Eine Prüfung im JavaScript kontrolliert die Werte, die wirklich ankommen. TypeScript liefert nur das Erste, denn alle Typen werden beim Kompilieren gelöscht.'
+  - 'Interview: `const user: User = await response.json()` prüft nichts. `response.json()` liefert `Promise<any>`, und `any` passt in jeden Typ. Im JavaScript bleibt `const user = await response.json()` übrig.'
+  - 'Daten von außen kommen als `any` oder `string | null`: `response.json()` → `Promise<any>`, `localStorage.getItem` und `URLSearchParams.get` → `string | null`, `JSON.parse` → `any`, `FormData.get` → `FormDataEntryValue | null`. URL- und Formularwerte sind immer Strings.'
+  - 'An der Grenze `unknown` statt `any` nehmen, dann prüfen: von Hand mit einem Type Guard oder mit einem Schema. Danach arbeitet der restliche Code mit echten Typen.'
+  - 'Interview: Ein Type Guard prüft so viel, wie sein Rumpf prüft. Der Compiler vergleicht den Rumpf nicht mit dem Interface, deshalb laufen Guard und Typ leicht auseinander.'
+  - 'Zod: `const UserSchema = z.object({ … })` beschreibt die Daten. `z.infer<typeof UserSchema>` leitet den Typ ab, `UserSchema.parse(data)` prüft zur Laufzeit. Eine Beschreibung, Typ und Prüfung bleiben gleich.'
+  - 'Interview: `parse` liefert die geprüften Daten oder wirft einen `ZodError`. `safeParse` wirft nie und liefert `{ success: true, data }` oder `{ success: false, error }`, eine Discriminated Union. `error.issues` nennt jedes falsche Feld mit `path` und `message`.'
+  - '`z.object` entfernt unbekannte Felder aus dem Ergebnis. `z.strictObject` lehnt sie ab, `z.looseObject` lässt sie durch. Für Strings aus URL und Formular: `z.coerce.number()`, aber Achtung: `Number('')` und `Number(null)` sind `0`.'
+  - '`z.infer` ist nur ein Typ und prüft nichts. `data as z.infer<typeof UserSchema>` ist eine Behauptung wie jedes andere `as`. Das Schema selbst bleibt im JavaScript und kostet Bundle-Größe.'
+terms:
+  - { term: 'Compile-Time Safety', definition: 'Sicherheit, die der Compiler beim Build herstellt: Er prüft jeden Ausdruck gegen die Typen im Code. Gilt nur für Werte, deren Typ stimmt, und endet bei `any` und `as`.' }
+  - { term: 'Runtime Safety', definition: 'Sicherheit zur Laufzeit: Echter JavaScript-Code prüft Werte, bevor das Programm sie benutzt. Nötig für alles, was von außen kommt.' }
+  - { term: 'Vertrauensgrenze', definition: 'Die Stelle, an der Daten von außen in den eigenen Code kommen: Netzwerk, Speicher, URL, Formular. Hier wird einmal geprüft, danach gelten die Typen.' }
+  - { term: 'Validierung', definition: 'Die Prüfung, ob ein Wert eine erwartete Form hat. Bei falschen Daten liefert sie einen Fehler statt eines falsch typisierten Werts.' }
+  - { term: 'Schema', definition: 'Eine Beschreibung der erwarteten Daten als JavaScript-Objekt, zum Beispiel `z.object({ id: z.number() })`. Aus ihr entstehen Laufzeitprüfung und Typ.' }
+  - { term: 'Zod', definition: 'Eine TypeScript-first Bibliothek für Schema-Validierung. Aktuelle Hauptversion ist Zod 4.' }
+  - { term: 'z.infer', definition: 'Ein Typ-Helfer von Zod: `z.infer<typeof UserSchema>` ist der TypeScript-Typ der Daten, die das Schema durchlässt. Existiert nur beim Build.' }
+  - { term: 'Coercion', definition: 'Umwandlung vor der Prüfung. `z.coerce.number()` ruft `Number(input)` auf und prüft dann, ob eine Zahl herauskommt.' }
+related:
+  - typescript/besondere-typen
+  - typescript/type-guards
+  - typescript/assertion-nullability
+  - typescript/type-assertions
+  - typescript/discriminated-unions
+  - typescript/compiler-inferenz
+  - typescript/generics-einfuehrung
+  - typescript/keyof-typeof
+  - typescript/api-kommunikation
+  - typescript/formulare-datenmodelle
+interview:
+  - question: 'TypeScript ist doch typsicher. Warum stürzt meine App trotzdem ab, wenn die API etwas anderes schickt als erwartet?'
+    level: leicht
+    kind: Definition
+    short: |
+      Weil TypeScript nur beim Build prüft. Beim Kompilieren werden alle Typen gelöscht, im Browser läuft normales JavaScript ohne Typinformationen. Was der Server zur Laufzeit schickt, sieht der Compiler nie. `response.json()` ist als `Promise<any>` typisiert, und `any` passt in jeden Typ. Deshalb muss ich Daten von außen selbst prüfen, mit einem Type Guard oder einem Schema.
+    detail: |
+      Man unterscheidet Compile-Time Safety (der Compiler prüft den Code) und Runtime Safety (eine Prüfung im JavaScript prüft die Werte). TypeScript liefert nur die erste. Innerhalb des eigenen Codes reicht das, solange niemand `any` oder `as` benutzt.
+
+      An der Vertrauensgrenze, also bei API, `localStorage`, URL und Formularen, braucht es eine echte Prüfung. Danach gelten die Typen wieder.
+    pitfalls:
+      - 'Eine Typannotation für eine Prüfung zu halten.'
+      - 'Daten aus dem eigenen Backend für sicher zu halten. Fehlerseiten, alte App-Versionen und Proxys liefern auch mal etwas anderes.'
+    followups:
+      - 'Gibt es Typinformationen zur Laufzeit? Nein. `data instanceof User` ist bei einem Interface sogar ein Compilerfehler (TS2693).'
+  - question: 'Was ist der Unterschied zwischen `parse` und `safeParse` in Zod, und wann nimmst du welches?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `parse` gibt die geprüften Daten zurück oder wirft einen `ZodError`. `safeParse` wirft nie, sondern liefert ein Ergebnisobjekt: `success: true` mit `data` oder `success: false` mit `error`. `parse` nehme ich, wenn falsche Daten ein Fehler sind, den eine Fehlerbehandlung weiter oben auffängt. `safeParse`, wenn ich den Fehlerfall direkt behandeln will, etwa im Formular.
+    detail: |
+      Das Ergebnis von `safeParse` ist eine Discriminated Union mit `success` als Diskriminante. Erst nach `if (!result.success)` oder `if (result.success)` weiß TypeScript, ob `data` oder `error` da ist. Vorher meldet `result.data.fullName` TS18048.
+
+      In beiden Fällen nennt `error.issues` jedes falsche Feld mit `path`, `code` und `message`.
+    example:
+      lang: ts
+      twoslash: true
+      code: |
+        import { z } from 'zod';
+        const UserSchema = z.object({ id: z.number(), fullName: z.string() });
+        declare const data: unknown;
+        // ---cut---
+        const result = UserSchema.safeParse(data);
+        if (!result.success) {
+          console.log(result.error.issues);
+        } else {
+          console.log(result.data.fullName);
+          //                      ^?
+        }
+    pitfalls:
+      - '`parse` ohne `try`/`catch` in einem Event-Handler aufzurufen, wo niemand den Fehler auffängt.'
+      - '`safeParse` zu benutzen und `success` nicht zu prüfen.'
+    followups:
+      - 'Und bei asynchronen Prüfungen? Dann `parseAsync` oder `safeParseAsync`.'
+  - question: 'Annotation, Type Guard oder Schema: Wie sicherst du eine API-Antwort ab?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Die Annotation `const user: User = await res.json()` prüft gar nichts, sie ist eine Behauptung. Ein Type Guard prüft wirklich, aber nur so viel, wie ich in den Rumpf schreibe, und der Compiler vergleicht ihn nicht mit dem Interface. Ein Schema wie in Zod beschreibt die Daten einmal: Typ und Prüfung entstehen daraus und können nicht auseinanderlaufen. Für ein, zwei kleine Typen reicht ein Guard, für eine ganze API nehme ich ein Schema.
+    detail: |
+      Weitere Unterschiede: Ein Guard sagt nur `true` oder `false`, ein Schema nennt jedes falsche Feld. Ein Guard lässt zusätzliche Felder im Objekt, `z.object` entfernt sie. Dafür kostet ein Schema eine Abhängigkeit und Bundle-Größe.
+    pitfalls:
+      - 'Ein Typargument wie `loadJson<User>(url)` für eine Prüfung zu halten. Es ist eine Assertion.'
+    followups:
+      - 'Wo prüfst du? Einmal an der Grenze, direkt nach dem Laden. Danach nicht in jeder Komponente erneut.'
+  - question: 'Fangfrage: Dieser Code benutzt Zod. Sind die Daten danach geprüft?'
+    level: schwer
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        const UserSchema = z.object({ id: z.number(), fullName: z.string() });
+        type User = z.infer<typeof UserSchema>;
+        declare const response: Response;
+        // ---cut---
+        const user = (await response.json()) as User;
+    short: |
+      Nein. `z.infer` ist nur ein Typ, er existiert ausschließlich beim Build. Zur Laufzeit läuft hier kein Zod-Code, `as User` ist eine Behauptung wie jede andere. Geprüft wird erst mit `UserSchema.parse(await response.json())`.
+    detail: |
+      Zod liefert zwei Dinge: das Schema als JavaScript-Objekt, das zur Laufzeit prüft, und mit `z.infer` den daraus abgeleiteten Typ. Wer nur den Typ benutzt, bekommt nur die Hälfte.
+
+      Im JavaScript steht nach dem Kompilieren `const user = (await response.json());`. Von `User` und `as` ist nichts übrig.
+    pitfalls:
+      - 'Zu glauben, ein Typ aus einer Validierungsbibliothek prüfe von selbst.'
+    followups:
+      - 'Wie erkennst du das im Code-Review? Jedes `as` und jede Annotation auf `any`-Daten an der Grenze ist verdächtig. Geprüft wird nur, wo `parse` oder `safeParse` aufgerufen wird.'
+  - question: 'Die Produktliste zeigt Seite 0, obwohl `page` mit Zod geprüft wird. Warum?'
+    level: schwer
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        const params = new URLSearchParams(location.search);
+        const page = z.coerce.number().parse(params.get('page'));
+    short: |
+      `z.coerce.number()` ruft zuerst `Number(input)` auf. Fehlt der Parameter, liefert `get` `null`, und `Number(null)` ist `0`. Bei `?page=` ist es `Number('')`, ebenfalls `0`. Beides ist eine gültige Zahl, also besteht die Prüfung. Die Lösung: Regeln ergänzen, etwa `.int().min(1)`, und für den fehlenden Parameter einen Standardwert, zum Beispiel `params.get('page') ?? '1'`.
+    detail: |
+      Coercion wandelt um und prüft danach nur das Ergebnis. Was vorher im String stand, sieht die Prüfung nicht mehr. Deshalb gehören zu jedem umgewandelten Wert fachliche Regeln: ganze Zahl, Mindestwert, Höchstwert.
+
+      Ohne Coercion (`z.number()`) scheitert jeder URL-Wert, denn er ist immer ein String.
+    pitfalls:
+      - 'Coercion für eine strenge Prüfung zu halten.'
+      - '`z.number()` für Werte aus URL oder Formular zu nehmen.'
+    followups:
+      - 'Was ergibt `?page=abc`? `Number(''abc'')` ist `NaN`, das lehnt Zod ab: „expected number, received NaN“.'
+  - question: 'Wo in einer Webanwendung validierst du Daten, und wie oft?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Einmal an jeder Vertrauensgrenze: direkt nach `fetch`, beim Lesen aus `localStorage`, bei URL-Parametern und beim Absenden eines Formulars. Ab da reiche ich geprüfte, typisierte Daten weiter, und der Rest des Codes verlässt sich auf die Typen. In jeder Komponente erneut zu prüfen kostet Zeit und verteilt die Regeln über das ganze Projekt.
+    detail: |
+      Ein guter Ort ist eine Funktion pro Endpunkt, zum Beispiel `loadUser(id): Promise<User>`, die intern `parse` aufruft. Aufrufer sehen nur den sauberen Typ.
+
+      Das Backend validiert trotzdem selbst. Eine Prüfung im Browser schützt die eigene Oberfläche, nicht den Server.
+    pitfalls:
+      - 'Validierung im Browser für eine Sicherheitsmaßnahme gegenüber dem Server zu halten.'
+    followups:
+      - 'Was tust du bei einer ungültigen Antwort? Fehler protokollieren und dem Nutzer einen verständlichen Zustand zeigen, statt mit halben Daten weiterzumachen.'
+exercises:
+  - title: 'Vorhersage: Was meldet TypeScript für Daten von außen?'
+    difficulty: Grundlagen
+    task: |
+      Sag für jede Konstante den Typ voraus, den TypeScript ableitet. `form` ist das Bestellformular, `response` eine Antwort von `fetch`.
+    start:
+      lang: ts
+      code: |
+        declare const form: HTMLFormElement;
+        declare const response: Response;
+        // ---cut---
+        const body = response.json();
+        const saved = localStorage.getItem('cart');
+        const page = new URLSearchParams(location.search).get('page');
+        const quantity = new FormData(form).get('quantity');
+    goal: |
+      Für jede Zeile der Typ und ein Satz, was zur Laufzeit wirklich ankommen kann.
+    hint: |
+      Welche dieser Werte kennt der Browser selbst nicht? Was liefern `getItem` und `get`, wenn es den Schlüssel nicht gibt?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        declare const form: HTMLFormElement;
+        declare const response: Response;
+        // ---cut---
+        const body = response.json();
+        //    ^?
+        const saved = localStorage.getItem('cart');
+        //    ^?
+        const page = new URLSearchParams(location.search).get('page');
+        //    ^?
+        const quantity = new FormData(form).get('quantity');
+        //    ^?
+    explanation: |
+      **Schritte:**
+
+      - `body`: Der Browser weiß nicht, was der Server schickt. Die Typen deklarieren `json()` deshalb als `Promise<any>`. Ankommen kann jedes JSON, auch `{ "error": "not found" }`.
+      - `saved`: Gespeichert werden nur Strings. Fehlt der Schlüssel, kommt `null`. Im String kann ein alter Stand oder kaputtes JSON stehen.
+      - `page`: URL-Parameter sind immer Strings, auch `?page=2`. Fehlt der Parameter, kommt `null`.
+      - `quantity`: `FormDataEntryValue` ist `string | File`. Auch ein Zahlenfeld liefert einen String.
+
+      **Konzepte:** externe Daten, `any` an der Grenze, Strings aus URL und Formular.
+
+      **Typischer Fehler:** bei `page` `number` zu erwarten, weil im Link eine Zahl steht.
+  - title: 'Unsicheren Code typsicher machen: die Produktliste'
+    difficulty: Grundlagen
+    task: |
+      Die Produktliste lädt Daten so. Ersetze `as` durch eine echte Prüfung mit Zod. Der Typ `Product` soll aus dem Schema entstehen.
+    start:
+      lang: ts
+      code: |
+        interface Product { id: number; name: string; price: number }
+
+        async function loadProducts(): Promise<Product[]> {
+          const response = await fetch('/api/products');
+          return (await response.json()) as Product[];
+        }
+    goal: |
+      Kein `as` mehr, `Product` kommt aus `z.infer`, und eine kaputte Antwort wirft einen `ZodError`.
+    hint: |
+      Beschreibe zuerst ein Produkt mit `z.object`. Für die Liste gibt es `z.array(...)`. Dann `parse` auf das Ergebnis von `response.json()`.
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        const ProductSchema = z.object({
+          id: z.number(),
+          name: z.string(),
+          price: z.number().int(), // Cent
+        });
+        type Product = z.infer<typeof ProductSchema>;
+
+        async function loadProducts(): Promise<Product[]> {
+          const response = await fetch('/api/products');
+          return z.array(ProductSchema).parse(await response.json());
+        }
+    explanation: |
+      **Schritte:**
+
+      1. Das Interface wird zum Schema: jedes Feld mit dem passenden Zod-Typ. Preise sind ganze Cent, dafür `.int()`.
+      2. `type Product = z.infer<typeof ProductSchema>` ersetzt das Interface. Ändert sich das Schema, ändert sich der Typ mit.
+      3. `z.array(ProductSchema)` beschreibt die Liste, `parse` prüft sie und liefert `Product[]`.
+
+      **Warum:** `as Product[]` ist eine Behauptung, die beim Kompilieren verschwindet. `parse` ist echter Code, der bei falschen Daten mit einer Meldung pro Feld wirft.
+
+      **Typischer Fehler:** Interface und Schema beide zu behalten und getrennt zu pflegen. Dann können sie auseinanderlaufen.
+
+      **Alternative:** `safeParse`, wenn die Liste bei einer kaputten Antwort leer bleiben und einen Hinweis zeigen soll, statt zu werfen.
+  - title: 'Fehler finden: Der Guard ist veraltet'
+    difficulty: Fortgeschritten
+    task: |
+      Das Interface `User` hat ein neues Pflichtfeld `createdAt` bekommen. Der Code kompiliert. Was passiert, wenn der Server das Feld (noch) nicht schickt? Warum meldet der Compiler nichts, und wie verhinderst du den Fehler dauerhaft?
+    start:
+      lang: ts
+      code: |
+        interface User { id: number; fullName: string; createdAt: string }
+        declare function isRecord(value: unknown): value is Record<string, unknown>;
+        // ---cut---
+        function isUser(value: unknown): value is User {
+          return isRecord(value) &&
+            typeof value.id === 'number' && typeof value.fullName === 'string';
+        }
+
+        declare const data: unknown;
+        if (isUser(data)) {
+          console.log(data.createdAt.slice(0, 10));
+        }
+    goal: |
+      Du kannst erklären, warum der Fehler erst zur Laufzeit auffällt, und hast eine Lösung, bei der Typ und Prüfung nicht mehr auseinanderlaufen können.
+    hint: |
+      Was vergleicht der Compiler bei einem Type Predicate, und was nicht? Woher könnte der Typ kommen, damit er immer zur Prüfung passt?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        const UserSchema = z.object({
+          id: z.number(),
+          fullName: z.string(),
+          createdAt: z.string(),
+        });
+        type User = z.infer<typeof UserSchema>;
+
+        declare const data: unknown;
+        const result = UserSchema.safeParse(data);
+        if (result.success) {
+          console.log(result.data.createdAt.slice(0, 10));
+        }
+    explanation: |
+      **Schritte:**
+
+      1. Laufzeit durchspielen: Ohne `createdAt` liefert `isUser` trotzdem `true`. `data.createdAt` ist `undefined`, und `slice` wirft einen `TypeError`.
+      2. Compiler fragen: Er prüft am Predicate nur Parametername und Typverträglichkeit, nie den Rumpf. Dass `createdAt` nicht geprüft wird, sieht er nicht.
+      3. Die Ursache beheben: Typ und Prüfung aus einer Quelle erzeugen.
+
+      **Warum die Lösung geht:** Das Schema ist die einzige Beschreibung. `z.infer` leitet `User` daraus ab, `safeParse` prüft genau dieselben Felder. Ein neues Feld trägst du an einer Stelle ein.
+
+      **Konzepte:** Grenzen von Type Guards, Schema als einzige Quelle, `safeParse`.
+
+      **Typischer Fehler:** nur die fehlende Zeile im Guard zu ergänzen. Das behebt diesen Fall, aber nicht den nächsten.
+
+      **Alternative ohne Bibliothek:** den Guard behalten und mit Tests absichern, die ein Objekt ohne jedes Pflichtfeld durchprobieren.
+  - title: 'Entscheiden: Wo brauchst du eine Laufzeitprüfung?'
+    difficulty: Herausforderung
+    task: |
+      Entscheide für jeden Fall: keine Prüfung nötig, Type Guard oder Schema? Begründe in einem Satz.
+
+      1. `formatPrice(order.subtotal)` wird mit einer `Order` aus dem eigenen Code aufgerufen.
+      2. Die Antwort von `/api/orders` mit Bestellungen, Positionen und Status.
+      3. Ein Entwurf des Checkout-Formulars, den die App selbst in `localStorage` gespeichert hat.
+      4. `?page=2&sort=price` auf der Produktliste.
+      5. Ein fest im Code stehendes Konfigurationsobjekt für das Dashboard.
+    goal: |
+      Für jeden Fall eine Entscheidung mit Begründung.
+    hint: |
+      Frag dich bei jedem Wert: Hat der Compiler gesehen, wie er entstanden ist? Oder kommt er von außerhalb des Programms?
+    solution:
+      lang: text
+      code: |
+        1. Keine Prüfung: Der Wert kommt aus typisiertem Code,
+           der Compiler hat ihn bis hierher verfolgt.
+        2. Schema: externe Daten, verschachtelt, viele Felder.
+           Meldungen pro Feld helfen beim Debuggen.
+        3. Prüfen (Guard oder Schema): localStorage ist außerhalb des
+           Programms. Ein alter Stand oder kaputtes JSON ist möglich.
+        4. Schema mit Coercion und Regeln: Strings aus der URL,
+           page als ganze Zahl ab 1, sort als erlaubter Wert.
+        5. Keine Laufzeitprüfung: Das Objekt steht im Code,
+           der Compiler prüft es (etwa mit satisfies).
+    explanation: |
+      Die Trennlinie ist die **Vertrauensgrenze**. Werte, deren Entstehung der Compiler gesehen hat (1, 5), sind durch die Typen geschützt. Werte, die von außerhalb des Programms kommen (2, 3, 4), sind zur Laufzeit unbekannt und brauchen eine Prüfung.
+
+      Fall 3 ist die Falle: Die App hat die Daten zwar selbst geschrieben, aber eine ältere Version, ein anderer Tab oder ein Nutzer in den DevTools kann sie geändert haben. Fall 5 prüft [as const und satisfies](/typescript/as-const-satisfies/) beim Build.
+
+      **Typische Fehler:** auch interne Funktionsaufrufe zu validieren (kostet nur Zeit) oder umgekehrt URL-Parameter mit `Number(...)` umzuwandeln und `NaN` zu übersehen.
+quiz:
+  - question: 'Welchen Typ hat `page`?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        // Aufruf mit /products?page=2
+        const page = new URLSearchParams(location.search).get('page');
+    options:
+      - '`string | null`'
+      - '`number`'
+      - '`string`'
+      - '`number | null`'
+    answer: 0
+    explanation: |
+      URL-Parameter sind immer Strings, auch wenn eine Zahl im Link steht. Und `get` liefert `null`, wenn es den Parameter nicht gibt. `number` entsteht erst durch eine Umwandlung wie `Number(page)` oder `z.coerce.number()`. `string` allein übersieht den fehlenden Parameter.
+  - question: 'Richtig oder falsch: `const user: User = await response.json();` prüft zur Laufzeit, ob die Antwort die Felder von `User` hat.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Die Annotation wird beim Kompilieren gelöscht, im JavaScript steht `const user = await response.json();`. Der Compiler prüft beim Build nur, ob `any` zu `User` passt, und `any` passt zu allem.
+  - question: 'Welche markierte Zeile meldet einen Compilerfehler?'
+    kind: Compilerfehler
+    code:
+      lang: ts
+      code: |
+        // @errors: 18048
+        import { z } from 'zod';
+        const UserSchema = z.object({ id: z.number(), fullName: z.string() });
+        declare const data: unknown;
+        // ---cut---
+        const user = UserSchema.parse(data);             // (1)
+        console.log(user.fullName);                      // (2)
+        const result = UserSchema.safeParse(data);       // (3)
+        console.log(result.data.fullName);               // (4)
+    options:
+      - '(1)'
+      - '(2)'
+      - '(3)'
+      - '(4)'
+    answer: 3
+    explanation: |
+      `parse` liefert die geprüften Daten direkt, (2) ist erlaubt. `safeParse` liefert ein Ergebnisobjekt, bei dem `data` nur im Erfolgsfall existiert. Ohne Prüfung von `result.success` ist `result.data` möglicherweise `undefined` (TS18048). (1) und (3) sind gültig, beide nehmen `unknown` an.
+  - question: 'Was gibt `UserSchema.parse(input)` zurück?'
+    kind: Codeverständnis
+    code:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        const UserSchema = z.object({ id: z.number(), fullName: z.string() });
+        const input = { id: 3, fullName: 'Ada Lovelace', passwordHash: 'x9…' };
+        const user = UserSchema.parse(input);
+    options:
+      - '`{ id: 3, fullName: ''Ada Lovelace'' }`'
+      - '`{ id: 3, fullName: ''Ada Lovelace'', passwordHash: ''x9…'' }`'
+      - 'Es wirft einen `ZodError` wegen des unbekannten Felds.'
+      - 'Dasselbe Objekt `input`, nicht kopiert.'
+    answer: 0
+    explanation: |
+      `z.object` entfernt unbekannte Felder aus dem Ergebnis, und `parse` liefert eine Kopie, nicht das Original. Durchlassen würde `z.looseObject`, ablehnen `z.strictObject`. Ein Type Guard dagegen ließe `passwordHash` im Objekt, er prüft nur und verändert nichts.
+  - question: 'Was liefert `z.coerce.number().safeParse('''')`?'
+    kind: Vorhersage
+    options:
+      - '`{ success: true, data: 0 }`'
+      - '`{ success: false, … }`, weil ein leerer String keine Zahl ist'
+      - '`{ success: true, data: NaN }`'
+      - '`{ success: true, data: '''' }`'
+    answer: 0
+    explanation: |
+      Coercion ruft zuerst `Number(input)` auf, und `Number('')` ist in JavaScript `0`. Danach prüft Zod nur noch, ob eine gültige Zahl vorliegt, und `0` ist eine. `NaN` würde Zod ablehnen (bei `'abc'`). Deshalb gehören zu umgewandelten Werten Regeln wie `.int().min(1)`.
+  - question: 'Welche Aussagen stimmen? (Mehrere Antworten)'
+    options:
+      - '`z.infer<typeof UserSchema>` existiert nur beim Build.'
+      - 'Das Schema `UserSchema` existiert zur Laufzeit als JavaScript-Objekt.'
+      - '`data as z.infer<typeof UserSchema>` prüft die Daten mit dem Schema.'
+      - 'Ein Type Guard mit `value is User` wird vom Compiler gegen das Interface `User` geprüft.'
+    answer: [0, 1]
+    explanation: |
+      `z.infer` ist ein Typ und wird gelöscht. Das Schema ist ein normaler Wert, der im JavaScript bleibt und zur Laufzeit prüft. `as` prüft nie etwas, auch nicht mit einem Zod-Typ. Und den Rumpf eines Type Guards vergleicht der Compiler nicht mit dem Interface, deshalb laufen beide leicht auseinander.
+  - question: 'Warum kompiliert die markierte Zeile nicht?'
+    kind: Compilerfehler
+    code:
+      lang: ts
+      code: |
+        // @errors: 2693
+        interface User { id: number; fullName: string }
+        declare const data: unknown;
+        // ---cut---
+        if (data instanceof User) { // markierte Zeile
+          console.log('Kunde');
+        }
+    options:
+      - '`User` ist nur ein Typ und existiert zur Laufzeit nicht.'
+      - '`instanceof` funktioniert nicht mit `unknown`.'
+      - 'Interfaces brauchen `implements`, bevor man sie prüfen kann.'
+      - '`instanceof` funktioniert nur mit primitiven Typen.'
+    answer: 0
+    explanation: |
+      Interfaces werden beim Kompilieren gelöscht. Rechts von `instanceof` muss ein Wert stehen, eine Konstruktorfunktion oder Klasse. TypeScript meldet: `'User' only refers to a type, but is being used as a value here.` (TS2693). Mit `unknown` links ist `instanceof` erlaubt, etwa `data instanceof Date`. Und `instanceof` prüft Objekte, keine primitiven Werte.
+sources:
+  - { title: 'Zod: Intro', url: 'https://zod.dev/' }
+  - { title: 'Zod: Basic usage (parse, safeParse, z.infer)', url: 'https://zod.dev/basics' }
+  - { title: 'Zod: Defining schemas (Objects, Coercion, Transforms)', url: 'https://zod.dev/api' }
+  - { title: 'Zod: Formatting errors', url: 'https://zod.dev/error-formatting' }
+  - { title: 'Zod: Release notes Zod 4', url: 'https://zod.dev/v4' }
+  - { title: 'TypeScript Handbook: Narrowing (Using type predicates)', url: 'https://www.typescriptlang.org/docs/handbook/2/narrowing.html#using-type-predicates' }
+  - { title: 'TypeScript 5.5 Release Notes (Inferred Type Predicates)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-5.html' }
+  - { title: 'Announcing TypeScript 7.1', url: 'https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/' }
+  - { title: 'MDN: Response.json()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Response/json' }
+  - { title: 'MDN: Storage.getItem()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Storage/getItem' }
+  - { title: 'MDN: URLSearchParams.get()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams/get' }
+  - { title: 'MDN: FormData.get()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/FormData/get' }
+  - { title: 'MDN: JSON.parse()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/parse' }
+  - { title: 'MDN: Number() (Number coercion)', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number#number_coercion' }
+---
+
+import Callout from '@/components/site/Callout';
+import Deeper from '@/components/site/Deeper';
+import { TsPlayground } from '@/components/react/TsPlayground';
+import { QuellenPlayground, DreiWegePlayground, CoercePlayground } from '@/components/react/demos/typescript/RuntimeSafetyPlaygrounds';
+
+## Kurz gesagt
+
+TypeScript prüft deinen Code beim Build. Im Browser läuft danach JavaScript ohne Typen. Was zur Laufzeit von außen kommt, etwa eine Antwort vom Server, hat der Compiler nie gesehen. Solche Daten musst du selbst prüfen, von Hand mit einem Type Guard oder mit einem Schema. Mit der Bibliothek Zod sieht das so aus:
+
+```ts twoslash
+import { z } from 'zod';
+declare const response: Response;
+// ---cut---
+const UserSchema = z.object({ id: z.number(), fullName: z.string() });
+type User = z.infer<typeof UserSchema>;
+
+const user = UserSchema.parse(await response.json());
+//    ^?
+```
+
+`UserSchema` beschreibt, wie ein Kunde aussehen muss. Daraus entstehen zwei Dinge: der Typ `User` für den Compiler und die Prüfung `parse`, die im Browser wirklich läuft. Passt die Antwort nicht, wirft `parse` einen Fehler, statt falsche Daten durchzulassen. Wie es dazu kommt und welche Wege es noch gibt, leiten wir in dieser Lektion Schritt für Schritt her.
+
+Nach dieser Lektion kannst du:
+
+- erklären, was Compile-Time Safety und Runtime Safety unterscheidet und warum TypeScript allein Daten von außen nicht prüft,
+- die typischen Quellen unbekannter Daten nennen (API, `localStorage`, URL-Parameter, Formulare) und sagen, welchen Typ TypeScript dort meldet,
+- unbekannte Daten mit `unknown` annehmen und von Hand mit einem Type Guard prüfen,
+- ein Zod-Schema schreiben, den Typ mit `z.infer` ableiten und `parse` und `safeParse` richtig einsetzen,
+- begründen, wann eine Annotation, ein Type Guard oder ein Schema passt.
+
+Viele frühere Lektionen haben auf diese verwiesen, wenn es um Daten von außen ging. Hier laufen die Fäden zusammen: `unknown` aus [any, unknown, never, void und Co.](/typescript/besondere-typen/), Type Erasure aus [Compiler und Typinferenz](/typescript/compiler-inferenz/) und eigene Prüfungen aus [Type Guards](/typescript/type-guards/).
+
+## Das Problem: Der Compiler sieht den Server nicht
+
+### Was der Compiler prüft
+
+Fangen wir mit dem an, was TypeScript gut kann. Schreibst du einen Kunden direkt in den Code, prüft der Compiler jedes Feld:
+
+```ts twoslash
+// @errors: 2322
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+const user: User = { id: 3, fullName: 'Ada Lovelace', email: 'ada@example.com', role: 'boss' };
+```
+
+Die Rolle `'boss'` gibt es nicht, also meldet TypeScript einen Fehler, noch bevor die App startet. Das ist **Compile-Time Safety**: Der Compiler kennt den Wert, denn er steht im Code, und vergleicht ihn mit dem Typ. Diese Sicherheit trägt durch das ganze Programm. Jede Funktion, die einen `User` bekommt, kann sich darauf verlassen, solange der Wert aus typisiertem Code stammt.
+
+### Was im Browser ankommt
+
+Jetzt kommt der Kunde nicht aus dem Code, sondern vom Server. Die Funktion sieht genauso ordentlich typisiert aus:
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+async function loadUser(id: number): Promise<User> {
+  const response = await fetch(`/api/users/${id}`);
+  const user: User = await response.json();
+  return user;
+}
+```
+
+Kein Fehler. Aber schau, was der Compiler daraus macht. Links steht dein TypeScript, rechts das JavaScript, das wirklich im Browser läuft:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">TypeScript <span>was der Compiler sieht</span></p>
+
+```ts
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+export async function loadUser(id: number): Promise<User> {
+  const response = await fetch(`/api/users/${id}`);
+  const user: User = await response.json();
+  return user;
+}
+```
+
+</div>
+<div>
+<p className="pair-label">JavaScript <span>Ausgabe von tsc 7.1</span></p>
+
+```js
+export async function loadUser(id) {
+    const response = await fetch(`/api/users/${id}`);
+    const user = await response.json();
+    return user;
+}
+```
+
+</div>
+</div>
+
+Von `User` ist nichts übrig. Das Interface, der Rückgabetyp `Promise<User>` und die Annotation `: User` sind beim Kompilieren gelöscht worden. Das nennt man **Type Erasure** ([Compiler und Typinferenz](/typescript/compiler-inferenz/)). Im Browser steht einfach „lies das JSON und gib es zurück“. Eine Prüfung, ob die Daten wirklich ein Kunde sind, gibt es nicht.
+
+### Fehlerfall: Die API antwortet anders
+
+Was passiert, wenn der Kunde mit der Nummer 3 gelöscht wurde? Der Server antwortet dann zum Beispiel mit `{ "error": "not found" }`. Das Dashboard zeigt den Namen in Großbuchstaben an:
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+declare function loadUser(id: number): Promise<User>;
+// ---cut---
+const user = await loadUser(3);
+//    ^?
+const heading = user.fullName.toUpperCase();
+```
+
+Für den Compiler ist `user` ein `User`, also hat er ein `fullName` vom Typ `string`, und `toUpperCase` ist erlaubt. Zur Laufzeit ist `user` aber das Fehlerobjekt. `user.fullName` ist `undefined`, und der Aufruf von `toUpperCase` darauf wirft einen `TypeError`. Der Fehler fällt im Browser auf, beim Nutzer, und an einer Stelle, die mit der Ursache nichts zu tun hat. Die eigentliche Ursache liegt in `loadUser`, wo die Daten ungeprüft hereinkamen.
+
+### Warum der Compiler schweigt
+
+Woher weiß TypeScript überhaupt, was `response.json()` liefert? Gar nicht. Fahr mit der Maus darüber:
+
+```ts twoslash
+declare const response: Response;
+// ---cut---
+const body = response.json();
+//    ^?
+```
+
+Der Browser kann nicht wissen, welches JSON dein Server schickt. Deshalb ist `json()` in den Typen des Browsers als `Promise<any>` deklariert. Und `any` bedeutet: „Hier prüft TypeScript nichts.“ Ein `any` darfst du jeder Variablen zuweisen, auch einer vom Typ `User`. Die Annotation `const user: User` sieht also aus wie eine Prüfung, ist aber nur eine Behauptung, die niemand kontrolliert ([any, unknown, never, void und Co.](/typescript/besondere-typen/)).
+
+Das ist kein Fehler im Design von TypeScript. Der Compiler kann nur prüfen, was er sieht, und den Server sieht er nicht.
+
+## Die Grenzen des Typsystems
+
+### Typen gibt es nur beim Build
+
+Wenn die Typen zur Laufzeit fehlen, kann man dann nicht einfach fragen, ob ein Wert ein `User` ist? Viele probieren es mit `instanceof`:
+
+```ts twoslash
+// @errors: 2693
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+declare const data: unknown;
+// ---cut---
+if (data instanceof User) {
+  console.log('Kunde');
+}
+```
+
+TypeScript lehnt das ab. `instanceof` ist ein JavaScript-Operator. Er braucht rechts einen Wert, der zur Laufzeit existiert, etwa eine Klasse. Ein Interface ist nur ein Typ und nach dem Kompilieren verschwunden. Es gibt nichts, womit man vergleichen könnte.
+
+Auch `typeof` hilft nur begrenzt. Zur Laufzeit kennt es nur die Grundtypen von JavaScript: `'string'`, `'number'`, `'boolean'`, `'object'` und ein paar weitere. Für einen Kunden, eine Bestellung und ein Fehlerobjekt liefert es überall dasselbe: `'object'`. Welche Felder darin stecken, musst du selbst nachsehen.
+
+### Die Vertrauensgrenze
+
+Daraus ergibt sich ein einfaches Bild. Dein Programm hat einen Innenbereich: Code, den der Compiler gesehen hat. Dort tragen die Typen, solange niemand `any` oder `as` benutzt. Und es gibt Stellen, an denen Daten von außen hereinkommen. Diese Stellen nennt man die **Vertrauensgrenze**:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 236" role="img" aria-labelledby="trs-boundary-title">
+    <title id="trs-boundary-title">{'Modell der Vertrauensgrenze. Links die Quellen von außen: API-Antwort, localStorage, URL-Parameter und Formular. Ihr Typ ist any oder string | null, der Inhalt ist unbekannt. In der Mitte die Grenze mit der Prüfung zur Laufzeit, durch einen Type Guard oder ein Schema. Ungültige Daten werden dort abgelehnt. Rechts der typisierte Code, zum Beispiel ein geprüfter User. Dort prüft der Compiler beim Build.'}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="10" y="18" fontSize="12" fontWeight="700">Von außen</text>
+      <rect x="6" y="28" width="112" height="28" rx="6" fill="#fdeee6" stroke="#a8380b" strokeWidth="1.3" />
+      <text x="16" y="46" fontSize="11" fontFamily="ui-monospace, monospace">response.json()</text>
+      <rect x="6" y="62" width="112" height="28" rx="6" fill="#fdeee6" stroke="#a8380b" strokeWidth="1.3" />
+      <text x="16" y="80" fontSize="11" fontFamily="ui-monospace, monospace">localStorage</text>
+      <rect x="6" y="96" width="112" height="28" rx="6" fill="#fdeee6" stroke="#a8380b" strokeWidth="1.3" />
+      <text x="16" y="114" fontSize="11" fontFamily="ui-monospace, monospace">URL-Parameter</text>
+      <rect x="6" y="130" width="112" height="28" rx="6" fill="#fdeee6" stroke="#a8380b" strokeWidth="1.3" />
+      <text x="16" y="148" fontSize="11" fontFamily="ui-monospace, monospace">FormData</text>
+      <text x="10" y="178" fontSize="11">Typ: any oder</text>
+      <text x="10" y="192" fontSize="11">string | null</text>
+      <line x1="180" y1="24" x2="180" y2="68" stroke="#c21366" strokeWidth="2" strokeDasharray="6 4" />
+      <line x1="180" y1="182" x2="180" y2="208" stroke="#c21366" strokeWidth="2" strokeDasharray="6 4" />
+      <rect x="132" y="70" width="96" height="62" rx="8" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.5" />
+      <text x="180" y="90" fontSize="11" fontWeight="700" textAnchor="middle">Prüfung zur</text>
+      <text x="180" y="104" fontSize="11" fontWeight="700" textAnchor="middle">Laufzeit</text>
+      <text x="180" y="122" fontSize="10.5" textAnchor="middle">Guard / Schema</text>
+      <path d="M120 101 L128 101" stroke="#a8380b" strokeWidth="1.6" markerEnd="url(#trs-arrow-in)" />
+      <path d="M230 101 L240 101" stroke="#0e5c4b" strokeWidth="1.6" markerEnd="url(#trs-arrow-ok)" />
+      <path d="M180 134 L180 158" stroke="#a8380b" strokeWidth="1.6" markerEnd="url(#trs-arrow-in)" />
+      <text x="180" y="174" fontSize="11" textAnchor="middle" fill="#a8380b" fontWeight="700">ungültig: Fehler</text>
+      <text x="250" y="18" fontSize="12" fontWeight="700">Im Programm</text>
+      <rect x="244" y="70" width="110" height="62" rx="8" fill="#e3f4ee" stroke="#0e5c4b" strokeWidth="1.3" />
+      <text x="254" y="92" fontSize="12" fontFamily="ui-monospace, monospace">user: User</text>
+      <text x="254" y="110" fontSize="11">geprüft, ab hier</text>
+      <text x="254" y="124" fontSize="11">gelten die Typen</text>
+      <text x="250" y="178" fontSize="11">Compiler prüft</text>
+      <text x="250" y="192" fontSize="11">beim Build</text>
+      <text x="180" y="224" fontSize="11" textAnchor="middle" fill="#5b4a63">Vertrauensgrenze</text>
+      <defs>
+        <marker id="trs-arrow-in" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#a8380b" /></marker>
+        <marker id="trs-arrow-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" /></marker>
+      </defs>
+    </g>
+  </svg>
+  <figcaption>Links weiß niemand, was ankommt. An der Grenze prüft echter JavaScript-Code. Rechts gelten die Typen, und der Compiler übernimmt.</figcaption>
+</figure>
+
+Das Ziel ist also nicht, überall zu prüfen. Das Ziel ist, **einmal an der Grenze** zu prüfen. Danach reichst du geprüfte, typisierte Daten weiter, und der Compiler sorgt im ganzen restlichen Programm für Sicherheit.
+
+### Compile-Time und Runtime im Vergleich
+
+Die beiden Arten von Sicherheit ergänzen sich. Keine ersetzt die andere:
+
+| Merkmal | Compile-Time Safety | Runtime Safety |
+|---|---|---|
+| Wann | beim Build, bevor die App läuft | während die App läuft, bei jedem Aufruf |
+| Wer prüft | der TypeScript-Compiler | dein JavaScript-Code (Guard, Schema) |
+| Was geprüft wird | Code, den der Compiler sieht | Werte, die wirklich ankommen |
+| Typische Fehler, die sie findet | Tippfehler, falsche Argumente, vergessene Fälle | falsche API-Antworten, alte Daten im Speicher, manipulierte URLs |
+| Kosten zur Laufzeit | keine, die Typen sind gelöscht | Prüfcode im Bundle und Rechenzeit pro Prüfung |
+| Wo sie endet | bei `any`, `as` und Daten von außen | dort, wo du keine Prüfung schreibst |
+
+<Callout type="interview" title="Im Interview: Ist TypeScript zur Laufzeit typsicher?">
+„Nein. TypeScript prüft beim Build und löscht dann alle Typen. Im Browser läuft normales JavaScript. Für Daten von außen, also API, `localStorage`, URL und Formulare, brauche ich eine echte Prüfung an der Grenze, mit einem Type Guard oder einem Schema. Danach kann ich mich im restlichen Code auf die Typen verlassen.“
+</Callout>
+
+## Externe Daten: wo Unbekanntes hereinkommt
+
+Die API ist nur eine von mehreren Quellen. Schauen wir uns die typischen Stellen in einem Shop an und was TypeScript dort jeweils meldet.
+
+### API-Antworten
+
+Das kennst du schon: `response.json()` liefert `Promise<any>`. Dasselbe gilt für `JSON.parse`, das ebenfalls `any` zurückgibt. Beide Funktionen kennen den Inhalt nicht, also verzichten ihre Typen auf jede Aussage. Das Gefährliche an `any` ist, dass es nicht auffällt: Du kannst es jedem Typ zuweisen, ohne dass der Compiler etwas sagt.
+
+### localStorage
+
+Der Warenkorb soll einen Neustart des Browsers überleben, deshalb speichert der Shop ihn in `localStorage`. Beim Laden fragst du ihn wieder ab:
+
+```ts twoslash
+const saved = localStorage.getItem('cart');
+//    ^?
+```
+
+`localStorage` speichert nur Strings. Gibt es den Schlüssel nicht, liefert `getItem` `null`. Den String musst du anschließend mit `JSON.parse` in ein Objekt verwandeln, und genau dabei hilft TypeScript dir mit dem `null`:
+
+```ts twoslash
+// @errors: 2345
+const saved = localStorage.getItem('cart');
+const cart = JSON.parse(saved);
+```
+
+`JSON.parse` erwartet einen String, `saved` kann aber `null` sein. tsc 7.1 meldet hier TS2769 „No overload matches this call.“ statt TS2345. Der Grund: Seine Standardbibliothek für ES2026 kennt eine zweite Signatur von `JSON.parse`. Der Kern der Meldung ist derselbe, `string | null` passt nicht zu `string`. Mit einem Ersatzwert ist der Aufruf in Ordnung:
+
+```ts twoslash
+const saved = localStorage.getItem('cart');
+const cart = JSON.parse(saved ?? '[]');
+//    ^?
+```
+
+Jetzt kompiliert es, und `cart` ist wieder `any`. Was im Speicher steht, weiß niemand: vielleicht der Warenkorb, vielleicht ein Stand aus einer älteren Version deiner App mit anderen Feldnamen, vielleicht etwas, das jemand in den DevTools geändert hat. Kaputtes JSON lässt `JSON.parse` sogar mit einem `SyntaxError` werfen.
+
+### URL-Parameter
+
+Die Produktliste merkt sich die aktuelle Seite in der Adresse, etwa `/products?page=2`. Ausgelesen wird sie mit `URLSearchParams`:
+
+```ts twoslash
+const params = new URLSearchParams(location.search);
+const page = params.get('page');
+//    ^?
+```
+
+Hier ist TypeScript ehrlich: `string | null`. Auch `?page=2` liefert den **String** `'2'`, nicht die Zahl `2`, denn eine URL besteht nur aus Text. Fehlt der Parameter, kommt `null`. Und weil jeder Nutzer die Adresse ändern kann, ist auch `?page=abc` oder `?page=-5` möglich. Wandelst du mit `Number(page)` um, bekommst du bei `'abc'` den Wert `NaN`, also „keine Zahl“, der trotzdem den Typ `number` hat.
+
+### Formulare
+
+Im Bestellformular gibt der Nutzer eine Menge ein. Liest du das Formular mit `FormData` aus, sieht es so aus:
+
+```ts twoslash
+declare const form: HTMLFormElement;
+// ---cut---
+const formData = new FormData(form);
+const quantity = formData.get('quantity');
+//    ^?
+```
+
+`FormDataEntryValue` ist `string | File`, denn ein Formularfeld kann auch eine hochgeladene Datei sein. Wie bei der URL gilt: Auch ein `<input type="number">` liefert einen String. Und `null`, wenn es kein Feld mit diesem Namen gibt.
+
+### Überblick
+
+Die vier Quellen im Vergleich:
+
+| Quelle | Was TypeScript meldet | Was wirklich ankommen kann |
+|---|---|---|
+| `response.json()` | `Promise<any>` | jedes JSON, auch Fehlerobjekte und alte Formate |
+| `JSON.parse(text)` | `any` | jedes JSON, bei kaputtem Text ein `SyntaxError` |
+| `localStorage.getItem(key)` | `string \| null` | ein String aus einer älteren App-Version oder `null` |
+| `params.get(name)` | `string \| null` | jeder Text, den jemand in die Adresse schreibt |
+| `formData.get(name)` | `FormDataEntryValue \| null` | ein String, eine Datei oder `null` |
+
+Bei `any` musst du besonders aufpassen, weil der Compiler nichts sagt. Bei `string | null` erinnert er dich wenigstens an `null`, aber nicht daran, dass im String Unsinn stehen kann.
+
+Wähle in der Demo eine Quelle und vergleiche, was der Typ sagt und was wirklich ankommen kann:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <QuellenPlayground />
+</div>
+
+## Unbekannte Daten von Hand prüfen
+
+### Grundlage: unknown statt any
+
+Der erste Schritt ist klein, aber wichtig: Du nimmst die Daten nicht als `any` an, sondern als `unknown`. Das ist der sichere Gegenspieler von `any`. Er nimmt jeden Wert an, erlaubt aber keinen Zugriff, bevor du geprüft hast:
+
+```ts twoslash
+// @errors: 18046
+async function loadUser(id: number) {
+  const response = await fetch(`/api/users/${id}`);
+  const data: unknown = await response.json();
+  return data.fullName;
+}
+```
+
+Der Fehler ist gewollt. `unknown` sagt: „Was hier drin ist, weiß ich nicht. Erst prüfen, dann benutzen.“ Damit macht der Compiler die Vertrauensgrenze sichtbar. Vorher ist jede Zeile mit `data` ein Fehler, nach einer Prüfung nicht mehr. Die Zuweisung `const data: unknown = …` funktioniert, weil `any` auch in `unknown` passt.
+
+### Prüfen mit einem Type Guard
+
+Wie prüft man nun? Mit normalem JavaScript: `typeof`, `in`, Vergleiche. Damit du die Prüfung nicht an jeder Stelle wiederholst, packst du sie in einen **Type Guard**, eine Funktion mit dem Rückgabetyp `value is User`. Wie man ihn Schritt für Schritt baut, erklärt [Type Guards](/typescript/type-guards/). Hier setzen wir ihn nur ein:
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+declare function isRecord(value: unknown): value is Record<string, unknown>;
+// ---cut---
+function isUser(value: unknown): value is User {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'number' &&
+    typeof value.fullName === 'string' &&
+    typeof value.email === 'string' &&
+    (value.role === 'admin' || value.role === 'customer')
+  );
+}
+```
+
+`isRecord` prüft, ob überhaupt ein Objekt vorliegt. Danach kommt jedes Pflichtfeld mit seinem Typ dran, die Rolle mit beiden erlaubten Werten. Gibt `isUser` `true` zurück, haben die Daten wirklich die Form eines `User`.
+
+### Den Kunden sicher laden
+
+Mit dem Guard wird `loadUser` ehrlich:
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+declare function isUser(value: unknown): value is User;
+// ---cut---
+async function loadUser(id: number): Promise<User> {
+  const response = await fetch(`/api/users/${id}`);
+  const data: unknown = await response.json();
+  if (!isUser(data)) {
+    throw new Error(`Unerwartete Antwort für Kunde ${id}`);
+  }
+  return data;
+  //     ^?
+}
+```
+
+Jetzt passiert die Prüfung genau an der Grenze. Schickt der Server `{ "error": "not found" }`, wirft `loadUser` sofort einen Fehler mit klarer Meldung. Nach dem `if` mit `throw` weiß TypeScript, dass `data` ein `User` ist. Der Rückgabetyp `Promise<User>` ist damit keine Behauptung mehr, sondern stimmt wirklich. Alle, die `loadUser` aufrufen, arbeiten mit geprüften Daten.
+
+### Fehlerfall: Guard und Interface laufen auseinander
+
+Ein Guard hat eine Schwäche, die erst mit der Zeit sichtbar wird. Ein halbes Jahr später bekommt `User` ein neues Pflichtfeld `createdAt`. Das Interface wird angepasst, der Guard nicht:
+
+```ts twoslash
+declare function isRecord(value: unknown): value is Record<string, unknown>;
+// ---cut---
+interface User { id: number; fullName: string; createdAt: string }
+
+function isUser(value: unknown): value is User {
+  return isRecord(value) &&
+    typeof value.id === 'number' && typeof value.fullName === 'string';
+}
+```
+
+Kein Fehler. Der Compiler vergleicht den Rumpf eines Guards nie mit dem Typ im Predicate. Er glaubt dir einfach, dass `value is User` stimmt. Schickt der Server `createdAt` noch nicht mit, liefert `isUser` trotzdem `true`, und `user.createdAt.slice(0, 10)` wirft später einen `TypeError`.
+
+Das Grundproblem: Es gibt zwei Beschreibungen desselben Kunden, das Interface für den Compiler und den Guard für die Laufzeit. Beide musst du von Hand synchron halten. Bei einem kleinen Typ geht das. Bei einer API mit zwanzig Typen und verschachtelten Objekten passiert es früher oder später.
+
+### Praxis: den Warenkorb aus localStorage laden
+
+Trotzdem sind Guards für kleine Fälle oft genau richtig, ganz ohne Bibliothek. Beim Warenkorb reicht ein Guard für eine Position:
+
+```ts twoslash
+interface CartItem { productId: number; quantity: number }
+declare function isRecord(value: unknown): value is Record<string, unknown>;
+// ---cut---
+function isCartItem(value: unknown): value is CartItem {
+  return isRecord(value) &&
+    typeof value.productId === 'number' && typeof value.quantity === 'number';
+}
+
+function loadCart(): CartItem[] {
+  const saved = localStorage.getItem('cart');
+  if (saved === null) return [];
+  try {
+    const data: unknown = JSON.parse(saved);
+    return Array.isArray(data) ? data.filter(isCartItem) : [];
+  } catch {
+    return []; // kaputtes JSON
+  }
+}
+```
+
+Drei Dinge können schiefgehen, und jedes ist behandelt. Gibt es keinen Eintrag, ist der Warenkorb leer. Ist der Text kein gültiges JSON, fängt `catch` den `SyntaxError`. Und ist der Inhalt keine Liste oder enthält kaputte Positionen, bleiben nur die gültigen übrig. `filter(isCartItem)` liefert dabei `CartItem[]`, weil `filter` einen Guard als Callback versteht.
+
+Probier selbst aus, was `unknown` an der Grenze ändert. Ersetze `any` durch `unknown` und sieh dir die Meldung an. Dann ergänze eine Prüfung mit `Array.isArray`:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TsPlayground
+    title="any oder unknown an der Grenze?"
+    code={`
+      interface CartItem { productId: number; quantity: number }
+
+      // Probier: unknown statt any
+      const saved: any = JSON.parse(localStorage.getItem('cart') ?? '[]');
+
+      const items: CartItem[] = saved;
+      console.log(items.length);
+    `}
+  />
+</div>
+
+Mit `any` kompiliert alles, obwohl niemand geprüft hat. Mit `unknown` meldet der Compiler die Zuweisung an `CartItem[]`, und du musst erst prüfen. Mit `Array.isArray(saved)` wird daraus allerdings nur `any[]`: Die Elemente sind dann immer noch ungeprüft, dafür brauchst du den Guard von oben.
+
+## Schema Validation mit Zod
+
+### Die Idee: eine Beschreibung, zwei Ergebnisse
+
+Das Problem mit den zwei Beschreibungen löst eine **Schema-Bibliothek**. Statt Interface und Guard getrennt zu schreiben, beschreibst du die Daten einmal als **Schema**. Ein Schema ist ein normales JavaScript-Objekt. Aus ihm entstehen beide Teile:
+
+- beim Build der TypeScript-Typ, abgeleitet aus dem Schema,
+- zur Laufzeit die Prüfung, die das Schema selbst ausführt.
+
+Weil beides aus derselben Quelle kommt, können Typ und Prüfung nicht mehr auseinanderlaufen. Die bekannteste Bibliothek dafür ist **Zod**. Die Dokumentation beschreibt sie als „TypeScript-first validation library“. Aktuell ist Zod 4, installiert wird es mit `npm install zod`. Zod setzt `strict` in der tsconfig voraus.
+
+### Ein Schema schreiben
+
+So beschreibt Zod einen Kunden:
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+const UserSchema = z.object({
+  id: z.number(),
+  fullName: z.string(),
+  email: z.email(),
+  role: z.enum(['admin', 'customer']),
+});
+```
+
+Lies es von außen nach innen. `z` ist das Objekt, über das du alles von Zod erreichst. `z.object({ … })` beschreibt ein Objekt mit genau diesen Feldern. Jedes Feld bekommt wieder ein kleines Schema: `z.number()` für eine Zahl, `z.string()` für einen String. `z.email()` ist ein String, der wie eine E-Mail-Adresse aussehen muss. `z.enum([…])` erlaubt nur die aufgezählten Strings.
+
+Wichtig: Das alles sind **Werte**, keine Typen. `UserSchema` ist eine ganz normale Konstante, die zur Laufzeit existiert und die Prüfregeln enthält. Deshalb steht es mit `const` da und nicht mit `type` oder `interface`.
+
+<Deeper title="Zod 4: z.email() statt z.string().email()">
+
+In Zod 4 sind die String-Formate wie E-Mail, UUID oder URL eigene Funktionen direkt auf `z`: `z.email()`, `z.uuid()`, `z.url()`. Die alte Schreibweise `z.string().email()` funktioniert noch, ist laut Release Notes aber veraltet (deprecated) und soll in der nächsten Hauptversion entfallen. In älteren Projekten und Tutorials begegnet sie dir noch oft.
+
+</Deeper>
+
+### Den Typ ableiten: z.infer
+
+Jetzt brauchst du den Typ `User` für den Rest des Programms. Du schreibst ihn nicht noch einmal auf, sondern lässt ihn aus dem Schema ableiten:
+
+```ts twoslash
+import { z } from 'zod';
+const UserSchema = z.object({ id: z.number(), fullName: z.string(), email: z.email(), role: z.enum(['admin', 'customer']) });
+// ---cut---
+type User = z.infer<typeof UserSchema>;
+//   ^?
+```
+
+Das ist genau der Typ, den wir bisher als Interface geschrieben haben. Schauen wir die Schreibweise genauer an. `typeof UserSchema` steht hier an einer Stelle, an der ein Typ erwartet wird. Dort heißt `typeof`: „der TypeScript-Typ dieser Variablen“, also der Typ des Schema-Objekts ([keyof und typeof](/typescript/keyof-typeof/)). `z.infer` ist ein Typ-Helfer von Zod, ein Generic, das aus diesem Schema-Typ den Typ der gültigen Daten ausrechnet.
+
+Ändert sich das Schema, ändert sich `User` automatisch mit. Bekommt `UserSchema` ein Feld `createdAt: z.string()`, hat `User` sofort `createdAt: string`, und die Prüfung kontrolliert es. Der Fehlerfall von eben ist damit ausgeschlossen.
+
+### parse: Daten oder Exception
+
+Jetzt die Prüfung. Die einfachste Methode ist `parse`:
+
+```ts twoslash
+import { z } from 'zod';
+const UserSchema = z.object({ id: z.number(), fullName: z.string(), email: z.email(), role: z.enum(['admin', 'customer']) });
+declare const data: unknown;
+// ---cut---
+const user = UserSchema.parse(data);
+//    ^?
+```
+
+`parse` nimmt jeden Wert an, der Parameter ist `unknown`. Zur Laufzeit geht es das Schema Feld für Feld durch. Passt alles, gibt `parse` die Daten zurück, und TypeScript kennt ihren Typ: genau die Form aus dem Schema. Laut Dokumentation ist das Ergebnis eine tiefe Kopie (deep clone) der Eingabe, nicht das Originalobjekt.
+
+Passt etwas nicht, gibt `parse` nichts zurück, sondern wirft einen `ZodError`. Den kannst du abfangen und auswerten:
+
+```ts twoslash
+import { z } from 'zod';
+const UserSchema = z.object({ id: z.number(), fullName: z.string(), email: z.email(), role: z.enum(['admin', 'customer']) });
+declare const data: unknown;
+// ---cut---
+try {
+  const user = UserSchema.parse(data);
+  console.log(user.fullName);
+} catch (error) {
+  if (error instanceof z.ZodError) {
+    console.log(error.issues);
+  }
+}
+```
+
+Anders als bei `User` funktioniert `instanceof` hier, denn `z.ZodError` ist eine Klasse, also ein Wert, der zur Laufzeit existiert. Im `catch` ist `error` zunächst `unknown`, deshalb die Prüfung. Was in `issues` steht, sehen wir gleich.
+
+### safeParse: ein Ergebnis statt einer Exception
+
+Nicht immer ist ein Fehler eine Ausnahme. Im Formular etwa sind falsche Eingaben normal, und du willst sie anzeigen statt zu werfen. Dafür gibt es `safeParse`. Es wirft nie, sondern gibt ein Ergebnisobjekt zurück:
+
+```ts twoslash
+import { z } from 'zod';
+const UserSchema = z.object({ id: z.number(), fullName: z.string(), email: z.email(), role: z.enum(['admin', 'customer']) });
+declare const data: unknown;
+// ---cut---
+const result = UserSchema.safeParse(data);
+if (!result.success) {
+  result.error;
+  //     ^?
+} else {
+  result.data;
+  //     ^?
+}
+```
+
+Das Ergebnis hat immer ein Feld `success`. Ist es `false`, gibt es `error` mit dem `ZodError`. Ist es `true`, gibt es `data` mit den geprüften Daten. Die Dokumentation nennt das ausdrücklich eine **Discriminated Union**: `success` ist die Eigenschaft, an der TypeScript die beiden Fälle unterscheidet ([Discriminated Unions](/typescript/discriminated-unions/)). Nach `if (!result.success)` kennt der Compiler deshalb im einen Zweig `error`, im anderen `data`.
+
+### Fehlerfall: das Ergebnis ohne Prüfung benutzen
+
+Lässt du die Prüfung von `success` weg, merkt es der Compiler:
+
+```ts twoslash
+// @errors: 18048
+import { z } from 'zod';
+const UserSchema = z.object({ id: z.number(), fullName: z.string(), email: z.email(), role: z.enum(['admin', 'customer']) });
+declare const data: unknown;
+// ---cut---
+const result = UserSchema.safeParse(data);
+console.log(result.data.fullName);
+```
+
+Solange nicht feststeht, ob die Prüfung geklappt hat, kann `data` fehlen. Hier hilft Compile-Time Safety der Runtime Safety: Der Compiler zwingt dich, den Fehlerfall zu behandeln. Die Lösung ist das `if` von oben.
+
+### Was Zod bei falschen Daten meldet
+
+Ein Type Guard sagt nur `true` oder `false`. Zod sagt dir, **was** falsch ist. Jeder Eintrag in `error.issues` nennt das Feld (`path`), die Art des Fehlers (`code`) und eine Meldung (`message`). Für eine lesbare Ausgabe gibt es `z.prettifyError(error)`. Bei der Antwort `{ "error": "not found" }` liefert sie mit Zod 4.6:
+
+```text
+✖ Invalid input: expected number, received undefined
+  → at id
+✖ Invalid input: expected string, received undefined
+  → at fullName
+✖ Invalid input: expected string, received undefined
+  → at email
+✖ Invalid option: expected one of "admin"|"customer"
+  → at role
+```
+
+Jedes fehlende Feld steht einzeln da. Schickt der Server dagegen nur `id` als String (`"3"` statt `3`), steht dort genau eine Zeile: `Invalid input: expected number, received string`, `→ at id`. Solche Meldungen gehören ins Log. Dem Nutzer zeigst du besser einen verständlichen Hinweis.
+
+### Zusätzliche Felder
+
+Was passiert, wenn der Server mehr schickt, als das Schema kennt, etwa ein Feld `passwordHash`? Das entscheidet die Art des Objekt-Schemas:
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+const Stripped = z.object({ id: z.number() });     // entfernt unbekannte Felder
+const Strict = z.strictObject({ id: z.number() }); // lehnt sie ab
+const Loose = z.looseObject({ id: z.number() });   // lässt sie durch
+```
+
+Mit `{ id: 1, x: 2 }` liefert `Stripped.parse` das Objekt `{ id: 1 }`, `Strict.parse` wirft mit der Meldung `Unrecognized key: "x"`, und `Loose.parse` gibt `{ id: 1, x: 2 }` zurück. Das normale `z.object` entfernt also alles, was es nicht kennt. Das ist meist genau richtig: Felder, die du nicht erwartest, landen gar nicht erst in deiner App. Ein Type Guard kann das nicht, er prüft nur und lässt das Objekt, wie es ist.
+
+### parse oder safeParse?
+
+Beide prüfen gleich. Der Unterschied liegt darin, wie der Fehlerfall weiterläuft:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">parse <span>falsche Daten sind ein Fehler</span></p>
+
+```ts twoslash
+import { z } from 'zod';
+const UserSchema = z.object({ id: z.number(), fullName: z.string() });
+type User = z.infer<typeof UserSchema>;
+// ---cut---
+async function loadUser(id: number): Promise<User> {
+  const response = await fetch(`/api/users/${id}`);
+  return UserSchema.parse(await response.json());
+}
+```
+
+</div>
+<div>
+<p className="pair-label">safeParse <span>falsche Daten sind ein Fall</span></p>
+
+```ts twoslash
+import { z } from 'zod';
+const UserSchema = z.object({ id: z.number(), fullName: z.string() });
+declare const data: unknown;
+declare function showProfile(name: string): void;
+declare function showNotice(text: string): void;
+// ---cut---
+const result = UserSchema.safeParse(data);
+if (result.success) {
+  showProfile(result.data.fullName);
+} else {
+  showNotice('Profil nicht verfügbar');
+}
+```
+
+</div>
+</div>
+
+Links ist eine falsche Antwort ein echter Fehler. `parse` wirft, und eine Fehlerbehandlung weiter oben, etwa ein `try`/`catch` um den Ladevorgang oder eine Fehlerseite, kümmert sich darum. Die Funktion selbst bleibt kurz. Rechts gehört der Fehlerfall zum normalen Ablauf, und du behandelst ihn direkt. Faustregel: `parse` in Ladefunktionen, deren Fehler ohnehin weiter oben landen; `safeParse` dort, wo du den Fehlerfall an Ort und Stelle zeigen willst, wie im Formular.
+
+<Callout type="interview" title="Im Interview: Was macht Zod anders als ein Type Guard?">
+„Bei Zod beschreibe ich die Daten einmal als Schema. Den Typ leite ich mit `z.infer` ab, die Prüfung macht `parse` oder `safeParse`. Typ und Prüfung können nicht auseinanderlaufen, und bei falschen Daten bekomme ich eine Meldung pro Feld. Bei einem handgeschriebenen Guard prüft der Compiler den Rumpf nie gegen das Interface.“
+</Callout>
+
+## Praxis: Zod an den Grenzen des Shops
+
+### URL-Parameter: Strings in Zahlen umwandeln
+
+Die Seitenzahl aus `?page=2` ist ein String. `z.number()` lehnt ihn deshalb immer ab, auch wenn eine gültige Zahl darin steht. Für solche Werte gibt es **Coercion**, also Umwandlung vor der Prüfung:
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+const PageSchema = z.coerce.number().int().min(1);
+
+const params = new URLSearchParams(location.search);
+const page = PageSchema.parse(params.get('page') ?? '1');
+//    ^?
+```
+
+`z.coerce.number()` ruft laut Dokumentation zuerst `Number(input)` auf und prüft dann, ob eine Zahl herauskommt. `.int()` verlangt eine ganze Zahl, `.min(1)` mindestens 1. Fehlt der Parameter, setzt `?? '1'` die erste Seite ein. Aus `'2'` wird so die Zahl `2`, und `page` hat den Typ `number`.
+
+Die Regeln hinter der Umwandlung sind wichtig, und das zeigt eine Eigenheit von JavaScript: `Number('')` ist `0`, `Number(null)` ebenfalls. Ohne `.min(1)` wäre `?page=` also eine gültige Seite 0. Probier die Varianten aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <CoercePlayground />
+</div>
+
+### Formulare: alles auf einmal prüfen
+
+Beim Bestellformular kommen mehrere Felder zusammen. `Object.fromEntries` macht aus dem `FormData` ein einfaches Objekt, und ein Schema prüft alle Felder in einem Schritt:
+
+```ts twoslash
+import { z } from 'zod';
+declare const form: HTMLFormElement;
+// ---cut---
+const OrderFormSchema = z.object({
+  productId: z.coerce.number().int(),
+  quantity: z.coerce.number().int().min(1),
+  note: z.string().max(200),
+});
+
+const result = OrderFormSchema.safeParse(Object.fromEntries(new FormData(form)));
+if (result.success) {
+  result.data;
+  //     ^?
+}
+```
+
+Die Zahlenfelder werden umgewandelt und geprüft, die Notiz muss ein String mit höchstens 200 Zeichen sein. Lädt jemand eine Datei unter dem Namen `note` hoch, scheitert `z.string()`, denn eine Datei ist kein String. Weil falsche Eingaben im Formular normal sind, steht hier `safeParse`. Die Fehler pro Feld kannst du dann direkt neben den Eingabefeldern anzeigen. Wie man Formulardaten weiter in Datenmodelle übersetzt, zeigt [Formulare und Datenmodelle](/typescript/formulare-datenmodelle/).
+
+### API: Listen und verschachtelte Objekte
+
+Bei der API spielt Zod seine Stärke aus, denn Schemas lassen sich zusammensetzen wie Typen. Eine Bestellung enthält Positionen, die Bestellliste ist ein Array von Bestellungen:
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+const CartItemSchema = z.object({ productId: z.number(), quantity: z.number().int().min(1) });
+
+const OrderSchema = z.object({
+  id: z.number(),
+  items: z.array(CartItemSchema),
+  status: z.enum(['open', 'paid', 'shipped', 'cancelled']),
+});
+type Order = z.infer<typeof OrderSchema>;
+
+async function loadOrders(): Promise<Order[]> {
+  const response = await fetch('/api/orders');
+  return z.array(OrderSchema).parse(await response.json());
+}
+```
+
+`z.array(CartItemSchema)` prüft jede Position, `z.array(OrderSchema)` jede Bestellung. Ist in der dritten Bestellung die zweite Position kaputt, nennt der Fehler genau diese Stelle als Pfad. Vergleiche das mit dem Guard `isOrder` aus [Type Guards](/typescript/type-guards/): Dort brauchtest du vier Hilfsfunktionen und ein Interface dazu.
+
+## Annotation, Guard oder Schema?
+
+### Guard und Schema nebeneinander
+
+Jetzt kennst du drei Wege, eine API-Antwort zu typisieren. Die Annotation vom Anfang prüft nichts. Die beiden ehrlichen Wege für dieselbe Aufgabe im direkten Vergleich:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Type Guard <span>von Hand, ohne Bibliothek</span></p>
+
+```ts twoslash
+declare function isRecord(value: unknown): value is Record<string, unknown>;
+// ---cut---
+interface User { id: number; fullName: string }
+
+function isUser(value: unknown): value is User {
+  return isRecord(value) &&
+    typeof value.id === 'number' &&
+    typeof value.fullName === 'string';
+}
+
+declare const data: unknown;
+if (isUser(data)) console.log(data.fullName);
+```
+
+</div>
+<div>
+<p className="pair-label">Zod-Schema <span>eine Beschreibung für beides</span></p>
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+const UserSchema = z.object({
+  id: z.number(),
+  fullName: z.string(),
+});
+type User = z.infer<typeof UserSchema>;
+
+declare const data: unknown;
+const result = UserSchema.safeParse(data);
+if (result.success) console.log(result.data.fullName);
+```
+
+</div>
+</div>
+
+Links stehen Typ und Prüfung getrennt, rechts entsteht der Typ aus der Prüfung. Für zwei Felder ist der Unterschied klein. Er wächst mit jedem Feld, jedem verschachtelten Objekt und jeder Änderung an der API.
+
+Spiel alle drei Wege mit verschiedenen Antworten des Servers durch:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <DreiWegePlayground />
+</div>
+
+### Drei Wege in einer Tabelle
+
+| Merkmal | Annotation `const user: User = …` | Type Guard `value is User` | Zod-Schema |
+|---|---|---|---|
+| Was zur Laufzeit geprüft wird | nichts | was der Rumpf prüft | jedes Feld im Schema |
+| Woher der Typ kommt | Interface | Interface, getrennt vom Guard | `z.infer` aus dem Schema |
+| Können Typ und Prüfung auseinanderlaufen? | es gibt keine Prüfung | ja, der Compiler merkt es nicht | nein |
+| Bei falschen Daten | später ein `TypeError` an anderer Stelle | `false`, du entscheidest | Exception (`parse`) oder `success: false` |
+| Fehlermeldung | keine | keine, nur `false` | pro Feld mit Pfad |
+| Zusätzliche Felder | bleiben drin | bleiben drin | werden entfernt (`z.object`) |
+| Kosten | keine | eigener Code | Abhängigkeit und Bundle-Größe |
+| Passt für | Werte aus eigenem, typisiertem Code | wenige, kleine, stabile Typen | APIs, Formulare, verschachtelte Daten |
+
+### Wann was?
+
+Die Annotation ist nicht schlecht, sie ist nur am falschen Ort. Für Werte aus deinem eigenen Code ist sie genau richtig, denn dort prüft der Compiler. An der Vertrauensgrenze ist sie wirkungslos.
+
+Ein Type Guard lohnt sich, wenn es um wenige, kleine Typen geht und du keine Abhängigkeit willst, etwa für einen Warenkorb in `localStorage`. Ein Schema lohnt sich, sobald es viele oder verschachtelte Typen gibt, Fehlermeldungen pro Feld gebraucht werden oder sich die API öfter ändert. In vielen Projekten steht deshalb an jeder API-Grenze ein Schema, und kleine Guards bleiben für Sonderfälle.
+
+<Callout type="interview" title="Im Interview: Wie sicherst du API-Daten ab?">
+„An der Grenze nehme ich die Antwort als `unknown` an und prüfe sie einmal. Für wenige kleine Typen reicht ein Type Guard. Für eine ganze API nehme ich ein Schema wie Zod, leite den Typ mit `z.infer` ab und prüfe mit `parse` oder `safeParse`. Eine Annotation oder `as` auf `response.json()` prüft dagegen nichts.“
+</Callout>
+
+## Was zur Laufzeit bleibt
+
+Bei Zod ist das anders als bei allem, was du bisher in diesem Kurs gesehen hast. Vergleiche eine kleine Datei mit Schema, Typ und Prüffunktion mit ihrer JavaScript-Ausgabe:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">TypeScript <span>was der Compiler sieht</span></p>
+
+```ts
+import { z } from 'zod';
+
+export const UserSchema = z.object({
+  id: z.number(),
+  fullName: z.string(),
+  email: z.email(),
+  role: z.enum(['admin', 'customer']),
+});
+export type User = z.infer<typeof UserSchema>;
+
+export function toUser(data: unknown): User {
+  return UserSchema.parse(data);
+}
+```
+
+</div>
+<div>
+<p className="pair-label">JavaScript <span>Ausgabe von tsc 7.1</span></p>
+
+```js
+import { z } from 'zod';
+export const UserSchema = z.object({
+    id: z.number(),
+    fullName: z.string(),
+    email: z.email(),
+    role: z.enum(['admin', 'customer']),
+});
+export function toUser(data) {
+    return UserSchema.parse(data);
+}
+```
+
+</div>
+</div>
+
+Der Typ `User` ist verschwunden, wie jeder Typ. Das Schema dagegen bleibt vollständig erhalten, denn es ist ein Wert, und der Import von `zod` auch. Genau deshalb kann es zur Laufzeit prüfen.
+
+Das hat einen Preis. Zod landet im Bundle deiner App, und jeder Aufruf von `parse` kostet etwas Rechenzeit. Für typische API-Antworten fällt das kaum ins Gewicht. Wer sehr strenge Grenzen für die Bundle-Größe hat, findet in der Dokumentation **Zod Mini**: eine Variante mit funktionaler, besser baumschüttelbarer (tree-shakable) Schreibweise, etwa `z.optional(z.string())` statt `z.string().optional()`.
+
+## Typische Fehler
+
+### Ein Typargument statt einer Prüfung
+
+Ein generischer Helfer für alle Endpunkte sieht praktisch aus:
+
+```ts twoslash
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+// ---cut---
+async function loadJson<T>(url: string): Promise<T> {
+  const response = await fetch(url);
+  return response.json();
+}
+
+const user = await loadJson<User>('/api/users/3');
+//    ^?
+```
+
+`user` ist ein `User`, aber geprüft wurde nichts. `T` steht nur im Rückgabetyp, und `any` aus `response.json()` passt zu jedem `T`. Das Typargument ist eine Type Assertion in anderer Schreibweise ([Einführung in Generics](/typescript/generics-einfuehrung/#der-typparameter-steht-nur-im-rückgabetyp)). Die ehrliche Fassung übergibt das Schema als Parameter:
+
+```ts twoslash
+import { z } from 'zod';
+const UserSchema = z.object({ id: z.number(), fullName: z.string() });
+// ---cut---
+async function loadJson<T>(url: string, schema: z.ZodType<T>): Promise<T> {
+  const response = await fetch(url);
+  return schema.parse(await response.json());
+}
+
+const user = await loadJson('/api/users/3', UserSchema);
+//    ^?
+```
+
+`z.ZodType<T>` ist der Typ „irgendein Zod-Schema, das Daten vom Typ `T` liefert“. Jetzt kommt `T` zweimal vor, im Parameter und in der Rückgabe. TypeScript leitet `T` aus dem übergebenen Schema ab, und `parse` prüft wirklich. Ein Typargument von Hand brauchst du nicht mehr.
+
+### Interface und Schema getrennt pflegen
+
+Manche Projekte behalten ihr Interface und schreiben das Schema zusätzlich. Dann sind es wieder zwei Beschreibungen. Immerhin merkt der Compiler den Unterschied, wenn du das Ergebnis von `parse` dem Interface zuweist:
+
+```ts twoslash
+// @errors: 2741
+import { z } from 'zod';
+declare const data: unknown;
+// ---cut---
+interface User { id: number; fullName: string; email: string; role: 'admin' | 'customer' }
+const UserSchema = z.object({ id: z.number(), fullName: z.string(), email: z.email() });
+
+const user: User = UserSchema.parse(data);
+```
+
+Das Schema hat `role` vergessen, also fehlt das Feld im Ergebnis. Diesmal sieht der Compiler beide Seiten, denn `parse` liefert einen echten Typ und kein `any`. Steht dort aber `as User`, ist auch dieser Hinweis weg. Am einfachsten ist es, das Interface zu streichen und `type User = z.infer<typeof UserSchema>` zu schreiben.
+
+### Nur den Typ von Zod benutzen
+
+```ts twoslash
+import { z } from 'zod';
+const UserSchema = z.object({ id: z.number(), fullName: z.string() });
+declare const response: Response;
+// ---cut---
+type User = z.infer<typeof UserSchema>;
+const user = (await response.json()) as User;
+```
+
+Das sieht nach Zod aus, ist aber nur `as`. `z.infer` liefert einen Typ, und Typen prüfen nichts. Geprüft wird ausschließlich dort, wo `parse` oder `safeParse` aufgerufen wird. Ein guter Blick im Code-Review: Wo kommen Daten herein, und steht dort ein Aufruf des Schemas?
+
+### Überall prüfen statt an der Grenze
+
+Das Gegenteil kommt auch vor: Jede Komponente ruft `UserSchema.parse` auf den Kunden auf, den sie bekommt, „zur Sicherheit“. Das kostet bei jedem Rendern Rechenzeit und verteilt die Prüfregeln über das Projekt. Prüfe einmal, direkt dort, wo die Daten hereinkommen, und reiche dann den geprüften Typ weiter. Innerhalb deines Codes übernimmt der Compiler.
+
+## Für Fortgeschrittene
+
+### z.input und z.output
+
+Bisher war der Typ vor und nach der Prüfung derselbe. Mit Umwandlungen ist das anders. Ein Preisfeld im Formular liefert Euro als String, die App rechnet in Cent:
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+const PriceSchema = z.string().transform((value) => Math.round(Number(value) * 100));
+
+type PriceIn = z.input<typeof PriceSchema>;
+//   ^?
+type PriceOut = z.output<typeof PriceSchema>;
+//   ^?
+```
+
+`transform` hängt eine Umwandlung an die Prüfung an. Hinein geht ein String, heraus kommt eine Zahl. `z.input` ist der Typ, den das Schema annimmt, `z.output` der Typ, den es liefert. `z.infer` ist dasselbe wie `z.output`. Bei `z.coerce.number()` ist der Eingabetyp übrigens `unknown`, denn die Umwandlung nimmt alles an. Brauchst du den Eingabetyp, etwa für die Werte eines Formulars vor dem Absenden, ist `z.input` der richtige Helfer.
+
+### Asynchrone Prüfungen
+
+Manche Prüfungen sind asynchron, zum Beispiel eine eigene Regel, die beim Server nachfragt, ob eine E-Mail-Adresse schon vergeben ist. Enthält ein Schema solche Teile, musst du laut Dokumentation `parseAsync` oder `safeParseAsync` statt `parse` und `safeParse` verwenden. Beide liefern ein Promise mit demselben Ergebnis.
+
+<Deeper title="Fehler für Formulare aufbereiten: z.flattenError">
+
+Für Formulare mit flachen Feldern ist `z.flattenError(error)` praktisch. Es liefert ein Objekt mit `formErrors` (Fehler, die das ganze Objekt betreffen) und `fieldErrors` (Fehler pro Feld als Array von Meldungen). Für das Bestellformular mit `quantity: '0'` steht dann unter `fieldErrors.quantity` die Meldung `Too small: expected number to be >=1`. Für verschachtelte Daten gibt es `z.treeifyError`, dessen Ergebnis dieselbe Struktur hat wie das Schema. Beides beschreibt die Seite „Formatting errors“ der Zod-Dokumentation.
+
+</Deeper>
+
+## Wie es weitergeht
+
+- **Den ganzen API-Client:** Fetch, Fehlerbehandlung, Result Types und Runtime Validation zusammen in [Typsichere API-Kommunikation](/typescript/api-kommunikation/).
+- **Formulare und Modelle:** Formularwerte prüfen und in Create- und Update-Modelle übersetzen in [Formulare und Datenmodelle](/typescript/formulare-datenmodelle/).
+- **Behaupten statt prüfen:** Wann `as` vertretbar ist und welche sicheren Alternativen es gibt, in [Type Assertions](/typescript/type-assertions/).
+- **Prüfen, das abbricht:** Assertion Functions mit `asserts value is User` in [Assertion Functions und Nullability](/typescript/assertion-nullability/).
