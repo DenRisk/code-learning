@@ -316,7 +316,7 @@ export function EnumAlternativenPlayground() {
         }
         note={
           <>
-            Echte Ausgabe von tsc 7.0 (ohne Modulzeile), unminifiziert.
+            Echte Ausgabe von tsc 7.1 (ohne Modulzeile), unminifiziert.
           </>
         }
       />

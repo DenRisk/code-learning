@@ -9,7 +9,7 @@ import '../../../../styles/demos/ts-discriminated-unions.css';
  * Drei kleine Demos für typescript/discriminated-unions (Shop-Admin: Ladezustand der Bestellliste).
  * Hier läuft kein Compiler. Alle angezeigten Typen und Fehlermeldungen sind vorher mit dem echten
  * Compiler erzeugt: TypeScript 6.0.3 mit stableTypeOrdering über Twoslash (Typen wie `// ^?`) und
- * tsc 7.0.2 (Fehler, erste Zeile der Meldung), strict, Dezember 2026. Beide lieferten dieselben Texte.
+ * tsc 7.0.2 und 7.1.2 (Fehler, erste Zeile der Meldung), strict, Dezember 2026. Alle lieferten dieselben Texte.
  */
 
 /* ------------------------------------------------------------------------------------------ */
@@ -144,7 +144,7 @@ interface Outcome {
   why: string;
 }
 
-/** Ergebnisse mit dem Zustand refreshing (Compiler: tsc 7.0.2 und 6.0.3, erste Zeile) */
+/** Ergebnisse mit dem Zustand refreshing (Compiler: tsc 7.1.2, 7.0.2 und 6.0.3, erste Zeile) */
 const WITH_REFRESHING: Record<Guard, Outcome> = {
   none: {
     error: "TS2366: Function lacks ending return statement and return type does not include 'undefined'.",

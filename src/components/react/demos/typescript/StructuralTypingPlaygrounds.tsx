@@ -7,8 +7,8 @@ import '../../../../styles/demos/ts-structural-typing.css';
 
 /*
  * Zwei kleine Modelle für typescript/structural-typing. Hier läuft kein Compiler.
- * Jede angezeigte Meldung wurde geprüft: mit `tsc` 6.0.3 (strict, stableTypeOrdering) und `tsc` 7.0.2 (strict),
- * Dezember 2026, die Laufzeitausgabe mit Node.js. Wo 6.0 und 7.0 verschieden melden, stehen beide da.
+ * Jede angezeigte Meldung wurde geprüft: mit `tsc` 6.0.3 (strict, stableTypeOrdering), `tsc` 7.0.2 und 7.1.2 (strict),
+ * Dezember 2026, die Laufzeitausgabe mit Node.js. 7.0 und 7.1 melden gleich; wo 6.0 abweicht, stehen beide da.
  * 1. Passt das? Wert und Übergabe wählen, Eigenschaften und Compilermeldung ablesen.
  * 2. Was geht über die Leitung? Rückgabe als PublicUser: Compiler zufrieden, JSON trotzdem zu groß.
  */
@@ -34,7 +34,7 @@ interface Case {
   error60?: Partial<Record<Mode, string>>;
 }
 
-const MISSING_70 = (src: string) => `TS2741: Property 'price' is missing in type '${src}' but required in type 'PriceTag'.`;
+const MISSING_71 = (src: string) => `TS2741: Property 'price' is missing in type '${src}' but required in type 'PriceTag'.`;
 const MISSING_60 = `TS2345, diese Meldung als Detail`;
 
 const CASES: Record<CaseId, Case> = {
@@ -64,7 +64,7 @@ const CASES: Record<CaseId, Case> = {
     target: { name: ['ok', 'string'], price: ['missing', 'fehlt'] },
     extra: ['prise'],
     error: {
-      variable: MISSING_70('{ name: string; prise: number; }'),
+      variable: MISSING_71('{ name: string; prise: number; }'),
       literal:
         "TS2561: Object literal may only specify known properties, but 'prise' does not exist in type 'PriceTag'. Did you mean to write 'price'?",
     },
@@ -76,8 +76,8 @@ const CASES: Record<CaseId, Case> = {
     target: { name: ['ok', 'string'], price: ['missing', 'fehlt'] },
     extra: [],
     error: {
-      variable: MISSING_70('{ name: string; }'),
-      literal: MISSING_70('{ name: string; }'),
+      variable: MISSING_71('{ name: string; }'),
+      literal: MISSING_71('{ name: string; }'),
     },
     error60: { variable: MISSING_60, literal: MISSING_60 },
   },
@@ -182,7 +182,7 @@ export function PasstDasPlayground() {
               ))}
             </ul>
             <div className="tsst-pane" data-state={err ? 'bad' : 'ok'}>
-              <p className="tsst-pane-head">Compiler (TypeScript 7.0)</p>
+              <p className="tsst-pane-head">Compiler (TypeScript 7.1)</p>
               <p className="tsst-msg">{err ?? 'kein Fehler'}</p>
               {err60 ? <p className="tsst-msg tsst-muted">6.0: {err60}</p> : null}
             </div>
@@ -193,7 +193,7 @@ export function PasstDasPlayground() {
             <p>{summaryFor(c, mode)}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft (6.0 und 7.0).</>}
+        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft (6.0 und 7.1).</>}
       />
     </div>
   );

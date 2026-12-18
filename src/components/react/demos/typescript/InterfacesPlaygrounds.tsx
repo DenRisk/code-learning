@@ -9,7 +9,7 @@ import '../../../../styles/demos/ts-interfaces.css';
  * Zwei kleine Modelle für typescript/interfaces. Hier läuft kein Compiler.
  * Jede angezeigte Eigenschaft und jede Fehlermeldung wurde geprüft: mit der Compiler-API
  * (TypeScript 6.0.3, strict, stableTypeOrdering) für alle Kombinationen und stichprobenartig
- * mit `tsc` 7.0.2 (strict), Dezember 2026. Die Kernfälle stehen zusätzlich als Twoslash in der Lektion.
+ * mit `tsc` 7.0.2 und 7.1.2 (strict), Dezember 2026. Die Kernfälle stehen zusätzlich als Twoslash in der Lektion.
  * 1. extends: Was erbt Admin, wann meldet der Compiler einen Konflikt?
  * 2. Declaration Merging: Mehrere Deklarationen von User werden zu einer.
  */

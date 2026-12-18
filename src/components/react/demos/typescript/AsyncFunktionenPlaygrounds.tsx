@@ -9,7 +9,7 @@ import '../../../../styles/demos/ts-async-funktionen.css';
  * Drei kleine Demos für typescript/async-funktionen (Shop: Bestelldetailseite).
  * Hier läuft kein Compiler, kein Netzwerk und kein Besuchercode. Die Zeiten sind frei gewählt
  * (Modell). Alle angezeigten Typen sind vorher mit dem echten Compiler erzeugt (TypeScript 6.0.3
- * mit stableTypeOrdering über Twoslash in der Lektion, dieselben Fälle mit tsc 7.0.2, strict,
+ * mit stableTypeOrdering über Twoslash in der Lektion, dieselben Fälle mit tsc 7.0.2 und 7.1.2, strict,
  * Dezember 2026). Das Laufzeitverhalten von Promise.all / Promise.allSettled folgt MDN.
  */
 
@@ -137,7 +137,7 @@ const OUTCOME_OPTIONS = [
   { value: 'fail', label: 'abgelehnt (503)' },
 ] as const;
 
-/** Geprüft mit Twoslash (Lektion Schritt 5 und 7) */
+/** Geprüft mit Twoslash (Lektion: „Ein Tuple als Ergebnis“ und „Ein Ergebnis pro Position“) */
 const RESULT_TYPE: Record<Combinator, string> = {
   all: '[User, Product[]]',
   allSettled: '[PromiseSettledResult<User>, PromiseSettledResult<Product[]>]',
@@ -271,7 +271,7 @@ const GUARD_LINES = [
   '}',
 ];
 
-/** Zeile in GUARD_LINES, Typ von error dort (Twoslash, Lektion Schritt 6), angezeigter Text */
+/** Zeile in GUARD_LINES, Typ von error dort (Twoslash, Lektion: „Praxis: eine Funktion für Fehlermeldungen“), angezeigter Text */
 const GUARD_RESULT: Record<Thrown, { line: number; type: string; shown: string }> = {
   http404: { line: 1, type: 'HttpError', shown: 'Bestellung nicht gefunden' },
   typeError: { line: 2, type: 'Error', shown: 'Failed to fetch' },

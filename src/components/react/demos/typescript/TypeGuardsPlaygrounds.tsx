@@ -298,7 +298,7 @@ const SAMPLE_OPTIONS = (Object.keys(SAMPLES) as SampleId[]).map((id) => ({ value
 
 const GUARD_CODE: Record<GuardVersion, string> = {
   lax: `function isUser(value: unknown): value is User {\n  return typeof value === 'object' && value !== null\n    && 'id' in value;\n}`,
-  strict: `function isUser(value: unknown): value is User {\n  return isRecord(value) && …; // alle Felder, Schritt 4\n}`,
+  strict: `function isUser(value: unknown): value is User {\n  return isRecord(value) && …; // jedes Pflichtfeld\n}`,
 };
 
 /* Dieselben Prüfungen als echtes JavaScript (die Ausgabe von tsc ohne Typen) */

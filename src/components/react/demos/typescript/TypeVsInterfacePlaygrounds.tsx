@@ -8,7 +8,7 @@ import '../../../../styles/demos/ts-type-vs-interface.css';
 /*
  * Zwei kleine Modelle für typescript/type-vs-interface. Hier läuft kein Compiler.
  * Jede angezeigte Meldung und jeder Typ wurde geprüft: mit Twoslash in der Lektion (TypeScript 6.0.3,
- * strict, stableTypeOrdering) und mit `tsc` 7.0.2 (strict), Dezember 2026.
+ * strict, stableTypeOrdering) und mit `tsc` 7.0.2 und 7.1.2 (strict), Dezember 2026.
  * 1. type oder interface? Was lässt sich womit ausdrücken?
  * 2. extends oder &? Was passiert bei einem Konflikt?
  */

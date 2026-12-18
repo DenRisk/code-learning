@@ -9,7 +9,7 @@ import '../../../../styles/demos/ts-assertion-nullability.css';
  * Drei kleine Demos für typescript/assertion-nullability (Shop: Checkout-Seite).
  * Hier läuft kein Compiler und kein Besuchercode. Alle angezeigten Typen und Meldungen sind vorher
  * mit dem echten Compiler erzeugt (TypeScript 6.0.3 mit stableTypeOrdering über Twoslash, dieselben
- * Fälle mit tsc 7.0.2, strict, Dezember 2026). Die Laufzeitwerte folgen den JavaScript-Regeln für
+ * Fälle mit tsc 7.0.2 und 7.1.2, strict, Dezember 2026). Die Laufzeitwerte folgen den JavaScript-Regeln für
  * ?. und ?? (MDN); die TypeError-Texte sind die von Chrome (V8).
  */
 

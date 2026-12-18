@@ -9,7 +9,7 @@ import '../../../../styles/demos/ts-funktionen-fortgeschritten.css';
  * Drei kleine Demos für typescript/funktionen-fortgeschritten (Bestellliste im Admin-Dashboard).
  * Hier läuft kein Compiler. Alle angezeigten Typen und Meldungen sind vorher mit dem echten
  * Compiler erzeugt (TypeScript 6.0.3 mit stableTypeOrdering über Twoslash, Fehlercodes zusätzlich
- * mit tsc 7.0.2, strict, Dezember 2026).
+ * mit tsc 7.0.2 und 7.1.2, strict, Dezember 2026).
  * Laufzeitergebnisse: Die gezeigten Callbacks bzw. Aufrufe sind fester Code in dieser Datei und
  * werden auf festen Beispieldaten wirklich ausgeführt (keine Eingaben der Besucher).
  */

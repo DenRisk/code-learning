@@ -8,7 +8,7 @@ import '../../../../styles/demos/ts-objekte-typisieren.css';
 /*
  * Zwei kleine Modelle für typescript/objekte-typisieren. Hier läuft kein Compiler.
  * Jeder angezeigte Typ und jede Fehlermeldung wurde geprüft: mit Twoslash (TypeScript 6.0.3, strict,
- * stableTypeOrdering) und stichprobenartig mit `tsc` 7.0.2 (strict), Dezember 2026.
+ * stableTypeOrdering) und mit `tsc` 7.1.2 (strict, alle Meldungen gleich), Dezember 2026.
  * Die Laufzeitwerte mit Node.js.
  * 1. Modifikatoren: Was erlauben `salePrice: number`, `salePrice?: number`, `| undefined` und `readonly`?
  * 2. Index Signature: Lagerbestand per SKU nachschlagen, Compiler und Laufzeit nebeneinander.

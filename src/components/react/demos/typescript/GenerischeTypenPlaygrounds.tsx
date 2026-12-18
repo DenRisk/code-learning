@@ -8,7 +8,7 @@ import '../../../../styles/demos/ts-generische-typen.css';
 /*
  * Drei kleine Modelle für typescript/generische-typen. Hier läuft kein Compiler.
  * Jeder angezeigte Typ und jede Meldung wurde geprüft: mit Twoslash in der Lektion (TypeScript 6.0.3,
- * strict, stableTypeOrdering) und mit `tsc` 7.0.2 (strict) im Prüfordner, Dezember 2026.
+ * strict, stableTypeOrdering) und mit `tsc` 7.0.2 und 7.1.2 (strict) im Prüfordner, Dezember 2026.
  * Die eingesetzten Formen (Paginated<User> usw.) sind per Equal-Prüfung mit dem Compiler verglichen.
  * 1. Vorlage und Typargument: Was entsteht aus Paginated<T>, ApiResponse<T>, Result<T, E = Error>?
  * 2. Typargumente und Defaults: Wie viele Argumente braucht Result?

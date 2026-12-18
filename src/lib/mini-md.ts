@@ -2,7 +2,16 @@
 // Kann: Absätze, Listen ("- " und "1. "), `code`, **fett**, *kursiv* und [Links](/pfad/).
 // HTML im Text wird immer maskiert. Damit kann ein Tippfehler im Frontmatter die Seite nicht kaputt machen.
 
+import { topics } from '@/data/topics';
+import { getLesson } from './content';
+
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
+
+/** Zeigt der Pfad auf eine Lektion, die erst geplant ist? (wie MdxLink in mdx-components.tsx) */
+function isPlannedLesson(href: string): boolean {
+  const m = /^\/([a-z0-9-]+)\/([a-z0-9-]+)\/?(?:#.*)?$/.exec(href);
+  return !!m && topics.some((t) => t.id === m[1]) && !getLesson(m[1], m[2]);
+}
 
 const escapeHtml = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -20,7 +29,10 @@ export function mdInline(text: string): string {
   // Code zuerst herausnehmen, damit * oder [ darin nicht als Formatierung gelten
   let out = escapeHtml(text).replace(/`([^`]+)`/g, (_, c: string) => `\u0000${codes.push(`<code>${c}</code>`) - 1}\u0000`);
   out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (all, label: string, href: string) => {
-    const h = linkHref(href.replace(/&amp;/g, '&'));
+    const raw = href.replace(/&amp;/g, '&');
+    // Link auf eine geplante Lektion: Text mit Hinweis statt eines 404-Links
+    if (isPlannedLesson(raw)) return `<span class="link-planned">${label} <span class="related-soon">geplant</span></span>`;
+    const h = linkHref(raw);
     return h ? `<a href="${escapeHtml(h)}">${label}</a>` : all;
   });
   out = out

@@ -8,8 +8,8 @@ import '../../../../styles/demos/ts-funktionen-typisieren.css';
 /*
  * Drei kleine Modelle für typescript/funktionen-typisieren. Hier läuft kein Compiler.
  * Jede angezeigte Signatur, jeder Typ und jede Meldung wurde für alle Kombinationen geprüft:
- * mit der Compiler-API (TypeScript 6.0.3, strict, stableTypeOrdering) und mit `tsc` 7.0.2 (strict),
- * Dezember 2026. Beide melden dieselben Codes und Texte. Die Kernfälle stehen zusätzlich als Twoslash in der Lektion.
+ * mit der Compiler-API (TypeScript 6.0.3, strict, stableTypeOrdering) und mit `tsc` 7.0.2 und 7.1.2 (strict),
+ * Dezember 2026. Alle melden dieselben Codes und Texte. Die Kernfälle stehen zusätzlich als Twoslash in der Lektion.
  * Was „zur Laufzeit“ angezeigt wird, berechnet diese Komponente im Browser mit echtem JavaScript
  * (filter, includes, sort) auf den Beispieldaten. Eingaben der Besucher werden nie ausgeführt.
  * 1. Optional, Default oder | undefined: was Aufrufer dürfen und welchen Typ query innen hat

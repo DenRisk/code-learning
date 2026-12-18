@@ -9,7 +9,7 @@ import '../../../../styles/demos/ts-einfuehrung.css';
  * Zwei kleine Modelle für typescript/einfuehrung (Shop-Beispiel: User, Order).
  * Hier läuft kein Compiler. Alle angezeigten Compilerergebnisse sind geprüft (Dezember 2026):
  * - TS2339 "Property 'name' does not exist on type 'User'." (Twoslash in der Lektion und tsc 7.0.2)
- * - res.json() hat den Typ any (Twoslash in der Lektion, Schritt 7), darum meldet tsc beim
+ * - res.json() hat den Typ any (Twoslash in der Lektion, „Die Grenzen von TypeScript“), darum meldet tsc beim
  *   API-Fall nichts.
  * - Die JavaScript-Ausgabe ist wörtlich die von tsc 7.0.2 mit Standardoptionen (Modul-Datei),
  *   auch mit Typfehler (noEmitOnError ist standardmäßig aus, tsc endet mit Code 2).

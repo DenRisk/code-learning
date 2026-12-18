@@ -48,12 +48,12 @@ const VALUES: Record<ValueId, ValueCase> = {
   row: {
     label: 'Importzeile',
     name: 'row',
-    literal: "['A-100', 2, 12.5]",
-    annotation: '[sku: string, menge: number, preis: number]',
+    literal: "['A-100', 2, 1299]",
+    annotation: '[sku: string, quantity: number, price: number]',
     type: {
       plain: '(string | number)[]',
-      annotated: '[sku: string, menge: number, preis: number]',
-      const: 'readonly ["A-100", 2, 12.5]',
+      annotated: '[sku: string, quantity: number, price: number]',
+      const: 'readonly ["A-100", 2, 1299]',
     },
     kind: { plain: 'Array', annotated: 'Tuple', const: 'readonly Tuple' },
     why: {
@@ -173,8 +173,8 @@ interface TypeCase {
 const TYPES: Record<TypeId, TypeCase> = {
   arr: { label: 'string[]', decl: 'string[]', init: "['B-200', 'A-100']", isTuple: false },
   roArr: { label: 'readonly string[]', decl: 'readonly string[]', init: "['B-200', 'A-100']", isTuple: false },
-  tup: { label: 'Tuple', decl: '[string, number, number]', init: "['A-100', 2, 12.5]", isTuple: true },
-  roTup: { label: 'readonly Tuple', decl: 'readonly [string, number, number]', init: "['A-100', 2, 12.5]", isTuple: true },
+  tup: { label: 'Tuple', decl: '[string, number, number]', init: "['A-100', 2, 1299]", isTuple: true },
+  roTup: { label: 'readonly Tuple', decl: 'readonly [string, number, number]', init: "['A-100', 2, 1299]", isTuple: true },
 };
 
 interface OpCase {
@@ -205,7 +205,7 @@ const OPS: Record<OpId, OpCase> = {
       tup: null,
       roTup: "TS2540: Cannot assign to '0' because it is a read-only property.",
     },
-    runtime: { arr: "x: ['C-300', 'A-100']", tup: "x: ['C-300', 2, 12.5]" },
+    runtime: { arr: "x: ['C-300', 'A-100']", tup: "x: ['C-300', 2, 1299]" },
   },
   push: {
     label: 'x.push(…)',
@@ -216,7 +216,7 @@ const OPS: Record<OpId, OpCase> = {
       tup: null,
       roTup: "TS2339: Property 'push' does not exist on type 'readonly [string, number, number]'.",
     },
-    runtime: { arr: "x: ['B-200', 'A-100', 'C-300']", tup: "x: ['A-100', 2, 12.5, 'C-300'], length 4" },
+    runtime: { arr: "x: ['B-200', 'A-100', 'C-300']", tup: "x: ['A-100', 2, 1299, 'C-300'], length 4" },
   },
   sort: {
     label: 'x.sort()',
@@ -227,14 +227,14 @@ const OPS: Record<OpId, OpCase> = {
       tup: null,
       roTup: "TS2339: Property 'sort' does not exist on type 'readonly [string, number, number]'.",
     },
-    runtime: { arr: "x: ['A-100', 'B-200'] (sortiert x selbst)", tup: "x: [12.5, 2, 'A-100'] (sortiert als Strings)" },
+    runtime: { arr: "x: ['A-100', 'B-200'] (sortiert x selbst)", tup: "x: [1299, 2, 'A-100'] (sortiert als Strings)" },
   },
   toSorted: {
     label: 'x.toSorted()',
     code: 'const sorted = x.toSorted();',
     compile: { arr: null, roArr: null, tup: null, roTup: null },
     resultType: { arr: 'string[]', roArr: 'string[]', tup: '(string | number)[]', roTup: '(string | number)[]' },
-    runtime: { arr: "sorted: ['A-100', 'B-200'], x unverändert", tup: "sorted: [12.5, 2, 'A-100'], x unverändert" },
+    runtime: { arr: "sorted: ['A-100', 'B-200'], x unverändert", tup: "sorted: [1299, 2, 'A-100'], x unverändert" },
   },
   length: {
     label: 'x.length = 0',

@@ -9,11 +9,11 @@ Kursplan: `src/data/curriculum/typescript.ts` (16 Kategorien, 48 Lektionen).
 - Lernpfad und Nachschlagewerk zugleich: Jede Lektion muss auch einzeln verständlich sein (Begriffe beim ersten Auftreten kurz erklären, sonst verlinken).
 - Frameworkunabhängig: keine Angular- oder React-Beispiele (dafür gibt es eigene Themen; dorthin darf verlinkt werden).
 - JavaScript ist als Thema geplant, hat aber noch keine Lektionen. Nötiges JS-Wissen in ein, zwei Sätzen erklären.
-- Grundlage ist die aktuelle stabile Version (TypeScript 7.0, Dezember 2026) mit `strict: true`. Hängt ein Beispiel von einer Compileroption ab, steht das dabei. Versionsabhängige Features tragen „neu in 5.x“ oder Ähnliches.
+- Grundlage ist die aktuelle stabile Version (TypeScript 7.1, seit 17. Dezember 2026) mit `strict: true`. Hängt ein Beispiel von einer Compileroption ab, steht das dabei. Versionsabhängige Features tragen „neu in 5.x“ oder Ähnliches.
 
 ## Aufbau einer TypeScript-Lektion
 
-Der Aufbau folgt `docs/DIDAKTIK.md` (vier Stufen, ein durchgehendes Beispiel). Dazu kommt:
+Der Aufbau folgt dem Abschnitt **Erklärstil** unten; er geht `docs/DIDAKTIK.md` vor, wo sich beide widersprechen. Dazu kommt:
 
 1. **Lernziele** am Anfang: drei bis fünf Punkte „Nach dieser Lektion kannst du …“ in der ersten `##`-Sektion.
 2. **Problem aus dem Entwickleralltag** zuerst, dann das Konzept als Lösung. Bei komplexen Themen die Entwicklung zeigen: einfache Lösung → Problem → naive Lösung (oft `any`) → was dabei verloren geht → das Konzept → Details → Constraints oder Erweiterung → realistischer Anwendungsfall.
@@ -21,6 +21,37 @@ Der Aufbau folgt `docs/DIDAKTIK.md` (vier Stufen, ein durchgehendes Beispiel). D
 4. **Compile-Time und Runtime** immer getrennt benennen. Typen existieren nach dem Kompilieren nicht mehr (Type Erasure). Wo es hilft, den erzeugten JavaScript-Code zeigen.
 5. Interviewrelevante Stellen dezent markieren: `<Callout type="interview">` mit ein, zwei Sätzen, wie man es im Gespräch sagt.
 6. Am Ende über das Frontmatter: Übungen, Interviewfragen, Zusammenfassung, Wissenstest.
+
+## Erklärstil (verbindlich ab 18.12.2026)
+
+Der Nutzer fand die ersten 20 TypeScript-Lektionen zu knapp und zu schematisch: „Die vorherige Darstellung und Struktur der Lektionen hat mir besser gefallen.“ Vorbild sind die ursprünglichen Lektionen der Plattform (z. B. `css/flexbox-grundlagen`): ein kurzer Einstieg, Abschnitte nach Themen benannt, viel erklärender Fließtext zwischen kleinen Codeblöcken, Vergleiche als Tabelle oder Schlecht/Gut. Die Lektionen sollen sich anfühlen wie persönlicher Unterricht durch einen erfahrenen Kollegen.
+
+**Sprache**
+- Kurze Sätze, keine Verschachtelung, natürlich und persönlich mit „du“. Wie ein Kollege, der einem anderen Entwickler etwas erklärt: nicht kindlich, keine übertriebenen Metaphern.
+- Der Leser kann programmieren, sieht das TypeScript-Konzept aber zum ersten Mal. Fachbegriffe erklären, **bevor** sie benutzt werden.
+- Nicht: „Generics ermöglichen die Erstellung wiederverwendbarer Komponenten unter Beibehaltung der Typsicherheit.“ Sondern: „Stell dir vor, du möchtest eine Funktion schreiben, die einen Wert entgegennimmt und wieder zurückgibt. Für einen String ist das einfach: …“
+
+**Erklären statt definieren**
+- Zu jedem neuen Konzept, soweit es passt: Was bedeutet das? Warum brauche ich das? Welches Problem habe ich ohne? Wie funktioniert es? Wie liest TypeScript diesen Code? Warum funktioniert die Lösung? Was passiert, wenn ich etwas ändere? Wann nehme ich das im Projekt, wann nicht?
+- Keine Gedankenschritte überspringen, auch scheinbar selbstverständliche nicht. Erst das Problem, dann die Lösung; der Leser soll immer sehen, warum der nächste Schritt sinnvoll ist.
+- Code wird im Fließtext erklärt: ein, zwei Sätze davor (was wir vorhaben), danach die Erklärung der wichtigen Stellen (Schreibweise, welcher Typ abgeleitet wird, welches Ergebnis, warum der Fehler entsteht, wie man ihn behebt). **Keine** „Zeile n:“-Listen und kein `code-num` mehr.
+- Keine reinen Aufzählungen von Informationen. Listen nur für echte Aufzählungen (Lernziele, Entscheidungskriterien).
+
+**Mehr Beispiele, steigend**
+- Pro größerem Konzept mehrere kleine Beispiele: **Grundlagen** (nur das neue Konzept) → **Erweiterung** (was ändert sich?) → **Fehlerfall** (typische falsche Verwendung, warum sie scheitert, wie man sie behebt) → **Praxis** (realistischer Fall aus der Webentwicklung). Bei schwierigen Themen mehr.
+- Jeder Codeblock führt höchstens **ein** neues Konzept ein und bekommt eine Erklärung. Lieber drei Blöcke mit 4 Zeilen als einer mit 15.
+- Die Beispiel-Domäne (unten) bleibt; ein durchgehendes Beispiel ist erlaubt, aber kein Zwang. Keine starre Schablone: Jede Lektion darf anders aufgebaut sein, wenn das Thema es verlangt.
+
+**Vergleiche**
+- Ähnliche Konzepte direkt gegenüberstellen (z. B. any/unknown, type/interface, Union/Intersection, void/never, null/undefined, as/satisfies, Generic/Union, Partial/Pick/Omit, Annotation/Inferenz, Compile Time/Runtime): Tabelle, gegenübergestellter Code (`CodeCompare` für Schlecht/Gut, `pair-compare` für zwei Varianten), konkrete Einsatzfälle, Vor- und Nachteile, typische Missverständnisse und **warum** man sich in einer Situation für eine Variante entscheidet.
+
+**Aufbau**
+- Einstieg `## Kurz gesagt`: zwei, drei Sätze plus ein Mini-Beispiel, danach drei bis fünf Lernziele („Nach dieser Lektion kannst du …“).
+- Danach Abschnitte nach **Themen** benannt (nicht „Schritt 3“), mit `###`-Unterabschnitten für die Beispiele. Fortgeschrittenes am Ende („Für Fortgeschrittene“) oder in `<Deeper>`.
+- **Keine** `<Stufe>`-Trenner in TypeScript-Lektionen.
+- Interaktive Demos, TsPlayground, `<Callout type="interview">`, Twoslash, Frontmatter (Übungen mit Hinweis, Lösung und Erklärung inkl. typischer Fehler; Interview; Quiz) bleiben. Neue Visualisierungen nur, wo sie das Verständnis wirklich verbessern.
+- Fachlicher Umfang und fortgeschrittene Themen bleiben vollständig; die Sprache wird einfacher, nicht der Inhalt flacher. Keine Fülltexte, keine Wiederholungen.
+- Prüffrage am Ende: „Kann ein Leser, der das Thema vorher nicht verstanden hat, danach erklären, wie es funktioniert, warum er es braucht und wie er es selbst einsetzt?“ Wenn nicht: Erklärung oder Beispiel ergänzen.
 
 ## Beispiele
 
@@ -67,7 +98,7 @@ const anzahl: number = '3';
 node scripts/check-twoslash.mjs typescript/<slug>
 ```
 
-Prüft alle `ts`/`tsx`-Blöcke im MDX und alle Code-Objekte im Frontmatter mit TypeScript 6.0 (die JavaScript-API; TypeScript 7.0 hat keine). Muss vor jedem Abschluss ohne Fehler durchlaufen. Wo 6.0 und 7.0 sich unterscheiden können (Optionen, Standardwerte), zusätzlich mit `npx -p typescript@7 tsc` in einem eigenen Ordner prüfen und den Unterschied in der Lektion nennen.
+Prüft alle `ts`/`tsx`-Blöcke im MDX und alle Code-Objekte im Frontmatter mit TypeScript 6.0 (die bisherige JavaScript-API; 7.0 hatte keine, 7.1 bringt eine neue, andere API, die Twoslash nicht nutzt). Muss vor jedem Abschluss ohne Fehler durchlaufen. Wo 6.0 und 7.0 sich unterscheiden können (Optionen, Standardwerte), zusätzlich mit `npx -p typescript@7.1.2 tsc` in einem eigenen Ordner prüfen und den Unterschied in der Lektion nennen.
 
 ### Live-Prüfung im Browser
 
