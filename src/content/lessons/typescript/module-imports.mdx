@@ -16,6 +16,157 @@ cheatsheet:
   - 'Interview: `paths` ist nur eine Auskunft für den Compiler. tsc schreibt `@/lib/format` im JavaScript nicht um, Node meldet dann `ERR_MODULE_NOT_FOUND`. Der Bundler braucht denselben Alias, oder du nimmst das `imports`-Feld der package.json (`#src/*`), das Node und TypeScript beide lesen.'
   - 'Barrel Files (`index.ts` mit `export *`) machen Importe kurz, laden aber alle Dateien des Ordners mit, erschweren Tree Shaking ohne `sideEffects` und erzeugen leicht Zyklen. Im App-Code lieber direkt aus der Datei importieren.'
   - 'Interview: Zirkuläre Imports prüft tsc nicht. Zur Laufzeit läuft ein Modul im Zyklus, bevor das andere fertig ist. Liest es dabei ein `const` des anderen, gibt es `ReferenceError: Cannot access … before initialization` (TDZ). Lösung: Gemeinsames in ein eigenes Modul, Zugriffe in Funktionen verlegen, für Typen `import type`.'
+notes:
+  - point: 'Eine Datei mit `import` oder `export` ist ein Modul mit eigenem Scope. Ohne beides ist sie ein Skript im globalen Scope.'
+    explain: 'Alle Skripte teilen sich einen Scope, zwei gleiche `const`-Namen ergeben TS2451. Mit `export` hat jede Datei ihre eigene `currency`. In heutigen Projekten ist jede Datei ein Modul.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @moduleDetection: auto
+        // @errors: 2451
+        // @filename: cart.ts
+        const currency = 'EUR';
+        // @filename: checkout.ts
+        const currency = 'EUR';
+  - point: 'Named Export: Import mit genau diesem Namen in `{ }`. Default Export: Import ohne Klammern, frei benannt.'
+    explain: 'Ein Default Export ist nur ein Export mit dem Namen `default`. Wer die Schreibweisen verwechselt, bekommt TS2614 (Default mit Klammern importiert) oder TS2613 (Default ohne Klammern bei Named Export). Im App-Code sind Named Exports die bessere Wahl: Suchen, Umbenennen und Auto-Import funktionieren zuverlässig.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2614
+        // @filename: format.ts
+        export default function formatPrice(
+          cents: number,
+        ): string {
+          return `${(cents / 100).toFixed(2)} €`;
+        }
+        // @filename: cart.ts
+        import { formatPrice } from './format';
+  - point: 'Ein Import ist eine Live Binding: eine schreibgeschützte Sicht auf die Variable im anderen Modul.'
+    explain: 'Ändert das exportierende Modul den Wert, sehen alle Importeure den neuen. Selbst zuweisen dürfen sie nicht (TS2632). Jedes Modul läuft außerdem nur einmal, alle teilen dieselbe Instanz.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2632
+        // @filename: config.ts
+        export let currency = 'EUR';
+        // @filename: main.ts
+        import { currency } from './config';
+        currency = 'USD';
+  - point: 'ES Modules sind der Standard: statisch analysierbar, Live Bindings, Top-Level `await`. CommonJS ist Nodes altes System.'
+    explain: 'CommonJS lädt per `require()` synchron und liefert Kopien. Seit Node v22.12 und v20.19 geht `require()` auf ES-Module ohne Flag, solange sie kein Top-Level `await` haben. Seit 6.0 ist TypeScripts Standard ESM, CommonJS ist eine bewusste Wahl.'
+    code:
+      lang: js
+      code: |
+        // format.cjs
+        function formatPrice(cents) {
+          return `${(cents / 100).toFixed(2)} €`;
+        }
+        module.exports = { formatPrice };
+        // cart.cjs
+        const { formatPrice } = require('./format.cjs');
+  - point: '`import type` (3.8) und der Inline-Modifier (4.5) sagen: Diese Namen sind nur Typen und verschwinden im JavaScript.'
+    explain: 'Ohne `type` löscht TypeScript Imports, die nur Typen liefern (Import Elision), und damit auch das Laden der Datei. Werkzeuge wie esbuild, die jede Datei für sich übersetzen, müssten raten. Eine Klasse ist Typ **und** Wert: nach `import type` ist `instanceof` ein Fehler (TS1361).'
+    code:
+      lang: ts
+      code: |
+        // @filename: user.ts
+        export interface User { id: number; fullName: string }
+        export function formatUser(user: User): string {
+          return user.fullName;
+        }
+        // @filename: header.ts
+        import { formatUser, type User } from './user';
+        export function headerText(user: User): string {
+          return `Angemeldet: ${formatUser(user)}`;
+        }
+  - point: '`verbatimModuleSyntax` (5.0): Was ohne `type` dasteht, bleibt im JavaScript. Was mit `type` markiert ist, fällt weg.'
+    explain: 'So kann jedes Werkzeug eine Datei allein übersetzen. Ein Typ-Import ohne `type` ist dann TS1484. Feinheit: `import { type User }` lässt `import {} from ''./user''` stehen und lädt die Datei weiter. Willst du die Zeile ganz loswerden, schreibst du `import type`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @verbatimModuleSyntax
+        // @errors: 1484
+        // @filename: user.ts
+        export interface User { id: number; fullName: string }
+        // @filename: admin.ts
+        import { User } from './user';
+        export const admin: User = { id: 1, fullName: 'Ada' };
+  - point: 'Node führt `.ts` direkt aus, entfernt nur Typen und sieht immer nur eine Datei. Ein Typ-Import ohne `type` bricht dort ab.'
+    explain: 'Node ersetzt `: User` durch Leerzeichen, die Importzeile bleibt aber stehen. Es sucht dann in `user.ts` einen Export `User`, den es zur Laufzeit nicht gibt. Mit `verbatimModuleSyntax` hätte tsc die Zeile vorher mit TS1484 gemeldet.'
+    code:
+      lang: text
+      code: |
+        import { formatUser, User } from './user.ts';
+
+        SyntaxError: The requested module
+        './user.ts' does not provide an
+        export named 'User'
+  - point: 'Seit 6.0 ist `bundler` der Standard, Endungen sind optional. Unter `module: nodenext` brauchen relative Imports eine Endung, und zwar `.js`.'
+    explain: 'tsc ändert Pfade beim Übersetzen nicht, der Pfad steht so im JavaScript, und dort liegt eine `format.js`. TypeScript weiß, dass dazu die Quelle `format.ts` gehört. Fehlt die Endung, meldet tsc TS2835 und schlägt `./format.js` vor.'
+    code:
+      lang: text
+      code: |
+        // module: nodenext
+        import { formatPrice } from './format';
+
+        error TS2835: Relative import paths
+        need explicit file extensions ...
+        Did you mean './format.js'?
+  - point: '`rewriteRelativeImportExtensions` (5.7) erlaubt `./format.ts` im Import und schreibt beim Übersetzen zu `.js` um.'
+    explain: 'So läuft derselbe Code direkt mit Node und nach dem Build. Ohne passende Option ist `.ts` im Import TS5097. Umgeschrieben werden nur relative Pfade, Pfade über `paths` oder `imports` bleiben unverändert.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 5097
+        // @filename: format.ts
+        export function formatPrice(cents: number): string {
+          return `${(cents / 100).toFixed(2)} €`;
+        }
+        // @filename: cart.ts
+        import { formatPrice } from './format.ts';
+  - point: '`paths` ist nur eine Auskunft für den Compiler. tsc schreibt den Alias im JavaScript nicht um.'
+    explain: 'Node hält `@/lib` für ein Paket und meldet `ERR_MODULE_NOT_FOUND`. Der Bundler braucht denselben Alias. Alternative: das Feld `imports` der package.json, dessen Namen mit `#` beginnen. Das lesen Node und TypeScript beide.'
+    code:
+      lang: json
+      code: |
+        {
+          "type": "module",
+          "imports": { "#src/*": "./dist/*" }
+        }
+  - point: 'Barrel Files (`index.ts` mit `export *`) machen Importe kurz, laden aber den ganzen Ordner und erzeugen leicht Zyklen.'
+    explain: 'Ohne `sideEffects` in der package.json erschwert das Tree Shaking, und Werkzeuge werden langsamer. Im App-Code importierst du lieber direkt aus der Datei. Als öffentliche Schnittstelle eines Pakets passt ein Barrel mit ausdrücklichen Namen statt `export *`.'
+    code:
+      lang: ts
+      code: |
+        // @filename: button.ts
+        export function createButton(l: string) { return l; }
+        export function internalButtonId() { return 1; }
+        // @filename: dialog.ts
+        export function createDialog(t: string) { return t; }
+        // @filename: index.ts
+        export { createButton } from './button';
+        export { createDialog } from './dialog';
+  - point: 'tsc prüft zirkuläre Imports nicht. Zur Laufzeit läuft ein Modul im Zyklus, bevor das andere fertig ist.'
+    explain: 'Liest es dabei ein `const` des anderen, gibt es einen ReferenceError (Temporal Dead Zone), und ob das passiert, hängt von der Importreihenfolge ab. Lösung: Gemeinsames in ein eigenes Modul auslagern, Zugriffe in Funktionen verlegen oder für Typen `import type` nehmen. Bei CommonJS gibt es stattdessen still `undefined`.'
+    code:
+      lang: ts
+      code: |
+        // @allowImportingTsExtensions
+        // @filename: cart.ts
+        import { shippingHint } from './shipping.ts';
+        export const FREE_SHIPPING_FROM = 5000;
+        // @filename: shipping.ts
+        import { FREE_SHIPPING_FROM } from './cart.ts';
+        const limitText = `ab ${FREE_SHIPPING_FROM / 100} €`;
+        export const shippingHint = limitText;
+        // Laufzeit: ReferenceError: Cannot access
+        // 'FREE_SHIPPING_FROM' before initialization
 terms:
   - { term: 'Modul', definition: 'Eine Datei mit eigenem Scope. Was sie anderen Dateien zeigen will, gibt sie mit `export` frei, was sie braucht, holt sie mit `import`. In TypeScript ist jede Datei mit `import` oder `export` ein Modul.' }
   - { term: 'ES Modules (ESM)', definition: 'Das Modulsystem aus dem JavaScript-Standard mit `import` und `export`. Läuft im Browser und in Node.js, ist statisch analysierbar und erlaubt Top-Level `await`.' }

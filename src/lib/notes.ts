@@ -40,7 +40,8 @@ const langLabel: Record<string, string> = {
 };
 
 async function code(c: Code): Promise<NoteCode> {
-  return { html: await highlight(c.code, c.lang), label: langLabel[c.lang] ?? c.lang };
+  // twoslash: TypeScript-Code wie in der Lektion mit dem Compiler prüfen und Typen/Fehler zeigen
+  return { html: await highlight(c.code, c.lang, { twoslash: c.twoslash }), label: langLabel[c.lang] ?? c.lang };
 }
 
 /** Nur sichtbares Markup lohnt eine Vorschau (kein Dokumentkopf, keine Skripte) */

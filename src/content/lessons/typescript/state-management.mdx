@@ -16,6 +16,180 @@ cheatsheet:
   - 'Interview: `readonly` wirkt flach und nur beim Build. `readonly CartItem[]` sperrt `push`, aber nicht `item.quantity = 2`; dafür `readonly Readonly<CartItem>[]` oder `DeepReadonly`. Zur Laufzeit schützt nur `Object.freeze`.'
   - 'Den Zustandstyp nicht aus `as const` ableiten: `typeof initialCart` wird `{ readonly items: readonly []; … }`. Erst den Typ schreiben, dann den Anfangszustand annotieren.'
   - 'Unmögliche Zustände unmöglich machen: `items: readonly [CartItem, ...CartItem[]]` für einen gefüllten Warenkorb, Checkout-Schritte als Union, in der jeder Schritt die Daten der vorigen trägt. Flags nur für unabhängige Einstellungen.'
+notes:
+  - point: 'Speichere nur die Quelle und berechne den Rest. Was nicht im Zustand steht, kann auch nicht falsch sein.'
+    explain: 'Ein Feld wie `itemCount` neben `items` kompiliert auch mit falschem Wert, denn für TypeScript sind es zwei unabhängige Felder. Eine Funktion, die aus der Liste zählt, kann der Liste nicht widersprechen.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface CartItem {
+          productId: number;
+          quantity: number;
+        }
+        function countItems(
+          items: readonly CartItem[],
+        ): number {
+          return items.reduce(
+            (sum, i) => sum + i.quantity, 0);
+        }
+  - point: 'Flags wie `isLoading`, `error`, `products` ergeben 2ⁿ Kombinationen, aber nur wenige echte Zustände.'
+    explain: 'Bei drei Flags sind es 8 Kombinationen und 4 echte Zustände, bei vier Flags 16 zu 5. Der Rest kompiliert, ist aber Unsinn, etwa „lädt“ und „Fehler“ zugleich. Jedes neue Flag verdoppelt die Lücke.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface ProductListState {
+          isLoading?: boolean;
+          error?: string;
+          products?: string[];
+        }
+        const odd: ProductListState = {
+          isLoading: true,
+          error: 'Timeout',
+          products: [],
+        };
+  - point: 'Ein Ladezustand ist eine generische Discriminated Union über `status`. Jede Variante hat nur ihre eigenen Felder.'
+    explain: 'Beim Wechsel ersetzt du den ganzen Zustand, alte Felder bleiben nicht hängen. Nach der Prüfung von `status` ist `data` ohne `?.` und `!` da. Ein neuer Zustand ist einfach eine neue Variante.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type AsyncState<T> =
+          | { status: 'idle' }
+          | { status: 'loading' }
+          | { status: 'success'; data: T }
+          | { status: 'error'; message: string };
+        declare const list: AsyncState<string[]>;
+        if (list.status === 'success') {
+          const first = list.data[0];
+          //    ^?
+        }
+  - point: 'Mit `assertNever` im `default` meldet der Compiler jede Stelle, die eine neue Variante noch nicht behandelt.'
+    explain: 'Im `default` bleibt nur die vergessene Variante übrig, und `assertNever` nimmt nur `never` an. Darum entsteht ein Fehler (TS2345), der die Variante nennt.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2345
+        type State =
+          | { status: 'idle' }
+          | { status: 'loading' }
+          | { status: 'refreshing'; data: string[] };
+        declare function assertNever(v: never): never;
+        // ---cut---
+        function render(s: State): string {
+          switch (s.status) {
+            case 'idle': return '';
+            case 'loading': return 'Lädt …';
+            default: return assertNever(s);
+          }
+        }
+  - point: 'Actions sind eine Discriminated Union über `type` mit der Payload je Variante. Action Creators brauchen einen Rückgabetyp.'
+    explain: 'Ohne Rückgabetyp wird `type` in einem zurückgegebenen Objektliteral zu `string`, weil Eigenschaften später änderbar wären. Mit dem Rückgabetyp prüft TypeScript das Objekt gegen die Variante, und der Literal-Typ bleibt. `Extract` holt die Variante aus der Union.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type CartAction =
+          | { type: 'addItem'; productId: number }
+          | { type: 'clear' };
+        type AddItem =
+          Extract<CartAction, { type: 'addItem' }>;
+        const bad = (id: number) =>
+          ({ type: 'addItem', productId: id });
+        const good = (id: number): AddItem =>
+          ({ type: 'addItem', productId: id });
+        const a = bad(3).type;
+        //    ^?
+        const b = good(3).type;
+        //    ^?
+  - point: 'Ein Reducer ist eine reine Funktion `(state, action) => state`: gleiche Eingabe, gleiche Ausgabe, keine Nebenwirkungen.'
+    explain: 'Kein `Date.now()`, kein `fetch`, und vor allem: den alten Zustand nie verändern. Zeit, Zufall und Serverdaten kommen als Payload in die Action. So ist der Reducer ohne Vorbereitung testbar.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface CartItem { productId: number; quantity: number }
+        // ---cut---
+        interface CartState { items: CartItem[] }
+        type Action =
+          | { type: 'addItem'; productId: number }
+          | { type: 'clear' };
+        function reducer(s: CartState, a: Action): CartState {
+          switch (a.type) {
+            case 'addItem':
+              return {
+                items: [
+                  ...s.items,
+                  { productId: a.productId, quantity: 1 },
+                ],
+              };
+            case 'clear':
+              return { items: [] };
+          }
+        }
+  - point: 'Immutable Update: jede Ebene auf dem Weg zur Änderung wird neu kopiert, der Rest wird geteilt.'
+    explain: 'Von außen nach innen: neues Zustandsobjekt, neues Array mit `map`, neues Objekt nur für den geänderten Artikel. Alle anderen Artikel bleiben dieselben Objekte. Ändert sich nichts, gib `state` selbst zurück, dann erkennt ein Vergleich mit `===` die Gleichheit.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface CartItem { productId: number; quantity: number }
+        interface CartState { readonly items: readonly CartItem[] }
+        // ---cut---
+        function changeQuantity(
+          state: CartState,
+          id: number,
+          quantity: number,
+        ): CartState {
+          return {
+            ...state,
+            items: state.items.map((item) =>
+              item.productId === id
+                ? { ...item, quantity }
+                : item),
+          };
+        }
+  - point: '`readonly` wirkt flach und nur beim Build. `readonly CartItem[]` sperrt `push`, aber nicht `item.quantity = 2`.'
+    explain: 'Das Array ist geschützt, die Objekte darin nicht. Dafür nimmst du `readonly Readonly<CartItem>[]`, bei tiefer Verschachtelung `DeepReadonly`. Zur Laufzeit schützt nur `Object.freeze`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2540
+        interface CartItem { productId: number; quantity: number }
+        // ---cut---
+        type Items = readonly Readonly<CartItem>[];
+        function bump(items: Items) {
+          const item = items[0];
+          item.quantity = 2;
+        }
+  - point: 'Leite den Zustandstyp nicht aus `as const` ab. Schreibe erst den Typ und annotiere dann den Anfangszustand.'
+    explain: '`as const` beschreibt diesen einen Wert, nicht alle Werte, die der Zustand später haben darf. Hier wäre `items` ein leeres readonly Tuple, es passt nie ein Artikel hinein.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        const initial =
+          { items: [], couponCode: null } as const;
+        type CartState = typeof initial;
+        //   ^?
+  - point: 'Unmögliche Zustände unmöglich machen: ein Tuple wie `[CartItem, ...CartItem[]]` für einen gefüllten Warenkorb.'
+    explain: 'Dann braucht eine Funktion wie `startCheckout` keine Prüfung auf leere Listen. `filter` liefert aber ein normales Array, das leer sein kann: Der Compiler zwingt dich, den Fall „letzter Artikel entfernt“ zu behandeln. Flags sind nur für unabhängige Einstellungen richtig.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2322
+        interface CartItem { productId: number; quantity: number }
+        // ---cut---
+        type FilledCart = {
+          status: 'filled';
+          items: readonly [CartItem, ...CartItem[]];
+        };
+        const cart: FilledCart =
+          { status: 'filled', items: [] };
 terms:
   - { term: 'Application State', definition: 'Alles, was sich eine Anwendung zur Laufzeit merkt: Serverdaten, Zustand aus der Bedienung wie Warenkorb oder Checkout-Schritt, aber keine Werte, die sich daraus berechnen lassen.' }
   - { term: 'Boolean-Suppe', definition: 'Ein Zustand aus mehreren Flags und optionalen Feldern. Erlaubt viel mehr Kombinationen als es echte Zustände gibt, darunter widersprüchliche wie Laden und Fehler gleichzeitig.' }

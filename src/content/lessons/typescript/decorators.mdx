@@ -16,6 +16,209 @@ cheatsheet:
   - 'Interview: Parameter-Decorators (`@Inject(TOKEN)` im Konstruktor) und `emitDecoratorMetadata` gibt es nur mit `experimentalDecorators`. Beide Optionen sind in TypeScript 6.0 und 7.x **nicht** veraltet. Angular, NestJS und TypeORM nutzen sie, MobX setzt auf moderne Decorators.'
   - '`context.metadata` (neu in 5.2) ist ein Objekt pro Klasse, das nach der Definition unter `Klasse[Symbol.metadata]` liegt. Node 24 kennt `Symbol.metadata` nicht, ohne Polyfill ist `context.metadata` zur Laufzeit `undefined`.'
   - 'Interview: Keine JavaScript-Engine führt Decorators nativ aus. TC39 hat sie im Mai 2026 von Stage 3 auf Stage 2.7 zurückgestuft. TypeScript übersetzt sie in Hilfsfunktionen (`__esDecorate`), nur mit `target: esnext` bleibt `@` stehen und Node meldet einen SyntaxError.'
+notes:
+  - point: 'Ein Decorator ist eine Funktion mit `@` vor einer Klasse oder einem Mitglied. Sie läuft **einmal**, beim Definieren der Klasse.'
+    explain: 'Sie bekommt `value` (das Dekorierte) und ein `context`-Objekt. Gibt sie eine Funktion zurück, **ersetzt** diese die Methode. Die Hülle läuft bei jedem Aufruf, der Decorator selbst nicht.'
+    code:
+      lang: ts
+      code: |
+        function logged(
+          method: (...args: any[]) => any,
+          context: ClassMethodDecoratorContext,
+        ) {
+          const name = String(context.name);
+          return function (this: unknown, ...a: any[]) {
+            console.log(`→ ${name}(${a.join(', ')})`);
+            return method.apply(this, a);
+          };
+        }
+  - point: 'Die Hülle muss eine normale `function` mit `this`-Parameter sein, keine Pfeilfunktion.'
+    explain: 'Eine Pfeilfunktion hat kein eigenes `this`, sondern das von `logged`. Das ist beim Aufruf nicht die Instanz. Mit `strict` meldet TypeScript TS2683, ohne `strict` knallt es erst zur Laufzeit.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2683
+        function logged<This, Args extends unknown[], Return>(
+          method: (this: This, ...args: Args) => Return,
+          context: ClassMethodDecoratorContext<
+            This,
+            (this: This, ...args: Args) => Return
+          >,
+        ) {
+          return (...args: Args): Return =>
+            method.call(this, ...args);
+        }
+  - point: '`value` und die erlaubte Rückgabe hängen von der Art ab. `context.kind` sagt, was dekoriert wird.'
+    explain: 'Gibt ein Decorator `undefined` zurück, bleibt das Dekorierte, wie es war. Beim Feld ist `value` immer `undefined`, weil es beim Anlegen der Klasse noch keine Instanz gibt.'
+    code:
+      lang: text
+      code: |
+        Art        value     Rückgabe ersetzt
+        Klasse     Klasse    die Klasse
+        Methode    Funktion  die Methode
+        Getter     Funktion  den Getter
+        Feld       undefined Funktion für
+                             den Startwert
+        accessor   {get,set} get, set, init
+  - point: 'Ein Feld-Decorator bekommt `undefined`. Er formt den Startwert oder meldet mit `addInitializer` Code pro Instanz an.'
+    explain: 'Decorators ändern keine Typen. Hier sperrt `@readonly` das Feld zur Laufzeit, der Compiler meldet bei der Zuweisung nichts. Das Schlüsselwort `readonly` prüft dagegen nur beim Build.'
+    code:
+      lang: ts
+      code: |
+        function readonly<This, Value>(
+          _value: undefined,
+          context: ClassFieldDecoratorContext<This, Value>,
+        ) {
+          context.addInitializer(function (this: This) {
+            Object.defineProperty(this, context.name, {
+              writable: false,
+            });
+          });
+        }
+        class Product {
+          @readonly currency = 'EUR';
+        }
+        new Product().currency = 'USD'; // TypeError
+  - point: '`accessor` (neu in 4.9) macht ein Feld zu Getter und Setter mit privatem Speicher. So fängt ein Decorator jede Zuweisung ab.'
+    explain: 'Ein Accessor-Decorator bekommt `{ get, set }` und gibt ein Objekt zurück, das `get`, `set` oder `init` ersetzt. Hier begrenzt `@clamp` jeden neuen Wert. Der Wert liegt in einem privaten Feld, `JSON.stringify` sieht ihn deshalb nicht.'
+    code:
+      lang: ts
+      code: |
+        function clamp(min: number, max: number) {
+          return function <This>(
+            target: ClassAccessorDecoratorTarget<This, number>,
+            context: ClassAccessorDecoratorContext<This, number>,
+          ): ClassAccessorDecoratorResult<This, number> {
+            return {
+              set(value) {
+                const v = Math.min(max, Math.max(min, value));
+                target.set.call(this, v);
+              },
+            };
+          };
+        }
+        class CartLine {
+          @clamp(1, 99) accessor quantity = 1;
+        }
+        const line = new CartLine();
+        line.quantity = 250; // line.quantity ist 99
+  - point: 'Ein Klassen-Decorator darf die Klasse ersetzen, aber der Typ kommt weiter aus der Deklaration. Neue Mitglieder kennt der Compiler nicht.'
+    explain: 'Zur Laufzeit hat `order` ein `createdAt`, TypeScript meldet beim Zugriff TS2339. Decorators ändern Verhalten, keine Typen. Brauchst du neue Mitglieder, deklarierst du sie in der Klasse oder nimmst eine Mixin-Funktion.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2339
+        function withTimestamps<
+          T extends new (...args: any[]) => object,
+        >(Base: T, context: ClassDecoratorContext) {
+          return class extends Base {
+            createdAt = new Date();
+          };
+        }
+        @withTimestamps
+        class Order {
+          id = 1042;
+        }
+        const order = new Order();
+        order.createdAt;
+  - point: 'Eine Decorator Factory gibt einen Decorator zurück. Wer die Klammern vergisst, setzt die Factory selbst als Decorator ein.'
+    explain: 'Ein Decorator bekommt nur `value` und `context`, für eigene Parameter ist kein Platz. Darum gibt `clamp(1, 99)` den Decorator zurück. Ohne Klammern meldet der Compiler TS1240 und TS1270. Umgekehrt ergibt `@logged()` bei einem Decorator ohne Factory TS2554.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 1240 1270
+        declare function clamp(
+          min: number,
+          max: number,
+        ): <This>(
+          target: ClassAccessorDecoratorTarget<This, number>,
+          context: ClassAccessorDecoratorContext<This, number>,
+        ) => ClassAccessorDecoratorResult<This, number>;
+        // ---cut---
+        class CartLine {
+          @clamp accessor quantity = 1;
+        }
+  - point: 'Bei mehreren Decorators werden die Ausdrücke von oben nach unten ausgewertet und die Decorators von unten nach oben angewendet.'
+    explain: 'Der untere sitzt am nächsten an der Methode und bekommt das Original. Der obere umhüllt das Ergebnis, bei Hüllen ist er also die äußere Schale. Alles passiert einmal beim Definieren der Klasse, nicht beim Aufruf.'
+    code:
+      lang: ts
+      code: |
+        function trace(label: string) {
+          console.log(`werte aus: ${label}`);
+          return function <T>(
+            value: T,
+            context: ClassMethodDecoratorContext,
+          ) {
+            console.log(`wende an: ${label}`);
+          };
+        }
+        class CheckoutService {
+          @trace('A')
+          @trace('B')
+          placeOrder(): void {}
+        }
+        // werte aus: A, werte aus: B,
+        // wende an: B, wende an: A
+  - point: '`context.metadata` (neu in 5.2) ist ein Objekt pro Klasse, später lesbar über `Klasse[Symbol.metadata]`.'
+    explain: 'Damit notiert ein Decorator etwas, ohne zu ändern, zum Beispiel Spalten einer Tabelle. Node 24 kennt `Symbol.metadata` nicht. Ohne Polyfill ist `context.metadata` zur Laufzeit `undefined`, und der Compiler warnt nicht.'
+    code:
+      lang: ts
+      code: |
+        (Symbol as { metadata?: symbol }).metadata ??=
+          Symbol('Symbol.metadata');
+        function column(label: string) {
+          return function (
+            _value: undefined,
+            context: ClassFieldDecoratorContext,
+          ) {
+            const columns = (context.metadata.columns ??=
+              []) as { key: string; label: string }[];
+            columns.push({ key: String(context.name), label });
+          };
+        }
+        class Product {
+          @column('Artikel') name = '';
+          @column('Preis') price = 0;
+        }
+        console.log(Product[Symbol.metadata]);
+  - point: 'Moderne Decorators haben `(value, context)` und brauchen kein Flag. Legacy (`experimentalDecorators`) hat `(target, key, descriptor)`.'
+    explain: 'Beide Varianten sind nicht kompatibel, das Flag schaltet die ganze Kompilierung um. Ein Legacy-Decorator im modernen Modus ergibt TS1241. `experimentalDecorators` ist in TypeScript 6.0 und 7.x nicht veraltet. Eigene Decorators schreibst du modern, bei einem Framework gibt es die Variante vor.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 1241
+        function legacyLogged(
+          target: object,
+          key: string,
+          descriptor: PropertyDescriptor,
+        ) {}
+        // ---cut---
+        class Cart {
+          @legacyLogged add(productId: number): void {}
+        }
+  - point: 'Nur Legacy kann Parameter dekorieren und mit `emitDecoratorMetadata` Typen ins JavaScript schreiben. Davon leben NestJS und TypeORM.'
+    explain: 'Die Option schreibt zum Beispiel `design:paramtypes` mit den Typen der Konstruktorparameter. Über `reflect-metadata` liest das Framework daraus, was es injizieren muss. Ohne `experimentalDecorators` meldet tsc TS5052, ein Parameter-Decorator ergibt TS1206. Angular setzt `experimentalDecorators` auch in v22 noch, MobX nutzt die moderne Variante.'
+    code:
+      lang: js
+      code: |
+        OrderService = __decorate([
+            __param(0, inject('API_URL')),
+            __metadata("design:paramtypes", [String])
+        ], OrderService);
+  - point: 'Keine Engine führt Decorators nativ aus. Sie müssen übersetzt werden, und `target: esnext` lässt das `@` stehen.'
+    explain: 'TC39 hat den Vorschlag im Mai 2026 von Stage 3 auf Stage 2.7 zurückgestuft. tsc übersetzt ihn in Hilfsfunktionen wie `__esDecorate`, mit `importHelpers` kommen sie aus `tslib`. Mit `target: esnext` bleibt `@` im Code, und Node meldet einen SyntaxError.'
+    code:
+      lang: text
+      code: |
+        tsc (Standard-target es2026):
+          __esDecorate(this, null, ...)
+        target esnext → Node 24:
+          SyntaxError: Invalid or
+          unexpected token
 terms:
   - { term: 'Decorator', definition: 'Eine Funktion, die mit `@` vor einer Klasse oder einem Klassenmitglied steht. Sie wird beim Definieren der Klasse aufgerufen und kann das Dekorierte beobachten, ersetzen oder ergänzen.' }
   - { term: 'Decorator-Kontext', definition: 'Das zweite Argument moderner Decorators. Enthält `kind`, `name`, `static`, `private`, `access`, `addInitializer` und `metadata`. Typen dafür: `ClassMethodDecoratorContext`, `ClassFieldDecoratorContext` und weitere.' }

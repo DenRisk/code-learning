@@ -16,6 +16,157 @@ cheatsheet:
   - 'Warnsignale für Overengineering: Ein Typparameter kommt nur einmal vor. Aufrufer müssen Typargumente oder Annotationen hinschreiben, damit es kompiliert. Im Rumpf steht `as T`. Es gibt nur eine Verwendung.'
   - 'Interview: Entscheidungshilfe. Kennt beim Build niemand den Typ: `unknown` und prüfen. Nur ein Typ: konkret. Verzweigt die Funktion nach Typ: Union. Gleiche Logik für viele Typen und `T` verbindet Ein- und Ausgabe: Generic.'
   - '`{ ...input, id }` ist kein `T` (TS2322, „could be instantiated with a different subtype“), weil `T` engere Felder haben kann. Nicht mit `as T` zudecken, sondern die ID vom Server vergeben lassen oder den Rückgabetyp ehrlich schreiben.'
+notes:
+  - point: 'Ein **Listenhelfer mit Schlüsselfunktion** (`getKey: (item: T) => string | number`) leitet `T` aus der Liste ab und typisiert danach den Callback.'
+    explain: 'Das ist Contextual Typing: `p` im Callback ist ohne Annotation ein `Product`. Ein Tippfehler im Feld ist TS2551. Die Schlüsselfunktion kann auch rechnen, etwa `o.subtotal + o.shipping`. Der Rückgabetyp `string | number` legt fest, was verglichen werden darf.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2551
+        interface Product { id: number; name: string; price: number }
+        declare const products: Product[];
+        // ---cut---
+        declare function sortBy<T>(
+          items: readonly T[],
+          getKey: (item: T) => string | number,
+        ): T[];
+        const byPrice = sortBy(products, (p) => p.price);
+        //    ^?
+        sortBy(products, (p) => p.prcie);
+  - point: 'Kommt der Feldname von außen (Tabellenkopf, URL), nimmst du `K extends keyof T` statt einer Schlüsselfunktion.'
+    explain: 'Der Name wird geprüft, ein Tippfehler ist TS2345. Aber `keyof T` prüft nur den Namen, auch ein Feld mit Arrays wäre erlaubt. Wenn du die Wahl hast, ist die Schlüsselfunktion die einfachere und sicherere Bauart.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2345
+        interface Product { id: number; name: string; price: number }
+        declare const products: Product[];
+        // ---cut---
+        declare function sortByKey<T, K extends keyof T>(
+          items: readonly T[],
+          key: K,
+        ): T[];
+        sortByKey(products, 'price');
+        sortByKey(products, 'prcie');
+  - point: 'Nimm in Helfern **`readonly T[]`**: Der Helfer akzeptiert alle Listen und darf sie nicht verändern.'
+    explain: '`sort` ändert die Liste des Aufrufers an Ort und Stelle. Bei `readonly T[]` meldet der Compiler `items.sort(…)` als TS2339. Sortiere eine Kopie mit `[...items].sort(…)` oder nimm `toSorted` (ES2023).'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2339
+        function sortBy<T>(
+          items: readonly T[],
+          compare: (a: T, b: T) => number,
+        ): T[] {
+          return items.sort(compare);
+        }
+  - point: 'Ein **ehrlicher API-Helfer** bekommt einen Parser: `request<T>(url, parse: (data: unknown) => T)`. `T` kommt aus dem Parser.'
+    explain: 'Der Parser läuft zur Laufzeit und prüft die Daten, die als `unknown` ankommen. Ein Typargument ist nicht nötig. `request<T>(url): Promise<T>` ohne Parser ist dagegen eine versteckte Type Assertion. Der Parser ist das einzige Stück Typsicherheit, das im Browser wirklich etwas tut.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Product { id: number; name: string }
+        declare function parseProduct(data: unknown): Product;
+        // ---cut---
+        async function request<T>(
+          url: string,
+          parse: (data: unknown) => T,
+        ): Promise<T> {
+          const response = await fetch(url);
+          return parse(await response.json());
+        }
+        const product = await request('/api/p/3', parseProduct);
+        //    ^?
+  - point: 'Datenstrukturen ohne Fachwissen sind gute Generics, zum Beispiel `indexById` mit `Map<number, T>`.'
+    explain: 'Die Funktion liest nur `id`, das steht im Constraint `T extends { id: number }`. `T` bleibt der genaue Typ. `get` liefert `User | undefined`, denn zu einer ID muss es keinen Kunden geben. Fängt eine Datenstruktur an, Preise zu summieren, ist es Fachlogik und gehört in konkreten Code.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface User { id: number; fullName: string }
+        declare const users: User[];
+        // ---cut---
+        function indexById<T extends { id: number }>(
+          items: readonly T[],
+        ): Map<number, T> {
+          return new Map(items.map((i) => [i.id, i]));
+        }
+        const usersById = indexById(users);
+        //    ^?
+  - point: 'Startet eine generische Klasse mit einem Literal, `null` oder leer, **gib das Typargument an**.'
+    explain: 'Aus `''open''` wird beim Ableiten `string`, dann wäre der Tippfehler `''opne''` ein gültiger Wert (`T` zu weit). Aus `maxPrice: null` wird `null`, dann passt später keine Zahl (`T` zu eng). Ist der Startwert typisch für alle späteren Werte, darf TypeScript ableiten.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        declare class EditHistory<T> {
+          constructor(initial: T);
+          push(next: T): void;
+        }
+        // ---cut---
+        const a = new EditHistory('open');
+        //    ^?
+        const b = new EditHistory<OrderStatus>('open');
+        //    ^?
+  - point: '**Generischer Kern, konkreter Rand**: Ein `Repository<T>` kapselt Laden und Speichern, Fachregeln stehen in einem konkreten Service.'
+    explain: '`T` kommt aus einem Parser, der die Serverdaten prüft. `create` nimmt `Omit<T, ''id''>`, denn die ID vergibt der Server. Der Service bekommt ein `Repository<Product>` und darf `price` benutzen. Fachlogik im generischen Code, etwa `''price'' in item`, ist ein Zeichen für eine falsche Grenze.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2345
+        interface Product { id: number; name: string; price: number }
+        // ---cut---
+        interface Repository<T extends { id: number }> {
+          getById(id: number): Promise<T | undefined>;
+          create(input: Omit<T, 'id'>): Promise<T>;
+        }
+        declare const productRepo: Repository<Product>;
+        productRepo.create({ name: 'Tasse', price: 1299 });
+        productRepo.create({ name: 'Tasse' });
+  - point: '**Overengineering** erkennst du daran: Ein Typparameter kommt nur einmal vor, Aufrufer müssen Typen hinschreiben, im Rumpf steht `as T`, es gibt nur eine Verwendung.'
+    explain: 'Hier kommt `TResponse` nur im Parameter von `unwrap` vor. Es gibt keinen Kandidaten, `res` wird `unknown`, und der Zugriff ist TS18046. Schreibt der Aufrufer dann `res: ApiResponse<…>` hin, ist das nur eine Behauptung. Erst konkret schreiben, beim zweiten oder dritten echten Fall das Gemeinsame herausziehen.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 18046
+        declare function loadList<TEntity, TResponse>(
+          unwrap: (response: TResponse) => TEntity[],
+        ): TEntity[];
+        loadList((res) => res.data);
+  - point: 'Entscheidungshilfe: **Unbekannt beim Build?** `unknown` und prüfen. **Nur ein Typ?** konkret. **Verbindet `T` Ein- und Ausgabe?** Generic. Sonst reicht ein Parametertyp, etwa eine Union.'
+    explain: 'Die Fragen stellst du in dieser Reihenfolge. Eine Union passt, wenn die Funktion nach dem Typ verzweigt. Ein Generic macht aus Daten von außen keine geprüften, außer ein Parser liefert `T`. Eine Funktion, die nur Bestellungen kennt, heißt `sumOrders(orders: readonly Order[])`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2345
+        function formatCell(value: string | number) {
+          if (typeof value === 'number') {
+            return (value / 100).toFixed(2);
+          }
+          return value;
+        }
+        formatCell({ id: 3 });
+  - point: '`{ ...input, id }` ist kein `T` (TS2322, „could be instantiated with a different subtype“). Nicht mit `as T` zudecken.'
+    explain: '`T extends { id: number }` ist nur die Untergrenze. `T` kann engere Felder haben, etwa eine `id`, die nur `1 | 2 | 3` sein darf. Ehrliche Wege: die ID vom Server vergeben lassen und die Antwort mit einem Parser prüfen, oder den Rückgabetyp ehrlich schreiben (`Omit<T, ''id''> & { id: number }`).'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2322
+        function createLocal<T extends { id: number }>(
+          input: Omit<T, 'id'>,
+          id: number,
+        ): T {
+          return { ...input, id };
+        }
 terms:
   - { term: 'Schlüsselfunktion (Selektor)', definition: 'Eine Funktion, die aus einem Element den Wert holt, mit dem gearbeitet wird, etwa `(p) => p.price` zum Sortieren. Der Helfer selbst kennt dadurch keine Feldnamen.' }
   - { term: 'Prädikat', definition: 'Eine Funktion, die für ein Element `true` oder `false` liefert, etwa für `filter`. Typ: `(item: T) => boolean`.' }

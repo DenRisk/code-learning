@@ -16,6 +16,187 @@ cheatsheet:
   - '`!!d` bei `number | undefined` wird kein Predicate, weil auch `0` herausfällt. `filter(Boolean)` grenzt nie ein. Für fehlende Werte `!== undefined` schreiben.'
   - 'Ein Guard, dessen `false` nicht „ist kein T“ bedeutet (etwa `isAdmin`), macht den `else`-Zweig falsch. Dann das Predicate enger fassen (`hit is User & { role: ''admin'' }`) oder `boolean` zurückgeben.'
   - 'Interview: Vier Wege von `unknown` zu `User`. Prüfung im Code: der Compiler sieht alles, nur lokal. Type Guard: grenzt im Zweig nach `true` ein. Assertion Function (`asserts value is User`): wirft, danach gilt der Typ in allen folgenden Zeilen. `as`: prüft nichts.'
+notes:
+  - point: 'Ein **Type Guard** ist eine Funktion mit Rückgabetyp `value is User`. Liefert sie `true`, gilt `value` als `User`.'
+    explain: 'Zur Laufzeit ist sie eine normale Funktion, die `true` oder `false` liefert. Der Compiler liest nur das Versprechen in der Signatur und kennt danach den Typ im `if`-Zweig, ganz ohne `as`. Das Predicate ist reiner Typ und fällt beim Kompilieren weg.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface User { fullName: string }
+        declare const data: unknown;
+
+        function isUser(value: unknown): value is User {
+          return typeof value === 'object' &&
+            value !== null && 'fullName' in value &&
+            typeof value.fullName === 'string';
+        }
+        if (isUser(data)) {
+          console.log(data.fullName);
+          //          ^?
+        }
+  - point: 'Mit Rückgabetyp `boolean` geht das Narrowing an der Funktionsgrenze verloren.'
+    explain: 'Der Aufrufer sieht nur die Signatur, nicht den Rumpf. `boolean` sagt nicht, was `true` bedeutet und auf welchen Parameter es sich bezieht. Deshalb bleibt `data` trotz bestandener Prüfung `unknown` (TS18046).'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 18046
+        declare const data: unknown;
+
+        function isUser(value: unknown): boolean {
+          return typeof value === 'object' &&
+            value !== null && 'fullName' in value;
+        }
+        if (isUser(data)) {
+          console.log(data.fullName);
+        }
+  - point: 'Der Compiler vergleicht den Rumpf **nicht** mit dem Predicate. Ein Guard ist so unsicher wie `as`.'
+    explain: 'Dieser Guard kompiliert ohne Meldung, obwohl er nichts prüft. Jeder Aufruf gilt danach als `User`. Die Release Notes zu 5.5 sagen ausdrücklich: Explizite Type Predicates sind nicht sicherer als `as`. Wie sicher ein Guard ist, hängt allein davon ab, was er prüft.'
+    code:
+      lang: ts
+      code: |
+        interface User { fullName: string }
+
+        function isUser(value: unknown): value is User {
+          return true; // prüft nichts, kompiliert trotzdem
+        }
+  - point: 'Ein Predicate gilt „genau dann, wenn“: `true` heißt „ist ein `User`“, `false` heißt „ist **kein** `User`“.'
+    explain: 'Im `else`-Zweig entfernt der Compiler deshalb `User` aus der Union. Bei `unknown` kann er nichts entfernen, dort bleibt es `unknown`. Ob überhaupt ein Wert da ist, musst du danach selbst prüfen, das `null` im Beispiel bleibt.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface User { fullName: string }
+        interface Order { id: number }
+        declare function isUser(v: unknown): v is User;
+
+        function hitLabel(hit: User | Order | null) {
+          if (isUser(hit)) return hit.fullName;
+          hit;
+        //^?
+          return 'Treffer';
+        }
+  - point: 'Komplexe Objekte prüfst du Feld für Feld, mit einem kleinen Guard `isRecord` als Grundbaustein.'
+    explain: '`isRecord` prüft `typeof value === ''object'' && value !== null`. Danach darfst du jede Eigenschaft lesen, ihr Typ ist aber `unknown` und muss geprüft werden. Literal Unions wie `role` vergleichst du mit jedem erlaubten Wert. Zusätzliche Felder stören nicht.'
+    code:
+      lang: ts
+      code: |
+        interface User {
+          id: number;
+          fullName: string;
+          role: 'admin' | 'customer';
+        }
+        declare function isRecord(
+          v: unknown,
+        ): v is Record<string, unknown>;
+
+        function isUser(value: unknown): value is User {
+          return (
+            isRecord(value) &&
+            typeof value.id === 'number' &&
+            typeof value.fullName === 'string' &&
+            (value.role === 'admin' ||
+              value.role === 'customer')
+          );
+        }
+  - point: 'Verschachtelte Daten prüfst du über kleine Guards, die sich kombinieren. Arrays mit `Array.isArray(x) && x.every(isCartItem)`.'
+    explain: 'Jeder Teil bekommt seinen eigenen Guard, jeder bleibt kurz und einzeln testbar. Ändert sich `CartItem`, änderst du genau eine Funktion. Einen Typ wie `OrderStatus` gibt es zur Laufzeit nicht. Für eine Literal Union brauchst du die erlaubten Werte noch einmal als echtes Array.'
+    code:
+      lang: ts
+      code: |
+        interface CartItem { productId: number }
+        interface Order { id: number; items: CartItem[] }
+        declare function isRecord(
+          v: unknown,
+        ): v is Record<string, unknown>;
+
+        function isCartItem(v: unknown): v is CartItem {
+          return isRecord(v) &&
+            typeof v.productId === 'number';
+        }
+        function isOrder(v: unknown): v is Order {
+          return isRecord(v) &&
+            typeof v.id === 'number' &&
+            Array.isArray(v.items) &&
+            v.items.every(isCartItem);
+        }
+  - point: '`filter(isOrder)` liefert `Order[]`, `find(isOrder)` `Order | undefined`, `some` nur `boolean`. `every` grenzt das ganze Array ein.'
+    explain: '`filter` und `find` haben eine eigene Signatur für Callbacks mit Type Predicate. Dass **ein** Element passt, sagt nichts über das Array, also bleibt `some` bei `boolean`. Passt bei `every(isOrder)` jedes Element, ist das Array im `if`-Zweig ein `Order[]`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Order { id: number }
+        declare function isOrder(v: unknown): v is Order;
+        declare const rows: unknown[];
+
+        const orders = rows.filter(isOrder);
+        //    ^?
+        const first = rows.find(isOrder);
+        //    ^?
+        const some = rows.some(isOrder);
+        //    ^?
+  - point: 'Seit 5.5 leitet TypeScript Type Predicates selbst ab, etwa bei `filter((o) => o !== undefined)`.'
+    explain: 'Der Callback braucht dafür keinen Rückgabetyp, genau ein `return` und einen `boolean`-Ausdruck, der den Parameter in beide Richtungen eingrenzt. Der Parameter wird nicht verändert. Vor 5.5 blieb der Rückgabetyp `boolean`, und man musste `o is Order` ausschreiben.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Order { id: number }
+
+        const isDefined = (o: Order | undefined) =>
+        //    ^?
+          o !== undefined;
+  - point: 'Abgeleitet wird nichts bei `!!d` auf Zahlen, `filter(Boolean)`, einem annotierten `: boolean` oder zwei `return`.'
+    explain: '`!!0` ist `false`, aber `0` ist nicht `undefined`. Die Rückrichtung stimmt nicht, also bleibt `a` unverändert, und der Filter wirft auch die `0` weg. Für fehlende Werte schreibst du `!== undefined`. Oder du gibst `filter` direkt den Guard.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        declare const xs: (number | undefined)[];
+
+        const a = xs.filter((d) => !!d);
+        //    ^?
+        const b = xs.filter((d) => d !== undefined);
+        //    ^?
+  - point: 'Ein Guard, dessen `false` nicht „ist kein T“ bedeutet, macht den `else`-Zweig falsch.'
+    explain: 'Hier liefert `isAdmin` auch für normale Kunden `false`, der Compiler hält `hit` aber für eine `Order`. Fass das Predicate enger, etwa `hit is User & { role: ''admin'' }`. Dann bleibt `User` im anderen Zweig erhalten. Ein Hinweis: Ohne Rückgabetyp leitet TypeScript hier nur `boolean` ab, weil die Rückrichtung nicht stimmt.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface User { role: 'admin' | 'customer' }
+        interface Order { subtotal: number }
+
+        function isAdmin(
+          hit: User | Order,
+        ): hit is User {
+          return 'role' in hit && hit.role === 'admin';
+        }
+        function f(hit: User | Order) {
+          if (isAdmin(hit)) return 'Admin';
+          return hit;
+          //     ^?
+        }
+  - point: 'Eine **Assertion Function** (`asserts value is User`) wirft bei falschen Daten, danach gilt der Typ in allen folgenden Zeilen.'
+    explain: 'Der Guard passt, wenn du beide Fälle behandeln willst (`else`-Zweig). Die Assertion Function passt, wenn falsche Daten nicht vorkommen dürfen. Auch hier prüft der Compiler den Rumpf nicht gegen das Versprechen.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface User { fullName: string }
+        declare function isUser(v: unknown): v is User;
+        declare const data: unknown;
+
+        function assertUser(v: unknown): asserts v is User {
+          if (!isUser(v)) throw new Error('kein Kunde');
+        }
+        assertUser(data);
+        data;
+        //^?
+  - point: 'Vier Wege von `unknown` zu `User`: Prüfung im Code, Type Guard, Assertion Function, `as`. Nur `as` prüft gar nichts.'
+    explain: 'Bei der Prüfung im Code sieht der Compiler jede Bedingung selbst, das ist am sichersten, aber nur lokal. Guard und Assertion Function bündeln die Prüfung, du sorgst selbst dafür, dass der Rumpf hält, was die Signatur verspricht. Bei vielen verschachtelten Typen lohnt sich eine Schema-Bibliothek wie Zod.'
 terms:
   - { term: 'Type Guard', definition: 'Eine Prüfung, nach der TypeScript den Typ eines Werts eingrenzt. Eingebaut sind `typeof`, `instanceof`, `in` und Vergleiche. Ein benutzerdefinierter Type Guard ist eine eigene Funktion mit Type Predicate.' }
   - { term: 'Type Predicate', definition: 'Der Rückgabetyp `parameter is Typ`, etwa `value is User`. Zur Laufzeit gibt die Funktion ein `boolean` zurück, beim Build steuert das Predicate das Narrowing in beiden Zweigen.' }

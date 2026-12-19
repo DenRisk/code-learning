@@ -16,6 +16,193 @@ cheatsheet:
   - 'State Machine: Übergangsfunktionen nehmen nur die erlaubten Ausgangszustände an, etwa `succeed(state: Loading, …): Success`. Ein Aufruf aus dem falschen Zustand ist ein Compilerfehler (TS2345).'
   - 'Grenzen: Die Diskriminante muss ein Literal-Typ sein (`kind: string` grenzt nicht ein). Überzählige Felder meldet TypeScript nur bei frischen Objektliteralen (TS2353), und ein Objekt in einer Variablen ohne Annotation hat `status: string`.'
   - 'Union oder Klassen: Bei der Discriminated Union stehen die Daten in den Varianten und das Verhalten in Funktionen mit `switch`, die Objekte passen direkt zu JSON. Klassen bündeln Verhalten in Methoden, `abstract` erzwingt sie (TS2515), aber ein Objekt aus `JSON.parse` ist keine Instanz.'
+notes:
+  - point: 'Eine **Discriminated Union** ist eine Union aus Objekttypen mit einer gemeinsamen Literal-Eigenschaft, der Diskriminante.'
+    explain: 'In jedem Mitglied hat sie einen eigenen Wert, hier `status`. Prüfst du sie mit `===`, weiß TypeScript im Zweig die Variante und erlaubt ihre Felder ohne `?` und `!`. Die Diskriminante ist ein echtes Feld im Objekt, darum läuft die Prüfung auch zur Laufzeit.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Order { id: number; subtotal: number }
+        // ---cut---
+        type OrderListState =
+          | { status: 'loading' }
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string };
+
+        function render(state: OrderListState) {
+          if (state.status === 'success') {
+            return state.orders.length;
+            //     ^?
+          }
+          return 0;
+        }
+  - point: 'Statt Flags und optionaler Felder gibt es genau die gültigen Zustände: „Make invalid states unrepresentable“.'
+    explain: 'Drei Felder ergeben 2 × 2 × 2 = 8 Kombinationen, nur 4 sind sinnvoll. Der Compiler erlaubt auch „lädt und Fehler zugleich“, und `orders` bleibt überall `| undefined`. Das `!` als Ausweg prüft nichts. Optional ist nur richtig, was unabhängig vom Zustand fehlen darf, etwa `note?: string`.'
+    code:
+      lang: ts
+      code: |
+        interface Order { id: number }
+        interface OrderListState {
+          isLoading: boolean;
+          error?: string;
+          orders?: Order[];
+        }
+        const odd: OrderListState = {
+          isLoading: true, error: 'x', orders: [],
+        };
+  - point: 'Jede Variante hat genau ihre Felder als Pflichtfelder. Die Diskriminante wählt die Variante, gegen die geprüft wird.'
+    explain: 'Bei `a` fehlt `orders` (TS2322), bei `b` ist `orders` in `error` überzählig (TS2353). Die Prüfung auf überzählige Felder gilt nur für frische Objektliterale. Ein Objekt aus einer Variablen darf weiterhin zusätzliche Felder haben.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2322 2353
+        interface Order { id: number }
+        type OrderListState =
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string };
+
+        const a: OrderListState = { status: 'success' };
+        const b: OrderListState = {
+          status: 'error', message: 'x', orders: [],
+        };
+  - point: 'Nach dem `if` bleiben die übrigen Varianten übrig, und in einer falschen Variante gibt es das Feld nicht (TS2339).'
+    explain: 'TypeScript verfolgt den Weg durch die Funktion (Control Flow Analysis). Hier endet der `if`-Zweig mit `return`, danach bleiben `loading` und `error`. Das Feld `orders` gibt es in diesen Varianten nicht. Bei optionalen Feldern wäre es überall erlaubt, nur manchmal `undefined`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Order { id: number }
+        type OrderListState =
+          | { status: 'loading' }
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string };
+        // ---cut---
+        function render(state: OrderListState) {
+          if (state.status === 'success') {
+            return state.orders.length;
+          }
+          state;
+        //^?
+          return 0;
+        }
+  - point: 'Im `switch` über die Diskriminante grenzt jeder `case` ein wie ein `if`.'
+    explain: 'In `case ''success''` ist `state` die Variante mit `orders`, in `case ''error''` die mit `message`. Sind alle Fälle behandelt und jeder gibt etwas zurück, ist am Ende der Funktion kein weiteres `return` nötig. Bei `default` bleibt `never` übrig, der Typ ohne Werte.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Order { id: number }
+        type OrderListState =
+          | { status: 'idle' }
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string };
+        // ---cut---
+        function render(state: OrderListState): string {
+          switch (state.status) {
+            case 'idle':
+              return 'Noch nichts geladen';
+            case 'success':
+              return `${state.orders.length} Stück`;
+            case 'error':
+              return `Fehler: ${state.message}`;
+          }
+        }
+  - point: 'Die Diskriminante muss in jedem Mitglied ein Literal-Typ sein. `kind: string` grenzt nicht ein.'
+    explain: 'Der Name ist egal (`status`, `kind`, `type`). Auch `true`, `false`, Zahlen wie `404`, `null` und `undefined` taugen als Diskriminante, etwa `ok: true | false`. Ein Mitglied mit `kind: string` könnte auch `''error''` sein, also bleiben nach dem Vergleich beide Mitglieder übrig. `in` unterscheidet nur nach vorhandenen Feldern und versagt, wenn sich zwei Varianten ein Feld teilen.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type Message =
+          | { kind: string; text: string }
+          | { kind: 'error'; code: number };
+
+        function show(m: Message) {
+          if (m.kind === 'error') {
+            m;
+        //  ^?
+          }
+        }
+  - point: 'Exhaustiveness Checking: Im `default`-Zweig ist der Typ `never`, wenn alle Fälle behandelt sind.'
+    explain: 'Kommt ein Zustand dazu, bleibt genau dieser im `default` übrig. `const x: never = state` meldet ihn als TS2322, `assertNever(state)` als TS2345, `state satisfies never` als TS1360 (neu in 4.9). Ohne `default` bekämst du nur TS2366 am Rückgabetyp, ohne den Fall zu nennen.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2345
+        declare function assertNever(v: never): never;
+        // ---cut---
+        type State =
+          | { status: 'idle' }
+          | { status: 'error'; message: string }
+          | { status: 'refreshing' };
+
+        function render(s: State): string {
+          switch (s.status) {
+            case 'idle': return 'leer';
+            case 'error': return s.message;
+            default: return assertNever(s);
+          }
+        }
+  - point: '`assertNever(value: never): never` prüft beim Build und wirft zur Laufzeit. `default: return ''''` schluckt neue Fälle still.'
+    explain: 'Der Parameter `never` lässt nur einen unmöglichen Wert zu, der Rückgabetyp `never` heißt: Die Funktion wirft immer. Schickt der Server einen unbekannten Status, sieht der Compiler das nie, aber `assertNever` macht den Fehler zur Laufzeit sichtbar. Es ist keine eingebaute Funktion, du schreibst sie selbst.'
+    code:
+      lang: ts
+      code: |
+        function assertNever(value: never): never {
+          throw new Error(
+            `Unbehandelt: ${JSON.stringify(value)}`,
+          );
+        }
+  - point: 'State Machine: Eine Funktion je Übergang, deren Parametertyp nur die erlaubten Ausgangszustände annimmt.'
+    explain: 'Der Parameter sagt, woher ein Übergang kommen darf, der Rückgabetyp, wohin er führt. Ein Aufruf mit dem falschen Zustand ist TS2345, der Aufrufer muss vorher prüfen. Der Compiler kennt nur, was dein Code geprüft hat. Der Rückgabetyp erzwingt eine vollständige Zielvariante.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2345
+        type Idle = { status: 'idle' };
+        type Loading = { status: 'loading' };
+        type Success = { status: 'success' };
+        declare function succeed(s: Loading): Success;
+        declare const cur: Idle | Loading;
+
+        succeed(cur);
+        if (cur.status === 'loading') succeed(cur);
+  - point: 'Ohne Annotation wird die Diskriminante zu `string`: `const next = { status: ''loading'' }` passt zu keiner Variante (TS2345).'
+    explain: 'TypeScript weitet Literale bei Objekteigenschaften auf, denn die Eigenschaft könnte später geändert werden. `const` hält nur die Variable fest. Die Meldung führt in die Irre, sie klagt über ein fehlendes `message`. Lösung: annotieren, das Objekt direkt übergeben oder `as const` und `satisfies` nutzen.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2345
+        interface Order { id: number }
+        type OrderListState =
+          | { status: 'loading' }
+          | { status: 'success'; orders: Order[] }
+          | { status: 'error'; message: string };
+        declare function setState(next: OrderListState): void;
+        // ---cut---
+        const next = { status: 'loading' };
+        //    ^?
+        setState(next);
+
+        const ok: OrderListState = { status: 'loading' };
+        setState(ok);
+  - point: 'Union oder Klassen: Die Union hält Daten in den Varianten und Verhalten in Funktionen, Klassen bündeln beides.'
+    explain: 'Die Union passt direkt zu JSON und meldet neue Fälle über `assertNever`. Bei Klassen erzwingt `abstract` eine Methode (TS2515), aber ein Objekt aus `JSON.parse` ist keine Instanz: `instanceof` ist `false`, die Methoden fehlen. Eine neue Operation ist bei der Union eine Funktion, bei Klassen eine Methode in jeder Klasse.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2515
+        abstract class ListState {
+          abstract render(): string;
+        }
+
+        class Refreshing extends ListState {}
 terms:
   - { term: 'Discriminated Union', definition: 'Auch Tagged Union. Eine Union aus Objekttypen mit einer gemeinsamen Eigenschaft, die in jedem Mitglied einen anderen Literal-Typ hat. TypeScript grenzt sie über diese Eigenschaft ein.' }
   - { term: 'Diskriminante', definition: 'Die gemeinsame Eigenschaft mit Literal-Typen, hier `status`. Das Handbuch nennt sie „discriminant property“. Auch Tag genannt.' }

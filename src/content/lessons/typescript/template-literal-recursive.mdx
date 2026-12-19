@@ -16,6 +16,170 @@ cheatsheet:
   - 'Interview: `Readonly<T>` wirkt flach. `DeepReadonly<T> = { readonly [K in keyof T]: DeepReadonly<T[K]> }` schützt jede Ebene. Funktionen werden dabei zu `{}` (TS2349 beim Aufruf), deshalb fängt eine bessere Fassung sie mit einem Conditional Type ab. `DeepPartial` behandelt Arrays meist als Ganzes.'
   - 'Variadic Tuple Types (neu in 4.0): `[...A, ...B]` mit generischen Tuples. So behalten `concat`, `withLogging` oder `withUser` die genauen Parameter. Ein Spread braucht einen Array-Constraint (TS2574).'
   - 'Interview: Grenzen. Zu tiefe Rekursion: TS2589 „excessively deep“. Zu große Unions: TS2590 (bei uns: 10 000 Strings gehen, 100 000 nicht). Beides kostet Rechenzeit, `tsc --extendedDiagnostics` zeigt die Instantiations. Große Listen lieber vorab erzeugen oder `string` plus Laufzeitprüfung.'
+notes:
+  - point: 'Ein **Template Literal Type** (neu in 4.1) baut einen String-Typ aus Teilen, wie ein Template-String auf Typebene.'
+    explain: 'Im Platzhalter steht ein Typ, kein Wert. Eine Union im Platzhalter ergibt eine Union von Strings. Die Liste wächst mit: Kommt `update` zu `CartAction` dazu, gehört `cart/update` automatisch zum Typ. Ein Wert im Platzhalter ist TS2749, die Lösung ist `typeof`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type CartAction = 'add' | 'remove' | 'clear';
+        type CartEvent = `cart/${CartAction}`;
+        //   ^?
+  - point: 'Mehrere Unions in einem Template werden jedes mit jedem kombiniert.'
+    explain: 'Zwei Mitglieder mal drei Mitglieder ergeben 6 Strings. Gibt es sinnlose Kombinationen, schreibst du eine Union aus mehreren Templates, etwa `cart/${CartAction}` | `order/${OrderAction}`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type Entity = 'cart' | 'order';
+        type Action = 'add' | 'remove' | 'clear';
+        type ShopEvent = `${Entity}/${Action}`;
+        //   ^?
+  - point: '`string`, `number` oder `bigint` im Platzhalter beschreiben ein Muster mit unendlich vielen Strings.'
+    explain: 'So prüfst du Form statt fester Liste: `order-${number}`, `${number}px`, `${string}Changed`. Der Compiler meldet jeden String, der nicht zum Muster passt.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2322
+        type OrderId = `order-${number}`;
+
+        const a: OrderId = 'order-1042';
+        const b: OrderId = 'order-abc';
+  - point: '`${number}` lässt alles durch, was JavaScript als endliche Zahl liest.'
+    explain: 'Darum passt auch `16 px` mit Leerzeichen, `0x10px` oder `1e3px` zu `${number}px`. Das Muster ist keine strenge Validierung.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type CssLength = `${number}px`;
+
+        const a: CssLength = '16 px';
+        const b: CssLength = '0x10px';
+        const c: CssLength = '1e3px';
+  - point: '`Uppercase`, `Lowercase`, `Capitalize` und `Uncapitalize` sind im Compiler eingebaut und arbeiten nur mit String-Typen.'
+    explain: 'Im Template erzeugst du damit Namen wie `onAdd`. Mit `string` statt Literalen bleibt der Ausdruck stehen, etwa `Capitalize<string>`. `Capitalize<number>` ist TS2344.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type CartAction = 'add' | 'remove' | 'clear';
+        type HandlerName = `on${Capitalize<CartAction>}`;
+        //   ^?
+  - point: 'Template Literal Types existieren nur beim Build. Ein String vom Server ist `string`, kein Muster.'
+    explain: 'Zum Muster wird er durch eine Prüfung zur Laufzeit, nicht durch `as`. Ein Type Guard mit einer Werteliste engt `string` auf den Template-Typ ein. Eine Zuweisung von `string` ist sonst TS2322.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type CartAction = 'add' | 'remove' | 'clear';
+        type CartEvent = `cart/${CartAction}`;
+        declare const fromServer: string;
+        // ---cut---
+        const cartEvents = [
+          'cart/add', 'cart/remove', 'cart/clear',
+        ] as const satisfies readonly CartEvent[];
+
+        function isCartEvent(
+          value: string,
+        ): value is CartEvent {
+          return (cartEvents as readonly string[])
+            .includes(value);
+        }
+
+        if (isCartEvent(fromServer)) {
+          console.log(fromServer);
+          //          ^?
+        }
+  - point: 'Mit `infer` im Template zerlegst du Strings. Ein rekursiver Typ liest alle Teile, zum Beispiel Routenparameter.'
+    explain: 'Ein einzelnes Muster findet nur einen Parameter. Der Typ ruft sich deshalb mit dem Rest selbst auf und vereinigt die Namen. Daraus lässt sich ein `buildPath` bauen, das einen falschen Parameternamen als Fehler meldet.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type ParamNames<Path extends string> =
+          Path extends `${string}:${infer Name}/${infer Rest}`
+            ? Name | ParamNames<Rest>
+            : Path extends `${string}:${infer Name}`
+              ? Name
+              : never;
+
+        type Names = ParamNames<'/orders/:orderId/items/:itemId'>;
+        //   ^?
+  - point: 'Ein rekursiver Typ verweist auf sich selbst, aber nur innerhalb einer Struktur wie `JsonValue[]` oder `children: Category[]`.'
+    explain: 'Das geht seit 3.7 auch mit `type`. Ohne Struktur ist es TS2456: `type Loop = Loop` ist ungültig. Mit `JsonValue` beschreibst du verschachtelte JSON-Daten. Ein `Date` ist kein `JsonValue`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type JsonValue =
+          | string
+          | number
+          | boolean
+          | null
+          | JsonValue[]
+          | { [key: string]: JsonValue };
+
+        const draft: JsonValue = {
+          email: 'ada@example.com',
+          items: [{ productId: 3, quantity: 2 }],
+          note: null,
+        };
+  - point: '`Readonly<T>` wirkt flach. `DeepReadonly<T>` ruft sich auf jedem Werttyp selbst auf und schützt jede Ebene.'
+    explain: 'Das schützt nur beim Build. Zur Laufzeit hilft nur Einfrieren, und `Object.freeze` ist ebenfalls flach. Mit `as` lässt sich der Schutz umgehen. Bei Arrays blockiert der Typ auch `push`, denn `readonly` auf einem Array entfernt die veränderbaren Methoden.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2540 2339
+        interface ShopSettings { currency: string; shipping: { freeFrom: number }; tags: string[] }
+        // ---cut---
+        type DeepReadonly<T> = {
+          readonly [K in keyof T]: DeepReadonly<T[K]>;
+        };
+
+        declare const settings: DeepReadonly<ShopSettings>;
+        settings.shipping.freeFrom = 0;
+        settings.tags.push('sale');
+  - point: 'Die einfache Fassung macht Funktionen zu `{}` (TS2349 beim Aufruf). Ein Conditional Type fängt sie ab.'
+    explain: 'Funktionen und bei `DeepPartial` meist auch Arrays behandelst du als Ganzes: Der Typ gibt sie unverändert zurück, nur Objekte werden rekursiv umgebaut. Die Ausnahmen stehen als eigene Zweige vor dem Objekt-Zweig.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Product {
+          id: number;
+          formatPrice: (cents: number) => string;
+        }
+        // ---cut---
+        type DeepReadonly<T> =
+          T extends (...args: never[]) => unknown
+            ? T
+            : T extends object
+              ? { readonly [K in keyof T]:
+                  DeepReadonly<T[K]> }
+              : T;
+
+        declare const product: DeepReadonly<Product>;
+        const label = product.formatPrice(1299);
+        //    ^?
+  - point: 'Variadic Tuple Types (neu in 4.0): `[...A, ...B]` setzt generische Tuples zusammen und behält die genauen Positionen.'
+    explain: 'So behalten `concat`, `withLogging` oder `withUser` die genauen Parameter. Ein Spread im Typ braucht einen Array-Constraint, sonst gibt es TS2574. Die Grenzen: Zu tiefe Rekursion meldet TS2589, zu große Unions TS2590.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        function concat<
+          A extends readonly unknown[],
+          B extends readonly unknown[],
+        >(a: A, b: B): [...A, ...B] {
+          return [...a, ...b];
+        }
+
+        const head = ['sku-1', 2] as const;
+        const row = concat(head, [1299] as const);
+        //    ^?
 terms:
   - { term: 'Template Literal Type', definition: 'Ein String-Typ, der wie ein Template-String aus festen Teilen und Platzhaltern gebaut ist: `` `cart/${CartAction}` ``. Im Platzhalter stehen Typen. Unions werden zu allen Kombinationen ausmultipliziert.' }
   - { term: 'Muster-Typ (Pattern)', definition: 'Ein Template Literal Type mit `string`, `number` oder `bigint` im Platzhalter, etwa `` `order-${number}` ``. Er steht für unendlich viele Strings und wird bei jeder Zuweisung gegen das Muster geprüft.' }

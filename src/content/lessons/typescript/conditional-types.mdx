@@ -16,6 +16,158 @@ cheatsheet:
   - 'Sonderfälle der Distribution: `never` ist eine leere Union, das Ergebnis ist wieder `never` (`IsString<never>` ist `never`, nicht `false`). `boolean` ist `true | false` und wird ebenfalls verteilt. Prüfung auf `never`: `[T] extends [never]`.'
   - 'Conditional Type, Overloads oder Union-Rückgabe: Die Union ist am einfachsten, aber ungenau. Overloads sind genau, scheitern aber an einem Union-Argument (TS2769), und `ReturnType` sieht nur die letzte. Der Conditional Type verträgt Unions, braucht im Rumpf aber `as`, weil TypeScript ihn dort nicht prüfen kann.'
   - 'TypeScript 7.1 prüft verteilte Typparameter strenger: Wird ein Typparameter mit Constraint `D extends S` in einem Zweig benutzt, in dem `S` verteilt wurde, meldet 7.1 TS2344 („only assignable to the non-distributed“). 6.0 und 7.0 akzeptieren den Code.'
+notes:
+  - point: 'Ein **Conditional Type** ist eine Bedingung auf der Typebene: `T extends U ? X : Y` (neu in 2.8).'
+    explain: 'Passt `T` in `U`, ist das Ergebnis `X`, sonst `Y`. So kann die Rückgabe einer Funktion vom Argumenttyp abhängen. Alles passiert beim Build, im JavaScript bleibt nichts übrig.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        interface Order { id: number; userId: number; subtotal: number; shipping: number; status: OrderStatus }
+        // ---cut---
+        type FindResult<Q> =
+          Q extends number[] ? Order[] : Order | undefined;
+        declare function findOrder<
+          Q extends number | number[]
+        >(query: Q): FindResult<Q>;
+        const one = findOrder(1042);
+        //    ^?
+        const many = findOrder([1042, 1043]);
+        //    ^?
+  - point: '`extends` heißt in einem Conditional Type „passt in“ (ist zuweisbar), nicht „erbt von“.'
+    explain: 'Auch ein Objektliteral-Typ mit passenden Feldern erfüllt die Bedingung. Die Bedingung ersetzt keine Laufzeitprüfung: Dafür brauchst du weiter `Array.isArray` oder `typeof`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type HasId<T> = T extends { id: number } ? true : false;
+
+        type A = HasId<{ id: number; name: string }>;
+        //   ^?
+        type B = HasId<{ name: string }>;
+        //   ^?
+  - point: 'Der else-Zweig nimmt alles, was nicht passt, auch Tippfehler. Ein Constraint am Typparameter macht daraus einen Fehler.'
+    explain: 'Ohne Constraint ist `FindResult<string>` still `Order | undefined`. Mit `Q extends number | number[]` meldet der Compiler TS2344. Nimm `never` als else-Zweig, wenn „passt nicht“ ein Fehler wäre.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2344
+        interface Order { id: number }
+        type FindResult<Q extends number | number[]> =
+          Q extends number[] ? Order[] : Order | undefined;
+
+        type Bad = FindResult<string>;
+  - point: '`infer` deklariert im Muster nach `extends` einen Platzhalter, den TypeScript beim Vergleich füllt.'
+    explain: 'So liest du Teile aus einem Typ heraus. Das Muster beschreibt die Form, `infer R` steht an der Stelle, die dich interessiert. Der Platzhalter gilt im then-Zweig. Außerhalb von `extends` ist `infer` ein Fehler (TS1338).'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type Unwrap<T> = T extends Promise<infer V> ? V : T;
+
+        type A = Unwrap<Promise<string>>;
+        //   ^?
+        type B = Unwrap<number>;
+        //   ^?
+  - point: 'Mit `infer` baust du `ReturnType` selbst: Das Muster ist „eine Funktion, die irgendetwas zurückgibt“.'
+    explain: 'Passt `F` auf das Muster, setzt TypeScript für `R` die Rückgabe ein. `Parameters` geht genauso, nur steht `infer P` in der Parameterliste. Bei einer Funktion brauchst du `typeof`, denn `loadProduct` ist ein Wert und kein Typ.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Product { id: number; name: string; price: number }
+        declare function loadProduct(id: number): Promise<Product>;
+        // ---cut---
+        type MyReturnType<F> =
+          F extends (...args: any[]) => infer R ? R : never;
+
+        type Loaded = MyReturnType<typeof loadProduct>;
+        //   ^?
+  - point: 'Steht ein Typparameter allein vor `extends`, verteilt TypeScript die Bedingung auf jedes Mitglied einer Union.'
+    explain: 'Die Ergebnisse werden vereinigt. Was passt, bleibt, was nicht passt, wird `never` und verschwindet. So sind `Extract` und `Exclude` gebaut. Verteilt wird nur bei einem nackten Typparameter, nicht bei `T[]` oder einem festen Typ.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        // ---cut---
+        type MyExtract<T, U> = T extends U ? T : never;
+        type MyExclude<T, U> = T extends U ? never : T;
+
+        type Done = MyExtract<OrderStatus, 'paid' | 'shipped'>;
+        //   ^?
+        type Todo = MyExclude<OrderStatus, 'paid' | 'shipped'>;
+        //   ^?
+  - point: 'Mit `[T] extends [U]` schaltest du die Distribution ab. Dann wird die ganze Union auf einmal geprüft.'
+    explain: '`ToArray<string | number>` ergibt verteilt `string[] | number[]`, mit `[T]` aber `(string | number)[]`. Das Tupel ist kein nackter Typparameter mehr. Typische Falle: ein Hilfstyp, der eine gemischte Liste ablehnt, weil er verteilt.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type ToArray<T> = T extends unknown ? T[] : never;
+        type ToArrayAll<T> = [T] extends [unknown] ? T[] : never;
+
+        type A = ToArray<string | number>;
+        //   ^?
+        type B = ToArrayAll<string | number>;
+        //   ^?
+  - point: '`never` ist eine leere Union: `IsString<never>` ist `never`, nicht `false`. Auf `never` prüfst du mit `[T] extends [never]`.'
+    explain: 'Es gibt kein Mitglied zum Prüfen, und die Vereinigung von nichts ist `never`. `boolean` ist `true | false` und wird ebenfalls verteilt. `T extends never ? … : …` verteilt auch und hilft deshalb nicht.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type IsString<T> = T extends string ? true : false;
+        type IsNever<T> = [T] extends [never] ? true : false;
+
+        type A = IsString<never>;
+        //   ^?
+        type B = IsNever<never>;
+        //   ^?
+  - point: 'Conditional Type, Overloads oder Union: Der Conditional Type verträgt Union-Argumente, braucht im Rumpf aber ein `as`.'
+    explain: 'Die Union-Rückgabe ist am einfachsten, aber ungenau. Overloads sind genau, scheitern aber an `number | number[]` (TS2769), und `ReturnType` sieht nur die letzte. Beim Conditional Type kann TypeScript den Zweig im Rumpf nicht prüfen. Das `as` ist ein Versprechen, das niemand kontrolliert.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Order { id: number }
+        declare const orders: Order[];
+        type FindResult<Q> =
+          Q extends number[] ? Order[] : Order | undefined;
+        // ---cut---
+        function findOrder<Q extends number | number[]>(
+          query: Q,
+        ): FindResult<Q> {
+          if (Array.isArray(query)) {
+            return orders.filter((o) =>
+              query.includes(o.id)) as FindResult<Q>;
+          }
+          return orders.find((o) =>
+            o.id === query) as FindResult<Q>;
+        }
+  - point: 'TypeScript 7.1 prüft verteilte Typparameter strenger. Eine zweite Bedingung im Zweig repariert den Typ in allen Versionen.'
+    explain: 'Hat ein Typparameter einen Constraint `D extends S` und `S` wird verteilt, meldet 7.1 TS2344 („only assignable to the non-distributed“). 6.0 und 7.0 haben den Code durchgelassen und ungültige Typen wie `Choice<"paid", "open">` erzeugt. Die innere Bedingung prüft `D` gegen das einzelne Mitglied, ungültige Fälle werden `never`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type OrderStatus = 'open' | 'paid' | 'shipped' | 'cancelled';
+        type Choice<Options extends string, Selected extends Options> = {
+          options: Options[];
+          selected: Selected;
+        };
+        // ---cut---
+        type ChoicePerStatus<
+          S extends OrderStatus,
+          D extends S,
+        > = S extends unknown
+          ? (D extends S ? Choice<S, D> : never)
+          : never;
+
+        type Fixed = ChoicePerStatus<'open' | 'paid', 'open'>;
+        //   ^?
 terms:
   - { term: 'Conditional Type', definition: 'Ein Typ mit Bedingung: `T extends U ? X : Y`. Passt `T` in `U`, ist das Ergebnis `X`, sonst `Y`. Eingeführt in TypeScript 2.8.' }
   - { term: 'Checked Type / Extends Type', definition: 'Die beiden Seiten der Bedingung: In `T extends U` ist `T` der geprüfte Typ (checked type) und `U` der Typ, gegen den geprüft wird (extends type).' }

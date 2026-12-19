@@ -16,6 +16,188 @@ cheatsheet:
   - 'Sicherer Zugriff: Ein Helfer `$(selector, HTMLInputElement)` mit Konstruktor als Parameter prüft per `instanceof` und wirft mit klarer Meldung. Ein Helfer `$<T>(selector)` mit `as T` prüft nichts.'
   - 'Interview: Eigene Events mit `new CustomEvent<CartChange>(''cart:change'', { detail })`. Damit `addEventListener(''cart:change'', …)` den Typ kennt, erweiterst du `HTMLElementEventMap` mit `declare global`. `dispatchEvent` prüft `detail` nicht, ein kleiner `emit`-Helfer schon.'
   - 'Typ und Laufzeit können abweichen: lib.dom sagt für `input` immer `InputEvent`, eine Checkbox liefert laut MDN ein einfaches `Event`. Im Zweifel mit `instanceof` prüfen.'
+notes:
+  - point: 'TypeScript liest Elemente und Events aus `lib.dom.d.ts`. Tag-Namen und Eventnamen ergeben genaue Typen.'
+    explain: 'Aus `''input''` weiß TypeScript, dass ein Eingabefeld kommt (oder `null`). Aus `''keydown''` weiß es, dass der Handler ein `KeyboardEvent` bekommt. Wo diese Hinweise fehlen, etwa bei CSS-Selektoren oder `event.target`, prüfst du selbst.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        const quantityInput = document.querySelector('input');
+        //    ^?
+        quantityInput?.addEventListener('keydown', (event) => {
+          console.log(event.key);
+          //          ^?
+        });
+  - point: 'Die Elementtypen bauen aufeinander auf. `value` und `valueAsNumber` gibt es erst beim Eingabefeld.'
+    explain: 'Jede Stufe erbt von der darüber und bringt eigene Eigenschaften mit. Ein `HTMLInputElement` ist auch ein `Element`, aber nicht jedes `Element` ist ein `HTMLInputElement`. `value` ist bei jedem Eingabefeld ein `string`, auch bei `type="number"`. Für Zahlen nimmst du `valueAsNumber`.'
+    code:
+      lang: text
+      code: |
+        EventTarget   addEventListener
+          Node        textContent
+            Element   closest, classList
+              HTMLElement   dataset, hidden
+                HTMLInputElement   value
+                HTMLButtonElement  disabled
+                HTMLFormElement    elements
+  - point: 'Mit einem CSS-Selektor liefert `querySelector` nur `Element | null`. TypeScript liest keine Selektoren.'
+    explain: 'Das sind zwei Lücken: Das Element kann fehlen (TS18047), und es hat nur die Eigenschaften von `Element` (TS2339). Selbst `''input.cart-qty''` ergibt nur `Element | null`. `getElementById` liefert `HTMLElement | null`, `querySelectorAll` eine Liste ohne `null`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 18047 2339
+        const qty = document.querySelector('.cart-qty');
+        //    ^?
+        console.log(qty.valueAsNumber * 1299);
+  - point: 'Typargument und `as` bei `querySelector` sind beide Behauptungen. Geprüft wird nur mit `instanceof`.'
+    explain: 'Das Typargument behält `| null`, `as` entfernt es. Beide verschwinden im JavaScript. Das Typargument prüft nicht einmal Tag-Namen: `querySelector<HTMLInputElement>(''button'')` kompiliert. `as` meldet hier immerhin TS2352.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2352
+        const viaArgument =
+          document.querySelector<HTMLInputElement>(
+            'button',
+          );
+        const viaAs =
+          document.querySelector('button') as HTMLInputElement;
+  - point: '`instanceof HTMLInputElement` deckt beide Lücken ab: das fehlende Element und die falsche Art.'
+    explain: 'Weil `null instanceof X` `false` ist, reicht eine Prüfung. Ein Pflicht-Element, das fehlt, bricht früh mit einer klaren Meldung ab. `!` und `?.` passen dafür nicht. Ein Helfer mit dem Konstruktor als Parameter prüft per `instanceof`. Ein Helfer mit `as T` behauptet nur.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        function $<T extends Element>(
+          selector: string,
+          type: new () => T,
+          root: ParentNode = document,
+        ): T {
+          const element = root.querySelector(selector);
+          if (!(element instanceof type)) {
+            throw new Error(`${selector} fehlt`);
+          }
+          return element;
+        }
+        const qty = $('.cart-qty', HTMLInputElement);
+        //    ^?
+  - point: '`addEventListener` leitet den Event-Typ aus `HTMLElementEventMap` ab. Die Map ordnet jedem Eventnamen einen Typ zu.'
+    explain: '`click` ist `PointerEvent` (seit 5.9, vorher `MouseEvent`), `input` ist `InputEvent` (seit 6.0, vorher `Event`), `submit` ist `SubmitEvent`. Die Event-Typen bauen aufeinander auf. Ein Handler mit dem Parametertyp `Event` passt deshalb zu jedem Ereignis.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        type KeyEvent = HTMLElementEventMap['keydown'];
+        //   ^?
+        type SubmitEventType = HTMLElementEventMap['submit'];
+        //   ^?
+  - point: 'Steht der Eventname in einer `let`-Variable, ist er nur ein `string`. Dann ist der Handler-Parameter nur `Event`.'
+    explain: 'Ein beliebiger `string` ist kein Schlüssel der Map, also greift der allgemeine Overload. Dort hat `Event` kein `key` (TS2339). Die Lösung ist `const eventName = ''keydown''`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2339
+        declare const qty: HTMLInputElement;
+        // ---cut---
+        let eventName = 'keydown';
+        qty.addEventListener(eventName, (event) => {
+          console.log(event.key);
+        });
+  - point: '`event.target` ist `EventTarget | null`. Prüfe mit `instanceof`, ein `as` reicht nicht.'
+    explain: 'Es gibt nur eine `Event`-Klasse für alle Events, auch von `window` oder `AbortSignal`. Dazu kann das Ziel ein beliebiges Kind sein. `currentTarget` ist das Element mit dem Listener, im Typ aber ebenso `EventTarget | null`. Nach einem `await` ist es zur Laufzeit `null`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 18047 2339
+        declare const cart: HTMLUListElement;
+        // ---cut---
+        cart.addEventListener('input', (event) => {
+          console.log(event.target.value);
+        });
+  - point: 'Event Delegation: ein Listener auf der Liste, dann `instanceof Element` und `closest`.'
+    explain: '`closest` steht bei `Element`, nicht bei `EventTarget`. Es läuft die Vorfahren hinauf und liefert `null`, wenn nichts passt. Es hat dieselben Overloads wie `querySelector`. Es findet den Button auch dann, wenn der Klick auf einem `<span>` darin landet, `event.target as HTMLButtonElement` nicht.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        declare const cart: HTMLUListElement;
+        declare function removeFromCart(id: number): void;
+        // ---cut---
+        cart.addEventListener('click', (event) => {
+          if (!(event.target instanceof Element)) return;
+          const button = event.target.closest(
+            '[data-action="remove"]',
+          );
+          const row = event.target.closest('li');
+          //    ^?
+          if (!button || !row) return;
+          removeFromCart(Number(row.dataset.productId));
+        });
+  - point: 'Eigene Events: `CustomEvent<T>` trägt Daten in `detail`. `HTMLElementEventMap` per `declare global` erweitern.'
+    explain: 'Dann kennt `addEventListener` den Namen und den Typ. Der Block steht einmal im Projekt, in einer Datei mit `import` oder `export` (sonst TS2669). `document` und `window` haben eigene Tabellen, `DocumentEventMap` und `WindowEventMap`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        declare const cart: HTMLUListElement;
+        // ---cut---
+        interface CartChange {
+          productId: number;
+          quantity: number;
+        }
+        declare global {
+          interface HTMLElementEventMap {
+            'cart:change': CustomEvent<CartChange>;
+          }
+        }
+        cart.addEventListener('cart:change', (event) => {
+          console.log(event.detail.quantity);
+          //                       ^?
+        });
+  - point: '`dispatchEvent` prüft `detail` nicht. Ein kleiner Helfer zum Auslösen macht auch diese Seite typsicher.'
+    explain: '`dispatchEvent` nimmt jedes `Event` und vergleicht den Namen nicht mit der Map. Die Map schützt nur das Lauschen. Ein Helfer mit `detail: CartChange` prüft jeden Aufruf.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2322
+        interface CartChange { productId: number; quantity: number }
+        declare global {
+          interface HTMLElementEventMap {
+            'cart:change': CustomEvent<CartChange>;
+          }
+        }
+        declare const cart: HTMLUListElement;
+        // ---cut---
+        function emitCartChange(
+          target: HTMLElement,
+          detail: CartChange,
+        ): void {
+          target.dispatchEvent(
+            new CustomEvent('cart:change', {
+              detail,
+              bubbles: true,
+            }),
+          );
+        }
+        emitCartChange(cart, { productId: 3, quantity: '2' });
+  - point: 'Typ und Laufzeit können abweichen. Bei `input` sagt `lib.dom` immer `InputEvent`, eine Checkbox liefert ein einfaches `Event`.'
+    explain: 'Die Event-Map beschreibt den Normalfall, der Browser hält sich nicht immer daran. Brauchst du eine Eigenschaft, die nur der speziellere Typ hat, prüfe mit `instanceof`. Für die meisten Handler reichen `target` und `preventDefault`. Typargument, `as` und Map-Erweiterungen existieren nur beim Build.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        declare const giftWrap: HTMLInputElement;
+        // ---cut---
+        giftWrap.addEventListener('input', (event) => {
+          if (event instanceof InputEvent) {
+            console.log(event.data);
+          }
+        });
 terms:
   - { term: 'lib.dom.d.ts', definition: 'Die Typbeschreibung des Browsers, die mit TypeScript ausgeliefert wird. Sie enthält `document`, alle Elementtypen und Event-Typen. Aktiv, wenn `lib` den Eintrag `dom` enthält.' }
   - { term: 'EventTarget', definition: 'Die Basis von allem, was Events auslösen kann: Elemente, `document`, `window`, aber auch `AbortSignal` oder `XMLHttpRequest`. Hat `addEventListener`, `removeEventListener` und `dispatchEvent`.' }

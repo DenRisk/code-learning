@@ -16,6 +16,202 @@ cheatsheet:
   - 'Fehler mit Narrowing auswerten: `instanceof HttpError` vor `instanceof Error`, dann `typeof error === ''string''`, sonst eine feste Meldung. `catch (error: Error)` ist verboten (TS1196), `as Error` prüft nichts.'
   - 'Interview: `Promise<number>` ist keine `number`. Vergessene `await` findet der Compiler nur, wenn der Typ nicht passt (TS2339 beim Zugriff, TS2365 beim Rechnen, TS2322 bei der Zuweisung) oder in Bedingungen (TS2801). Ein Aufruf ohne `await` als eigene Anweisung (Floating Promise) und `forEach(async …)` meldet erst typescript-eslint (`no-floating-promises`, `no-misused-promises`).'
   - '`return promise` im `try` lässt eine Ablehnung am `catch` vorbei, `return await promise` nicht. `response.json()` liefert `Promise<any>`: Die Annotation `Promise<Order>` prüft dann nichts.'
+notes:
+  - point: '`Promise<Order>` beschreibt einen Wert, der später kommt, und zwar nur den **Erfolgsfall**. An den Wert kommst du mit `await`.'
+    explain: 'Ohne `await` hast du das Promise in der Hand, mit `await` die Bestellung selbst. Ob und womit das Promise abgelehnt wird, steht nicht im Typ: Es gibt kein `Promise<Order, Error>`. Ein `throw` in einer `async`-Funktion wird zur Ablehnung des Promise.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Order { subtotal: number }
+        declare function loadOrder(id: number): Promise<Order>;
+
+        const pending = loadOrder(1042);
+        //    ^?
+        const order = await loadOrder(1042);
+        //    ^?
+  - point: 'Eine `async`-Funktion liefert **immer** ein Promise. Eine Annotation muss `Promise<…>` lauten, sonst TS1064.'
+    explain: 'Aus `return 5` wird `Promise<number>`. Gibt eine `async`-Funktion selbst ein Promise zurück, wird es nicht verschachtelt: Du bekommst `Promise<Order>`, nicht `Promise<Promise<Order>>`. Ohne `return` ist der Typ `Promise<void>`, auf das du trotzdem warten kannst.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 1064
+        interface Order { subtotal: number }
+        declare function loadOrder(id: number): Promise<Order>;
+
+        async function orderTotal(id: number) {
+          const order = await loadOrder(id);
+          return order.subtotal;
+        }
+        const total = orderTotal(1042);
+        //    ^?
+        async function bad(): number {
+          return 1;
+        }
+  - point: '`Promise<number>` ist keine `number`. Ein vergessenes `await` fällt auf, wenn der Typ nicht passt.'
+    explain: 'Mit einem Promise kannst du nicht rechnen (TS2365). Weitere Meldungen sind TS2339 beim Zugriff auf Felder und TS2322 bei der Zuweisung. In JavaScript ohne Typen würde `+` das Promise in den Text `"[object Promise]"` umwandeln.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2365
+        declare function orderTotal(id: number): Promise<number>;
+
+        async function withExpress(id: number) {
+          const total = orderTotal(id);
+          return total + 499;
+        }
+        async function fixed(id: number) {
+          const total = await orderTotal(id);
+          return total + 499;
+          //     ^?
+        }
+  - point: '`Awaited<T>` (neu in 4.5) ist der Typ von `await`: Er packt Promises aus, auch verschachtelte, und lässt andere Typen stehen.'
+    explain: 'Mit `ReturnType` holst du den Ergebnistyp einer fremden `async`-Funktion. Lies von innen nach außen: `typeof loadOrder`, dann der Rückgabetyp `Promise<Order>`, dann `Awaited`. `Promise.all` und `Promise.allSettled` nutzen `Awaited` in ihrer Typdefinition.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface Order { subtotal: number }
+        declare function loadOrder(id: number): Promise<Order>;
+
+        type Loaded = Awaited<ReturnType<typeof loadOrder>>;
+        //   ^?
+        type Plain = Awaited<number>;
+        //   ^?
+  - point: '`Promise.all([…])` liefert nach `await` ein **Tuple**, jede Position hat ihren Typ. Parallel wird es, weil alle Aufrufe vor dem `await` starten.'
+    explain: '`Promise.all` startet nichts selbst, es wartet auf Promises, deren Anfragen schon laufen. Wird eines abgelehnt, wird das Ganze sofort abgelehnt, die anderen Anfragen laufen aber weiter. Hängt Schritt B vom Ergebnis von A ab, hilft kein Kombinator: Dann `await` nacheinander.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface User { fullName: string }
+        interface Product { name: string }
+        declare function loadUser(id: number): Promise<User>;
+        declare function loadProducts(): Promise<Product[]>;
+
+        const results = await Promise.all([
+        //    ^?
+          loadUser(7),
+          loadProducts(),
+        ]);
+  - point: 'Legst du die Promises vorher in eine Variable, geht das Tuple verloren. Mit `as const` bleibt es erhalten.'
+    explain: 'Ein Array-Literal in einer Variablen wird ein normales Array, denn es darf später wachsen. Bei `Promise.all([...])` direkt im Aufruf liest die Typdefinition das Literal als Tuple. `as const` hält die Variable als `readonly`-Tuple fest.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface User { fullName: string }
+        interface Product { name: string }
+        declare function loadUser(id: number): Promise<User>;
+        declare function loadProducts(): Promise<Product[]>;
+
+        const t1 = [loadUser(7), loadProducts()];
+        const a = await Promise.all(t1);
+        //    ^?
+        const t2 = [loadUser(7), loadProducts()] as const;
+        const b = await Promise.all(t2);
+        //    ^?
+  - point: '`Promise.allSettled` wartet auf alle und wird nie abgelehnt. Pro Position grenzt `status` auf `value` oder `reason` ein.'
+    explain: '`PromiseSettledResult<T>` ist eine Discriminated Union. Nur im erfüllten Zweig gibt es `value` mit dem genauen Typ. Im abgelehnten Zweig ist `reason` `any`, behandle es wie einen gefangenen Fehler. Nimm `allSettled`, wenn die Seite auch mit einem Teil auskommt (neu in ES2020).'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        interface User { fullName: string }
+        interface Product { name: string }
+        declare function loadUser(id: number): Promise<User>;
+        declare function loadProducts(): Promise<Product[]>;
+
+        const [userRes, productsRes] =
+          await Promise.allSettled([
+            loadUser(7),
+            loadProducts(),
+          ]);
+        if (productsRes.status === 'fulfilled') {
+          productsRes.value;
+        //                ^?
+        } else {
+          productsRes.reason;
+        //                ^?
+        }
+  - point: 'Im `catch` ist `error` vom Typ `unknown`, denn in JavaScript kann man alles werfen.'
+    explain: 'Das regelt `useUnknownInCatchVariables` (neu in 4.4, Teil von `strict`). Ohne Prüfung meldet `error.message` TS18046. Im Callback von `.catch(…)` und in `reason` bleibt der Parameter dagegen `any`. Schreib dort `(error: unknown) => …`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 18046
+        declare function load(): Promise<void>;
+        declare function showError(text: string): void;
+
+        try {
+          await load();
+        } catch (error) {
+          //     ^?
+          showError(error.message);
+        }
+  - point: 'Werte `unknown` mit Narrowing aus: erst `instanceof HttpError`, dann `instanceof Error`, dann `typeof error === ''string''`, sonst eine feste Meldung.'
+    explain: 'Die speziellere Klasse kommt zuerst, denn jeder `HttpError` ist auch ein `Error`. `as Error` prüft nichts: Wird ein String geworfen, ist `message` `undefined`. `catch (error: Error)` ist verboten (TS1196), im `catch` sind nur `any` und `unknown` erlaubt.'
+    code:
+      lang: ts
+      code: |
+        class HttpError extends Error {
+          status = 500;
+        }
+        function getErrorMessage(error: unknown) {
+          if (error instanceof HttpError) {
+            return `Serverfehler ${error.status}`;
+          }
+          if (error instanceof Error) return error.message;
+          if (typeof error === 'string') return error;
+          return 'Unbekannter Fehler';
+        }
+  - point: 'Der Compiler findet ein vergessenes `await` nur, wenn der Typ nicht passt, etwa in einer Bedingung (TS2801). Den Rest findet nur ein Linter.'
+    explain: 'Ein Promise ist in einer Bedingung immer truthy, die Prüfung wäre also immer wahr. Ein Aufruf ohne `await` als eigene Anweisung (Floating Promise) und `forEach(async …)` sind gültiger Code. Dafür gibt es typescript-eslint mit `no-floating-promises` und `no-misused-promises`. Willst du bewusst nicht warten, schreib `void saveOrder(order)`.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2801
+        declare function isPaid(id: number): Promise<boolean>;
+        declare function ship(id: number): Promise<void>;
+
+        async function onClick(id: number) {
+          if (isPaid(id)) {
+            await ship(id);
+          }
+        }
+  - point: '`return promise` im `try` lässt eine Ablehnung am `catch` vorbei, `return await promise` nicht.'
+    explain: 'Ohne `await` verlässt die Funktion den `try`-Block sofort, und der `catch` ist längst vorbei, wenn das Promise abgelehnt wird. Der Compiler meldet nichts, denn die Typen stimmen. Die typescript-eslint-Regel `return-await` verlangt das in `try`/`catch`.'
+    code:
+      lang: ts
+      code: |
+        interface Order { id: number }
+        declare function loadOrder(id: number): Promise<Order>;
+
+        async function orNull(id: number) {
+          try {
+            return await loadOrder(id);
+          } catch {
+            return null;
+          }
+        }
+  - point: '`response.json()` liefert `Promise<any>`. Die Annotation `Promise<Order>` prüft dann nichts.'
+    explain: '`any` passt in jeden Typ, falsche Serverdaten fallen erst später und weit weg auf. Mach daraus sofort ein `unknown`, dann verlangt der Compiler eine Prüfung, sonst meldet er TS2322. Für die Prüfung nimmst du einen Type Guard oder ein Schema. Außerdem lehnt `fetch` nur bei Netzwerkfehlern ab, `response.ok` prüfst du selbst.'
+    code:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2322
+        interface Order { subtotal: number }
+
+        async function loadOrder(id: number): Promise<Order> {
+          const res = await fetch(`/api/orders/${id}`);
+          const data: unknown = await res.json();
+          return data;
+        }
 terms:
   - { term: 'Promise', definition: 'JavaScript-Objekt für einen Wert, der später kommt. Es ist zuerst pending und wird genau einmal settled: fulfilled (mit Wert) oder rejected (mit Grund).' }
   - { term: '`Promise<T>`', definition: 'Der TypeScript-Typ eines Promise. `T` ist der Typ des Werts im Erfolgsfall. Für den Ablehnungsgrund gibt es keinen Typparameter.' }
