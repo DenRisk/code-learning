@@ -19,6 +19,130 @@ cheatsheet:
   - 'Inputs nie verändern: Ein Objekt im Kind zu mutieren umgeht Signals und OnPush (Vergleich mit `Object.is`). Neues Objekt erzeugen oder ein Ereignis melden.'
   - 'Klassisch: `@Input()`, `@Output()` mit `EventEmitter`, Setter und `ngOnChanges(changes: SimpleChanges)`. Alles stabil und nicht deprecated, für neuen Code empfiehlt das Team die Funktionen. Migration: `ng generate @angular/core:signal-input-migration` und `ng generate @angular/core:output-migration`.'
   - 'Von außen setzen: `componentRef.setInput(''name'', wert)`, auch in Tests über `fixture.componentRef`. Das markiert OnPush-Komponenten zum Prüfen.'
+notes:
+  - point: 'Daten runter, Ereignisse hoch: Inputs bringen Werte vom Eltern ins Kind, Outputs melden Ereignisse zurück.'
+    explain: 'Das heißt unidirektionaler Datenfluss. Das Kind ändert die Daten nicht selbst, es meldet einen Wunsch. `model()` ist die Ausnahme für Werte, die das Kind bearbeitet. `input()`, `input.required()`, `output()` und `model()` sind stabil seit v19.'
+    code:
+      lang: ts
+      code: |
+        export class ProductCard {
+          readonly product = input.required<Product>();
+          readonly selected = output<string>();
+        }
+        // Eltern:
+        // <app-product-card [product]="p"
+        //                   (selected)="open($event)" />
+  - point: '`input()` erzeugt ein Signal, das Angular füllt. Es ist nur lesbar: kein `set()`, kein `update()`.'
+    explain: 'Mit Startwert (`input(32)`) gilt dieser, solange nichts gebunden ist. Ohne Startwert ist der Typ `T | undefined`. `input.required<T>()` muss gebunden werden, sonst meldet der Compiler einen Fehler. Aufrufen darfst du `input()` nur in Feld-Initialisierern. Liest du einen Pflicht-Input zu früh (Konstruktor), wirft Angular NG0950: Inputs sind erst nach dem Konstruktor gesetzt.'
+    code:
+      lang: ts
+      code: |
+        readonly name = input.required<string>();
+        readonly size = input(32);
+        readonly title = input<string>();
+        protected readonly initials = computed(() =>
+          this.name().slice(0, 2).toUpperCase());
+  - point: 'Transforms wandeln den gebundenen Wert um. `booleanAttribute`: nur der String `"false"` wird `false`, jeder andere String `true`.'
+    explain: 'Ohne Transform wäre `<app-toggle disabled />` ein Typfehler, denn das Attribut ist der leere String. `numberAttribute` liefert `NaN`, wenn der Wert keine Zahl ist. Der Startwert läuft nicht durch die Transform.'
+    code:
+      lang: ts
+      code: |
+        export class Toggle {
+          readonly disabled =
+            input(false, { transform: booleanAttribute });
+          readonly size =
+            input(1, { transform: numberAttribute });
+        }
+        // <app-toggle disabled size="3" />
+  - point: 'Transforms müssen rein und statisch analysierbar sein.'
+    explain: 'Angular ruft sie bei jedem neuen Wert auf, wann genau, bestimmt Angular. Liest die Funktion äußeren Zustand, wird das Ergebnis unvorhersehbar. Du kannst sie auch nicht per Bedingung auswählen: Der Compiler liest am Parametertyp ab, was das Template binden darf.'
+    code:
+      lang: ts
+      code: |
+        function toCents(v: string | number): number {
+          return Math.round(Number(v) * 100);
+        }
+        readonly priceCents =
+          input(0, { transform: toCents });
+  - point: 'Statt `ngOnChanges` ableiten: `computed()` für Werte, `effect()` nur für Nebenwirkungen nach außen.'
+    explain: '`computed()` rechnet nur neu, wenn sich eine Abhängigkeit ändert. `linkedSignal()` (stabil seit v20) hilft, wenn das Kind einen Startwert vom Input selbst ändern darf. Mit `ngOnChanges` genügt ein vergessenes `changes[''size'']`, und die URL bleibt alt.'
+    code:
+      lang: ts
+      code: |
+        readonly user = input.required<User>();
+        readonly size = input(32);
+        protected readonly url = computed(
+          () => `${this.user().avatar}?s=${this.size()}`,
+        );
+  - point: '`output<T>()` liefert einen `OutputEmitterRef`. Ein Output ist kein Signal und bubbelt nicht.'
+    explain: 'Mit `emit()` löst du das Ereignis aus, die Handler der Eltern laufen sofort. Ein Output erreicht nur das Template, in dem das Kind steht. Für weit entfernte Komponenten nimmst du einen Service.'
+    code:
+      lang: ts
+      code: |
+        readonly toggled = output<boolean>();
+        readonly deleted = output<void>();
+
+        protected remove() { this.deleted.emit(); }
+        // <app-todo-item (toggled)="setDone(t.id, $event)"
+        //                (deleted)="remove(t.id)" />
+  - point: 'Output-Namen: camelCase, ohne Präfix `on`, nicht wie DOM-Events.'
+    explain: 'Also `selected`, `valueChange`, `deleted`, nicht `onSelect` und nicht `click`. Heißt ein Output wie ein DOM-Event, hört Angular am Host-Element auf beides, und der Handler läuft doppelt: einmal für den Output, einmal für das gebubbelte Event.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Handler läuft zweimal
+        readonly click = output<string>();
+
+        // richtig
+        readonly selected = output<string>();
+  - point: '`model()` ist ein schreibbares Signal plus ein Output `xChange`. Das Eltern bindet beides mit `[(x)]`.'
+    explain: '`set()` und `update()` im Kind feuern `valueChange`, ein neuer Wert vom Eltern dagegen nicht. In `[(value)]` steht rechts ein Signal ohne Klammern. Model-Inputs haben keine Transforms. Für reine Ereignisse nimm einen Output.'
+    code:
+      lang: ts
+      code: |
+        export class Rating {
+          readonly value = model(0);
+          // Input value + Output valueChange
+        }
+        // Eltern:
+        // stars = signal(3);
+        // <app-rating [(value)]="stars" />
+  - point: 'Inputs nie verändern. Ein Objekt im Kind zu mutieren umgeht Signals und OnPush.'
+    explain: 'Angular vergleicht Inputs mit `Object.is`, also die Referenz. Ändert das Kind ein Feld im selben Objekt, meldet kein Signal etwas, und `computed()` bleibt alt. Das Kind meldet stattdessen ein Ereignis, das Eltern setzt ein neues Objekt.'
+    code:
+      lang: ts
+      code: |
+        // falsch
+        protected inc() { this.item().qty++; }
+
+        // richtig: Kind meldet, Eltern setzt neu
+        readonly increase = output<void>();
+        // (increase)="item.update(i =>
+        //   ({ ...i, qty: i.qty + 1 }))"
+  - point: '`outputFromObservable()` macht aus einem Observable einen Output. Es kommt aus `@angular/core/rxjs-interop` und ist stabil seit v19.'
+    explain: 'Es geht nur in Feld-Initialisierern und abonniert erst, wenn jemand auf den Output hört. Fehler im Observable behandelt Angular nicht, fang sie selbst ab. Kannst du Werte einfach mit `emit()` auslösen, nimm `output()`.'
+    code:
+      lang: ts
+      code: |
+        private readonly query$ = new Subject<string>();
+        readonly search = outputFromObservable(
+          this.query$.pipe(debounceTime(300)),
+        );
+  - point: 'Klassisch: `@Input()`, `@Output()` mit `EventEmitter`, Setter und `ngOnChanges`. Weiter stabil, nicht deprecated.'
+    explain: 'Für neuen Code empfiehlt das Team die Funktionen. Zum Umstellen gibt es zwei Schematics. Die Input-Migration lässt Inputs, in die der Code selbst schreibt, standardmäßig aus.'
+    code:
+      lang: bash
+      code: |
+        ng generate @angular/core:signal-input-migration
+        ng generate @angular/core:output-migration
+  - point: 'Von außen setzt du Inputs mit `componentRef.setInput(''name'', wert)`, auch in Tests.'
+    explain: 'Das markiert eine OnPush-Komponente zum Prüfen und lässt `ngOnChanges` laufen. Es nimmt den Namen aus dem Template, also den Alias, falls es einen gibt. Ein Signal-Input lässt sich von außen nicht mit `set()` beschreiben.'
+    code:
+      lang: ts
+      code: |
+        const fixture = TestBed.createComponent(UserBadge);
+        fixture.componentRef.setInput('name', 'Anna');
+        await fixture.whenStable();
 terms:
   - { term: 'Input', definition: 'Eine Eigenschaft der Kindkomponente, die das Eltern-Template per Binding setzt, z.B. `[user]="u"`. Daten fließen nach unten.' }
   - { term: 'Signal-Input (InputSignal)', definition: 'Ein Input, erzeugt mit `input()`. Er ist ein nur lesbares Signal. Angular schreibt den neuen Wert hinein, wenn sich das Binding ändert.' }

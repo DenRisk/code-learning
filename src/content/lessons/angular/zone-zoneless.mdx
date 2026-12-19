@@ -16,6 +16,148 @@ cheatsheet:
   - 'Zoneless feuern `onStable`, `onUnstable` und `onMicrotaskEmpty` nie, `isStable` ist immer `true`. Ersatz: `afterNextRender` oder `afterEveryRender`. `run` und `runOutsideAngular` dürfen bleiben.'
   - 'Interview: SSR wartet, bis die App stabil ist. Ohne Zone.js melden `HttpClient` und Router ihre Arbeit selbst, eigene asynchrone Arbeit meldest du mit `PendingTasks` (stabil seit v20) oder `pendingUntilEvent()`.'
   - '`fakeAsync` braucht Zone.js. Zoneless Tests: `await fixture.whenStable()`, native `async` und Fake Timer des Test-Runners.'
+notes:
+  - point: 'Change Detection braucht einen Auslöser: Zone.js rät nach jeder Aufgabe, zoneless wird Angular ausdrücklich benachrichtigt.'
+    explain: 'Mit Zone.js prüft Angular nach jeder asynchronen Aufgabe, ob sich etwas geändert haben könnte, auch wenn niemand es weiß. Zoneless gibt es einen Lauf nur nach einer Benachrichtigung. Zoneless ist Standard seit v21, Zone.js ist Opt-in.'
+    code:
+      lang: ts
+      code: |
+        // Zone.js (Opt-in), dazu zone.js in den polyfills
+        bootstrapApplication(ParkhausAnzeige, {
+          providers: [provideZoneChangeDetection()],
+        });
+
+        // zoneless (Standard seit v21)
+        bootstrapApplication(ParkhausAnzeige);
+  - point: 'Zone.js patcht `setTimeout`, `Promise`, `fetch`, `addEventListener` und XHR per Monkey Patching.'
+    explain: 'Eine Hülle merkt sich die aktuelle Zone und ruft den Callback später darin auf. Ist die Aufgabe in der Angular-Zone fertig und keine Microtask mehr offen, feuert `NgZone.onMicrotaskEmpty`, und Angular ruft `ApplicationRef.tick()` auf. Zone.js weiß nur, dass Code gelaufen ist, nicht, was sich geändert hat.'
+    code:
+      lang: text
+      code: |
+        Aufgabe fertig in der Angular-Zone
+          → NgZone.onMicrotaskEmpty
+          → ApplicationRef.tick()
+          → Prüfung schreibt ins DOM
+  - point: 'Zoneless zeigt ein Feld, das ein Timer setzt, nicht an: Es gibt keine Benachrichtigung, also keinen Lauf.'
+    explain: 'Der Code der Komponente bleibt gleich, nur der Start ist anders. In der Klasse zählt `frei` herunter, das DOM bleibt bei 42. Springt die Anzeige später bei einem Klick in der Komponente, wirkt der Fehler zufällig.'
+    code:
+      lang: ts
+      code: |
+        frei = 42; // Template: {{ frei }}
+
+        constructor() {
+          setInterval(() => {
+            this.frei--; // zoneless: DOM bleibt bei 42
+          }, 5000);
+        }
+  - point: 'Ein Signal meldet sich selbst, mit und ohne Zone.js. Mache angezeigte Werte zu Signals.'
+    explain: 'Das Signal markiert die View, die es liest, und benachrichtigt den Scheduler. Der plant einen Lauf und fasst mehrere Meldungen kurz hintereinander zu einem zusammen.'
+    code:
+      lang: ts
+      code: |
+        frei = signal(42); // Template: {{ frei() }}
+
+        setInterval(() => {
+          this.frei.update((n) => n - 1);
+        }, 5000);
+  - point: 'Zoneless planen nur Benachrichtigungen einen Lauf: Signal im Template, Listener im Template oder Host, `markForCheck()`, `setInput()`.'
+    explain: 'Dazu kommt das Anhängen einer View, die durch eins davon markiert wurde. Die `async`-Pipe ruft `markForCheck()` bei jedem neuen Wert selbst auf. Timer, Promises, `fetch`, `subscribe` und Callbacks fremder Bibliotheken lösen nichts aus.'
+    code:
+      lang: text
+      code: |
+        löst einen Lauf aus:
+          frei.update(...)      Signal im Template
+          (click)="belegen()"   Listener im Template
+          cdr.markForCheck()
+          ComponentRef.setInput()
+        löst nichts aus:
+          setTimeout, fetch, subscribe, Bibliothek
+  - point: 'Mit Zone.js startet jedes Event einer Bibliothek, die in der Angular-Zone erstellt wurde, einen Lauf. `runOutsideAngular` hält ihre Listener aus der Zone.'
+    explain: 'Ohne `runOutsideAngular` gäbe es bei 50 Events 50 Läufe. Ein Signal meldet sich trotzdem: Seit v18 plant der Scheduler auch außerhalb der Zone einen Lauf, und `set()` mit demselben Wert ist keine Änderung. Ein Feld brauchte dafür `zone.run()`.'
+    code:
+      lang: ts
+      code: |
+        this.zone.runOutsideAngular(() => {
+          const map = new CityMap(this.host.nativeElement);
+          map.on('mousemove', (e) => {
+            this.hover.set(map.lotAt(e)); // meldet sich selbst
+          });
+        });
+  - point: 'Zoneless feuern `onStable`, `onUnstable` und `onMicrotaskEmpty` nie, `isStable` ist immer `true`.'
+    explain: 'Code, der darauf wartet, läuft einfach nie, ohne Fehlermeldung. Ersatz ist `afterNextRender` (nach dem nächsten Rendern, nicht auf dem Server) oder `afterEveryRender`. `run` und `runOutsideAngular` rufen zoneless nur die Funktion auf und dürfen stehen bleiben.'
+    code:
+      lang: ts
+      code: |
+        // falsch: feuert zoneless nie
+        inject(NgZone).onStable.pipe(take(1)).subscribe(() => {
+          this.chart.resize();
+        });
+
+        // richtig
+        afterNextRender(() => this.chart.resize());
+  - point: 'SSR wartet, bis die App stabil ist. Eigene asynchrone Arbeit meldest du zoneless mit `PendingTasks`.'
+    explain: '`HttpClient` und der Router melden ihre Arbeit selbst. `PendingTasks` ist stabil seit v20, `run()` hält die App instabil, bis die Funktion fertig ist. Das Ergebnis setzt du in der Funktion, denn `run()` gibt es seit v20 nicht mehr zurück. Für Observables gibt es `pendingUntilEvent()` (Developer Preview).'
+    code:
+      lang: ts
+      code: |
+        private sensor = inject(SensorClient); // Hersteller-SDK
+        private tasks = inject(PendingTasks);
+
+        constructor() {
+          this.tasks.run(async () => {
+            const d = await this.sensor.aktuell('mitte');
+            this.frei.set(d.frei);
+          });
+        }
+  - point: 'Mit Zone.js wird die App nie stabil, wenn beim Start ein `setInterval` in der Angular-Zone beginnt. Die Hydration meldet NG0506.'
+    explain: 'Laut API wird die App nie stabil, wenn beim Start eine wiederkehrende Aufgabe beginnt, denn die Zone hat immer eine offene Aufgabe. Im Browser meldet die Hydration nach 10 Sekunden NG0506. Starte den Timer mit `afterNextRender` nur im Browser und mit `runOutsideAngular` außerhalb der Zone. Das Signal plant trotzdem einen Lauf.'
+    code:
+      lang: ts
+      code: |
+        constructor() {
+          const zone = inject(NgZone);
+          afterNextRender(() => {
+            zone.runOutsideAngular(() => {
+              setInterval(
+                () => this.frei.update((n) => n - 1),
+                5000,
+              );
+            });
+          });
+        }
+  - point: 'Gründe für zoneless: weniger unnötige Läufe, kein Zone.js im Bundle und beim Start, lesbarere Stack Traces, natives `async`/`await`.'
+    explain: 'Zone.js weiß nicht, ob sich der State geändert hat. Natives `async`/`await` lässt sich nicht wirksam patchen, darum übersetzt die CLI es herunter, solange `zone.js` in den polyfills steht. Laut README nimmt Zone.js keine neuen Features und keine neuen Patches für Browser-APIs mehr an.'
+    code:
+      lang: text
+      code: |
+        polyfills: ["zone.js"]  → async/await heruntergebrochen
+        kein zone.js            → natives async/await
+  - point: 'Eine App mit Zone.js stellst du schrittweise um: erst den Code zoneless-fähig machen, dann Zone.js entfernen.'
+    explain: 'Zone.js bleibt als Sicherheitsnetz, bis Felder in Timern, `subscribe` und Callbacks auf Signals, `async`-Pipe oder `markForCheck()` umgestellt sind. `onStable` und `onMicrotaskEmpty` ersetzt du durch Render-Hooks. Die Migration zu v21 trägt `provideZoneChangeDetection` ein, damit sich nichts ändert. `provideCheckNoChangesConfig` (Developer Preview) findet im Dev-Modus Stellen, die ohne Meldung ändern.'
+    code:
+      lang: ts
+      code: |
+        // app.config.ts, nur während der Umstellung
+        providers: [
+          provideZoneChangeDetection(),
+          provideCheckNoChangesConfig({
+            exhaustive: true,
+            interval: 1000,
+          }),
+        ],
+  - point: '`fakeAsync` braucht Zone.js. Zoneless testest du mit `await fixture.whenStable()` und nativem `async`.'
+    explain: '`TestBed` nutzt standardmäßig zoneless, auch wenn Zone.js über die polyfills geladen ist. Den Timer selbst testest du mit den Fake Timern des Test-Runners. Setzt der Test ein Feld statt `set()`, plant nichts einen Lauf, und der Test schlägt fehl.'
+    code:
+      lang: ts
+      code: |
+        it('zeigt neue Werte', async () => {
+          const f = TestBed.createComponent(ParkhausAnzeige);
+          await f.whenStable();
+          f.componentInstance.frei.set(41);
+          await f.whenStable();
+          expect(text(f)).toContain('41');
+        });
+        // text(f): Hilfsfunktion, liest textContent
 terms:
   - { term: 'Zone.js', definition: 'Eine Bibliothek, die asynchrone Browser-APIs patcht und so mitbekommt, wann eine asynchrone Aufgabe beginnt und endet. Angular nutzte sie bis v20 standardmäßig als Auslöser für Change Detection. Seit v21 Opt-in, laut README im Wartungsmodus.' }
   - { term: 'Monkey Patching', definition: 'Eine vorhandene Funktion zur Laufzeit durch eine eigene Hülle ersetzen, die die Originalfunktion aufruft und etwas davor oder danach tut. Zone.js macht das mit `setTimeout`, `Promise.prototype.then`, `addEventListener` und anderen.' }

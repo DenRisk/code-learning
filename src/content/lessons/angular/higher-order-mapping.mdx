@@ -16,6 +16,132 @@ cheatsheet:
   - 'Das Ergebnis endet erst, wenn die Quelle fertig ist und kein inneres Abo mehr läuft (bei merge und concat auch: Puffer leer). Meldest du dich ab, beendet das alle inneren Abos.'
   - 'Statt subscribe im subscribe: eine Kette mit einem *Map-Operator, am Ende `toSignal()` oder ein `subscribe()` mit `takeUntilDestroyed()`. Für einfaches Lesen nach Signals reicht `httpResource()`, das sich wie switchMap verhält.'
   - '`resultSelector`-Überladungen aller vier Operatoren sind seit RxJS 7 deprecated, `flatMap` ist ein deprecated Alias für mergeMap. Stattdessen ein `map` im inneren `pipe`.'
+notes:
+  - point: '`subscribe` im `subscribe` erzeugt Race Condition, keinen Abbruch, kein Aufräumen und Verschachtelung.'
+    explain: 'Für jeden Suchbegriff läuft ein eigener Request, und die zuletzt ankommende Antwort gewinnt, auch wenn sie zu einem alten Begriff gehört. Niemand beendet die inneren Abos, beim Zerstören der Komponente laufen sie weiter. Die Lösung ist eine Kette mit einem Higher-Order-Operator.'
+    code:
+      lang: ts
+      code: |
+        this.query$.subscribe((q) => {
+          this.api.search(q).subscribe((garages) => {
+            this.hits.set(garages);
+          });
+        });
+  - point: '`map` zu einem Request liefert `Observable<Observable<T>>`, und niemand abonniert die inneren.'
+    explain: 'Das ist ein Higher-Order-Observable. Im `subscribe` kommen Observables an, keine Daten, und `HttpClient` schickt nie einen Request. Die Operatoren `switchMap`, `mergeMap`, `concatMap` und `exhaustMap` mappen und flachen ab: Sie abonnieren die inneren Observables selbst und reichen deren Werte in einen Strom.'
+    code:
+      lang: ts
+      code: |
+        const requests$ = this.query$.pipe(
+          map((q) => this.api.search(q)),
+        );
+        // Typ: Observable<Observable<Garage[]>>
+        // kein Request: niemand abonniert die inneren
+  - point: 'Die eine Frage: Was passiert, wenn ein neuer Wert kommt, während der vorige Auftrag noch läuft?'
+    explain: '`switchMap` bricht den alten ab und startet den neuen. `mergeMap` lässt beide parallel laufen. `concatMap` stellt den neuen hinten an. `exhaustMap` ignoriert den neuen, bis der alte fertig ist. Nur darin unterscheiden sich die vier.'
+    code:
+      lang: text
+      code: |
+        switchMap   alten abbrechen, neuen starten
+        mergeMap    beide parallel
+        concatMap   neuen hinten anstellen
+        exhaustMap  neuen ignorieren
+  - point: 'Suche und Details zur Auswahl: `switchMap`. Nur das Ergebnis zum neuesten Wert zählt.'
+    explain: '`switchMap` meldet sich zuerst vom alten Request ab und abonniert dann den neuen. Laut Angular-Guide bricht das bei `HttpClient` den laufenden Request ab, die alte Antwort kann nicht mehr ankommen. `toSignal()` räumt beim Zerstören der Komponente auf.'
+    code:
+      lang: ts
+      code: |
+        hits = toSignal(
+          this.query$.pipe(
+            switchMap((q) => this.api.search(q)),
+          ),
+          { initialValue: [] },
+        );
+  - point: 'Bei der fertigen Suche steht `catchError` im inneren `pipe`, nicht am Ende der äußeren Kette.'
+    explain: 'Ein Fehler im inneren Observable beendet sonst den ganzen Strom, und das Feld sucht nie wieder. Im inneren `pipe` ersetzt der Fehler nur diese eine Antwort. `debounceTime` und `distinctUntilChanged` sparen Requests, ersetzen das Abbrechen aber nicht.'
+    code:
+      lang: ts
+      code: |
+        this.query$.pipe(
+          debounceTime(300),
+          map((q) => q.trim()),
+          distinctUntilChanged(),
+          switchMap((q) => q
+            ? this.api.search(q).pipe(catchError(() => of([])))
+            : of([])),
+        )
+  - point: 'Speichern in fester Reihenfolge: `concatMap`. Nie `switchMap`, denn der Abbruch macht beim Server nichts rückgängig.'
+    explain: 'Ein neuer Klick würde bei `switchMap` das laufende PUT im Browser abbrechen, ob der Server es schon verarbeitet hat, weiß niemand. `concatMap` schickt die PUTs nacheinander in der Reihenfolge der Klicks. Der letzte Klick bestimmt den letzten Stand beim Server.'
+    code:
+      lang: ts
+      code: |
+        this.toggles$.pipe(
+          concatMap(({ id, on }) =>
+            this.api.setFavorite(id, on)),
+          takeUntilDestroyed(),
+        ).subscribe();
+  - point: 'Unabhängige Aufgaben parallel: `mergeMap` mit Limit als zweitem Argument.'
+    explain: 'Ohne Limit ist `concurrent` `Infinity`. Mit `3` laufen höchstens drei gleichzeitig, weitere Werte warten im Puffer. Die Ausgabe kommt in der Reihenfolge der Antworten, nicht der IDs. Außen steht `switchMap`, damit ein neuer Vergleich den alten samt wartender Requests abbricht.'
+    code:
+      lang: ts
+      code: |
+        this.compare$.pipe(
+          switchMap((ids) => from(ids).pipe(
+            mergeMap((id) => this.api.occupancy(id), 3),
+            scan((list, o) => [...list, o], [] as Occupancy[]),
+          )),
+        )
+  - point: 'Gegen Doppelklick beim Buchen: `exhaustMap`.'
+    explain: 'Klicks während eines laufenden Requests fallen weg, die Projektionsfunktion läuft für sie gar nicht, es entsteht kein zweiter POST. `finalize` setzt `pending` am Ende zurück. Das schützt nur diesen Strom in diesem Tab. Gegen zwei offene Tabs hilft nur der Server.'
+    code:
+      lang: ts
+      code: |
+        this.clicks$.pipe(
+          exhaustMap(() => {
+            this.pending.set(true);
+            return this.api.book(this.garageId()).pipe(
+              finalize(() => this.pending.set(false)));
+          }),
+          takeUntilDestroyed(),
+        ).subscribe((b) => this.booking.set(b));
+  - point: '`concatMap` ist `mergeMap` mit `concurrent = 1`. Sein Puffer hat keine Obergrenze.'
+    explain: 'Kommen Werte endlos und schneller, als die inneren Observables fertig werden, wächst der Puffer bis zu Speicherproblemen. Ein inneres Observable, das nie endet (`interval`), blockiert bei `concatMap` alles danach für immer. Bei `exhaustMap` wird die Projektionsfunktion für ignorierte Werte nie aufgerufen.'
+    code:
+      lang: ts
+      code: |
+        mergeMap((id) => api.occupancy(id))     // Infinity
+        mergeMap((id) => api.occupancy(id), 3)  // max. 3
+        concatMap((id) => api.occupancy(id))
+        // concatMap = mergeMap(…, 1)
+  - point: 'Ein Fehler im inneren Observable beendet den ganzen Strom. Das Ergebnis endet erst, wenn auch kein inneres Abo mehr läuft.'
+    explain: 'Nach einem Fehler sucht die App nie wieder, darum fängst du ihn im inneren `pipe` ab. Meldet die Quelle `complete`, wartet das Ergebnis noch auf laufende innere Abos, bei `mergeMap` und `concatMap` auch auf den leeren Puffer. Meldest du dich ab, endet alles.'
+    code:
+      lang: ts
+      code: |
+        switchMap((q) =>
+          this.api.search(q).pipe(catchError(() => of([]))))
+  - point: 'Für Lesen nach Signals reicht `httpResource()`. Es verhält sich wie `switchMap`.'
+    explain: 'Beide laden neu, wenn sich `query` ändert, und brechen den alten Request ab. `httpResource()` bringt `isLoading()`, `error()` und `reload()` mit. Entprellen geht stabil nur mit RxJS, mergeMap-, concatMap- und exhaustMap-Verhalten gibt es dort nicht. Zum Schreiben ist eine Ressource nicht gedacht.'
+    code:
+      lang: ts
+      code: |
+        hits = httpResource<Garage[]>(
+          () => ({
+            url: '/api/garages',
+            params: { q: this.query() },
+          }),
+          { defaultValue: [] },
+        );
+  - point: 'Deprecated: `resultSelector`-Überladungen, `*MapTo` und `flatMap` (Alias für `mergeMap`).'
+    explain: 'Die `resultSelector`-Überladungen aller vier Operatoren sind seit RxJS 7 deprecated, "will be removed in v8". Ersatz ist ein `map` im inneren `pipe`, das den äußeren Wert aus der Closure kennt. Sie funktionieren in RxJS 7 weiter.'
+    code:
+      lang: ts
+      code: |
+        this.query$.pipe(
+          switchMap((q) => this.api.search(q).pipe(
+            map((hits) => ({ q, hits })),
+          )),
+        )
 terms:
   - { term: 'Äußeres und inneres Observable', definition: 'Das äußere Observable liefert die Werte, die Aufgaben auslösen (Suchbegriffe, Klicks). Für jeden Wert erzeugt die Projektionsfunktion ein inneres Observable, das die Aufgabe ausführt (den Request).' }
   - { term: 'Higher-Order-Observable', definition: 'Ein Observable, dessen Werte selbst Observables sind, Typ `Observable<Observable<T>>`. Entsteht zum Beispiel durch `map(q => http.get(…))`.' }

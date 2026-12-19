@@ -16,6 +16,143 @@ cheatsheet:
   - 'Reihenfolge der Werkzeuge: Signal oder `computed()` → `async`-Pipe oder `toSignal()` → `markForCheck()` für Code ohne Signals → `detectChanges()` und `detach()` nur für Spezialfälle.'
   - 'Interview: Intern (Ivy) hat jede View ein Array (LView) mit einem Slot pro Binding. Der Update-Block der Template-Funktion vergleicht neu gegen gemerkt per `Object.is` und schreibt nur bei Änderung ins DOM.'
   - '`ChangeDetectorRef.checkNoChanges()` ist seit v22 entfernt. In Tests prüft `fixture.detectChanges()` die zweite Runde mit.'
+notes:
+  - point: 'NG0100 heißt: Ein gebundener Wert hat sich nach seiner Prüfung im selben Lauf geändert. Daten fließen rückwärts.'
+    explain: 'Ein Lauf geht den Baum einmal von oben nach unten durch, was ein Binding gezeigt hat, gilt für den ganzen Lauf. Im Dev-Modus wertet Angular danach in einer zweiten Runde noch einmal aus und meldet einen Unterschied. Ursache: Ein späterer Hook oder ein Kind ändert, was weiter oben schon gerendert war.'
+    code:
+      lang: ts
+      code: |
+        ngAfterViewInit() {
+          // {{ title }} wurde schon ausgewertet
+          this.title =
+            `Produkte (${this.list().visibleCount()})`;
+        }
+  - point: 'NG0100 ist ein Symptom: In Produktion fehlt nur die Meldung, die Anzeige ist trotzdem veraltet.'
+    explain: 'Die zweite Runde schreibt nichts ins DOM und gibt es nur im Dev-Modus. Die Meldung nennt `Previous value`, `Current value` und die `Expression location`, also die Komponente, in deren Template das Binding steht. Damit findest du das Binding und danach den Schreiber.'
+    code:
+      lang: text
+      code: |
+        NG0100: ExpressionChangedAfterItHasBeenCheckedError:
+        Expression has changed after it was checked.
+        Previous value: 'Produkte'.
+        Current value: 'Produkte (2)'.
+        Expression location: ProductPage component.
+  - point: '`setTimeout` und `detectChanges()` verstecken NG0100 nur, sie beheben die Ursache nicht.'
+    explain: '`setTimeout` meldet Angular nichts: In v22 ohne Zone.js startet kein neuer Lauf, der Titel bleibt alt. `detectChanges()` zeigt den Titel richtig, prüft die Seite aber doppelt, und der Datenfluss läuft weiter rückwärts.'
+    code:
+      lang: ts
+      code: |
+        // A: später setzen, zoneless kein neuer Lauf
+        setTimeout(() => { this.title = '…'; });
+
+        // B: sofort noch einmal prüfen, Seite doppelt geprüft
+        this.title = '…';
+        this.cdr.detectChanges();
+  - point: 'Berechne den Wert dort, wo die Daten liegen, meist mit `computed()`, oder setze ihn früher.'
+    explain: 'Die Seite kennt die Produkte zuerst, also gehört der Filter in die Seite, und der Titel wird daraus abgeleitet. Dann steht jeder Wert fest, bevor sein Binding ausgewertet wird. Entsteht der Wert wirklich im Kind, setze ihn früher (Konstruktor oder `ngOnInit` der Komponente, die ihn zeigt) oder melde ihn per Output auf eine Nutzeraktion.'
+    code:
+      lang: ts
+      code: |
+        products = signal(PRODUCTS);
+        available = computed(() =>
+          this.products().filter((p) => p.inStock),
+        );
+        title = computed(() =>
+          `Produkte (${this.available().length})`,
+        );
+  - point: 'Setzt ein Hook ein Signal, das ein schon geprüftes Template liest, prüft Angular die View im selben Lauf noch einmal.'
+    explain: 'Darum gibt es keinen NG0100, und die Anzeige stimmt. Sauber ist es trotzdem nicht: Die Seite wird zweimal geprüft. Schreiben sich zwei Views gegenseitig, bricht Angular nach 100 Wiederholungen mit NG0103 ab. Laut Lifecycle-Guide betrifft die Warnung vor Änderungen in `ngAfterViewInit` nur Zustand ohne Signals.'
+    code:
+      lang: ts
+      code: |
+        title = signal('Produkte');
+
+        ngAfterViewInit() {
+          this.title.set(
+            `Produkte (${this.list().visibleCount()})`,
+          );
+        }
+  - point: '`markForCheck()` markiert die View und alle Vorfahren und plant einen Lauf. `detectChanges()` prüft sofort diese View und ihre Kinder.'
+    explain: '`markForCheck()` prüft nichts, geprüft wird im nächsten Lauf. `detectChanges()` prüft keine Vorfahren und plant keinen Lauf: Zeigt ein Vorfahre denselben Wert, bleibt er alt. Mehrere Aufrufe hintereinander ergeben bei `markForCheck()` einen Lauf, bei `detectChanges()` jedes Mal eine Prüfung.'
+    code:
+      lang: ts
+      code: |
+        this.stockSvc.stock = n;
+        this.cdr.markForCheck();
+        // noch nichts geprüft, Lauf ist geplant
+
+        this.stockSvc.stock = n;
+        this.cdr.detectChanges();
+        // diese View + Kinder geprüft, Vorfahren nicht
+  - point: 'Intern hat jede View eine LView mit einem Slot pro Binding. Der Update-Block der Template-Funktion vergleicht per `Object.is`.'
+    explain: 'Der Erstellmodus (`rf & 1`) läuft einmal und legt Knoten an. Der Update-Modus (`rf & 2`) läuft bei jeder Prüfung und schreibt nur bei einem neuen Wert ins DOM. In der zweiten Runde schreibt Angular nicht, sondern wirft bei einem Unterschied NG0100. Das sind Interna (Stand Angular 22.3), kein API.'
+    code:
+      lang: ts
+      code: |
+        function bindingUpdated(lView, index, value) {
+          const old = lView[index];
+          if (Object.is(old, value)) return false;
+          if (devMode && inCheckNoChangesPass) {
+            if (!devModeEqual(old, value))
+              throw NG0100(old, value);
+            return false;
+          }
+          lView[index] = value;
+          return true;
+        }
+  - point: 'Die zweite Runde prüft standardmäßig nur Eager-Komponenten. Mit OnPush bleibt derselbe Bug stumm.'
+    explain: 'Neue Komponenten sind in v22 OnPush: kein Fehler, trotzdem ein veralteter Titel. `provideCheckNoChangesConfig({ exhaustive: true })` (Developer Preview seit v20) behandelt alle Views wie Eager, außer abgehängte. `interval` prüft zusätzlich regelmäßig. Der Provider wirkt nur im Dev-Modus.'
+    code:
+      lang: ts
+      code: |
+        // app.config.ts, nur für die Entwicklung
+        providers: [
+          provideCheckNoChangesConfig({
+            exhaustive: true,
+            interval: 1000,
+          }),
+        ],
+  - point: 'In einer Eager-Komponente löst ein Getter mit Zeit oder Zufall im Template NG0100 aus, bei der Uhrzeit nur sporadisch.'
+    explain: 'Das Template ruft den Getter bei jeder Prüfung auf, in der zweiten Runde ein weiteres Mal. Liegt dazwischen ein Sekundenwechsel, sind die Strings verschieden. In OnPush bleibt der Fehler stumm, die Uhrzeit ändert sich scheinbar willkürlich. Richtig: den Zeitpunkt beim Laden der Daten in ein Signal schreiben und anzeigen.'
+    code:
+      lang: ts
+      code: |
+        // falsch: neue Uhrzeit bei jedem Aufruf
+        get lastUpdate() {
+          return new Date().toLocaleTimeString('de-DE');
+        }
+        // Template: <p>Stand: {{ lastUpdate }}</p>
+  - point: 'Ein Getter, der jedes Mal ein neues Objekt baut, löst kein NG0100 aus, ist aber trotzdem ein Fehler.'
+    explain: 'Die zweite Runde behandelt zwei Objekte als gleich. Im normalen Lauf vergleicht Angular per `Object.is`: Das Input wird in jedem Lauf neu gesetzt, `ngOnChanges` läuft, und ein OnPush-Kind wird geprüft. `computed()` liefert dieselbe Referenz, bis sich ein gelesenes Signal ändert.'
+    code:
+      lang: ts
+      code: |
+        // falsch: neues Objekt bei jeder Prüfung
+        get filter() {
+          return { inStock: true, sort: this.sort() };
+        }
+
+        // richtig: gleiche Referenz, solange nichts ändert
+        filter = computed(() => ({
+          inStock: true, sort: this.sort(),
+        }));
+  - point: 'Werkzeug-Reihenfolge: Signal oder `computed()`, `toSignal()` oder `async`, `markForCheck()`, zuletzt `detectChanges()` und `detach()`.'
+    explain: 'Jeder Aufruf von `ChangeDetectorRef` ist ein Hinweis, dass irgendwo Daten ohne Signal unterwegs sind. `detach()` hängt die View aus: Kein Lauf prüft sie mehr, auch nicht bei neuen Inputs oder Signals, bis `reattach()` sie wieder einhängt. Darum gehören beide zusammen.'
+    code:
+      lang: ts
+      code: |
+        host: {
+          '(mouseenter)': 'cdr.detach()',
+          '(mouseleave)': 'cdr.reattach()',
+        },
+  - point: '`ChangeDetectorRef.checkNoChanges()` ist seit v22 entfernt. In Tests prüft `fixture.detectChanges()` die zweite Runde mit.'
+    explain: 'Die Methode war seit v17 deprecated. Angular ruft die Prüfung intern weiter aus `ApplicationRef.tick()` auf. Ein NG0100 im Test ist derselbe Fehler wie im Browser. Ihn mit `detectChanges(false)` stummzuschalten, versteckt ihn nur.'
+    code:
+      lang: ts
+      code: |
+        fixture.detectChanges();       // Lauf + zweite Runde
+        fixture.detectChanges(false);  // nur der Lauf
+        fixture.checkNoChanges();      // nur die zweite Runde
 terms:
   - { term: 'NG0100', definition: 'Der Fehler „Expression has changed after it was checked“, nur im Dev-Modus: Ein Ausdruck im Template liefert in der zweiten Runde einen anderen Wert als im Lauf davor. Die Meldung nennt den alten Wert (Previous value), den neuen (Current value) und die Komponente.' }
   - { term: 'Lauf (tick)', definition: 'Ein Durchgang der Change Detection: Angular geht den Komponentenbaum von oben nach unten durch und gleicht DOM und Daten ab. Gestartet über `ApplicationRef.tick()`.' }

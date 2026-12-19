@@ -16,6 +16,149 @@ cheatsheet:
   - 'Gezählt wird nur, was der Effect **synchron** liest. Nach `await` nichts mehr. `untracked()` liest ohne Abhängigkeit, `update()` liest den alten Wert ohne Tracking.'
   - '`effect()` braucht einen Injection Context, sonst `{ injector }`. `onCleanup(fn)` läuft vor dem nächsten Lauf und beim Zerstören.'
   - 'Status: `effect`, `linkedSignal` stabil seit v20. `allowSignalWrites` deprecated seit v19. Tests: `TestBed.tick()` (stabil seit v20) statt `TestBed.flushEffects()` (deprecated seit v20).'
+notes:
+  - point: '`effect()` bringt Signal-Werte in die Welt ohne Signals: `localStorage`, Logging, Analytics, fremde Bibliotheken.'
+    explain: 'Der Effect liest ein Signal und wird dadurch davon abhängig. Ändert es sich, führt Angular die Funktion erneut aus, egal durch welchen Handler. Du rufst sie nie selbst auf. Der Effects-Guide nennt `effect()` „die letzte API“, zu der du greifst. Stabil seit v20.'
+    code:
+      lang: ts
+      code: |
+        readonly category =
+          signal(localStorage.getItem('category') ?? 'alle');
+
+        constructor() {
+          effect(() => {
+            localStorage.setItem('category', this.category());
+          });
+        }
+  - point: 'Ein Effect läuft mindestens einmal und danach nur, wenn sich ein gelesenes Signal geändert hat. Er läuft **asynchron**.'
+    explain: '`set()` führt den Effect nicht aus, es merkt ihn nur vor. Er läuft später in der Change Detection. Zwei `set()` hintereinander ergeben darum einen Lauf mit dem letzten Wert. Ein Effect taugt nicht als Protokoll jeder Änderung.'
+    code:
+      lang: ts
+      code: |
+        showJackets() {
+          this.category.set('schuhe');
+          this.category.set('jacken');
+          console.log(this.category()); // sofort 'jacken'
+          // localStorage hat hier noch den alten Wert
+        }
+        // danach, in der Change Detection: ein Lauf,
+        // der Effect speichert 'jacken'
+  - point: 'Ein Effect, der ein Signal in ein anderes kopiert, erzeugt Zwischenzustände. Nimm `computed()` oder `linkedSignal()`.'
+    explain: 'Bis der Effect läuft, passt die Kopie nicht zur Quelle. Laut Guide führt State per Effect zu `ExpressionChangedAfterItHasBeenChecked`-Fehlern, Schleifen und unnötigen Durchläufen der Change Detection. `computed()` rechnet beim Lesen und ist nie veraltet.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Kopie per Effect
+        readonly count = signal(0);
+        constructor() {
+          effect(() => this.count.set(this.visible().length));
+        }
+
+        // richtig
+        readonly count = computed(() => this.visible().length);
+  - point: '`linkedSignal()` ist ein abgeleiteter Wert, den du ändern darfst. Ändert sich die Quelle, rechnet er neu.'
+    explain: 'Wie `computed()` rechnet es beim Lesen. Anders als `computed()` hat es ein `set()`: Der Klick überschreibt den Wert, bis sich `visible` ändert. Es gibt keinen Effect und keinen Zwischenzustand. Wenn niemand schreibt, ist `computed()` klarer. Stabil seit v20.'
+    code:
+      lang: ts
+      code: |
+        readonly selected =
+          linkedSignal(() => this.visible()[0]);
+
+        select(p: Product) {
+          this.selected.set(p);
+        }
+  - point: 'Die Langform `{ source, computation }` zeigt dir mit `previous` den alten Zustand, so behältst du eine Wahl.'
+    explain: '`previous` hat `source` (alte Liste) und `value` (bisheriger Wert, auch ein selbst gesetzter). Beim allerersten Rechnen fehlt `previous`, darum `?.`. Sobald du `previous` nutzt, sind die Typargumente Pflicht: erst der Typ der Quelle, dann der des Ergebnisses.'
+    code:
+      lang: ts
+      code: |
+        readonly selected =
+          linkedSignal<Product[], Product | undefined>({
+            source: this.visible,
+            computation: (list, previous) =>
+              list.find((p) => p.id === previous?.value?.id)
+                ?? list[0],
+          });
+  - point: 'Ein **View-Effect** läuft vor der Prüfung seiner Komponente und endet mit ihr. Ein **Root-Effect** lebt so lange wie die App.'
+    explain: 'View-Effect: entsteht in einer Komponente, Direktive oder einem Service an deren Injector. Root-Effect: entsteht zum Beispiel in einem Root-Service und läuft laut v22-Doku am Anfang der Change Detection. Gefährlich wird es, wenn ein Root-Service Daten einer einzelnen Seite beobachtet: Der Effect läuft nach dem Verlassen weiter.'
+    code:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class CartStore {
+          readonly items = signal<CartItem[]>(loadCart());
+
+          constructor() {
+            effect(() => localStorage
+              .setItem('cart', JSON.stringify(this.items())));
+          }
+        }
+  - point: 'Ein Effect hängt an allem, was er **synchron** liest. Nach einem `await` zählt nichts mehr.'
+    explain: 'Der reaktive Kontext endet laut Signals-Guide am ersten `await`. Lies darum alle Signals vorher. Mit `untracked()` liest du ohne Abhängigkeit, auch beim Aufruf fremden Codes, der selbst Signals liest.'
+    code:
+      lang: ts
+      code: |
+        effect(() => {
+          const id = this.selected()?.id;
+          const currency = this.currency();
+          this.api.load(id).then((d) =>
+            this.analytics.track(d.name, currency));
+        });
+  - point: 'Endlosschleife: Ein Effect, der ein Signal liest und schreibt, löst sich selbst aus. Lies mit `update()` oder `untracked()`.'
+    explain: '`update()` bekommt den alten Wert als Argument, ohne ihn als Abhängigkeit zu merken. So hängt der Effect nur noch an `selected`. Schreiben im Effect wirft keinen Fehler, du merkst die Schleife an der hängenden Seite. `debugName` und der Signal-Graph in den Angular DevTools zeigen, wer wen liest.'
+    code:
+      lang: ts
+      code: |
+        // falsch: this.recent() macht recent zur Abhängigkeit
+        // this.recent.set([...this.recent(), p.name]);
+
+        effect(() => {
+          const p = this.selected();
+          if (!p) return;
+          this.recent.update((r) => [p.name, ...r].slice(0, 5));
+        });
+  - point: '`onCleanup(fn)` läuft vor dem nächsten Lauf und beim Zerstören des Effects.'
+    explain: 'Angular übergibt `onCleanup` als ersten Parameter. Hier stoppt es den alten Timer, sobald ein anderes Produkt gewählt wird. Ohne die Zeile landen auch kurz gewählte Produkte in der Liste.'
+    code:
+      lang: ts
+      code: |
+        effect((onCleanup) => {
+          const p = this.selected();
+          if (!p) return;
+          const timer = setTimeout(() => {
+            this.recent.update((r) => [p.name, ...r]);
+          }, 2000);
+          onCleanup(() => clearTimeout(timer));
+        });
+  - point: '`effect()` braucht einen Injection Context. In einer Methode gibst du `{ injector }` mit. Laden ist kein Fall für Effects.'
+    explain: 'Ohne Injection Context wirft `effect()` NG0203. Zum Laden nimm `httpResource()` (stabil seit v22): Es hängt sich wie ein `computed` an `selected` und bricht veraltete Anfragen selbst ab. Ein Effect mit `subscribe` hätte keinen Ladezustand und eine mögliche Race Condition.'
+    code:
+      lang: ts
+      code: |
+        private injector = inject(Injector);
+
+        startTracking() {
+          effect(
+            () => this.analytics.track('cat', this.category()),
+            { injector: this.injector },
+          );
+        }
+  - point: 'Wohin womit? Wert: `computed()`. Änderbarer Wert: `linkedSignal()`. Laden: `resource()`. Wirkung nach draußen: `effect()`. Ereignisse: RxJS.'
+    explain: 'Für Arbeit am DOM nach dem Rendern gibt es `afterRenderEffect()`. Zählen nur Klicks, ist ein Handler einfacher als ein Effect. Im Test führt `TestBed.tick()` (stabil seit v20) die Effects aus. `TestBed.flushEffects()` ist deprecated seit v20, `allowSignalWrites` deprecated seit v19.'
+    code:
+      lang: ts
+      code: |
+        it('speichert den Warenkorb', () => {
+          const cart = TestBed.inject(CartStore);
+          cart.items.set([
+            { id: 7, name: 'Schal', price: 25, qty: 1 },
+          ]);
+          TestBed.tick();
+          expect(localStorage.getItem('cart'))
+            .toContain('Schal');
+        });
+  - point: 'Der Zeitpunkt hat sich geändert: Seit v19 laufen Komponenten-Effects **in der Change Detection, vor ihrer Komponente**, und dürfen Signals schreiben.'
+    explain: 'Bis v18 liefen sie später, als Microtask oder nach dem Template ihrer Komponente. Schreiben ging nur mit `allowSignalWrites`, das seit v19 deprecated ist. Root-Effects liefen laut API-Doku bis v21 als Microtask, in v22 am Anfang der Change Detection. Ältere Blogposts beschreiben oft noch den alten Zeitpunkt.'
 terms:
   - { term: 'Effect', definition: 'Eine Funktion, die Angular erneut ausführt, wenn sich ein darin gelesenes Signal geändert hat. Gedacht für Wirkungen nach außen, nicht für neuen State.' }
   - { term: 'Nebenwirkung (side effect)', definition: 'Etwas, das außerhalb eines Rückgabewerts passiert: speichern, loggen, eine Bibliothek aufrufen, ins DOM schreiben.' }

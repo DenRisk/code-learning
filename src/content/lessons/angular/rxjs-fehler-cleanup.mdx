@@ -16,6 +16,141 @@ cheatsheet:
   - '`retry({ count, delay })` vor `catchError`, nur für vorübergehende Fehler (Status 0, 5xx) und nur bei Anfragen, die man gefahrlos wiederholen kann (GET, nicht POST).'
   - '`finalize` läuft genau einmal am Ende: nach `complete`, nach `error` und beim Abmelden. Ideal, um eine Ladeanzeige zurückzusetzen.'
   - 'Interview: Abmelden wandert nach oben, Werte und Fehler wandern nach unten. `switchMap` meldet den alten Request ab, das bricht ihn ab und verhindert Race Conditions. Neuer Wert gewinnt.'
+notes:
+  - point: 'Nach einem `error` ist der Strom tot: Laut Vertrag `next*(error|complete)?` kommt danach nichts mehr an.'
+    explain: 'Das Abo wird beendet und alle Teardowns laufen, also stoppen auch Timer und Requests. Der `error`-Callback in `subscribe()` meldet nur, er repariert nichts. Kein Operator macht den Strom wieder lebendig, nur ein neues Abo.'
+    code:
+      lang: ts
+      code: |
+        timer(0, 10_000)
+          .pipe(switchMap(() => this.garages.status('hafen')))
+          .subscribe({
+            next: (s) => this.free.set(s.freeSpaces),
+            error: () => this.stale.set(true), // meldet nur
+          });
+        // nach dem ersten Fehler: Polling tot
+  - point: 'Bei Polling und Suche gehört `catchError` in das **innere** Observable, nicht hinter `switchMap`.'
+    explain: 'Innen ersetzt es nur die eine Antwort, `switchMap` wartet auf den nächsten Takt. Außen ersetzt es den ganzen Strom: `of(null)` endet mit `complete`, der Timer ist abgemeldet. Es gibt keinen Fehler in der Konsole, aber das Polling steht.'
+    code:
+      lang: ts
+      code: |
+        timer(0, 10_000).pipe(
+          switchMap(() =>
+            this.garages.status('hafen').pipe(
+              catchError(() => of(null)), // innen
+            ),
+          ),
+        )
+        // außen (nach switchMap): Strom endet nach Fehler
+  - point: '`catchError` gibt ein Ersatz-Observable zurück. Es setzt den Strom nicht fort.'
+    explain: '`of(wert)` liefert einen Ersatzwert und endet dann mit `complete`. `EMPTY` heißt „fertig, ohne Wert“, nicht „nichts passiert“. `throwError(() => err)` meldet einen anderen Fehler, in RxJS 7 mit einer Fabrik-Funktion.'
+    code:
+      lang: ts
+      code: |
+        catchError(() => of(null))  // Ersatzwert, dann complete
+        catchError(() => EMPTY)     // sofort complete
+        catchError(() =>
+          throwError(() => new GarageUnavailableError()),
+        ) // anderer Fehler
+  - point: 'Ein Strom endet durch `complete`, `error` oder `unsubscribe`. Sonst läuft er weiter, auch wenn die Komponente weg ist.'
+    explain: 'Ein `timer(0, 10_000)` endet nie von selbst. Dann muss der Abonnent gehen, sonst entsteht ein Speicherleck: Der Timer läuft weiter und hält die Komponente im Speicher fest. Ein `http.get()` endet nach der Antwort in der Regel selbst.'
+    code:
+      lang: ts
+      code: |
+        timer(0, 10_000) // endet nie von selbst
+          .pipe(switchMap(() => this.garages.status('hafen')))
+          .subscribe((s) => this.free.set(s.freeSpaces));
+        // Komponente zerstört: Timer läuft weiter
+  - point: '`takeUntilDestroyed()` als letzter Operator beendet das Abo, wenn die Komponente zerstört wird.'
+    explain: 'Stabil seit v19. Ohne Argument braucht es den Injection Context, also Konstruktor oder Feld-Initialisierer. In einer anderen Methode gibst du `DestroyRef` mit: `takeUntilDestroyed(this.destroyRef)`.'
+    code:
+      lang: ts
+      code: |
+        constructor() {
+          timer(0, 10_000)
+            .pipe(
+              switchMap(() => this.garages.status('hafen')),
+              takeUntilDestroyed(), // als letzter Operator
+            )
+            .subscribe((s) => this.free.set(s.freeSpaces));
+        }
+  - point: 'Ohne eigenes `subscribe()`: `toSignal()` und die `async`-Pipe melden sich beim Zerstören selbst ab.'
+    explain: '`toSignal()` ist stabil seit v20. Kommt ein Fehler bei `toSignal()` an, wirft das Signal ihn bei jedem Lesen, auch im Template. Darum bleibt `catchError` innen. Klassisch übernimmt die `async`-Pipe (stabil) diese Aufgabe im Template.'
+    code:
+      lang: ts
+      code: |
+        status = toSignal(
+          timer(0, 10_000).pipe(
+            switchMap(() =>
+              this.garages.status('hafen').pipe(
+                catchError(() => of(null)),
+              ),
+            ),
+          ),
+        );
+  - point: '`takeUntil` beendet nur, was **vor** ihm steht. Darum gehört es an das Ende der `pipe`.'
+    explain: 'Ein `complete` von oben beendet `switchMap` erst, wenn auch das innere Observable fertig ist. Eine Live-Verbindung endet nie und läuft nach dem Zerstören weiter. Am Ende der `pipe` meldet das `unsubscribe` alles darüber ab. Dasselbe gilt für `takeUntilDestroyed()`.'
+    code:
+      lang: ts
+      code: |
+        // falsch: stoppt nur den Timer
+        timer(0, 10_000).pipe(
+          takeUntilDestroyed(),
+          switchMap(() => this.live.connect('hafen')),
+        )
+        // richtig: takeUntilDestroyed() ans Ende
+  - point: '`retry({ count, delay })` steht vor `catchError` und wiederholt nur vorübergehende Fehler.'
+    explain: 'Steht `catchError` davor, ersetzt es den Fehler und `retry` sieht nie einen. Wiederholen ist sinnvoll bei Status 0 (Netzwerk, Timeout) und 5xx, und nur bei Anfragen, die man gefahrlos wiederholen kann (GET, nicht POST). Gibt `delay` einen Fehler zurück, hört `retry` auf und reicht ihn weiter.'
+    code:
+      lang: ts
+      code: |
+        const transient = (err: HttpErrorResponse, n: number) =>
+          err.status === 0 || err.status >= 500
+            ? timer(1000 * 2 ** (n - 1)) // 1 s, dann 2 s
+            : throwError(() => err); // 4xx: nicht wiederholen
+        // retry vor catchError:
+        retry({ count: 2, delay: transient }),
+        catchError(() => of(null)),
+  - point: '`finalize` läuft genau einmal am Ende des Abos: nach `complete`, nach `error` und beim Abmelden.'
+    explain: 'Ideal für eine Ladeanzeige: Sie geht auch aus, wenn `switchMap` den Request abbricht. Am Ende der inneren `pipe` umfasst `finalize` alle Wiederholungen von `retry`. Bei `complete` kommt zuerst der `complete`-Callback, dann `finalize`.'
+    code:
+      lang: ts
+      code: |
+        switchMap(() => {
+          this.loading.set(true);
+          return this.garages.status('hafen').pipe(
+            retry({ count: 2 }),
+            catchError(() => of(null)),
+            finalize(() => this.loading.set(false)),
+          );
+        }),
+  - point: 'Bei Race Conditions entscheidet der Operator: `switchMap` bricht den alten Request ab, die neueste Antwort gewinnt.'
+    explain: 'Abmelden wandert in der Kette nach oben, Werte und Fehler nach unten. Mit `mergeMap` kann eine alte Antwort eine neue überschreiben. Für Anzeigen ist `switchMap` meist richtig, für einen Klick auf „Platz reservieren“ falsch, denn ein Abbruch kann dort Daten verlieren.'
+    code:
+      lang: text
+      code: |
+        switchMap   alter Request abgebrochen, neueste gewinnt
+        mergeMap    beide laufen, Reihenfolge offen
+        concatMap   neuer wartet, es staut sich
+        exhaustMap  neuer Takt wird ignoriert
+  - point: '`retry` bei einem POST kann Anfragen doppelt ausführen.'
+    explain: 'Ein Fehler sagt nicht, ob der Server die Anfrage schon ausgeführt hat. Ein Timeout (Status 0) kann nach dem Speichern kommen. Wiederholen ist nur bei Anfragen sicher, die beim zweiten Mal nichts ändern (idempotent), wie GET. Für POST braucht es einen Schutz auf dem Server oder eine Entscheidung des Nutzers.'
+    code:
+      lang: ts
+      code: |
+        reserve(spot: number) {
+          return this.http
+            .post('/api/garages/hafen/reservations', { spot })
+            .pipe(retry(3)); // doppelte Reservierungen möglich
+        }
+  - point: 'Ein Fehler ohne `error`-Callback wird asynchron als unbehandelt gemeldet. Der `ErrorHandler` meldet nur, er rettet nichts.'
+    explain: 'RxJS 7 meldet den Fehler in einem eigenen Task, ein `try`/`catch` um `subscribe()` hilft nicht. In Angular landet er über `provideBrowserGlobalErrorListeners()` beim `ErrorHandler`, einem Werkzeug zum Melden an Logging und Fehler-Tracking. Einen Strom rettet er nicht.'
+    code:
+      lang: ts
+      code: |
+        throwError(() => new Error('503'))
+          .subscribe((v) => show(v)); // kein error-Callback
+        console.log('weiter'); // Fehler kommt erst danach
 terms:
   - { term: 'Observable-Vertrag', definition: 'Die Regel `next*(error|complete)?`: beliebig viele Werte, danach höchstens ein `error` oder ein `complete`. Danach kommt nichts mehr an.' }
   - { term: 'catchError', definition: 'Operator, der eine `error`-Benachrichtigung abfängt. Seine Funktion gibt ein Ersatz-Observable zurück, das an Stelle der Quelle abonniert wird.' }

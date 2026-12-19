@@ -16,6 +16,119 @@ cheatsheet:
   - 'Interview: `shareReplay` hat standardmäßig `refCount: false`. Auf endlosen Quellen (Polling, WebSocket) immer `shareReplay({ bufferSize: 1, refCount: true })`, sonst läuft die Quelle ewig.'
   - 'Zwei `async`-Pipes auf dasselbe kalte Observable sind zwei Abos. Einmal lesen mit `@let x = obs$ | async;` oder `toSignal()`.'
   - 'Deprecated in RxJS 7, Entfernung in v8 angekündigt: `multicast`, `publish*`, `ConnectableObservable`, `toPromise()`. Der Operator `refCount()` ist ebenfalls deprecated. Ersatz: `share()`, `connectable()`, `firstValueFrom()`, `lastValueFrom()`.'
+notes:
+  - point: 'Ein **Subject** ist Observable und Observer zugleich: `subscribe()` trägt nur ein, `next()` verteilt an alle.'
+    explain: 'Das Abo startet keine Arbeit, es kommt nur in die Liste der Abonnenten. `next(v)` ruft jeden Eintrag synchron auf. Eine Ausführung für viele Empfänger heißt Multicasting. Ein normales Observable ist unicast, jedes Abo startet dort eine eigene Ausführung.'
+    code:
+      lang: ts
+      code: |
+        lots$.subscribe(map);   // nur eingetragen
+        lots$.subscribe(list);  // nur eingetragen
+        lots$.next(data);       // beide bekommen data
+  - point: 'Drei Komponenten auf `http.get()` heißen drei Requests. Ein Subject im Service lässt die Quelle einmal laufen.'
+    explain: '`http.get()` ist kalt, jedes Abo sendet einen eigenen Request. Der Service lädt einmal und gibt das Ergebnis mit `next()` an alle weiter. Die Komponenten abonnieren das Subject statt `http.get()`.'
+    code:
+      lang: ts
+      code: |
+        readonly lots$ = new Subject<Parking[]>();
+
+        load() {
+          this.http.get<Parking[]>('/api/parking')
+            .subscribe((lots) => this.lots$.next(lots));
+        }
+  - point: 'Die vier Subjects unterscheiden sich darin, was ein später Abonnent bekommt.'
+    explain: '`Subject`: nichts, erst das nächste `next()`. `BehaviorSubject`: sofort den aktuellen Wert, der Startwert ist Pflicht. `ReplaySubject(n)`: die letzten n Werte. `AsyncSubject`: erst bei `complete()` den letzten Wert, auch an Spätere.'
+    code:
+      lang: ts
+      code: |
+        new Subject<Parking[]>();
+        new BehaviorSubject<Parking[]>([]);
+        new ReplaySubject<Parking[]>(1);
+        new AsyncSubject<Parking[]>();
+  - point: 'Subject im Service `private`, nach außen nur `asObservable()`.'
+    explain: 'Sonst könnte jede Komponente `next([])` oder `complete()` rufen. `asObservable()` liefert ein neues Observable ohne `next`, `error` und `complete`. Der bloße Typ `Observable<T>` versteckt `next()` nur für TypeScript. Für Zustand ist in neuem Code oft ein Signal einfacher.'
+    code:
+      lang: ts
+      code: |
+        private readonly lots =
+          new BehaviorSubject<Parking[]>([]);
+        readonly lots$ = this.lots.asObservable();
+
+        load() {
+          this.http.get<Parking[]>('/api/parking')
+            .subscribe((l) => this.lots.next(l));
+        }
+  - point: 'Nach `complete` bekommen Späte bei Subject und BehaviorSubject nur `complete`, bei ReplaySubject erst den Puffer.'
+    explain: 'Ein beendetes Subject trägt neue Abonnenten nicht mehr ein. Das BehaviorSubject sendet seinen Wert nur an offene Abos, darum kommt kein Wert. Ein Zustands-Subject darf deshalb nie `complete()` bekommen, solange die App es braucht. `next()` nach dem Ende wird still ignoriert.'
+    code:
+      lang: ts
+      code: |
+        const lots = new BehaviorSubject<Parking[]>([]);
+        lots.next([hafen]);
+        lots.complete();
+        lots.subscribe({ next: (l) => console.log(l),
+          complete: () => console.log('fertig') });
+        // Ausgabe: nur "fertig"
+  - point: '`getValue()` in einer Komponente liest nur einen Schnappschuss, danach nie wieder.'
+    explain: 'Spätere `next()`-Aufrufe erreichen das Feld nicht, die Kopfzeile zeigt dauerhaft den Startwert. Abonniere stattdessen mit `toSignal()` und leite mit `computed()` ab. `requireSync` passt, weil ein BehaviorSubject sofort sendet. Im Service ist `getValue()` in Ordnung.'
+    code:
+      lang: ts
+      code: |
+        private readonly lots = toSignal(
+          inject(ParkingStore).lots$,
+          { requireSync: true },
+        );
+        readonly count = computed(() => this.lots().length);
+  - point: '`share()` teilt nur gleichzeitige Abonnenten. `shareReplay(1)` merkt sich zusätzlich den letzten Wert.'
+    explain: '`share()` legt beim ersten Abo ein Subject an und meldet die Quelle bei 0 Abonnenten ab. Nach `complete` setzt es sich zurück, ein späteres Abo startet einen neuen Request. `shareReplay(1)` nutzt ein `ReplaySubject(1)`, die fertige Antwort bleibt als Cache. Nach einem Fehler startet das nächste Abo neu.'
+    code:
+      lang: ts
+      code: |
+        readonly lots$ = this.http
+          .get<Parking[]>('/api/parking')
+          .pipe(shareReplay(1));
+  - point: 'Auf endlosen Quellen nimmst du `shareReplay({ bufferSize: 1, refCount: true })`.'
+    explain: '`shareReplay` hat standardmäßig `refCount: false` und bleibt bei der Quelle angemeldet, auch ohne Abonnenten. `timer(0, 10_000)` endet nie, die Requests gehen nach dem Verlassen der Seite weiter. Mit `refCount: true` stoppt die Quelle, wenn der letzte Abonnent geht.'
+    code:
+      lang: ts
+      code: |
+        readonly lots$ = timer(0, 10_000).pipe(
+          switchMap(() =>
+            this.http.get<Parking[]>('/api/parking')),
+          shareReplay({ bufferSize: 1, refCount: true }),
+        );
+  - point: 'Ein Request als Cache: `refCount: true` plus `firstValueFrom()` verwirft die Antwort.'
+    explain: '`firstValueFrom()` meldet sich beim ersten Wert ab, noch vor `complete`. Der Zähler fällt auf 0, und `refCount: true` verwirft das ReplaySubject. Jeder Aufruf startet dann einen neuen Request. Soll die Antwort einer Quelle, die von selbst endet, als Cache bleiben, lässt du `refCount` auf `false`.'
+    code:
+      lang: ts
+      code: |
+        readonly locations$ = this.http
+          .get<Location[]>('/api/locations')
+          .pipe(shareReplay(1)); // ohne refCount
+  - point: 'Im Template liest du ein Observable einmal: `@let`, `toSignal()` oder `@if (... ; as x)`.'
+    explain: 'Jede `async`-Pipe ist ein eigenes Abo. Zwei Pipes auf ein kaltes `http.get()` senden zwei Requests. `@let` ist seit v19.0 stabil, `toSignal()` seit v20. Mit `shareReplay` im Service kostet das zweite Abo keinen zweiten Request mehr.'
+    code:
+      lang: html
+      code: |
+        @let lots = lots$ | async;
+        <p>{{ lots?.length }} Parkhäuser</p>
+        <p>{{ freeTotal(lots) }} freie Plätze</p>
+  - point: 'Ein privates `BehaviorSubject<void>` löst Neuladen aus, `switchMap` startet den Takt neu.'
+    explain: 'Der Startwert sorgt dafür, dass beim ersten Abo sofort geladen wird. Jeder Wert von `reload$` startet einen neuen Timer, der alte wird abgemeldet. Die Komponente ruft nur `reload()` und sieht nie ein Subject.'
+    code:
+      lang: ts
+      code: |
+        private readonly reload$ =
+          new BehaviorSubject<void>(undefined);
+        readonly lots$ = this.reload$.pipe(
+          switchMap(() => timer(0, 10_000)),
+          switchMap(() =>
+            this.http.get<Parking[]>('/api/parking')),
+          shareReplay({ bufferSize: 1, refCount: true }),
+        );
+        reload() { this.reload$.next(); }
+  - point: 'Deprecated in RxJS 7: `multicast`, `publish*`, `ConnectableObservable`, `toPromise()`.'
+    explain: 'Die Entfernung ist für v8 angekündigt. Ersatz sind `share()` mit passendem `connector`, `connectable()`, `firstValueFrom()` und `lastValueFrom()`. Prüf beim Umstellen bewusst, ob die Quelle bei 0 Abonnenten stoppen soll und ob ein fertiges Ergebnis bleiben soll.'
 terms:
   - { term: 'Subject', definition: 'Ein Observable, das du von außen mit `next()`, `error()` und `complete()` fütterst. Es leitet jeden Wert an alle aktuellen Abonnenten weiter.' }
   - { term: 'Multicasting', definition: 'Eine Ausführung der Quelle wird an viele Abonnenten verteilt. Gegenteil: Unicast, jedes Abo hat seine eigene Ausführung.' }

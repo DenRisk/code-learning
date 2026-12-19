@@ -16,6 +16,124 @@ cheatsheet:
   - 'Observable = Anleitung, Ausführung = ein Lauf je Abo, Observer = dein `{ next, error, complete }`, Subscription = das Abo zum Beenden, Teardown = Aufräumen einer Ausführung.'
   - 'Interview: In Komponenten nicht selbst abmelden: `toSignal()` (stabil seit v20) oder klassisch die `async`-Pipe. Manuelles `subscribe()` für endlose Quellen nur mit `takeUntilDestroyed()`.'
   - 'Ein Service gibt Observables zurück und abonniert nicht selbst. `from(promise)` ist nicht lazy, `defer(() => promise())` schon. Für Zustand ein Signal, für einfaches Laden oft `httpResource()`.'
+notes:
+  - point: 'Ein **Observable** ist eine gespeicherte Anleitung, keine laufende Arbeit. Erst `subscribe()` führt sie aus (lazy).'
+    explain: 'Ohne Abo läuft kein Timer und geht kein HTTP-Request raus. Der Teardown ist die Funktion, die `new Observable(...)` zurückgibt. Darin räumst du auf, etwa mit `clearInterval`.'
+    code:
+      lang: ts
+      code: |
+        export const freeSpaces$ = new Observable<number>(
+          (subscriber) => {
+            const id = setInterval(() => {
+              subscriber.next(randomSpaces());
+            }, 1000);
+            return () => clearInterval(id); // Teardown
+          });
+  - point: 'Promise und Observable: eager gegen lazy, ein Wert gegen viele, nicht abbrechbar gegen abbrechbar.'
+    explain: 'Eine Promise startet beim Erzeugen, liefert genau einen Wert und ihr `then()` läuft immer asynchron. Ein Observable startet bei `subscribe()`, liefert 0 bis unendlich viele Werte, kann synchron senden und bricht bei `unsubscribe()` ab. Bei `HttpClient` bricht das den Request ab.'
+    code:
+      lang: ts
+      code: |
+        const p = loadFreeSpaces(); // läuft schon
+        p.then((n) => showOnBoard(n));
+
+        const sub = freeSpacesOnce$   // nichts läuft
+          .subscribe((n) => showOnBoard(n));
+        sub.unsubscribe(); // stoppt die Abfrage
+  - point: 'Der Vertrag lautet `next*(error|complete)?`: beliebig viele Werte, dann höchstens ein Ende.'
+    explain: 'Nach `complete` oder `error` kommt nichts mehr an, weitere Aufrufe werden still ignoriert. Mit einem Observer-Objekt hörst du alle drei Fälle. Eine einzelne Funktion gilt als `next`. Fehlt `error`, gilt ein Fehler als unbehandelt.'
+    code:
+      lang: ts
+      code: |
+        freeSpaces$.subscribe({
+          next: (n) => showOnBoard(n),
+          error: (err) => showWarning(err.message),
+          complete: () => showOnBoard('geschlossen'),
+        });
+  - point: 'Der Teardown läuft genau einmal: bei `unsubscribe()`, nach `complete` und nach `error`.'
+    explain: 'Ohne Teardown läuft ein Timer weiter, auch wenn keine Werte mehr ankommen. `add()` hängt weitere Aufräumschritte oder Abos an eine Subscription. Ein `unsubscribe()` beendet dann alle, und ein zweites macht nichts mehr.'
+    code:
+      lang: ts
+      code: |
+        const page = new Subscription();
+        page.add(freeSpaces$.subscribe((n) => showOnBoard(n)));
+        page.add(freeSpaces$.subscribe((n) => showBadge(n)));
+
+        page.unsubscribe(); // beide Teardowns laufen
+  - point: '**Cold:** Jedes Abo startet eine eigene Ausführung. **Hot:** Alle hören dieselbe Quelle.'
+    explain: 'Bei einem Observable aus `new Observable(...)` läuft die Funktion für jedes Abo neu: zwei Abos, zwei Timer, zwei verschiedene Zahlen. `HttpClient` ist cold, zwei Abos senden zwei Requests. Hot sind Quellen wie Klicks oder ein `Subject`, wer später zuhört, verpasst frühere Werte.'
+    code:
+      lang: ts
+      code: |
+        const board = freeSpaces$.subscribe(showOnBoard);
+        const badge = freeSpaces$.subscribe(showBadge);
+        // zwei Ausführungen, zwei Timer
+  - point: 'Ein Observable ist nicht immer asynchron. `subscribe()` ruft die Funktion sofort auf.'
+    explain: 'Was sie dort sendet, kommt an, bevor `subscribe()` zurückkehrt, zum Beispiel bei `of()` oder einem Startwert. Eine HTTP-Antwort kommt später. Arbeite deshalb mit dem Wert im Callback, nicht in der Zeile nach `subscribe()`.'
+    code:
+      lang: ts
+      code: |
+        console.log('A');
+        of(1, 2).subscribe((v) => console.log(v));
+        from(Promise.resolve(3))
+          .subscribe((v) => console.log(v));
+        console.log('B');
+        // A, 1, 2, B, 3
+  - point: 'Observable, Observer, Subscriber, Subscription und Teardown meinen verschiedene Dinge.'
+    explain: 'Das Observable ist die Anleitung, die Ausführung ein Lauf je Abo. Der Observer ist dein `{ next, error, complete }`. Der Subscriber ist die Hülle um ihn, die deine Funktion bekommt. Die Subscription ist das Abo zum Beenden, der Teardown das Aufräumen einer Ausführung.'
+  - point: '`HttpClient` liefert ein kaltes Observable. Ohne `subscribe()` geht kein Request raus.'
+    explain: 'Der Service gibt das Observable zurück und abonniert nicht selbst. So entscheidet der Aufrufer, wann der Request startet, und bekommt Fehler mit. Eine HTTP-Antwort endet meist mit `complete`, das Abo räumt sich selbst auf.'
+    code:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class GarageService {
+          private readonly http = inject(HttpClient);
+
+          // gibt das Observable zurück, kein subscribe
+          status(id: string) {
+            return this.http.get<GarageStatus>(
+              `/api/garages/${id}`);
+          }
+        }
+  - point: 'In Komponenten liest du Observables mit `toSignal()` oder der `async`-Pipe, nicht mit manuellem `subscribe()`.'
+    explain: 'Beide abonnieren und melden sich beim Zerstören ab. Bis zum ersten Wert liefert `toSignal()` `undefined`, die Pipe `null`. Die `async`-Pipe ist stabil, `toSignal()` seit v20 ebenfalls. Endlose Quellen mit manuellem Abo brauchen `takeUntilDestroyed()`.'
+    code:
+      lang: ts
+      code: |
+        protected readonly status =
+          toSignal(this.garages.status('hafen'));
+
+        constructor() {
+          interval(1000).pipe(takeUntilDestroyed())
+            .subscribe(() => this.now.set(new Date()));
+        }
+  - point: 'Jede `async`-Pipe ist ein eigenes Abo. Zwei Pipes auf `http.get()` senden zwei Requests.'
+    explain: 'Lies den Wert einmal, etwa mit `@if (... ; as s)`, oder nimm `toSignal()`. Ein Signal lässt sich beliebig oft lesen.'
+    code:
+      lang: html
+      code: |
+        @if (status$ | async; as s) {
+          <h2>{{ s.name }}</h2>
+          <p>{{ s.freeSpaces }} frei</p>
+        }
+  - point: 'Für Polling und Zeitabläufe nimmst du fertige Creation Functions wie `timer()` statt `new Observable(...)`.'
+    explain: '`timer(0, 10_000)` sendet sofort und dann alle 10 Sekunden. `switchMap` macht aus jedem Takt einen Request. Beim Zerstören meldet `toSignal()` alles ab, Timer und laufender Request stoppen.'
+    code:
+      lang: ts
+      code: |
+        protected readonly status = toSignal(
+          timer(0, 10_000).pipe(
+            switchMap(() => this.garages.status('hafen')),
+          ),
+        );
+  - point: '`from(promise)` ist nicht lazy, `defer(() => promise())` schon.'
+    explain: '`from(loadFreeSpaces())` ruft die Funktion sofort auf, die Promise läuft schon. `defer()` ruft die Fabrik bei jedem `subscribe()` neu auf. Abbrechen kann es die Promise trotzdem nicht.'
+    code:
+      lang: ts
+      code: |
+        const freeSpacesLazy$ = defer(() => loadFreeSpaces());
+        const freeSpacesEager$ = from(loadFreeSpaces());
 terms:
   - { term: 'Observable', definition: 'Eine gespeicherte Anleitung, die beim Abonnieren Werte über die Zeit an einen Observer schickt. Sie kann enden (complete), mit Fehler enden (error) oder ewig laufen.' }
   - { term: 'Ausführung (Execution)', definition: 'Ein Lauf der Funktion in `new Observable(...)` für genau ein Abo. Jedes `subscribe()` startet einen eigenen Lauf.' }

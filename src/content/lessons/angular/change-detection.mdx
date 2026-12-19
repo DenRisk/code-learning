@@ -15,6 +15,151 @@ cheatsheet:
   - 'OnPush vergleicht Inputs per Referenz. Ein mutiertes Objekt ist für Angular „nichts Neues“. Immer neue Objekte und Arrays erzeugen (`update` mit Spread oder `map`).'
   - 'Eine Methode im Template läuft bei **jeder** Prüfung ihrer Komponente. Eine reine Pipe nur bei neuem Eingabewert, `computed()` nur bei geänderten Signals.'
   - '`markForCheck()` ist der Notausgang für Code ohne Signals. `detectChanges()` prüft sofort und synchron, ist für seltene Spezialfälle (oft mit `detach()`) und kein Ersatz für einen fehlenden Auslöser.'
+notes:
+  - point: 'Change Detection prüft die Bindings im Komponentenbaum von oben nach unten und schreibt nur geänderte Werte ins DOM.'
+    explain: 'Angular vergleicht jedes Binding per `Object.is` mit dem zuletzt geschriebenen Wert. Es rendert nicht „die Komponente neu“. Ein Lauf ohne Änderungen kostet keine DOM-Schreibzugriffe, aber jede Auswertung kostet Zeit.'
+    code:
+      lang: ts
+      code: |
+        // Template: <p>Stand {{ stand }}</p>
+        stand = '10:00';
+
+        aktualisieren() {
+          this.stand = '10:05';
+        }
+        // Lauf: '10:05' ≠ gemerkt '10:00' → Textknoten neu
+  - point: 'Zwei getrennte Fragen: **Wann** läuft ein Lauf, und **welche** Komponenten prüft er?'
+    explain: 'Wann: nach einer Benachrichtigung. Welche: Eager jede, die der Lauf erreicht, OnPush nur markierte, mit neuem Input oder geändertem Signal. Ein Feld allein meldet nichts. Mehrere Benachrichtigungen fasst der Scheduler zu einem Lauf zusammen.'
+    code:
+      lang: text
+      code: |
+        Wann?
+          Event im Template, Signal im Template,
+          markForCheck(), setInput()
+        Welche?
+          Eager: jede, die der Lauf erreicht
+          OnPush: markiert, neues Input, Signal
+  - point: 'Ein Feld, das in `setTimeout`, `subscribe` oder `fetch` gesetzt wird, löst keinen Lauf aus.'
+    explain: 'Niemand sagt Angular Bescheid. Seit v21 läuft Angular standardmäßig zoneless, früher startete Zone.js nach jedem Timer einen Lauf. Ein Signal meldet sich selbst: `set()` markiert die View, die es liest.'
+    code:
+      lang: ts
+      code: |
+        // Feld: kein Lauf, das DOM zeigt weiter 12 °C
+        temp = 12;
+        setTimeout(() => (this.temp = 13), 1000);
+
+        // Signal: meldet sich selbst
+        temp = signal(12); // Template: {{ temp() }}
+        setTimeout(() => this.temp.set(13), 1000);
+  - point: 'Seit v22 ist OnPush der Standard. `Eager` (neu in v21.2) heißt die Strategie, die früher `Default` hieß.'
+    explain: 'OnPush prüft nur mit Grund: Event in ihr oder darunter, neuer Input-Wert, geändertes Signal im Template oder `markForCheck()`. Eager prüft in jedem Lauf, der die Komponente erreicht. `Default` ist deprecated und hat denselben Wert wie `Eager`.'
+    code:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-header',
+          template: `<h1>Hallo Ada</h1>`,
+          changeDetection: ChangeDetectionStrategy.Eager,
+        })
+        export class Header {}
+  - point: 'Ein Event markiert die Komponente und **alle Vorfahren**. Ein Signal markiert nur die View, die es liest.'
+    explain: 'Ein Lauf beginnt an der Wurzel und käme sonst bei nicht markierten OnPush-Vorfahren nie an. Beim Signal werden die Vorfahren nur durchlaufen, ihre Templates werden nicht ausgewertet. Geschwister bleiben unberührt.'
+    code:
+      lang: text
+      code: |
+        (click) in Eintrag:
+          Eintrag, Liste, Dashboard markiert
+        temp.set(13) in Wetter:
+          nur Wetter markiert,
+          Dashboard wird nur durchlaufen
+  - point: 'OnPush vergleicht Inputs per Referenz. Ein mutiertes Objekt ist für Angular nichts Neues.'
+    explain: 'Mit `push` oder `qty++` bleibt die Referenz gleich, das Signal meldet nichts, und die OnPush-Liste wird übersprungen. In der Klasse stimmt der State, im DOM nicht. Erzeuge immer neue Objekte und Arrays, mit `update` und Spread oder `map`.'
+    code:
+      lang: ts
+      code: |
+        // falsch: gleiche Referenz, Liste wird übersprungen
+        this.items()[0].qty++;
+
+        // richtig: neues Array, neues Objekt
+        this.items.update((list) =>
+          list.map((i) =>
+            i.name === 'Milch' ? { ...i, qty: i.qty + 1 } : i,
+          ),
+        );
+  - point: 'Daten aus einem Observable bringst du mit `toSignal()` oder der `async`-Pipe ins Template, nicht per `subscribe` in ein Feld.'
+    explain: 'Die `async`-Pipe ruft bei jedem neuen Wert intern `markForCheck()` auf. `toSignal()` schreibt in ein Signal, das das Template liest und das du in `computed()` weiterverwenden kannst. Beide melden sich beim Zerstören selbst ab.'
+    code:
+      lang: ts
+      code: |
+        // Weg 1: toSignal
+        temp = toSignal(inject(WetterService).temp$);
+        // Template: {{ temp() }} °C
+
+        // Weg 2: async-Pipe
+        temp$ = inject(WetterService).temp$;
+        // Template: {{ temp$ | async }} °C
+  - point: '`markForCheck()` markiert und plant einen Lauf. `detectChanges()` prüft sofort und synchron nur diese View und ihre Kinder.'
+    explain: '`markForCheck()` ist der Notausgang für Code ohne Signals, etwa einen WebSocket-Callback. Geprüft wird im nächsten Lauf. `detectChanges()` ist für seltene Spezialfälle, oft mit `detach()`. Zeigt ein Vorfahre denselben Wert, bleibt er dabei alt.'
+    code:
+      lang: ts
+      code: |
+        // cdr = inject(ChangeDetectorRef)
+        socket.onmessage = (e) => {
+          this.temp = JSON.parse(e.data).temp;
+          this.cdr.markForCheck(); // prüft im nächsten Lauf
+        };
+  - point: 'Eine Methode im Template läuft bei **jeder** Prüfung ihrer Komponente, `computed()` nur bei geänderten Signals.'
+    explain: 'Eine reine Pipe läuft nur, wenn sich der Eingabewert ändert, also bei einer neuen Referenz. Bei Filtern und Sortieren über viele Zeilen in einer Eager-Komponente zählt das. OnPush ersetzt `computed()` für teure Rechnungen nicht.'
+    code:
+      lang: ts
+      code: |
+        // rechnet bei jeder Prüfung der Liste neu
+        gesamt() {
+          return this.items().reduce((s, i) => s + i.qty, 0);
+        }
+
+        // rechnet nur bei neuem items()
+        protected gesamt = computed(() =>
+          this.items().reduce((s, i) => s + i.qty, 0),
+        );
+  - point: 'Bis v20 war Zone.js Standard: Es patcht Browser-APIs, und Angular startete nach jeder asynchronen Aufgabe einen Lauf ab der Wurzel.'
+    explain: 'Darum funktionierte `this.temp = 13` im Timer früher, solange die Komponente und ihre Vorfahren Eager waren. Der Preis waren viele Läufe, auch für Timer und Requests, die nichts anzeigen. In v22 aktivierst du Zone.js nur noch ausdrücklich mit `provideZoneChangeDetection()`.'
+    code:
+      lang: ts
+      code: |
+        // Angular 22: zoneless ist Standard
+        bootstrapApplication(App, appConfig);
+
+        // altes Verhalten mit Zone.js (Opt-in)
+        bootstrapApplication(App, {
+          providers: [provideZoneChangeDetection()],
+        });
+  - point: 'Beim Wechsel auf v22: Die App ist zoneless (seit v21), Komponenten ohne Angabe sind OnPush (seit v22).'
+    explain: '`ng update` trägt `ChangeDetectionStrategy.Eager` ein, wo das alte Verhalten gilt. Suche danach Felder, die außerhalb von Template-Events gesetzt werden, und Mutationen von Inputs, und stelle sie auf Signals und neue Referenzen um. Erst dann entfernst du Eager und Zone.js schrittweise.'
+    code:
+      lang: ts
+      code: |
+        @Component({
+          // von ng update eingetragen:
+          changeDetection: ChangeDetectionStrategy.Eager,
+        })
+  - point: 'Eager als Reparatur hilft meist nicht: Es entscheidet nur, **welche** Komponenten ein Lauf prüft, nicht **ob** einer stattfindet.'
+    explain: 'Ohne Zone.js plant ein Feld keinen Lauf, also ändert sich nichts. Mit einem Lauf erscheint der Wert manchmal verzögert bis zum nächsten Klick, und die Komponente wird ab jetzt in jedem Lauf geprüft. Suche stattdessen die Ursache: fehlende Benachrichtigung (Signal) oder Mutation (neue Referenz).'
+    code:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-wetter',
+          template: `<p>{{ temp }} °C</p>`,
+          changeDetection: ChangeDetectionStrategy.Eager,
+        })
+        export class Wetter {
+          temp = 12;
+          constructor() {
+            // kein Lauf, Eager hilft nicht:
+            setTimeout(() => (this.temp = 13), 1000);
+          }
+        }
 terms:
   - { term: 'Change Detection', definition: 'Der Vorgang, in dem Angular die Bindings der Templates auswertet, mit den zuletzt geschriebenen Werten vergleicht und das DOM dort ändert, wo sich etwas geändert hat.' }
   - { term: 'Lauf (Tick)', definition: 'Ein Durchgang der Change Detection durch den Komponentenbaum, von der Wurzel nach unten. Angular startet ihn über `ApplicationRef.tick()`.' }

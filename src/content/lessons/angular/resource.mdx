@@ -16,6 +16,127 @@ cheatsheet:
   - '`httpResource()` schickt über `HttpClient`: Interceptors, Tests und Transfer Cache gelten. Der Request startet sofort (eager), nicht erst beim `subscribe()`.'
   - 'Interview: Ressourcen lesen nur. POST, PUT und DELETE schickst du mit `HttpClient`, danach `reload()` oder `update()`.'
   - 'Abgrenzung: `httpResource()` für GET, `rxResource()` für Observables und RxJS-Operatoren wie `retry()`, `resource()` für Promises. Entprellen und Kombinieren von Strömen bleibt bei RxJS.'
+notes:
+  - point: 'Eine **Ressource** macht aus einer asynchronen Aufgabe Signals: Wert, Status, Fehler.'
+    explain: 'Signals sind synchron, Daten vom Server kommen später. Die Ressource lädt abhängig von Signals und zeigt Laden, Fertig und Fehler wieder als Signals. `resource`, `rxResource` und `httpResource` sind seit v22.0 stabil (vorher experimentell).'
+    code:
+      lang: ts
+      code: |
+        results = resource({
+          params: () => this.query(),
+          loader: ({ params, abortSignal }) =>
+            fetch(`/api/products?q=${params}`,
+              { signal: abortSignal })
+              .then((res) => res.json()),
+        });
+  - point: 'Mit `effect()` und `subscribe()` zu laden erzeugt eine **Race Condition**.'
+    explain: 'Jeder Effect-Lauf startet einen eigenen Request, nichts stoppt den vorherigen. Es gewinnt die Antwort, die zuletzt ankommt, auch wenn sie zu einer alten Eingabe gehört. Das `loading`-Flag wird schon bei der ersten Antwort `false`, und einen Fehlerzweig gibt es nicht.'
+    code:
+      lang: ts
+      code: |
+        effect(() => {
+          const q = this.query();
+          this.loading.set(true);
+          this.http.get<Product[]>('/api/products',
+            { params: { q } }).subscribe((list) => {
+            this.results.set(list);
+            this.loading.set(false);
+          });
+        });
+  - point: '`params` ist reaktiv, der `loader` läuft `untracked`.'
+    explain: 'Nur Signals in `params` starten einen neuen Load. Liest du im Loader ein Signal wie `sort()`, löst eine Änderung nichts aus. Alles Reaktive gehört deshalb in `params`.'
+    code:
+      lang: ts
+      code: |
+        results = resource({
+          params: () => this.query()
+            ? { q: this.query(), sort: this.sort() }
+            : undefined,
+          loader: ({ params }) =>
+            api.search(params.q, params.sort),
+        });
+  - point: 'Liefert `params` selbst `undefined`, läuft kein Load und der Status ist `idle`.'
+    explain: 'Das ist das Muster für "noch nichts eingegeben". Ein Objekt wie `{ q: undefined }` ist aber nicht `undefined`, der Loader läuft dann trotzdem. Darum steht die Prüfung außen.'
+    code:
+      lang: ts
+      code: |
+        results = resource({
+          params: () => this.query() || undefined,
+          loader: ({ params }) => api.search(params),
+        });
+  - point: 'Es gibt sechs Status. Bei `loading` ist `value()` der `defaultValue`, bei `reloading` der alte Wert.'
+    explain: 'Neue params heißen "andere Daten", darum verschwindet der alte Wert (`loading`). `reload()` heißt "dieselben Daten, frisch", darum bleibt er sichtbar (`reloading`). Die übrigen Status sind `idle`, `resolved`, `error` und `local`.'
+    code:
+      lang: text
+      code: |
+        idle       params undefined      defaultValue
+        loading    neue params           defaultValue
+        reloading  reload()              alter Wert
+        resolved   Loader fertig         geladener Wert
+        error      Loader gescheitert    value() wirft
+        local      set() / update()      gesetzter Wert
+  - point: 'Im Status `error` wirft `value()`. Im Template steht darum zuerst `hasValue()`.'
+    explain: '`hasValue()` ist im Fehlerfall `false` und liest `value()` nicht. Danach folgen `error()` und `isLoading()`. Ein ungeschütztes `value()` führt im Fehlerfall zu einem Laufzeitfehler statt zu einer Fehlermeldung.'
+    code:
+      lang: html
+      code: |
+        @if (results.hasValue()) {
+          @for (p of results.value(); track p.id) {
+            <p>{{ p.name }}</p>
+          }
+        } @else if (results.error()) {
+          <p role="alert">Suche fehlgeschlagen.</p>
+        } @else if (results.isLoading()) {
+          <p>Suche läuft …</p>
+        }
+  - point: 'Die Ressource verhindert Race Conditions doppelt: Sie bricht ab und verwirft späte Antworten.'
+    explain: 'Bei neuen params feuert das `abortSignal` des alten Loads. Kommt dessen Antwort trotzdem an, wird sie verworfen, wenn der Load abgebrochen wurde oder nicht mehr zu den aktuellen params gehört. Das Verwerfen wirkt auch, wenn der Loader das `abortSignal` ignoriert.'
+  - point: '`httpResource()` schickt über `HttpClient` und startet **eager**, also sofort.'
+    explain: 'Interceptors, `HttpContext` und `HttpTestingController` wirken wie bei `HttpClient`. Anders als ein `HttpClient`-Observable wartet sie nicht auf `subscribe()` und lädt bei jeder Änderung ihrer Signals neu. `fetch` läuft dagegen an Interceptors vorbei.'
+    code:
+      lang: ts
+      code: |
+        results = httpResource<Product[]>(() => {
+          const q = this.query();
+          return q
+            ? { url: '/api/products', params: { q } }
+            : undefined;
+        });
+  - point: 'Mit `parse` prüfst du die Antwort zur Laufzeit, `defaultValue` ersetzt `undefined`.'
+    explain: '`httpResource<Product[]>` ist nur eine Behauptung. Der Rückgabetyp von `parse` wird der Typ von `value()`. Wirft `parse`, wird die Ressource `error`. Im Fehlerfall wirft `value()` trotzdem, `hasValue()` bleibt nötig.'
+    code:
+      lang: ts
+      code: |
+        results = httpResource(() => /* … */, {
+          parse: z.array(productSchema).parse,
+          defaultValue: [],
+        });
+  - point: 'Speichern (POST, PUT, DELETE) gehört nicht in eine Ressource, sondern in `HttpClient`.'
+    explain: 'Eine Ressource bricht laufende Loads ab, wenn neue params kommen oder sie zerstört wird. Das kann einen Speichervorgang abbrechen. `update()` zeigt das Ergebnis sofort (Status `local`, ein laufender Load wird abgebrochen), `reload()` holt den Server-Stand.'
+    code:
+      lang: ts
+      code: |
+        markFavorite(id: string) {
+          this.http.post('/api/favorites', { id })
+            .subscribe(() =>
+              this.results.update((list) =>
+                list.map((p) =>
+                  p.id === id ? { ...p, favorite: true } : p),
+              ));
+        }
+  - point: '`rxResource()` nimmt einen `stream`, daher passt `retry()`. Ein leeres Ende wirft NG0991.'
+    explain: '`retry()` steckt im Observable, die Ressource sieht nur Erfolg oder nach den Fehlversuchen `error`. Das Observable muss einen Wert oder einen Fehler liefern, bevor es endet. `catchError(() => EMPTY)` löst NG0991 aus, ein Ersatzwert wie `of([])` nicht.'
+    code:
+      lang: ts
+      code: |
+        results = rxResource({
+          params: () => this.query() || undefined,
+          stream: ({ params }) =>
+            this.productApi.search(params)
+              .pipe(retry({ count: 2, delay: 400 })),
+        });
+  - point: 'Welcher Weg wann: `httpResource()` für GET, `rxResource()` für Observables, `resource()` für Promises.'
+    explain: 'Speichern und Löschen läuft über `HttpClient`. Entprellen, Polling und Ströme kombinieren bleiben bei RxJS, am Ende mit `toSignal()`. Ändern sich Daten nie, reicht eine Ressource ohne `params` oder `toSignal()`.'
 terms:
   - { term: 'Ressource (Resource)', definition: 'Ein Objekt, das eine asynchrone Aufgabe (meist einen Request) als Signals zeigt: Wert, Status, Fehler. Es lädt neu, wenn sich seine params ändern.' }
   - { term: 'params', definition: 'Reaktive Funktion einer Ressource. Sie liest Signals und liefert den Wert, mit dem der Loader arbeitet. In v19 hieß sie request.' }

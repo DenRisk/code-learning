@@ -16,6 +16,117 @@ cheatsheet:
   - 'Interview: Glitch = kurz falscher Zwischenstand. `combineLatest` über zwei Wege derselben Quelle gibt erst [neu, alt] aus. `computed()` ist glitch-frei. Gegenmittel in RxJS: aus einer Quelle ableiten.'
   - 'Sind die Quellen Signals, brauchst du keinen Kombinator: `computed()` für Werte, `httpResource()` für Laden, im Klick-Handler einfach `filter()` lesen.'
   - 'RxJS 7: Array- oder Objekt-Form nutzen, `combineLatest(a$, b$)` und `forkJoin(a$, b$)` sind deprecated. Operator-Formen `combineLatest`, `zip`, `merge`, `race`, `concat` heißen jetzt `…With`.'
+notes:
+  - point: 'Die Frage, die die Kombinatoren trennt: Wann soll ein Ergebnis entstehen, und aus welchen Werten?'
+    explain: '`combineLatest`: bei jedem neuen Wert irgendeiner Quelle, aus den letzten Werten aller. `withLatestFrom`: nur wenn die Hauptquelle sendet. `forkJoin`: einmal, wenn alle fertig sind. `merge`: bei jedem Wert jeder Quelle. `zip`: wenn von jeder Quelle der n-te Wert da ist.'
+  - point: '`combineLatest` gibt bei jedem neuen Wert aus den letzten Werten aller Quellen aus, aber erst, wenn jede einmal gesendet hat.'
+    explain: 'Davor merkt es sich nur. Danach löst jeder neue Wert irgendeiner Quelle ein Ergebnis aus. Das Ergebnis ist ein Array in der Reihenfolge der Quellen. Du brauchst nur ein Abo, ein `unsubscribe()` meldet alle Quellen ab.'
+    code:
+      lang: ts
+      code: |
+        const board$ = combineLatest([
+          filter$, departures$,
+        ]).pipe(
+          map(([filter, list]) => list.filter(
+            (d) => filter === 'alle' || d.type === filter)),
+        );
+  - point: 'Jede Quelle in `combineLatest` braucht einen ersten Wert. Bei `valueChanges` hilft `startWith()`.'
+    explain: '`valueChanges` sendet nur bei Änderungen, nicht den Startwert. Ohne `startWith` bleibt die Anzeige leer, bis der Nutzer den Filter anfasst. Einen ersten Wert haben auch `BehaviorSubject` und `toObservable(signal)`.'
+    code:
+      lang: ts
+      code: |
+        const filter$ = filterControl.valueChanges.pipe(
+          startWith(filterControl.value),
+        );
+  - point: '`withLatestFrom`: Nur die Hauptquelle löst aus, die anderen werden nur gelesen.'
+    explain: 'Bei `combineLatest` würde nach dem ersten Klick jede Filteränderung erneut speichern, denn der Klick bleibt als letzter Wert gespeichert. `withLatestFrom` ist ein pipeable Operator an der Hauptquelle. Hat die Nebenquelle noch keinen Wert, wird der Klick verworfen, nicht nachgeholt.'
+    code:
+      lang: ts
+      code: |
+        saveClick$.pipe(
+          withLatestFrom(filter$),
+          concatMap(([, f]) => api.saveFavorite(f)),
+        ).subscribe();
+  - point: '`forkJoin` gibt einmal aus, wenn alle Quellen fertig sind. Das passt zu HTTP.'
+    explain: 'Es wartet auf das Ende jeder Quelle und liefert von jeder den letzten Wert. Bei einem Fehler bricht `HttpClient` die anderen Requests ab. Mit einer Quelle, die nie endet (`valueChanges`, `interval`), gibt es nie etwas aus, auch keinen Fehler. Dafür nimmst du `combineLatest`.'
+    code:
+      lang: ts
+      code: |
+        forkJoin([
+          api.stop('rathaus'),
+          api.lines('rathaus'),
+          api.notices('rathaus'),
+        ]).subscribe(([stop, lines, notices]) => /* … */);
+  - point: '`merge` reicht jeden Wert jeder Quelle sofort und unverändert weiter. Es merkt sich nichts.'
+    explain: 'Das passt für mehrere Auslöser derselben Aktion. Jeder Wert heißt "jetzt laden", egal wie er aussieht. `switchMap` startet dann den Request und bricht einen laufenden ab. `merge` endet erst, wenn alle Quellen enden.'
+    code:
+      lang: ts
+      code: |
+        const refresh$ = merge(
+          refreshClick$, timer(0, 30_000), visible$);
+
+        const departures$ = refresh$.pipe(
+          switchMap(() => api.departures('rathaus')),
+        );
+  - point: '`zip` bildet Paare nach Position und puffert jeden Wert. In Apps ist es selten.'
+    explain: 'Fehlt in einer Quelle eine Meldung, sind ab da alle Paare falsch, und der Puffer der schnelleren Quelle wächst ohne Grenze. Haben die Daten eine ID, führst du sie besser darüber zusammen.'
+    code:
+      lang: ts
+      code: |
+        const withPlatform$ = zip([departure$, platform$]).pipe(
+          map(([dep, platform]) => ({ ...dep, platform })),
+        );
+  - point: 'Ein `error` in einer Quelle beendet jede Kombination und meldet die anderen ab. Fang Fehler innen ab.'
+    explain: 'Schlägt ein Request fehl, stirbt sonst die ganze Anzeige samt Filter. `catchError` außen an `combineLatest` fängt den Fehler, aber die Kombination ist trotzdem zu Ende. Im Request innerhalb von `switchMap` lädt der äußere Strom beim nächsten Takt neu.'
+    code:
+      lang: ts
+      code: |
+        const departures$ = refresh$.pipe(
+          switchMap(() =>
+            api.departures('rathaus')
+              .pipe(catchError(() => of([]))),
+          ),
+        );
+  - point: 'Ein **Glitch** ist ein kurz falscher Zwischenstand. `combineLatest` über zwei Wege derselben Quelle kann ihn zeigen.'
+    explain: '`stop$` hat zwei Abonnenten, `combineLatest` direkt und über `map`. Beim Wechsel auf "Hafen" meldet zuerst der direkte Weg, die Überschrift zeigt kurz die alte Abfahrt. Gegenmittel in RxJS: aus einer Quelle ableiten. Signals haben das Problem nicht: Ein `computed()` sieht nie einen halben Stand, weil erst beim Lesen gerechnet wird.'
+    code:
+      lang: ts
+      code: |
+        departure$ = stop$.pipe(map(nextDeparture));
+        heading$ = combineLatest([stop$, departure$]);
+        // "Hafen: Bus 5", dann erst "Hafen: Fähre 62"
+  - point: 'Die Objekt-Form von `combineLatest` liefert Werte über Namen statt über Positionen.'
+    explain: 'Bei einem Array bestimmt die Reihenfolge, die Namen im Destructuring sind frei gewählt. Wer eine Quelle vorne einfügt, vertauscht leicht Werte, besonders wenn beide `string` sind. Auch `forkJoin` kennt die Objekt-Form, `zip`, `merge` und `withLatestFrom` nicht.'
+    code:
+      lang: ts
+      code: |
+        combineLatest({
+          stopId: this.stopId$,
+          filter: this.filter$,
+        }).pipe(
+          switchMap(({ stopId, filter }) =>
+            this.api.departures(stopId, filter)),
+        )
+  - point: 'Bei Signals ersetzt `httpResource()` das `combineLatest`, und im Klick-Handler liest du den Filter einfach.'
+    explain: '`httpResource()` liest die Signals und lädt neu, wenn sich eins ändert, ein laufender Request wird abgebrochen. Es gibt kein "wartet auf den ersten Wert" und kein `startWith`. Ein Klick-Handler ist kein reaktiver Kontext, das Lesen löst nichts aus. `httpResource()` ist seit v22.0 stabil.'
+    code:
+      lang: ts
+      code: |
+        departures = httpResource<Departure[]>(() => ({
+          url: `/api/stops/${this.stopId()}/departures`,
+          params: { type: this.filter() },
+        }), { defaultValue: [] });
+
+        save() {
+          this.api.saveFavorite(this.filter()).subscribe();
+        }
+  - point: 'RxJS 7: Array- oder Objekt-Form nutzen. Einzelne Argumente und die Operator-Formen sind deprecated.'
+    explain: '`combineLatest(a$, b$)` und `forkJoin(a$, b$)` sind deprecated, die Entfernung ist für RxJS 8 angekündigt. Die Operator-Formen `combineLatest`, `zip`, `merge`, `concat` und `race` in `pipe()` heißen jetzt `combineLatestWith`, `zipWith`, `mergeWith`, `concatWith` und `raceWith`.'
+    code:
+      lang: ts
+      code: |
+        combineLatest([a$, b$]);
+        a$.pipe(combineLatestWith(b$));
 terms:
   - { term: 'Kombinationsoperator', definition: 'Eine Funktion, die mehrere Observables zu einem verbindet, zum Beispiel `combineLatest`, `forkJoin`, `zip`, `merge` oder `withLatestFrom`. Sie unterscheiden sich darin, wann ein Ergebnis entsteht und aus welchen Werten.' }
   - { term: 'Quelle', definition: 'Eines der Observables, die ein Kombinationsoperator abonniert, zum Beispiel `filter$` oder `departures$`.' }

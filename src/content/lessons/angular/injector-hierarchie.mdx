@@ -18,6 +18,141 @@ cheatsheet:
   - 'Route-`providers`: eigener Environment Injector für Route und Kinder. Er bleibt nach dem Verlassen bestehen, bis du `withAutoCleanupInjectors()` (stabil seit v22.2) einschaltest.'
   - '`providedIn: ''root''` = eine Instanz pro App, `''platform''` = eine für alle Apps auf der Seite. `''any''` ist **deprecated seit v15**.'
   - 'Fehler lesen: NG0201 nennt den Token. `Path: A -> B` zeigt, wer wen brauchte. NG0200 = Kreis, NG0205 = Injector schon zerstört, NG0207 = `EnvironmentProviders` in einer Komponente.'
+notes:
+  - point: 'Angular hat nicht einen Injector, sondern zwei Bäume: **Element-Injectoren** und **Environment-Injectoren**.'
+    explain: 'Element-Injectoren hängen an Komponenten und Direktiven im Template (`providers`, `viewProviders`). Environment-Injectoren sind Platform, Root und je einer pro Route mit `providers`. Bei jedem `inject()` sucht Angular in diesen Bäumen den ersten passenden Provider.'
+    code:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-panel',
+          providers: [PanelState], // Element-Injector von Panel
+        })
+        export class Panel {
+          // findet den eigenen
+          private readonly state = inject(PanelState);
+          // sucht weiter oben, bis root
+          private readonly logger = inject(Logger);
+        }
+  - point: 'Suchweg: Start am fragenden Element, im Element-Baum nach oben, dann die Environment-Kette. Am Ende der NullInjector.'
+    explain: 'Findet sich im Element-Baum nichts, geht Angular zurück zum Anfrager und fragt dessen Environment Injector: Route, Root, Platform. Der NullInjector wirft NG0201 oder liefert mit `optional` den Wert `null`. Der erste Treffer gewinnt, ein Provider weiter unten **überschattet** einen weiter oben.'
+    code:
+      lang: ts
+      code: |
+        // Child unter Widget, Widget unter Panel, Route 'admin'
+        export class Child {
+          // Treffer bei Widget
+          private readonly state = inject(WidgetState);
+          // Route-Injector
+          private readonly api = inject(AdminApi);
+          // Panel überschattet root
+          private readonly log = inject(Logger);
+        }
+  - point: 'Der Element-Baum folgt dem **Template, in dem ein Element steht**, nicht dem gerenderten DOM.'
+    explain: 'Projizierter Inhalt steht im Template der Eltern. Er sucht deshalb über die Komponente, in deren Template er geschrieben ist. Ein Service, der in einem Environment Injector lebt, sieht nur die Environment-Kette, nie Element-Injectoren.'
+  - point: 'Route-`providers` legen einen eigenen Environment Injector für die Route und ihre Kinder an.'
+    explain: 'Bei `loadChildren` ist er der Eltern-Injector des nachgeladenen Teils. Root ist der App-Injector: Dort landen `@Service()`, `providedIn: ''root''` und die `providers` aus `ApplicationConfig`.'
+    code:
+      lang: ts
+      code: |
+        export const routes: Routes = [
+          {
+            path: 'admin',
+            providers: [AdminApi], // nur für admin und Kinder
+            loadChildren: () => import('./admin/admin.routes'),
+          },
+        ];
+  - point: '`optional`, `self`, `skipSelf` und `host` ändern den Suchweg.'
+    explain: '`optional`: am Ende `null` statt NG0201, der Typ wird `T | null`. `self`: nur das eigene Element. `skipSelf`: erst beim Eltern-Element anfangen. `host`: höchstens bis zum Host-Element der Komponente, in deren Template du stehst. Nicht kombinierbar sind `self` mit `skipSelf` und `self` mit `host`.'
+    code:
+      lang: ts
+      code: |
+        // nur nutzen, wenn ihn jemand bereitstellt
+        private readonly help =
+          inject(HelpService, { optional: true });
+        // eigener Validator an genau diesem Element
+        private readonly own = inject(FieldValidator,
+          { self: true, optional: true });
+        // das umgebende Formular, nicht ein eigenes
+        private readonly parentForm = inject(FormGroupDirective,
+          { skipSelf: true });
+  - point: 'Mit `self` oder `host` fragt Angular **keinen** Environment Injector. Ein Root-Service ist dann nicht erreichbar.'
+    explain: '`host` ist eine **Grenze**, kein Startpunkt. Auf dem Host-Element selbst zählen nur dessen `viewProviders`, nicht seine `providers`. Für „Eltern zuerst“ nimm `skipSelf`. Hier fehlt der Store, weil `host` den Weg nach root abschneidet: NG0201.'
+    code:
+      lang: ts
+      code: |
+        @Service() // root
+        export class FormStore {}
+
+        @Directive({ selector: '[appFieldError]' })
+        export class FieldError {
+          // NG0201: host schneidet den Weg nach root ab
+          private readonly store =
+            inject(FormStore, { host: true });
+        }
+  - point: '`providers` sieht die eigene View **und** projizierter Inhalt. `viewProviders` sieht **nur** die eigene View.'
+    explain: '`viewProviders` nimmst du, wenn ein Service ein Detail der Komponente ist, das nicht in fremden Inhalt sickern soll. Für Gruppen, deren projizierte Kinder den Service finden sollen (Tabs, Akkordeon, Formular-Felder), nimmst du `providers`.'
+    code:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-widget',
+          providers: [WidgetState], // View + projiziert
+          viewProviders: [WidgetTheme], // nur eigene View
+          template: '<app-badge /> <ng-content />',
+        })
+        export class Widget {}
+  - point: 'Component-`providers`: **jede Komponenten-Instanz** bekommt eine eigene Service-Instanz. Sie stirbt mit der Komponente.'
+    explain: 'Dabei läuft das `ngOnDestroy()` des Services. Das ist ideal für Zustand, der zu einem Widget gehört, etwa Zoom eines Charts. Mit `autoProvided: false` steht der Service nicht zusätzlich in root. Fehlt der `providers`-Eintrag, kommt NG0201 statt eines still geteilten Zustands.'
+    code:
+      lang: ts
+      code: |
+        @Service({ autoProvided: false })
+        export class ZoomState implements OnDestroy {
+          readonly level = signal(1);
+          ngOnDestroy() { console.log('Chart weg'); }
+        }
+
+        @Component({ selector: 'app-chart',
+          providers: [ZoomState] /* … */ })
+        export class Chart {}
+  - point: 'Zwei spiegelbildliche Fehler: Gemeinsamer Zustand in Component-`providers` und Widget-Zustand in root.'
+    explain: 'Steht der Warenkorb in `providers` der Produktseite, hat jede Seite einen eigenen und der Badge sieht root. Steht der Zoom in root, teilen alle Charts denselben Zoom. Ein Service in root und zusätzlich in `providers` ergibt zwei Instanzen.'
+    code:
+      lang: ts
+      code: |
+        // falsch: eigener, leerer Warenkorb je Seite
+        @Component({ selector: 'app-product-page',
+          providers: [Cart] })
+        export class ProductPage {}
+
+        // richtig: kein providers-Eintrag, Root-Instanz
+        @Component({ selector: 'app-product-page' })
+        export class ProductPage {}
+  - point: 'Route-`providers`: Der Injector bleibt nach dem Verlassen der Route **bestehen**, bis du `withAutoCleanupInjectors()` einschaltest.'
+    explain: 'Der Router legt ihn an, wenn er die Route verarbeitet, und merkt ihn sich am Route-Objekt. Services darin behalten ihren Zustand. `withAutoCleanupInjectors()` ist stabil seit v22.2. Fragt nach dem Zerstören noch Code nach einem Service daraus, kommt NG0205.'
+    code:
+      lang: ts
+      code: |
+        bootstrapApplication(App, {
+          providers: [
+            provideRouter(routes, withAutoCleanupInjectors()),
+          ],
+        });
+  - point: '`providedIn: ''root''` ist eine Instanz pro App, `''platform''` eine für alle Apps auf der Seite. `''any''` ist deprecated seit v15.'
+    explain: '`@Service()` entspricht `providedIn: ''root''`. Mit `autoProvided: false` entspricht es dem Fall ohne `providedIn`: nirgends automatisch, nur über `providers`. `''platform''` gibt es nur mit `@Injectable`.'
+    code:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'platform' })
+        export class HostBridge {}
+  - point: 'DI-Fehler lesen: NG0201 nennt den Token, `Path: A -> B` zeigt, wer wen brauchte.'
+    explain: 'Der letzte Token im `Path` fehlt, der davor hat ihn verlangt. NG0200 ist ein Kreis, NG0205 ein schon zerstörter Injector, NG0207 `EnvironmentProviders` in einer Komponente. Frag dich dann, wo der Provider stehen sollte: an einer Route oder Komponente, die nicht auf dem Suchweg liegt? Schneidet `self` oder `host` den Weg ab? `optional: true` verdeckt NG0201 als stilles `null`.'
+    code:
+      lang: text
+      code: |
+        NG0201: No provider for AdminApi found …
+        Path: OrderStore -> AdminApi.
 terms:
   - { term: 'Element Injector', definition: 'Injector an einem Element im Template. Er hält die `providers` und `viewProviders` der Komponente oder Direktive dort.' }
   - { term: 'Environment Injector', definition: 'Injector für App, Plattform oder Route. Er hängt nicht an einem Element.' }

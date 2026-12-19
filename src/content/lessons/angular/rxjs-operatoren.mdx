@@ -16,6 +16,120 @@ cheatsheet:
   - '`map` und `filter` bleiben rein, Nebenwirkungen in `tap` oder `subscribe()`. `scan` ist `reduce` mit Zwischenständen, `startWith` liefert den Wert vor dem ersten.'
   - 'Interview: In Komponenten `toSignal()` (stabil seit v20) oder `takeUntilDestroyed()` (stabil seit v19) als letzter Operator. `first()` wirft `EmptyError`, `take(1)` nicht.'
   - 'Abgrenzung: Ohne Zeitbezug reicht ein Signal mit `computed()`. RxJS lohnt sich bei Warten, Abbrechen, Wiederholen und Kombinieren. Imports aus `rxjs`, nicht `rxjs/operators` (deprecated seit 7.2).'
+notes:
+  - point: 'Ein **Pipeable Operator** ist eine Funktion: Observable rein, neues Observable raus.'
+    explain: '`a.pipe(op1, op2)` ist dasselbe wie `op2(op1(a))`, nur lesbarer. Das ursprüngliche Observable bleibt unverändert. Anders als `Array.map` läuft `map` erst nach `subscribe()` und pro Wert, wenn er ankommt.'
+    code:
+      lang: ts
+      code: |
+        this.query.valueChanges
+          .pipe(
+            map((text) => text.trim().toLowerCase()),
+          )
+          .subscribe((q) => console.log(q));
+  - point: 'Marble-Diagramm: Zeit läuft nach rechts, oben die Eingabe, in der Mitte der Operator, unten die Ausgabe.'
+    explain: 'Murmeln sind Werte (`next`), `|` heißt `complete`, ✕ heißt `error`. Danach kommt nichts mehr. In Tests gibt es dieselben Diagramme als Text, zum Beispiel `--a--b--|`, mit `#` für error.'
+    code:
+      lang: text
+      code: |
+        --a--b--|     Eingabe: zwei Werte, dann complete
+        --a--#        Fehler: danach kommt nichts mehr
+  - point: 'Ohne `subscribe()` läuft nichts. Abos wandern nach oben, Werte nach unten.'
+    explain: 'Wer das Ergebnis von `pipe()` abonniert, abonniert auch die Eingabe. Meldest du dich ab, hört jedes Glied bis zur Quelle auf. Was ein Operator sich merkt, entsteht pro `subscribe()` neu. Zwei Abos heißen darum zwei Ketten, bei kalten Quellen wie HTTP also zwei Requests. Teilen geht mit `share()` oder `shareReplay()`.'
+  - point: 'Suchfeld-Kette: `map`, `filter`, `debounceTime`, `distinctUntilChanged`.'
+    explain: '`map` räumt den Text auf, `filter` ignoriert zu kurze Eingaben, `debounceTime(300)` wartet die Tipp-Pause ab, `distinctUntilChanged()` unterdrückt doppelte Begriffe. Letzteres vergleicht mit dem zuletzt durchgelassenen Wert, standardmäßig mit `===`.'
+    code:
+      lang: ts
+      code: |
+        const stopQuery$ = this.query.valueChanges.pipe(
+          map((text) => text.trim().toLowerCase()),
+          filter((q) => q.length >= 2),
+          debounceTime(300),
+          distinctUntilChanged(),
+        );
+  - point: '`debounceTime` gibt erst nach Ruhe den letzten Wert weiter.'
+    explain: 'Der erste Wert startet einen Timer, jeder weitere zählt die Zeit neu ab. Meldet die Quelle `complete`, geht ein gemerkter Wert sofort weiter. Bei `unsubscribe` und `error` ist der gemerkte Wert verloren.'
+    code:
+      lang: text
+      code: |
+        rein:  ---zo-zoo----------zoo
+        raus:  ------------zoo----------zoo
+        1 Zeichen = 50 ms. Jeder neue Wert
+        startet die 300 ms neu.
+  - point: 'Die Reihenfolge der Operatoren ändert das Ergebnis.'
+    explain: 'Operatoren sehen nur, was der vorige ihnen gibt. Tippt jemand "Zo" und löscht das "o", verwirft `filter` vor `debounceTime` das "z". Der Timer gibt dann nach 300 ms trotzdem "zo" weiter, das nicht mehr im Feld steht. Mit `debounceTime` zuerst wird nichts gesucht, was zum Feld passt.'
+    code:
+      lang: ts
+      code: |
+        // A: sucht "zo", obwohl im Feld nur "z" steht
+        input$.pipe(filter((q) => q.length >= 2),
+          debounceTime(300));
+        // B: sucht nichts
+        input$.pipe(debounceTime(300),
+          filter((q) => q.length >= 2));
+  - point: 'Aus mehreren Operatoren machst du mit der Funktion `pipe()` einen eigenen Operator.'
+    explain: 'Die Funktion `pipe` aus `rxjs` verbindet Operatoren, ohne dass schon ein Observable da ist. Der eigene Operator steht in `pipe()` wie jeder eingebaute und lässt sich einzeln testen. Nur wenn sich ein Verhalten nicht aus vorhandenen Operatoren bauen lässt, schreibst du einen mit `new Observable`.'
+    code:
+      lang: ts
+      code: |
+        export function toSearchTerm(minLength = 2, ms = 300) {
+          return pipe(
+            map((text: string) => text.trim().toLowerCase()),
+            filter((q) => q.length >= minLength),
+            debounceTime(ms),
+            distinctUntilChanged(),
+          );
+        }
+  - point: 'In Komponenten beendest du manuelle Abos mit `toSignal()` oder `takeUntilDestroyed()` als letztem Operator.'
+    explain: '`toSignal()` ist seit v20 stabil, `takeUntilDestroyed()` seit v19. `takeUntilDestroyed` beendet nur, was über ihm liegt. Steht es vor einem `switchMap`, läuft der innere Request weiter. Darum gehört es ganz ans Ende, direkt vor `subscribe()`.'
+    code:
+      lang: ts
+      code: |
+        this.query.valueChanges.pipe(
+          toSearchTerm(),
+          switchMap((q) => this.api.findStops(q)),
+          takeUntilDestroyed(),
+        ).subscribe((list) => this.stops.set(list));
+  - point: '`map` und `filter` bleiben rein. Nebenwirkungen gehören in `tap` oder `subscribe()`.'
+    explain: '`map` gibt weiter, was die Funktion zurückgibt. Ein Block ohne `return` liefert `undefined` an alle folgenden Operatoren. `tap` gibt den Wert immer unverändert weiter und zeigt, dass hier etwas außerhalb der Kette passiert.'
+    code:
+      lang: ts
+      code: |
+        stopQuery$.pipe(
+          tap((q) => console.log('Suche', q)),
+          tap(() => this.loading.set(true)),
+        )
+  - point: '`scan` ist `reduce` mit Zwischenstand nach jedem Wert, `startWith` liefert den Wert vor dem ersten.'
+    explain: '`scan` sendet seinen Startwert nicht selbst, ohne `startWith` hätte die Kette bis zur ersten Suche keinen Wert. Der Stand von `scan` lebt im Abo, ein zweiter Abonnent beginnt wieder von vorn. `reduce` gibt es auch, es sendet aber erst bei `complete`.'
+    code:
+      lang: ts
+      code: |
+        const history$ = stopQuery$.pipe(
+          scan((list: string[], q) =>
+            [q, ...list.filter((x) => x !== q)]
+              .slice(0, 3), []),
+          startWith([] as string[]),
+        );
+  - point: '`first()` wirft `EmptyError`, wenn die Quelle ohne Wert endet. `take(1)` meldet einfach `complete`.'
+    explain: '`first()` behauptet, dass ein Wert kommt. `take(n)` gibt n Werte weiter, `takeUntil(notifier$)` läuft, bis `notifier$` einen Wert sendet. Alle drei beenden mit `complete` und räumen die Kette nach oben ab.'
+    code:
+      lang: ts
+      code: |
+        stopQuery$.pipe(first())
+          .subscribe(() => this.showHint.set(false));
+        stopQuery$.pipe(take(2))
+          .subscribe((q) => this.analytics.track('early', q));
+        stopQuery$.pipe(takeUntil(this.closed$))
+          .subscribe((q) => this.search(q));
+  - point: '`map` mit einem Request liefert ein Observable von Observables. Dafür nimmst du `switchMap`.'
+    explain: '`map((q) => this.api.findStops(q))` packt den Request nur ein, niemand abonniert ihn. `switchMap` abonniert ihn und bricht den alten ab. `debounceTime` muss vor `switchMap` stehen, sonst wird nur die Antwort entprellt und es gehen genauso viele Requests raus.'
+    code:
+      lang: ts
+      code: |
+        this.query.valueChanges.pipe(
+          debounceTime(300),
+          switchMap((q) => this.api.findStops(q)),
+        )
 terms:
   - { term: 'Operator', definition: 'Eine Funktion aus RxJS, die ein Observable erzeugt oder aus einem Observable ein neues macht. rxjs.dev unterscheidet Pipeable Operators und Creation Operators.' }
   - { term: 'Pipeable Operator', definition: 'Eine Funktion, die ein Observable nimmt und ein neues zurückgibt, zum Beispiel das Ergebnis von `map(fn)`. Sie steht in `pipe()`.' }

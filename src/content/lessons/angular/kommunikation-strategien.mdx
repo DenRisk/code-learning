@@ -20,6 +20,129 @@ cheatsheet:
   - '`withComponentInputBinding()` bindet Pfad-Parameter, Query-Parameter, `data` und `resolve` an Inputs der gerouteten Komponente. Neu in v22: Optionen `queryParams` und `unmatchedInputBehavior`.'
   - '`EventEmitter` ist laut API-Doku für Outputs gedacht. Im Service nimmst du `Subject` oder ein Signal.'
   - 'Manuelles `subscribe()` braucht Aufräumen: `takeUntilDestroyed()`, `toSignal()` oder die `async`-Pipe.'
+notes:
+  - point: 'Der Weg hängt vom Abstand ab: Eltern und Kind über Inputs/Outputs, weit entfernt über einen Service, Teilbares in die URL.'
+    explain: 'Drei Fragen entscheiden fast immer: Wie weit sind die Komponenten im Baum entfernt? Wie lange soll der Zustand leben? Muss die URL ihn kennen? Geschwister kommunizieren über das gemeinsame Eltern. Was Neuladen und Teilen überleben soll, gehört in die URL.'
+    code:
+      lang: html
+      code: |
+        <app-product-card [product]="p"
+                          (selected)="open(p.id)" />
+        <app-quantity [(value)]="qty" />
+  - point: 'Ein Output bubbelt nicht. Er erreicht nur das Template, in dem das Kind steht.'
+    explain: 'Ein Großelter hört ihn nicht. Das ist ein verbreiteter Irrtum, weil DOM-Events sich anders verhalten. Müssen weit entfernte Komponenten etwas erfahren, nimm einen Service.'
+    code:
+      lang: html
+      code: |
+        <!-- nur ProductList hört (selected) -->
+        <app-product-card (selected)="open(p.id)" />
+  - point: 'Mit `#name` rufst du die öffentliche API eines Kinds im selben Template auf.'
+    explain: 'Das passt für Befehle wie „abspielen“ oder „Fokus setzen“. Die Variable gilt nur in diesem Template. Brauchst du die Instanz in TypeScript, nimm `viewChild()`. Halte die API des Kinds klein, alles andere `protected` oder `private`.'
+    code:
+      lang: html
+      code: |
+        <app-video-player #player [src]="videoUrl()" />
+        <button type="button" (click)="player.play()">
+          Abspielen
+        </button>
+  - point: 'Compound Components reden über DI: Das Kind injiziert die Eltern und liest deren Signals.'
+    explain: 'Kein Input, kein Output, kein extra Service. Das funktioniert auch bei projiziertem Content, denn der Element-Injector folgt dem Template, in dem das Element steht. `optional: true` liefert `null`, wenn keine Gruppe da ist.'
+    code:
+      lang: ts
+      code: |
+        export class Tab {
+          private readonly tabs = inject(Tabs);
+          readonly id = input.required<string>();
+          protected readonly active = computed(
+            () => this.tabs.selected() === this.id());
+        }
+  - point: 'Service mit Signals: Zustand `private`, nach außen `asReadonly()` und `computed()`, geändert nur über Intent-Methoden.'
+    explain: 'Alle Komponenten lesen denselben Wert, ändert er sich, aktualisiert Angular jede, die ihn liest. `@Service()` (neu in v22) ist Kurzform für `@Injectable({ providedIn: ''root'' })`. `asReadonly()` schützt nur flach: Objekte darin kannst du weiter verändern, setze darum immer neue Arrays und Objekte.'
+    code:
+      lang: ts
+      code: |
+        @Service()
+        export class CartStore {
+          private readonly items = signal<CartItem[]>([]);
+          readonly cart = this.items.asReadonly();
+          readonly count = computed(() => this.items().length);
+
+          add(item: CartItem) {
+            this.items.update((list) => [...list, item]);
+          }
+        }
+  - point: 'Service mit RxJS: `BehaviorSubject` privat, nach außen `asObservable()`. Ein `Subject` hat keinen aktuellen Wert.'
+    explain: 'Ein `BehaviorSubject` hat einen Startwert und gibt jedem neuen Abonnenten sofort den aktuellen Wert. Bei einem `Subject` sieht ein später Abonnent erst das nächste `next()`. Lies das Observable am einfachsten mit `toSignal()`.'
+    code:
+      lang: ts
+      code: |
+        private readonly filters =
+          new BehaviorSubject<Filters>({ q: '', tags: [] });
+        readonly filters$ = this.filters.asObservable();
+
+        setQuery(q: string) {
+          this.filters.next({ ...this.filters.value, q });
+        }
+  - point: '`EventEmitter` gehört in Outputs. Im Service nimmst du `Subject` oder ein Signal und räumst Abos auf.'
+    explain: 'Im Service wäre `EventEmitter` öffentlich, jeder könnte `emit()` aufrufen, und Leser denken an einen Output. „Gespeichert“ ist ein Ereignis, darum ein `Subject`. Manuelles `subscribe()` braucht Aufräumen: `takeUntilDestroyed()`, `toSignal()` oder die `async`-Pipe.'
+    code:
+      lang: ts
+      code: |
+        private readonly savedSubject = new Subject<string>();
+        readonly saved$ = this.savedSubject.asObservable();
+
+        // Komponente, im Konstruktor:
+        inject(SaveService).saved$
+          .pipe(takeUntilDestroyed())
+          .subscribe((id) => this.showToast(id));
+  - point: 'Signal für Zustand (immer ein aktueller Wert), Observable für Ereignisse über die Zeit.'
+    explain: 'Debounce, Abbruch oder WebSocket sind Aufgaben für Observables mit Operatoren. `toSignal()` und `toObservable()` verbinden beide (stabil seit v20). „Signals ersetzen RxJS“ stimmt so nicht: Signals ersetzen RxJS für Zustand im Template.'
+    code:
+      lang: ts
+      code: |
+        private readonly query = signal('');
+        readonly results = toSignal(
+          toObservable(this.query).pipe(
+            debounceTime(300),
+            switchMap((q) => this.api.search(q))),
+          { initialValue: [] },
+        );
+  - point: '`toObservable()` sendet erst, wenn sich das Signal beruhigt hat. Signals sind keine Ereignis-Ströme.'
+    explain: 'Drei `set()` hintereinander ergeben einen Wert. Ein Signal vergleicht neue Werte mit `Object.is`: Zweimal dasselbe „gespeichert“ meldet es nur einmal. Für Ereignisse nimm `Subject` oder ein Output.'
+  - point: 'Wo der Service bereitgestellt wird, bestimmt, wer ihn teilt. Angular nimmt von der Komponente aus den ersten Treffer nach oben.'
+    explain: 'root: eine Instanz für alle. Route-`providers`: eine je Route. Komponenten-`providers`: eine je Komponenten-Instanz und alles darunter. Ein Service im Scope eines Features löst auch Prop Drilling. Ohne `withAutoCleanupInjectors()` (stabil seit v22.2) bleiben Route-Injectors nach dem Verlassen bestehen.'
+    code:
+      lang: ts
+      code: |
+        // root: eine Instanz für alle
+        @Service() export class CartService {}
+        // Route: eine je Route
+        { path: 'shop', providers: [ShopState], … }
+        // Komponente: eine je ShopPage und darunter
+        @Component({ providers: [ShopState] /* … */ })
+  - point: 'Ein Service in root UND in `providers` einer Komponente sind zwei Instanzen. Symptom: Ein Badge aktualisiert nicht.'
+    explain: 'Angular nimmt den ersten Treffer von der Komponente aus nach oben. Die Komponente bekommt so ihre eigene Instanz, andere Komponenten die root-Instanz. Stelle den Service nur an einer Stelle bereit.'
+    code:
+      lang: ts
+      code: |
+        @Service() // root-Instanz
+        export class ShopCart {}
+
+        @Component({
+          providers: [ShopCart], // zweite Instanz
+        })
+        export class ShopPage {}
+  - point: '`withComponentInputBinding()` bindet Pfad-, Query-Parameter, `data` und `resolve` an Inputs der gerouteten Komponente.'
+    explain: 'Zustand in der URL überlebt Neuladen, lässt sich teilen, und der Zurück-Button funktioniert. Ändern heißt navigieren: Die Komponente setzt die URL, der Router gibt den Wert als Input zurück. Nur die geroutete Komponente bekommt die Werte automatisch.'
+    code:
+      lang: ts
+      code: |
+        provideRouter(routes, withComponentInputBinding()),
+
+        export class ProductPage {
+          readonly id = input.required<string>();   // :id
+          readonly sort = input<string>();          // ?sort=
+        }
 terms:
   - { term: 'Prop Drilling', definition: 'Ein Wert wird per Input durch mehrere Ebenen gereicht, die ihn selbst gar nicht brauchen. Jede Ebene muss Input und Output nur durchschleifen.' }
   - { term: 'Lifting State Up', definition: 'Den Zustand in das nächste gemeinsame Eltern heben. Das Eltern gibt ihn per Input an die Kinder und nimmt Änderungen per Output an.' }

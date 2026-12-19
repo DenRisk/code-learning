@@ -16,6 +16,150 @@ cheatsheet:
   - 'Daten vom Backend sind `unknown`: zur Laufzeit prüfen, Kaputtes verwerfen, Unbekanntes als Fallback zeigen. TypeScript-Typen gibt es nur beim Build.'
   - 'Angular prüft `ngComponentOutletInputs` nicht gegen die Komponente. Typsicherheit baust du dir: Union der Konfigurationen plus Registry, deren Typ jede Klasse an ihre Inputs bindet.'
   - 'Interview: Im Code `ViewContainerRef.createComponent()` (Bindings neu in v20), außerhalb des Baums `createComponent()` + `appRef.attachView()` + selbst `destroy()`. `ComponentFactoryResolver`: entfernt in v22.'
+notes:
+  - point: '**Dynamisch** heißt: Welche Komponentenklasse an einer Stelle erscheint, steht erst zur Laufzeit fest.'
+    explain: 'Im Template steht dann ein Platzhalter (`NgComponentOutlet`) statt eines festen Selectors. Das Signal hält die Klasse selbst, keinen String und keine Instanz. Die Instanz erstellt Angular, du schreibst nie `new`. Bei zwei, drei festen Fällen reicht `@switch` (vom Compiler voll geprüft). Dynamisch lohnt sich, wenn die Typen wachsen oder aus Daten kommen.'
+    code:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-dashboard',
+          imports: [NgComponentOutlet],
+          template: `
+            <ng-container *ngComponentOutlet="widget()" />`,
+        })
+        export class Dashboard {
+          widget = signal<Type<unknown>>(WeatherWidget);
+        }
+  - point: 'Neue Klasse am Outlet: alte Instanz zerstört, neue erstellt. Nur neue Input-Werte: dieselbe Instanz.'
+    explain: 'Bei einer neuen Klasse oder `null` läuft `ngOnDestroy` der alten Instanz, der State ist weg. Ändert sich nur ein Input-Wert, gibt das Outlet ihn per `setInput()` weiter. Das Outlet besitzt die Instanz, du rufst nie `destroy()` auf.'
+    code:
+      lang: ts
+      code: |
+        showTraffic() {
+          // zerstört die Wetter-Instanz,
+          // erstellt eine Verkehrs-Instanz
+          this.widget.set(TrafficWidget);
+        }
+  - point: 'Inputs gibst du am Outlet mit `inputs:` mit. Angular prüft die Namen nicht gegen die Komponente.'
+    explain: '`inputs:` ist die Kurzform von `ngComponentOutletInputs`. Ein Tippfehler wird erst zur Laufzeit gemeldet (NG0303 im Dev-Modus), beim normalen Binding schon beim Build. Outputs sind am Outlet nicht möglich.'
+    code:
+      lang: html
+      code: |
+        <ng-container
+          *ngComponentOutlet="widget();
+                              inputs: { city: city() }" />
+  - point: 'Klasse und Inputs gehören zusammen: in **einem** Objekt oder Signal halten, nie getrennt umschalten.'
+    explain: 'Mit zwei getrennten Signalen bekäme `TrafficWidget` noch `{ city: … }`: NG0303 für das unbekannte `city` und NG0950, weil `street` fehlt. Ein Signal mit Klasse plus Inputs wechselt in einem Schritt.'
+    code:
+      lang: ts
+      code: |
+        interface WidgetView {
+          component: Type<unknown>;
+          inputs: Record<string, unknown>;
+        }
+        export class Dashboard {
+          current = signal<WidgetView>({
+            component: WeatherWidget,
+            inputs: { city: 'Hamburg' },
+          });
+        }
+        // <ng-container
+        //   *ngComponentOutlet="current().component;
+        //     inputs: current().inputs" />
+  - point: 'Klasse (Bauplan), Instanz, `ComponentRef` (Griff), Host View, `ViewContainerRef` (Stelle) sind verschiedene Dinge.'
+    explain: 'Aus einer Klasse können viele Instanzen werden, jede mit eigener `ComponentRef` und Host View. Die `ViewContainerRef` ist die Stelle im Template und gehört zur Eltern-View. Stirbt die Eltern-View, sterben die Views im Container mit.'
+  - point: 'Die **Registry** übersetzt Namen aus der Konfiguration in Klassen und ist zugleich die Whitelist.'
+    explain: 'Was nicht darin steht, kann nie erscheinen. Angular baut aus einem String nie eine Komponente. Ohne `Object.hasOwn` liefert `WIDGETS[''toString'']` eine geerbte Funktion, und Angular wirft NG0906. Ein unbekannter Name liefert `null`, das Outlet rendert nichts.'
+    code:
+      lang: ts
+      code: |
+        export const WIDGETS: Record<string, Type<unknown>> = {
+          weather: WeatherWidget,
+          traffic: TrafficWidget,
+        };
+
+        export function widgetFor(type: string) {
+          return Object.hasOwn(WIDGETS, type)
+            ? WIDGETS[type] : null;
+        }
+  - point: 'Daten vom Backend sind `unknown`: an der Grenze prüfen, Kaputtes verwerfen, Unbekanntes als Fallback zeigen.'
+    explain: 'TypeScript-Typen gibt es nur beim Build. `parseConfig` wirft Einträge ohne `id`, `type` oder `inputs` heraus. Unbekannte Typen werden zu `type: ''unknown''`, und die Registry hat dafür ein kleines Fallback-Widget.'
+    code:
+      lang: ts
+      code: |
+        private response = httpResource<unknown>(
+          () => '/api/dashboard',
+        );
+        widgets = computed(() =>
+          this.response.hasValue()
+            ? parseConfig(this.response.value())
+            : [],
+        );
+  - point: 'Typsicherheit baust du selbst: eine diskriminierte Union der Konfigurationen plus eine Registry, die jede Klasse an ihre Inputs bindet.'
+    explain: 'Der Compiler findet dann fehlende Registry-Einträge, falsche Klassen (`weather: TrafficWidget`) und Tippfehler in lokalen Konfigurationen. Das prüft deinen Code beim Build. Die Server-Antwort prüft weiter nur `parseConfig` zur Laufzeit.'
+    code:
+      lang: ts
+      code: |
+        type WeatherConfig =
+          { id: number; type: 'weather';
+            inputs: { city: string } };
+        type TrafficConfig =
+          { id: number; type: 'traffic';
+            inputs: { street: string } };
+        type WidgetConfig = WeatherConfig | TrafficConfig;
+
+        type WidgetFor<I> =
+          Type<{ [K in keyof I]: InputSignal<I[K]> }>;
+        const WIDGETS: {
+          [C in WidgetConfig as C['type']]:
+            WidgetFor<C['inputs']>;
+        } = { weather: WeatherWidget, traffic: TrafficWidget };
+  - point: '`track w.id` statt `track $index`: Die Views hängen am Widget, nicht an der Position.'
+    explain: 'Mit `$index` bekommt die erste View nach dem Entfernen den Eintrag von Position 2. Dann baut das Outlet bei neuer Klasse neu, oder der State landet beim falschen Widget. Mit `w.id` zerstört Entfernen genau eine Instanz.'
+    code:
+      lang: html
+      code: |
+        @for (w of widgets(); track w.id) {
+          <ng-container
+            *ngComponentOutlet="registry[w.type];
+                                inputs: w.inputs" />
+        }
+  - point: 'Das Inputs-Objekt **ersetzen**, nicht verändern. Sonst meldet das Signal nichts.'
+    explain: 'Schreibst du direkt in das vorhandene Objekt, hält das Signal dasselbe Objekt. Angular prüft das Dashboard nicht, und die Anzeige bleibt alt. `update` mit neuem Objekt löst `setInput(''city'', …)` aus.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Signal meldet nichts
+        this.current().inputs['city'] = city;
+
+        // richtig: neues Objekt
+        this.current.update((w) => ({
+          ...w,
+          inputs: { ...w.inputs, city },
+        }));
+  - point: 'Im Code: `ViewContainerRef.createComponent()` mit `inputBinding` und `outputBinding` (neu in v20).'
+    explain: 'Das kann das Outlet nicht: Outputs binden. Mit `ref.destroy()`, `vcr.remove(i)` oder `vcr.clear()` räumst du Views ab. Stirbt die Eltern-View, sterben sie mit. Benutzt eine Komponente `inputBinding`, ist `setInput` an derselben `ComponentRef` im Dev-Modus ein Fehler.'
+    code:
+      lang: ts
+      code: |
+        const ref = this.slot().createComponent(WeatherWidget, {
+          bindings: [
+            inputBinding('city', this.city),
+            outputBinding('remove', () => ref.destroy()),
+          ],
+        });
+  - point: 'Außerhalb des Baums: `createComponent()` plus `appRef.attachView()`, und beim Schließen selbst `destroy()`.'
+    explain: '`environmentInjector` ist Pflicht. Ohne `attachView` aktualisiert sich die Komponente nie. Ohne `destroy()` lebt sie weiter und wird mitgeprüft: ein Speicherleck. `ComponentFactoryResolver` ist seit v13 deprecated und in v22 entfernt, die Klasse genügt.'
+    code:
+      lang: ts
+      code: |
+        const ref = createComponent(AlertToast, {
+          hostElement: host,
+          environmentInjector: this.env,
+        });
+        this.appRef.attachView(ref.hostView);
+        this.doc.body.append(host);
 terms:
   - { term: 'Dynamische Komponente', definition: 'Eine Komponente, deren Klasse nicht fest im Template steht. Code oder Daten entscheiden zur Laufzeit, welche Klasse an einer Stelle erscheint.' }
   - { term: 'Komponentenklasse', definition: 'Die TypeScript-Klasse mit `@Component`, zum Beispiel `WeatherWidget`. Sie ist der Bauplan. Der Compiler übersetzt beim Build ihr Template in Code an der Klasse.' }

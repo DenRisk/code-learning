@@ -17,6 +17,135 @@ cheatsheet:
   - '`multi: true` sammelt mehrere Provider zu einem Array. Multi und normale Provider für dasselbe Token mischen: Dev-Fehler „Cannot mix multi providers and regular providers“.'
   - '`provideAppInitializer(fn)` und `provideEnvironmentInitializer(fn)` ersetzen `APP_INITIALIZER` und `ENVIRONMENT_INITIALIZER` (beide deprecated seit v19).'
   - 'Eigene Bibliotheks-Konfiguration: `provideX(config)` gibt `makeEnvironmentProviders([...])` zurück. Das ersetzt `XModule.forRoot(config)` und passt nicht in Component-`providers` (sonst NG0207).'
+notes:
+  - point: 'Ein **Provider** ist ein Paar aus **Token** (Schlüssel) und **Rezept** (wie der Wert entsteht).'
+    explain: '`providers: [Logger]` ist die Kurzform von `{ provide: Logger, useClass: Logger }`. Die Klasse ist dort Token und Rezept zugleich. Sind beide verschieden, brauchst du die lange Form.'
+    code:
+      lang: ts
+      code: |
+        providers: [Logger]
+
+        // ist genau dasselbe wie:
+        providers: [{ provide: Logger, useClass: Logger }]
+  - point: 'Ein Token muss zur Laufzeit existieren: Klasse, abstrakte Klasse oder `InjectionToken<T>`. Ein **Interface** geht nicht.'
+    explain: 'TypeScript löscht Interfaces beim Kompilieren. Strings als Token haben keinen Typ, und zwei Bibliotheken können denselben Text nehmen. Eine abstrakte Klasse ist Token und Typ zugleich. Ein `InjectionToken<T>` passt für Strings, Zahlen, Funktionen und Konfiguration.'
+    code:
+      lang: ts
+      code: |
+        export const API_URL =
+          new InjectionToken<string>('API_URL');
+
+        export abstract class Logger {
+          abstract log(message: string): void;
+        }
+
+        const url = inject(API_URL);   // string
+        const logger = inject(Logger); // Logger
+  - point: 'Die Beschreibung in `new InjectionToken(''…'')` dient nur zum Debuggen. Zwei Tokens mit gleichem Text sind **zwei Tokens**.'
+    explain: 'Angular erkennt das Token an seiner Objekt-Referenz. Legst du es an zwei Stellen an, gibt es für das eine keinen Provider: NG0201. Exportiere das Token einmal und importiere es überall.'
+    code:
+      lang: ts
+      code: |
+        // tokens.ts
+        export const API_URL =
+          new InjectionToken<string>('API_URL');
+
+        // app.config.ts: richtig, dasselbe Objekt
+        providers: [{ provide: API_URL, useValue: '/api' }]
+  - point: 'Ein `InjectionToken` mit `factory` hat einen **Standardwert** und ist automatisch `providedIn: ''root''` und tree-shakable.'
+    explain: 'Du brauchst keinen Eintrag in `providers`. Nutzt niemand das Token, fällt es beim Tree-Shaking weg. Ein Provider in `providers` überschreibt den Standard, zum Beispiel in einem Test oder in einer Route.'
+    code:
+      lang: ts
+      code: |
+        export const LOCAL_STORAGE =
+          new InjectionToken<Storage>('LOCAL_STORAGE', {
+            factory: () => window.localStorage,
+          });
+  - point: 'Vier Rezepte: `useClass` (Klasse bauen), `useValue` (fertiger Wert), `useFactory` (Funktion), `useExisting` (Alias).'
+    explain: 'Angular baut den Wert erst beim ersten `inject()` und merkt ihn sich in diesem Injector. Ausnahme ist `useValue`, der Wert steht schon fest. Bei `useValue` bekommen alle dasselbe Objekt, behandle es als nur-lesend.'
+    code:
+      lang: ts
+      code: |
+        providers: [
+          { provide: Logger, useClass: ConsoleLogger },
+          { provide: API_URL, useValue: '/api' },
+          { provide: RETRY_COUNT, useValue: 3 },
+        ]
+  - point: '`useFactory` läuft im Injection Context: `inject()` geht direkt. Klassisch nennst du die Abhängigkeiten in `deps`.'
+    explain: 'Die Factory läuft **erst beim ersten `inject()`**. Code direkt in einer Datei läuft dagegen schon beim Import. Das ist zu früh, etwa beim Server-Rendering, wo es kein `window` gibt.'
+    code:
+      lang: ts
+      code: |
+        {
+          provide: ApiClient,
+          useFactory: () => {
+            const http = inject(HttpClient);
+            const user = inject(UserService);
+            return new ApiClient(http, user.apiBaseUrl());
+          },
+        }
+  - point: '`useClass` baut eine **eigene** Instanz, `useExisting` gibt **dieselbe** Instanz wie das Ziel-Token zurück.'
+    explain: 'Mit `useClass` gibt es zwei Objekte und zwei Zustände, mit `useExisting` eins. Das Ziel braucht selbst einen Provider, sonst NG0201. Faustregel: Soll das Token dasselbe Objekt liefern wie ein anderes, nimm `useExisting`.'
+    code:
+      lang: ts
+      code: |
+        providers: [
+          CartStore,
+          // falsch: zweiter CartStore, eigener Zustand
+          // { provide: CartReader, useClass: CartStore },
+          { provide: CartReader, useExisting: CartStore },
+        ]
+  - point: '`forwardRef` verschiebt das Lesen eines Klassennamens auf später, wenn die Klasse weiter unten in der Datei steht.'
+    explain: 'Das Standardbeispiel ist eine Komponente, die sich selbst unter einem fremden Token anbietet. Dort ist die Klasse beim Decorator noch nicht definiert.'
+    code:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-menu-item',
+          providers: [{
+            provide: PARENT_MENU_ITEM,
+            useExisting: forwardRef(() => MenuItem),
+          }],
+        })
+        export class MenuItem {}
+  - point: '`multi: true` sammelt alle Provider eines Tokens in einem **Array**. Mischen mit normalen Providern ist ein Fehler.'
+    explain: 'Normalerweise gilt pro Injector nur ein Provider je Token. Mit `multi: true` können mehrere Stellen zu einer Liste beitragen, ohne sich zu kennen. Multi und normale Provider für dasselbe Token ergeben im Dev-Modus „Cannot mix multi providers and regular providers“.'
+    code:
+      lang: ts
+      code: |
+        // klassisch: klassenbasierte Interceptors
+        providers: [
+          provideHttpClient(withInterceptorsFromDi()),
+          { provide: HTTP_INTERCEPTORS,
+            useClass: AuthInterceptor, multi: true },
+        ]
+  - point: '`provideAppInitializer(fn)` und `provideEnvironmentInitializer(fn)` ersetzen `APP_INITIALIZER` und `ENVIRONMENT_INITIALIZER`.'
+    explain: 'Die alten Tokens sind seit v19 deprecated, beide Funktionen sind stabil. Sie tun intern dasselbe: Sie geben `makeEnvironmentProviders` mit einem multi-Provider zurück.'
+    code:
+      lang: ts
+      code: |
+        // klassisch, deprecated seit v19
+        { provide: APP_INITIALIZER, useFactory: …, multi: true }
+
+        // modern
+        provideAppInitializer(fn)
+  - point: '`EnvironmentProviders` gehören nur in einen Environment Injector, nicht in Component-`providers`. Sonst meldet TypeScript einen Fehler, zur Laufzeit im Dev-Modus NG0207.'
+    explain: 'Environment Injectors gibt es für die App (Root) und für Routen. Ein zweiter Router oder ein zweiter `HttpClient` pro Komponente wäre ein Fehler. Darum geben `provideRouter()` und `provideHttpClient()` den Typ `EnvironmentProviders` zurück. TypeScript nimmt ihn in Component-`providers` nicht an.'
+  - point: 'Eigene Bibliotheks-Konfiguration: `provideX(config)` mit `makeEnvironmentProviders`. Das ersetzt `XModule.forRoot(config)`.'
+    explain: 'Das Token bleibt privat, Nutzer sehen nur die Funktion. Start-Code gehört in `provideEnvironmentInitializer`. Gibst du `Provider[]` zurück, passt die Funktion auch in eine Komponente, und jede Komponente bekommt eigene Instanzen.'
+    code:
+      lang: ts
+      code: |
+        export function provideAnalytics(
+          config: AnalyticsConfig,
+        ): EnvironmentProviders {
+          return makeEnvironmentProviders([
+            { provide: ANALYTICS_CONFIG, useValue: config },
+            AnalyticsService,
+            provideEnvironmentInitializer(
+              () => inject(AnalyticsService).start()),
+          ]);
+        }
 terms:
   - { term: 'Provider', definition: 'Ein Eintrag für Dependency Injection: Er verbindet ein Token mit einem Rezept, das den Wert erzeugt.' }
   - { term: 'Token', definition: 'Der Schlüssel, unter dem ein Wert im Injector liegt. Mit ihm fragst du per `inject(token)` danach.' }

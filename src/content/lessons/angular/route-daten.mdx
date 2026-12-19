@@ -16,6 +16,135 @@ cheatsheet:
   - 'Seit v22 ist `paramsInheritanceStrategy` standardmäßig `''always''`: Kind-Routen erben Parameter und `data` der Eltern und bekommen sie auch als Input. Vorher (`''emptyOnly''`) nur bei leerem Pfad oder Eltern ohne Komponente.'
   - 'Interview: Wohin mit Zustand? Teilbar und nach Neuladen gewünscht → URL. Flüchtig und nur in dieser Ansicht → Signal in der Komponente. Von mehreren Seiten genutzt → Service. Große oder private Daten nie in die URL.'
   - 'Input Binding gilt nur für die geroutete Komponente. Ihre Kinder bekommen Werte per normalem Input, die App-Shell (Brotkrumen) liest den Routenbaum über den `Router`.'
+notes:
+  - point: 'Pfad-Parameter sagen, **welches** Ding, Query-Parameter, **wie** es gezeigt wird. Route Data ist feste Konfiguration und steht nicht in der URL.'
+    explain: 'Der Pfad-Parameter ist Pflicht, Query-Parameter sind optional und gelten für die ganze URL. Das Fragment nach `#` ist eine Sprungmarke. Was in der URL steht, übersteht Neuladen, geteilte Links und die Zurück-Taste.'
+    code:
+      lang: text
+      code: |
+        /haltestellen/42?linie=U3&seite=2#abfahrten
+          Pfad-Parameter: id = 42 (Pflicht)
+          Query: linie, seite (optional)
+          Fragment: abfahrten
+        data: { breadcrumb: 'Haltestelle' } // nicht in der URL
+  - point: 'Von `/42` nach `/43` bleibt die Komponente: Ein einmal gelesener `snapshot`-Wert veraltet.'
+    explain: 'Die Standard-`RouteReuseStrategy` verwendet die Komponente wieder, wenn die Route-Konfiguration dieselbe ist. Der Feld-Initialisierer läuft nicht erneut. Der Router hängt zwar einen neuen Snapshot an `route.snapshot`, veraltet ist nur die Kopie im Feld. Kommst du von der Liste `/haltestellen`, tritt der Fehler nicht auf: Das ist eine andere Route, die Komponente entsteht neu.'
+    code:
+      lang: ts
+      code: |
+        export class HaltestelleDetail {
+          private route = inject(ActivatedRoute);
+          // läuft nur einmal: nach /43 noch '42'
+          id = this.route.snapshot.paramMap.get('id');
+        }
+  - point: 'Mit `withComponentInputBinding()` setzt der Router Parameter als Inputs, bei jeder Navigation neu.'
+    explain: 'Das Input heißt wie der Platzhalter. Du brauchst kein `ActivatedRoute`, kein Abo und nichts aufzuräumen. Passt der Name nicht, setzt der Router `undefined`, und der Compiler meldet nichts. Mit `alias` darf das Feld anders heißen. Klassisch liest du `route.paramMap` als Observable.'
+    code:
+      lang: ts
+      code: |
+        // app.config.ts
+        provideRouter(routes, withComponentInputBinding())
+
+        // haltestelle-detail.ts
+        export class HaltestelleDetail {
+          id = input.required<string>();
+        }
+  - point: 'Input Binding bindet Query-, Pfad- und Matrix-Parameter, `data` und Resolver-Ergebnisse, nicht das Fragment.'
+    explain: 'Bei gleichem Namen gilt von schwach nach stark: Query-Parameter, Pfad- und Matrix-Parameter, statische `data`, Resolver-Daten. Das Fragment liest du über `ActivatedRoute.fragment`. Input Binding gilt nur für die Komponente, die in der Route steht, nicht für ihre Kinder.'
+    code:
+      lang: ts
+      code: |
+        // Route: data: { ansicht: 'liste' }
+        // URL:   /haltestellen/42?id=7&ansicht=karte
+        id = input<string>();      // '42', Pfad vor Query
+        ansicht = input<string>(); // 'liste', data vor Query
+  - point: 'Alle Parameter sind Strings. `input<number>()` ändert daran zur Laufzeit nichts.'
+    explain: 'Der Router prüft die Route nicht gegen die Inputs, darum ergibt `seite() + 1` bei `2` den Text `21`. Fehlt der Parameter, setzt der Router `undefined` und überschreibt den Standardwert. Eine Transform läuft bei jedem gesetzten Wert, auch bei `undefined`, wandelt um und fällt sonst auf `1` zurück.'
+    code:
+      lang: ts
+      code: |
+        function seiteAusUrl(wert: string | undefined): number {
+          const n = Number(wert);
+          return Number.isInteger(n) && n >= 1 ? n : 1;
+        }
+
+        seite = input(1, { transform: seiteAusUrl });
+  - point: 'Fehlt ein Wert, setzt der Router das Input auf `undefined`, auch wenn `input()` einen Standardwert hat.'
+    explain: 'Das ist `unmatchedInputBehavior` mit dem Standard `alwaysUndefined`, seit v22 einstellbar. Mit `undefinedIfStale` setzt der Router nur Inputs zurück, die er in dieser Route schon einmal gesetzt hat. Der Typ `string | undefined` ist ehrlich, der Fallback gehört dorthin, wo gelesen wird.'
+    code:
+      lang: ts
+      code: |
+        // falsch: bei fehlendem ?linie ist linie() undefined
+        linie = input('alle');
+
+        // richtig: ehrlicher Typ, Fallback in computed()
+        linie = input<string>();
+        linieOderAlle = computed(() => this.linie() ?? 'alle');
+  - point: 'Query-Parameter schreibst du mit `[queryParams]` oder `router.navigate([], { queryParams })`. Ohne `merge` fallen die anderen weg.'
+    explain: 'Der Standard ist `replace`: Die neue URL enthält nur die neuen Parameter. Mit `merge` bleiben die übrigen erhalten, bei gleichem Namen gewinnt der neue Wert. `preserve` behält die alten und ignoriert die neuen. `null` entfernt einen Parameter, ein neuer Filter setzt darum `seite: null`.'
+    code:
+      lang: html
+      code: |
+        <a [routerLink]="[]" [queryParams]="{ seite: 3 }"
+           queryParamsHandling="merge">Weiter</a>
+        <!-- ?linie=U3&seite=2 → ?linie=U3&seite=3 -->
+  - point: 'Route Data (`data`, `title`) ist feste Konfiguration pro Route: für jede ID gleich, vom Nutzer nicht änderbar.'
+    explain: 'Typisch sind Titel, Brotkrumen-Text und Feature-Flags. Werte aus `data` behalten ihren Typ, denn sie kommen aus deinem Code, nicht aus der URL. Pro Navigation geladene Werte liefert ein Resolver, seine Ergebnisse landen ebenfalls in `data` und als Inputs.'
+    code:
+      lang: ts
+      code: |
+        {
+          path: 'haltestellen/:id',
+          component: HaltestelleDetail,
+          title: 'Haltestelle',
+          data: { breadcrumb: 'Haltestelle', zeigeKarte: true },
+        },
+  - point: 'Seit v22 erben Kind-Routen Parameter und `data` der Eltern: `paramsInheritanceStrategy` ist standardmäßig `always`.'
+    explain: 'Eine Kind-Route wie `AbfahrtenTab` bekommt `id` der Eltern-Route auch als Input. Bis v21 galt `emptyOnly`: Geerbt wurde nur bei leerem Pfad der Kind-Route oder wenn die Eltern-Route keine Komponente hat. Query-Parameter und Fragment gehören ohnehin der ganzen URL.'
+    code:
+      lang: ts
+      code: |
+        export class AbfahrtenTab {
+          id = input.required<string>(); // geerbt
+          linie = input<string>();       // Query
+        }
+        // altes Verhalten:
+        withRouterConfig({
+          paramsInheritanceStrategy: 'emptyOnly',
+        })
+  - point: 'Liest eine `httpResource()` das Input `id()`, lädt sie bei jeder neuen ID neu und bricht einen laufenden alten Request ab.'
+    explain: 'So läuft es von der URL über den Router und das Input `id` bis ins Template, ohne dass du „lade neu“ schreibst. `httpResource()` ist stabil seit v22.0. Werte aus der URL prüfst du wie Daten von außen: Gibt die Funktion `undefined` zurück, schickt sie keinen Request. Im Fehlerfall wirft `value()`, prüfe darum zuerst `hasValue()`.'
+    code:
+      lang: ts
+      code: |
+        id = input.required<string>();
+        gueltig = computed(() => /^\d+$/.test(this.id()));
+        haltestelle = httpResource<Haltestelle>(() =>
+          this.gueltig()
+            ? `/api/haltestellen/${this.id()}`
+            : undefined,
+        );
+  - point: 'Teilbar und nach dem Neuladen gewünscht gehört in die URL, flüchtiger UI-Zustand in ein Signal, seitenübergreifender in einen Service.'
+    explain: 'Steht ein Wert in der URL, liest die Komponente ihn nur als Input und ändert ihn nur per Navigation, eine zweite Kopie läuft auseinander. Große oder private Daten gehören nie in die URL, sie landen in Verlauf, Server-Logs und unter Umständen im `Referer`-Header. Route Data ist fest pro Route.'
+    code:
+      lang: text
+      code: |
+        Haltestelle     Pfad-Parameter /haltestellen/42
+        Linienfilter    Query-Parameter ?linie=U3
+        Feature-Flag    Route Data
+        Dropdown        Signal in der Komponente
+        Favoriten       Service
+        Name aus Liste  History State (nur Vorschau)
+  - point: 'Navigation State (`state`) gibt Daten nur für eine Navigation mit, ohne sie in die URL zu schreiben.'
+    explain: 'Ein geteilter Link oder ein neuer Tab hat diesen Zustand nicht, die Seite muss also auch ohne ihn funktionieren. `currentNavigation` ist ein Signal des Routers, neu in v20.2. `getCurrentNavigation()` ist seit v20.2 deprecated.'
+    code:
+      lang: ts
+      code: |
+        // Liste: [state]="{ name: h.name }" am routerLink
+        // Detail: während der Navigation lesen
+        private nav = inject(Router).currentNavigation();
+        vorschau = this.nav?.extras.state?.['name'] as
+          string | undefined;
 terms:
   - { term: 'Pfad-Parameter (Route-Parameter)', definition: 'Ein Platzhalter im Pfad einer Route, zum Beispiel `:id` in `haltestellen/:id`. Er ist Pflicht: Ohne Wert passt die Route nicht.' }
   - { term: 'Query-Parameter', definition: 'Die Paare `?name=wert&…` hinter dem Pfad. Sie sind optional und gelten für die ganze URL, also für alle aktiven Routen.' }

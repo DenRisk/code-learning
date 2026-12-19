@@ -18,6 +18,142 @@ cheatsheet:
   - '`untracked(() => x())` liest ohne Abhängigkeit.'
   - 'Im Template immer aufrufen: `{{ count() }}`, `@if (open())`. Ändert sich ein gelesenes Signal, aktualisiert Angular nur die Komponenten, die es lesen.'
   - 'Abgeleiteten Zustand nie in einem zweiten Signal von Hand nachführen. Dafür ist `computed()` da.'
+notes:
+  - point: 'Ein **Signal** ist ein Wert in einer Hülle, die weiß, wer ihn liest. Gelesen wird durch **Aufrufen**: `count()`.'
+    explain: 'Ändert sich der Wert, bekommen genau die Leser Bescheid: `computed()`, Effects und Templates. Du meldest Leser nirgends an, Angular merkt sich selbst, welche Signals gelesen werden. Stabil seit v17 (geprüft Dezember 2026, Angular 22.3).'
+    code:
+      lang: ts
+      code: |
+        const count = signal(0);   // schreibbar
+        const double = computed(   // abgeleitet
+          () => count() * 2);
+
+        count.set(3);
+        console.log(double()); // 6
+  - point: 'Schreiben mit `set()` (neuer Wert) oder `update()` (neuer Wert aus dem alten). Lesen geht überall.'
+    explain: '`update(fn)` ist laut Quellcode genau `set(fn(alterWert))`. Den Typ leitet TypeScript aus dem Startwert ab. `readonly` am Feld schützt nur das Feld, nicht den Inhalt: `count.set()` geht trotzdem.'
+    code:
+      lang: ts
+      code: |
+        readonly count = signal(0); // WritableSignal
+        readonly user = signal<User | null>(null);
+
+        increment() {
+          this.count.update((c) => c + 1);
+        }
+        reset() {
+          this.count.set(0);
+        }
+  - point: '`asReadonly()` gibt dieselbe Quelle ohne `set()` und `update()` heraus: privat schreiben, öffentlich lesen.'
+    explain: 'Das ist die Grundlage für Zustand in Services. Ein nur lesbares Signal schützt aber laut Signals-Guide nicht vor tiefer Mutation seines Inhalts: `store.cart().push(x)` geht trotzdem. Setze im Service immer neue Arrays und Objekte.'
+    code:
+      lang: ts
+      code: |
+        private readonly _count = signal(0);
+        readonly count = this._count.asReadonly();
+        // Signal<number>, ohne set() und update()
+  - point: 'Gleichheit: Standard ist `Object.is`. Ein gleicher Wert meldet nichts. Bei Objekten und Arrays zählt die **Referenz**.'
+    explain: 'Darum benachrichtigt `items().push(x)` niemanden: Es gibt kein `set()`, und die Referenz bleibt gleich. Selbst ein `items.set(items())` danach meldet nichts. Setze immer ein neues Array oder Objekt.'
+    code:
+      lang: ts
+      code: |
+        const items = signal(['Tee']);
+        items().push('Saft');                // keine Meldung
+        // neues Array: Meldung
+        items.update((a) => [...a, 'Saft']);
+  - point: '`mutate()` gab es nur in v16 (Developer Preview). Seit v17 ist es entfernt: Nimm `update()` mit einer Kopie.'
+    explain: 'In v16 galten Objekte nie als gleich, und `mutate()` änderte in place und meldete trotzdem. Seit v17 vergleicht der Standard nur noch mit `Object.is`. Eigene Gleichheit gibst du mit `equal` mit.'
+    code:
+      lang: ts
+      code: |
+        const filter = signal<Filter>({ q: '', tags: [] }, {
+          equal: (a, b) =>
+            a.q === b.q && a.tags.join() === b.tags.join(),
+        });
+  - point: '`computed()` ist **lazy und memoized**: Es rechnet erst beim Lesen und nur, wenn sich eine Abhängigkeit geändert hat.'
+    explain: 'Danach liefert es den gemerkten Wert. Darum darf eine teure Berechnung wie Filtern oder Sortieren darin stehen: Sie läuft höchstens einmal pro Änderung, egal wie oft das Template sie liest. Ein computed ist nur lesbar und hat kein `set()`.'
+    code:
+      lang: ts
+      code: |
+        const count = signal(0);
+        let runs = 0;
+        const double = computed(() => {
+          runs++;
+          return count() * 2;
+        });
+
+        count.set(1); count.set(2); count.set(3);
+        // runs ist noch 0: nichts gerechnet
+        double(); // rechnet einmal: 6
+        double(); // gemerkt: 6, runs ist 1
+  - point: 'Abhängigkeiten sind **dynamisch**: Es zählen nur die Signals, die der letzte Lauf gelesen hat.'
+    explain: 'Ein Zweig, der nicht lief, erzeugt keine Abhängigkeit. Ist `showFull()` false, ändert ein neuer Nachname nichts. Du brauchst keine Abhängigkeitsliste. Nach einem `await` wird nichts mehr verfolgt: Lies Signals vorher.'
+    code:
+      lang: ts
+      code: |
+        readonly fullName = computed(() =>
+          this.showFull()
+            ? `${this.firstName()} ${this.lastName()}`
+            : this.firstName(),
+        );
+  - point: 'In `computed()` nichts schreiben und keine Nebenwirkungen: `set()` dort wirft **NG0600**.'
+    explain: 'Wann und wie oft die Funktion läuft, bestimmt Angular. Ein HTTP-Aufruf darin startet irgendwann, vielleicht nie. Schreibbare Ableitung: `linkedSignal()`. Wirkung nach außen: `effect()`. Laden: `resource()`, `rxResource()` oder `httpResource()`.'
+    code:
+      lang: ts
+      code: |
+        readonly userId = signal(1);
+        readonly user = httpResource<User>(
+          () => `/api/users/${this.userId()}`);
+
+        constructor() {
+          effect(() => localStorage
+            .setItem('lastUser', String(this.userId())));
+        }
+  - point: 'Abgeleiteten Zustand nie in einem zweiten Signal von Hand nachführen. Dafür ist `computed()` da.'
+    explain: 'Bei zwei Quellen der Wahrheit muss jede Methode `count` pflegen, und eine vergessene Stelle genügt. Mit `computed()` rechnet sich der Wert selbst.'
+    code:
+      lang: ts
+      code: |
+        readonly items = signal<Item[]>([]);
+        readonly count = computed(() => this.items().length);
+
+        clear() {
+          this.items.set([]); // count folgt von selbst
+        }
+  - point: '**Push-Pull:** Schreiben markiert Leser als dirty (push), neu gerechnet wird erst beim Lesen (pull). So gibt es keinen halben Zustand.'
+    explain: 'In der Push-Phase wird nichts gerechnet und kein Effect ausgeführt. Darum ist die Ausführung laut README **glitch-free**. Rechnet ein computed neu und erhält denselben Wert, bleibt seine Version gleich, und seine Leser laufen nicht.'
+    code:
+      lang: ts
+      code: |
+        const counter = signal(0);
+        const evenOrOdd = computed(
+          () => (counter() % 2 === 0 ? 'even' : 'odd'));
+        effect(() =>
+          console.log(counter() + ' is ' + evenOrOdd()));
+
+        counter.set(1); // "1 is odd", nie "1 is even"
+  - point: '`untracked(() => x())` liest ohne Abhängigkeit.'
+    explain: 'Der Gruß rechnet nur neu, wenn sich `name` ändert. Ändert sich nur `locale`, bleibt der alte Gruß. Der zweite Einsatz laut Signals-Guide: In einem Effect fremden Code aufrufen, dessen Lesezugriffe den Effect nicht auslösen sollen.'
+    code:
+      lang: ts
+      code: |
+        readonly greeting = computed(() => {
+          const name = this.name(); // zählt
+          // zählt nicht:
+          const locale = untracked(() => this.locale());
+          const hi = locale === 'de' ? 'Hallo' : 'Hello';
+          return `${hi} ${name}`;
+        });
+  - point: 'Im Template immer aufrufen: `{{ count() }}`, `@if (isOpen())`. Ändert sich ein Signal, aktualisiert Angular nur die Komponenten, die es lesen.'
+    explain: 'Ohne Klammern zeigt `{{ count }}` die Funktion (NG8109, nur für Interpolationen). Bei `@if` ist `isOpen` immer wahr, weil eine Funktion truthy ist. Ein Signal im Template aufzurufen ist billig, ein computed rechnet höchstens einmal pro Änderung.'
+    code:
+      lang: html
+      code: |
+        <p>{{ count() }} Artikel</p>
+        @if (isOpen()) {
+          <app-panel />
+        }
+        <!-- falsch: {{ count }} und @if (isOpen) -->
 terms:
   - { term: 'Signal', definition: 'Ein Wert in einer Hülle. Wer ihn liest, wird als Leser vermerkt und bei einer Änderung benachrichtigt. Technisch eine Funktion ohne Parameter, die den Wert liefert.' }
   - { term: 'WritableSignal', definition: 'Ein Signal mit `set()`, `update()` und `asReadonly()`. Entsteht mit `signal()`.' }

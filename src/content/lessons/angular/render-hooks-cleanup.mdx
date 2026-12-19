@@ -16,6 +16,178 @@ cheatsheet:
   - 'Aufräumen: `inject(DestroyRef).onDestroy(fn)` gibt eine Funktion zum Abmelden zurück. `destroyRef.destroyed` sagt, ob schon zerstört (seit v20 in der API-Doku).'
   - 'Observables: `takeUntilDestroyed()` im Injection Context, sonst `takeUntilDestroyed(destroyRef)`. Effects: `onCleanup`. Listener: `AbortController` mit `{ signal }`. Observer: `disconnect()`. Timer: `clearInterval`.'
   - 'SSR: Browser-Code gehört in `afterNextRender`. `isPlatformBrowser` nicht in Templates mit `@if`, das stört die Hydration.'
+notes:
+  - point: 'DOM-Arbeit gehört **nach dem Rendern**: Im Konstruktor gibt es das HTML noch nicht, auf dem Server gar keinen echten DOM.'
+    explain: 'Dafür gibt es Render-Hooks. `afterNextRender` läuft einmal, nachdem Angular alles in den DOM geschrieben hat. Render-Hooks laufen laut Doku weder beim Server-Rendering noch beim Prerendering.'
+    code:
+      lang: ts
+      code: |
+        export class Gauge {
+          private box =
+            viewChild.required<ElementRef<HTMLElement>>('box');
+
+          constructor() {
+            afterNextRender(() => {
+              console.log(this.box().nativeElement.offsetWidth);
+            });
+          }
+        }
+  - point: 'Konstruktor und Lifecycle-Hooks laufen **auch auf dem Server**. Dort gibt es kein `window` und kein `document`.'
+    explain: 'Code in Render-Hooks ist automatisch nur Browser-Code. Ohne Zone.js (Standard seit v21) feuert `NgZone.onStable` laut Zoneless-Guide nie. Die Doku nennt `afterNextRender` und `afterEveryRender` als Ersatz.'
+    code:
+      lang: ts
+      code: |
+        constructor() {
+          // Falsch: läuft auch auf dem Server
+          console.log(window.innerWidth);
+
+          // Richtig: nur im Browser, nach dem Rendern
+          afterNextRender(() => console.log(window.innerWidth));
+        }
+  - point: '`setTimeout` in `ngAfterViewInit` als „DOM ist fertig“-Trick ist zerbrechlich.'
+    explain: 'Der Timer rät nur und läuft auch auf dem Server. Ohne Zone.js aktualisiert eine Änderung an einem normalen Feld im Timer die Ansicht nicht mehr. Wird die Komponente vorher zerstört, läuft der Timer trotzdem.'
+    code:
+      lang: ts
+      code: |
+        // klassisch, zerbrechlich
+        @ViewChild('box') box!: ElementRef<HTMLElement>;
+
+        ngAfterViewInit() {
+          setTimeout(() =>
+            this.lib = new Lib(this.box.nativeElement));
+        }
+  - point: '`afterNextRender` läuft **einmal**, `afterEveryRender` nach **jedem** Rendern der ganzen App.'
+    explain: 'Beide meldest du im Konstruktor an. `afterEveryRender` läuft auch, wenn sich in deiner Komponente nichts geändert hat. Das ist teuer und selten nötig. Er heißt seit v20 so, davor `afterRender`. Den alten Namen gibt es nicht mehr.'
+    code:
+      lang: ts
+      code: |
+        constructor() {
+          // einmal, beim nächsten Rendern
+          afterNextRender(() => this.initLibrary());
+
+          // nach jedem Rendern der ganzen App
+          afterEveryRender(() => this.syncScrollPosition());
+        }
+  - point: 'Render-Hooks haben vier Phasen: `earlyRead`, `write`, `mixedReadWrite`, `read`. **Erst schreiben alle, dann messen alle.**'
+    explain: 'Angular arbeitet Phase für Phase für alle Komponenten. So gibt es nicht 50 erzwungene Layouts bei 50 Komponenten, sondern eines. In `write` liest du nie, in `read` schreibst du nie. Angular prüft das nicht.'
+    code:
+      lang: ts
+      code: |
+        afterNextRender({
+          write: () => {
+            const el = this.box().nativeElement;
+            el.style.width = this.size() + 'px';
+            return el;   // geht an read
+          },
+          read: (el) => {
+            this.height = el.getBoundingClientRect().height;
+          },
+        });
+  - point: 'Ein Callback ohne Objekt läuft in `mixedReadWrite`. Schreiben und Messen im Wechsel erzwingt Layouts (Layout Thrashing).'
+    explain: 'Jede Phase bekommt den Rückgabewert der vorigen. Phasen, die du weglässt, überspringt Angular. Teile darum Schreiben und Lesen in `write` und `read` auf.'
+    code:
+      lang: ts
+      code: |
+        afterEveryRender({
+          write: () => {
+            const el = this.card().nativeElement;
+            el.style.height = this.expanded() ? 'auto' : '8rem';
+            return el;
+          },
+          read: (el) => {
+            this.overflow = el.scrollHeight > el.offsetHeight;
+          },
+        });
+  - point: 'Render-Hooks brauchen einen **Injection Context**. Sonst wirft Angular NG0203. Dann gibst du `{ injector }` mit.'
+    explain: 'Ein Injection Context ist eine Stelle, an der `inject()` funktioniert: Feld-Initialisierer, Konstruktor, Factory-Funktionen. Ein Event-Handler oder `ngOnInit` gehören nicht dazu. Den `Injector` holst du dir im Konstruktor.'
+    code:
+      lang: ts
+      code: |
+        private injector = inject(Injector);
+
+        show() {
+          this.open.set(true);
+          // erst nach dem Rendern ist das Element aus @if da
+          afterNextRender(
+            () => this.title()?.nativeElement.focus(),
+            { injector: this.injector },
+          );
+        }
+  - point: '`afterRenderEffect` ist ein Render-Hook mit Signals: Er läuft **mindestens einmal**, danach nur bei geänderten Signalen.'
+    explain: 'Er funktioniert wie `effect`, läuft aber erst, nachdem Angular den DOM aktualisiert hat. Er kennt dieselben vier Phasen. Der Wert der vorigen Phase kommt hier als **Signal**. Stabil seit v20.'
+    code:
+      lang: ts
+      code: |
+        afterRenderEffect({
+          earlyRead: () => this.box().nativeElement.clientWidth,
+          write: (width) => {   // width ist ein Signal
+            this.box().nativeElement.style.fontSize =
+              width() / 20 + 'px';
+          },
+        });
+  - point: 'Fremde Bibliotheken starten in `afterNextRender` und enden in `DestroyRef`.'
+    explain: 'Charts, Karten oder Editoren wollen ein echtes Element und hängen eigene Listener an. `ngOnInit` läuft auch auf dem Server, dort fehlt `document`. Jede Bibliothek hat eine Methode zum Beenden, hier `destroy()`. Ruf sie auf.'
+    code:
+      lang: ts
+      code: |
+        constructor() {
+          afterNextRender({
+            write: () => {
+              this.chart = new Chart(
+                this.canvas().nativeElement, config);
+            },
+          });
+          inject(DestroyRef)
+            .onDestroy(() => this.chart?.destroy());
+        }
+  - point: 'Was eine Komponente startet, bleibt nach dem Zerstören bestehen, wenn du es nicht beendest: ein **Speicherleck**.'
+    explain: 'Listener an `window`, Intervalle, Observer und Abos halten über ihre Closures die Komponente fest. `DestroyRef` ist der moderne Weg: `onDestroy(fn)` gibt eine Funktion zurück, die `fn` wieder abmeldet. `destroyed` zeigt, ob schon zerstört wurde.'
+    code:
+      lang: ts
+      code: |
+        private destroyRef = inject(DestroyRef);
+
+        constructor() {
+          const id = setInterval(
+            () => this.now.set(new Date()), 1000);
+          this.destroyRef.onDestroy(() => clearInterval(id));
+        }
+
+        async save() {
+          await this.api.save(this.form());
+          if (this.destroyRef.destroyed) return;
+          this.dialog.close();
+        }
+  - point: 'Observables: `takeUntilDestroyed()` im Injection Context, sonst `takeUntilDestroyed(destroyRef)`.'
+    explain: 'Es beendet das Observable, wenn die Komponente, Direktive oder der Service zerstört wird. Stabil seit v19. Es steht in der Regel am Ende der `pipe`. Es ersetzt das klassische `destroy$`-Muster mit `ngOnDestroy`. `ngOnDestroy` ist nicht deprecated.'
+    code:
+      lang: ts
+      code: |
+        private destroyRef = inject(DestroyRef);
+
+        constructor() {
+          this.prices.updates$
+            .pipe(takeUntilDestroyed())   // ok: Konstruktor
+            .subscribe(/* ... */);
+        }
+        connect() {
+          this.socket.messages$
+            .pipe(takeUntilDestroyed(this.destroyRef))
+            .subscribe(/* ... */);
+        }
+  - point: 'Jedes Ding hat sein Aufräumen: Effect `onCleanup`, Listener `AbortController`, Observer `disconnect()`, Timer `clearInterval`.'
+    explain: 'Ein `AbortController` räumt viele Listener auf einmal ab: Gib allen dasselbe `signal`. Was ein Effect startet, räumst du mit `onCleanup` auf. Das läuft vor dem nächsten Lauf und beim Zerstören.'
+    code:
+      lang: ts
+      code: |
+        constructor() {
+          const ctrl = new AbortController();
+          afterNextRender(() => {
+            window.addEventListener('resize',
+              () => this.measure(), { signal: ctrl.signal });
+          });
+          inject(DestroyRef).onDestroy(() => ctrl.abort());
+        }
 terms:
   - { term: 'Render-Hook', definition: 'Eine Funktion wie `afterNextRender`, die einen Callback anmeldet. Angular ruft ihn auf, nachdem es alle Komponenten der Seite in den DOM geschrieben hat.' }
   - { term: 'Phase', definition: 'Abschnitt nach dem Rendern: `earlyRead`, `write`, `mixedReadWrite`, `read`. Angular arbeitet alle Callbacks Phase für Phase ab.' }

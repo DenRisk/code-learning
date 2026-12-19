@@ -16,6 +16,113 @@ cheatsheet:
   - 'Interview: Typeahead = `toObservable(query)` → `debounceTime(300)` → `distinctUntilChanged()` → `switchMap(search)` mit `catchError` innen → `toSignal()`. Ohne RxJS: `debounced()` (experimentell, v22) plus `httpResource()`.'
   - 'Signal-Store im Service: kleine private Signals, nach außen `asReadonly()` und `computed()`, Änderung nur über Intent-Methoden mit neuen Objekten. Kein Riesen-Signal für alles. Größer: NgRx SignalStore.'
   - 'Antipatterns: `toSignal()` im Klick-Handler, `subscribe()` nur zum Setzen eines Signals, Effect schreibt in ein Subject, ständiges Hin- und Herwandeln, Signals für Ereignisse wie Klicks, `mergeMap` im Typeahead.'
+notes:
+  - point: 'Ein Signal ist der aktuelle Wert, ein Observable sind Ereignisse über die Zeit.'
+    explain: 'Ein Signal hat immer einen Wert, du liest ihn synchron, und ein gleicher Wert meldet nichts. Ein Observable startet meist erst beim Abonnieren (lazy), lässt sich abbrechen und kann mit `complete` oder `error` enden. Faustregel: Zustand und Ableitungen mit Signals, Abläufe über die Zeit mit RxJS.'
+  - point: '`toSignal()` abonniert **sofort**, legt jeden Wert ins Signal und meldet sich beim Zerstören ab.'
+    explain: 'Es ersetzt `subscribe()`, Kopieren und `ngOnDestroy` in einem Aufruf. Aufgeräumt wird über den `DestroyRef` des Injection Context (Feld oder Konstruktor). Das Ergebnis ist nur lesbar. `toSignal()` ist seit v20 stabil.'
+    code:
+      lang: ts
+      code: |
+        readonly products = toSignal(this.api.getAll(), {
+          initialValue: [],
+        });
+        readonly hits = computed(() =>
+          filterByName(this.products(), this.query()));
+  - point: 'Ohne Option ist der Typ von `toSignal()` `Signal<T | undefined>`. `requireSync` verlangt einen sofortigen Wert.'
+    explain: '`initialValue` ist der Wert bis zum ersten Senden. `requireSync: true` passt nur für Quellen, die beim Abonnieren sofort senden, etwa ein `BehaviorSubject`. Bei einem Request wirft es NG0601, weil der immer später antwortet.'
+    code:
+      lang: ts
+      code: |
+        toSignal(obs$)                        // T | undefined
+        toSignal(obs$, { initialValue: [] })  // T
+        toSignal(subject$, { requireSync: true })
+        // BehaviorSubject: ok, HTTP: NG0601
+  - point: 'Sendet das Observable einen Fehler, wirft das Signal ihn beim Lesen, auch im Template.'
+    explain: 'Endet das Observable normal, bleibt der letzte Wert. Fang Fehler deshalb vorher mit `catchError` ab, etwa mit `EMPTY` oder einem Ersatzwert. Die Option `rejectErrors` gab es nur von v17.0 bis v19, seit v20 ist sie entfernt.'
+    code:
+      lang: ts
+      code: |
+        toSignal(
+          this.stock$.pipe(catchError(() => EMPTY)),
+          { initialValue: 0 },
+        );
+  - point: '`toSignal()` braucht einen Injection Context. Im Klick-Handler wirft es NG0203.'
+    explain: 'In `computed()` oder `effect()` wirft es NG0602, weil jeder Lauf ein neues Abo wäre. Mit `injector` läuft es zwar, aber jeder Klick legt ein Abo an, das bis zum Zerstören lebt. Besser: die ID in ein Signal schreiben und `httpResource()` laden lassen.'
+    code:
+      lang: ts
+      code: |
+        selectedId = signal<string | null>(null);
+        details = httpResource<Product>(() => {
+          const id = this.selectedId();
+          return id ? `/api/products/${id}` : undefined;
+        });
+        open(id: string) { this.selectedId.set(id); }
+  - point: '`toObservable()` sendet asynchron und nur den Endstand des Signals.'
+    explain: 'Es legt einen Effect an, der das Signal in ein `ReplaySubject(1)` schreibt. Drei `set()` direkt hintereinander ergeben einen Wert, und derselbe Wert zweimal ist gar keine Änderung. Für Ereignisse, bei denen jedes zählt (Klick auf "In den Warenkorb"), nimmst du Output, `Subject` oder eine Methode.'
+    code:
+      lang: ts
+      code: |
+        query.set('tee');
+        query.set('teek');
+        query.set('teeka');
+        // toObservable(query) sendet nur: 'teeka'
+  - point: 'Typeahead: `toObservable()` → `debounceTime` → `distinctUntilChanged` → `switchMap` → `toSignal()`.'
+    explain: '`debounceTime(300)` wartet Ruhe ab, `distinctUntilChanged` lässt gleiche Begriffe nicht durch, und `switchMap` meldet sich vom alten Request ab. So gewinnt keine veraltete Antwort. Mit `effect()` und `subscribe()` dagegen entsteht ein Request pro Taste und eine Race Condition.'
+    code:
+      lang: ts
+      code: |
+        readonly hits = toSignal(
+          toObservable(this.query).pipe(
+            debounceTime(300),
+            distinctUntilChanged(),
+            switchMap((q) => this.api.search(q)),
+          ),
+          { initialValue: [] as Product[] },
+        );
+  - point: '`catchError` gehört in das **innere** Observable des `switchMap`.'
+    explain: 'Dann ersetzt ein Fehler nur diese eine Antwort, der äußere Strom lebt weiter und die nächste Eingabe sucht wieder. Steht `catchError` außen, ist der Strom nach dem ersten Fehler zu Ende, und das Feld sucht nie wieder.'
+    code:
+      lang: ts
+      code: |
+        switchMap((q) => this.api.search(q).pipe(
+          catchError(() => of([] as Product[])),
+        )),
+  - point: 'Abgeleitete Werte rechnest du mit `computed()`, nicht mit `combineLatest` und `async`-Pipe.'
+    explain: 'Filter und Anzahl sind Zustand und eine Ableitung, kein Ablauf über die Zeit. `computed()` rechnet nur bei Bedarf neu und hat kein Abo. Ein Signal erst in ein Observable zu wandeln und wieder zurück kostet einen Effect und macht die Weitergabe asynchron.'
+    code:
+      lang: ts
+      code: |
+        readonly onlyAvailable = signal(false);
+        readonly visible = computed(() =>
+          this.onlyAvailable()
+            ? this.hits().filter((p) => p.inStock)
+            : this.hits());
+  - point: 'Ein Signal-Store im Service: kleine private Signals, nach außen `asReadonly()`, Änderung über Methoden.'
+    explain: 'Mehrere kleine Signals statt eines großen: Ein neuer Filter weckt nur, was den Filter liest. `asReadonly()` schützt nicht tief, darum setzt du immer neue Arrays und Objekte. Wird der Zustand groß, lohnt NgRx SignalStore.'
+    code:
+      lang: ts
+      code: |
+        private readonly _query = signal('');
+        private readonly onlyAvailable = signal(false);
+        readonly query = this._query.asReadonly();
+
+        setQuery(q: string) { this._query.set(q); }
+        toggleAvailable() {
+          this.onlyAvailable.update((v) => !v);
+        }
+  - point: 'Ohne RxJS geht dieselbe Suche mit `debounced()` und `httpResource()`.'
+    explain: '`debounced()` ist seit v22.0 experimentell, `httpResource()` seit v22.0 stabil. Die Resource bricht einen laufenden Request ab und liefert `isLoading()`, `error()` und `status()`. Die RxJS-Variante kann dafür jeden Operator einsetzen, etwa `retry`.'
+    code:
+      lang: ts
+      code: |
+        settled = debounced(this.query, 300);
+        hits = httpResource<Product[]>(() =>
+          '/api/products?q=' +
+          encodeURIComponent(this.settled.value()),
+        );
+  - point: 'Typische Fehler: `mergeMap` statt `switchMap`, `subscribe()` nur zum Setzen eines Signals, Signals für Ereignisse.'
+    explain: '`mergeMap` lässt alle Requests laufen, die langsamste Antwort gewinnt. `subscribe()` mit `set()` ist ein selbstgebautes `toSignal()` ohne Aufräumen. Ein Effect, der in ein `Subject` schreibt, baut `toObservable()` von Hand nach.'
 terms:
   - { term: 'RxJS-Interop', definition: 'Die Funktionen aus `@angular/core/rxjs-interop`, die Signals und Observables verbinden: `toSignal()`, `toObservable()`, `takeUntilDestroyed()`, `outputFromObservable()`, `rxResource()`.' }
   - { term: 'Lazy (Observable)', definition: 'Ein Observable tut nichts, bis jemand es abonniert. Erst `subscribe()` startet z.B. den HTTP-Request.' }

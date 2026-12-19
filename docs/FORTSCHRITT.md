@@ -180,6 +180,8 @@ Fertig (20 von 80, mit Demos, Interviewfragen, Übungen und Quiz, noch ohne Kart
 
 Korrekturen aus den Agenten-Berichten: View Engine für Apps in v12 entfernt (nicht v13); `provideHttpClient()` in Component-`providers` ist zuerst ein TypeScript-Fehler, NG0207 nur zur Laufzeit; `ngOnChanges` meldet auch Signal-Inputs. Gruppe „Komponentenkommunikation“ heißt „Kommunikation zwischen Komponenten“ (lange Großbuchstaben-Eyebrow lief am Handy über; `.eyebrow` darf jetzt umbrechen).
 
+Karteikarten Angular (19.12.2026): alle 34 fertigen Lektionen haben `notes` (8–12 Karten, zusammen 408), geschrieben aus der jeweiligen Lektion (Auftrag scratchpad/brief-angular-notes.md). Ohne Angular-Compiler: Code nur aus der Lektion, ohne twoslash. Zweiter Durchgang mit frischen Prüfern gegen den Lektionstext (scratchpad/brief-angular-notes-review.md): rund 70 Karten korrigiert, meist Bezeichner im Text oder Template, die im Kartencode fehlten, zu allgemeine Regeln („immer“, „nur“ ohne die Grenze der Lektion) und ein falsch gezeichnetes debounceTime-Marble. Die „noch ohne Karteikarten“-Angaben oben gelten damit nicht mehr. Neue Angular-Lektionen brauchen ihre Karteikarten jeweils mit.
+
 ## Thema TypeScript (ab 17. Dezember 2026)
 
 Auftrag: 16 Kategorien, 48 Lektionen, frameworkunabhängig, für Entwickler mit JS-Erfahrung und Interviewvorbereitung. Kursplan `src/data/curriculum/typescript.ts`, Regeln und Pflichtinhalte je Lektion in `docs/TYPESCRIPT.md` (zusätzlich zu `docs/DIDAKTIK.md`). Thema bleibt „geplant“, bis die erste Kategorie fertig ist.

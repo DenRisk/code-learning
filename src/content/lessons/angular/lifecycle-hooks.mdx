@@ -19,6 +19,140 @@ cheatsheet:
   - 'Aufräumen mit `ngOnDestroy` oder `inject(DestroyRef).onDestroy()`. Services und Pipes kennen nur `ngOnDestroy`. Ein Service aus `providers` einer Komponente endet mit ihr, ein Root-Service mit der App.'
   - 'Interfaces wie `OnInit` sind optional. Sie fangen Tippfehler wie `ngOnInt()` ab.'
   - 'Status: alle Hooks und `DestroyRef` stabil, `afterNextRender` stabil (geprüft Dezember 2026, Angular 22.3).'
+notes:
+  - point: 'Lifecycle Hooks sind **Methoden mit festem Namen**, die Angular an festen Punkten im Lebenslauf einer Komponente aufruft.'
+    explain: 'Angular erstellt die Komponente, prüft sie immer wieder auf Änderungen und zerstört sie am Ende. Du schreibst nur die Hooks, die du brauchst.'
+    code:
+      lang: ts
+      code: |
+        export class Profile implements OnInit, OnDestroy {
+          readonly name = input.required<string>();
+
+          ngOnInit() {
+            console.log('Inputs sind da:', this.name());
+          }
+          ngOnDestroy() {
+            console.log('Gleich ist die Komponente weg');
+          }
+        }
+  - point: 'Reihenfolge: `constructor`, `ngOnChanges`, `ngOnInit`, `ngDoCheck`, Content-Hooks, View-Hooks. Am Ende `ngOnDestroy`.'
+    explain: 'Merkhilfe: **Inputs, Init, Check. Dann Content vor View, jeweils Init vor Checked.** Content ist der Inhalt, den das Eltern hineinprojiziert. View ist das eigene Template.'
+    code:
+      lang: text
+      code: |
+        constructor
+        ngOnChanges
+        ngOnInit
+        ngDoCheck
+        ngAfterContentInit
+        ngAfterContentChecked
+        ngAfterViewInit
+        ngAfterViewChecked
+        ngOnDestroy   (ganz am Ende)
+  - point: 'Einmal laufen `ngOnInit` und die beiden `…Init`-Hooks sowie `ngOnDestroy`. Die `…Check`-Hooks laufen bei jeder Prüfung.'
+    explain: 'Einmal: `ngOnInit`, `ngAfterContentInit`, `ngAfterViewInit`, `ngOnDestroy`. Bei jeder Prüfung: `ngDoCheck`, `ngAfterContentChecked`, `ngAfterViewChecked`. `ngOnChanges` läuft nur, wenn sich ein gebundener Input geändert hat. Ohne gebundene Inputs läuft er nie, `ngOnInit` aber schon.'
+  - point: 'Im Konstruktor und in Feld-Initialisierern sind Inputs noch **nicht gesetzt**. Ab `ngOnInit` sind sie garantiert da.'
+    explain: 'Dort legst du `inject()`, Signals, `computed()` und `effect()` an. Ein `input.required()` wirft beim Lesen NG0950. Ein optionales `input(''Gast'')` liefert still den Startwert, nicht den gebundenen Wert.'
+    code:
+      lang: ts
+      code: |
+        export class OrderList {
+          private readonly api = inject(OrderApi);
+          readonly customerId = input.required<string>();
+          protected readonly filter = signal('');
+        }
+  - point: 'Statt einen Input im Konstruktor zu lesen, nimm **`computed()`**. Es rechnet erst beim Lesen und bei jeder Änderung neu.'
+    explain: 'Ein Umzug nach `ngOnInit` würde den Fehler nur beheben: Der Wert bliebe beim ersten Input stehen. `computed()` folgt jeder Änderung des Inputs.'
+    code:
+      lang: ts
+      code: |
+        // falsch: NG0950, und später nie wieder
+        // this.label = formatEuro(this.amount());
+
+        export class Invoice {
+          readonly amount = input.required<number>();
+          protected readonly label =
+            computed(() => formatEuro(this.amount()));
+        }
+  - point: 'Eltern und Kinder: Die Eltern beginnen, jedes Kind läuft **komplett** durch, die Eltern schließen ab.'
+    explain: 'Die eigene View der Eltern enthält die Kinder und ist erst fertig, wenn alle Kinder fertig sind. Darum kommt `ngAfterViewInit` der Eltern zuletzt. Beim Zerstören ist es umgekehrt: Kinder vor Eltern. Im Protokoll: P = Eltern, C = Kind, ctor = Konstruktor, init = `ngOnInit`, view = `ngAfterViewInit`.'
+    code:
+      lang: text
+      code: |
+        P ctor
+        C ctor
+        P init
+        C init
+        C view
+        P view
+  - point: '`ngDoCheck` und die Checked-Hooks eines Kinds laufen auch bei **OnPush**, wenn die Eltern geprüft werden.'
+    explain: 'Die Hooks eines Kinds ruft die View der Eltern auf, nicht seine eigene. OnPush entscheidet erst danach, ob die View des Kinds selbst geprüft wird. Darum ist `ngDoCheck` teuer: Er läuft bei jeder Prüfung der Eltern.'
+  - point: 'Ändert sich nur ein Signal im Template einer Komponente, rendert Angular (zoneless) nur **diese View** neu. Dann läuft laut Quelltext kein Hook.'
+    explain: 'Die Eltern werden nur durchlaufen, nicht geprüft. Verlass dich deshalb nicht darauf, dass `ngDoCheck` oder `ngAfterViewChecked` bei jeder Änderung laufen. Wer reagieren will, liest Signals in `computed()` oder `effect()`.'
+    code:
+      lang: ts
+      code: |
+        export class Clock {
+          protected readonly now = signal(new Date());
+          constructor() {
+            const id = setInterval(
+              () => this.now.set(new Date()), 1000);
+            inject(DestroyRef)
+              .onDestroy(() => clearInterval(id));
+          }
+          ngDoCheck() { /* läuft nicht bei jedem Tick */ }
+        }
+  - point: '`ngOnChanges` meldet auch Signal-Inputs. Besser ist **`computed()`** aus den Input-Signalen.'
+    explain: '`ngOnChanges` verteilt Logik auf String-Schlüssel in `SimpleChanges`. Ein vergessener Schlüssel fällt nicht auf. `computed()` merkt sich seine Abhängigkeiten selbst. Eine Kopie, die das Kind ändern darf, ist ein Fall für `linkedSignal()`.'
+    code:
+      lang: ts
+      code: |
+        export class Discount {
+          readonly price = input(0);
+          readonly percent = input(0);
+          protected readonly final = computed(
+            () => this.price() * (1 - this.percent() / 100),
+          );
+        }
+  - point: '`ngDoCheck` läuft **sehr oft**. Laut angular.dev nutzt du ihn nur, wenn es keine Alternative gibt.'
+    explain: 'Er läuft bei jeder Prüfung der Eltern und kann die Seite spürbar bremsen. Mach darin nur billige Vergleiche. Klassischer Fall: Ein Input-Objekt `options` wird außen verändert statt ersetzt, `ngOnChanges` sieht das nicht. Für `ngAfterContentChecked` und `ngAfterViewChecked` gilt dasselbe: kein Layout lesen, keine Requests.'
+    code:
+      lang: ts
+      code: |
+        ngDoCheck() {
+          // nur billige Vergleiche
+          if (this.options.zoom !== this.lastZoom) {
+            this.lastZoom = this.options.zoom;
+            this.map.setZoom(this.options.zoom);
+          }
+        }
+  - point: '**NG0100**: Ein Hook ändert nach der Prüfung Nicht-Signal-Zustand, den das Template schon gezeigt hat. Nur im Dev-Mode.'
+    explain: 'Lösungen: Wert mit `computed()` ableiten, Startwerte früher setzen (Konstruktor oder `ngOnInit`), ein Signal nehmen oder das DOM in `afterNextRender` messen. `afterNextRender` läuft nach dem Rendern, nicht beim Server-Rendering.'
+    code:
+      lang: ts
+      code: |
+        export class Panel {
+          private readonly host =
+            inject<ElementRef<HTMLElement>>(ElementRef);
+          protected readonly wide = signal(false);
+          constructor() {
+            afterNextRender(() => this.wide.set(
+              this.host.nativeElement.offsetWidth > 600));
+          }
+        }
+  - point: 'Aufräumen mit `ngOnDestroy` oder `inject(DestroyRef).onDestroy()`. Services und Pipes kennen nur `ngOnDestroy`.'
+    explain: '`DestroyRef` hält Aufbau und Abbau nebeneinander. Ein Service in `providers` einer Komponente endet mit ihr. Ein `providedIn: ''root''`-Service lebt so lange wie die App, sein `ngOnDestroy` läuft erst, wenn der Root-Injector zerstört wird.'
+    code:
+      lang: ts
+      code: |
+        export class LiveTicker {
+          private readonly destroyRef = inject(DestroyRef);
+
+          constructor() {
+            const socket = new WebSocket('/ticker');
+            this.destroyRef.onDestroy(() => socket.close());
+          }
+        }
 terms:
   - { term: 'Lifecycle', definition: 'Der Lebenslauf einer Komponente: Angular erstellt sie, prüft sie immer wieder auf Änderungen und zerstört sie am Ende.' }
   - { term: 'Lifecycle Hook', definition: 'Eine Methode mit festem Namen, z.B. `ngOnInit`. Angular ruft sie zu einem bestimmten Zeitpunkt im Lifecycle auf.' }
