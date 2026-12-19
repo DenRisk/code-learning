@@ -1,0 +1,1561 @@
+---
+title: Typsichere API-Kommunikation
+navTitle: API-Kommunikation
+topic: typescript
+group: frontend-praxis
+summary: 'Warum fetch nur any liefert, wie ein generischer Client mit Schema prüft, vier Fehlerarten als Result zurückgibt und Seiten und fehlende Felder sauber typisiert.'
+level: Fortgeschritten
+tags: [Fetch API, API Client, Result Type, Zod, Pagination, Fehlerbehandlung]
+cheatsheet:
+  - '`response.json()` ist in der DOM-Typbibliothek als `Promise<any>` deklariert (TypeScript 6.0 und 7.1). `any` passt in jeden Typ, deshalb kompiliert `return res.json()` in einer Funktion mit `Promise<Product>`, ohne dass etwas geprüft wird.'
+  - 'Interview: `fetch` und `json` haben keinen Typparameter (`fetch<Product>(…)` ist TS2558). Ein `fetch<T>` könnte den Typ nur behaupten, denn beim Build weiß niemand, was der Server schickt.'
+  - 'Request und Response unterscheiden: Den Request schreibst du selbst, den prüft der Compiler über einen typisierten Parameter (`createOrder(input: CreateOrderRequest)`). Die Response schreibt der Server, die prüft ein Schema zur Laufzeit.'
+  - 'Interview: `get<T>(path): Promise<T>` ohne Schema ist ein `as` in Verkleidung. `T` steht nur im Rückgabetyp. Ehrlich ist `get(path, schema: z.ZodType<T>)`: `T` wird aus dem Schema abgeleitet, und das Schema prüft wirklich.'
+  - 'Vier Fehlerebenen, in dieser Reihenfolge: Netzwerk (`fetch` lehnt mit `TypeError` ab), HTTP (`fetch` erfüllt, `res.ok` ist `false`), Parse (`res.json()` lehnt mit `SyntaxError` ab), Validierung (Schema schlägt fehl). Erst `res.ok`, dann `json()`, dann das Schema.'
+  - 'Interview: Result-Typ `{ ok: true; data: T } | { ok: false; error: ApiError }` ist eine Discriminated Union. Der Fehler steht im Typ, `result.data` geht erst nach `if (result.ok)`, und ein `switch` über `error.kind` meldet vergessene Fälle.'
+  - 'Eine Funktion mit Result-Rückgabe darf nicht werfen: jeden Aufruf, der werfen kann, in `try`, und `safeParse` statt `parse`. Ob eine Funktion wirft, prüft TypeScript nicht.'
+  - 'Pagination generisch: `Page<T>` mit `items: T[]` und ein Schema-Baukasten `pageOf<T>(item: z.ZodType<T>): z.ZodType<Page<T>>`. Bei Cursor-Seiten heißt `nextCursor: string | null`: `null` ist die letzte Seite. In der Lade-Schleife hilft gegen TS7022 eine Annotation.'
+  - 'Unvollständige Daten: `.optional()` = Feld fehlt (`x?: T`), `.nullable()` = Feld ist `null` (`T | null`), `.nullish()` = beides, `.default(…)` setzt einen Standard nur bei fehlendem Feld. JSON kennt `null`, aber kein `undefined`.'
+terms:
+  - { term: 'API-Client', definition: 'Eine kleine Schicht um `fetch`, die Adresse, Methode, Header, Fehlerbehandlung und Prüfung an einer Stelle bündelt. Der Rest der App ruft Funktionen wie `shopApi.getProduct(3)` auf.' }
+  - { term: 'Response.ok', definition: 'Eigenschaft der Antwort, `true` bei einem Status von 200 bis 299. `fetch` lehnt bei 404 oder 500 nicht ab, deshalb musst du `ok` selbst prüfen.' }
+  - { term: 'RequestInit', definition: 'Der Typ des zweiten Arguments von `fetch` mit `method`, `headers`, `body`, `signal` und mehr. `method` ist ein einfacher `string`, Tippfehler fallen nicht auf.' }
+  - { term: 'Result-Typ', definition: 'Ein Rückgabetyp, der Erfolg und Fehler als Union beschreibt, etwa `{ ok: true; data: T } | { ok: false; error: ApiError }`. Fehler sind ein Wert statt einer Exception.' }
+  - { term: 'Validierung an der Grenze', definition: 'Daten von außen werden genau einmal geprüft, dort, wo sie hereinkommen. Danach arbeitet der Code mit geprüften Typen.' }
+  - { term: 'Cursor-Pagination', definition: 'Der Server liefert statt einer Seitennummer einen Zeiger auf die nächste Seite (`nextCursor`). Ist er `null`, gibt es keine weitere Seite.' }
+  - { term: 'AbortSignal', definition: 'Ein Signal, mit dem man einen `fetch` abbricht. `AbortSignal.timeout(ms)` bricht nach einer Zeit ab (`TimeoutError`), `AbortController.abort()` auf Wunsch (`AbortError`).' }
+related:
+  - typescript/async-funktionen
+  - typescript/runtime-safety
+  - typescript/generics-praxis
+  - typescript/generics-einfuehrung
+  - typescript/generische-typen
+  - typescript/discriminated-unions
+  - typescript/type-assertions
+  - typescript/assertion-nullability
+  - typescript/utility-objekte
+  - typescript/formulare-datenmodelle
+  - typescript/state-management
+interview:
+  - question: 'Warum liefert `response.json()` den Typ `any`, und was machst du damit?'
+    level: leicht
+    kind: Definition
+    short: |
+      Weil TypeScript beim Build nicht wissen kann, was der Server schickt. Die DOM-Typbibliothek deklariert `json(): Promise<any>`. Ich weise das Ergebnis `unknown` zu oder gebe es direkt an ein Schema wie `ProductSchema.safeParse`, damit erst die Prüfung einen genauen Typ liefert.
+    detail: |
+      `any` passt in jeden Typ. Deshalb kompiliert `async function loadProduct(): Promise<Product> { return res.json(); }` ohne Fehler, obwohl nichts geprüft wird. Die Annotation `Promise<Product>` ist dann nur ein Versprechen.
+
+      `fetch` und `json` haben bewusst keinen Typparameter. `fetch<Product>(…)` ist ein Fehler (TS2558).
+    pitfalls:
+      - 'Die Annotation `Promise<Product>` für eine Prüfung zu halten.'
+      - 'Zu glauben, TypeScript lese die API-Dokumentation oder ein OpenAPI-Schema von selbst.'
+    followups:
+      - 'Hilft ein generierter Typ aus OpenAPI? Er beschreibt den Vertrag gut, prüft zur Laufzeit aber auch nichts. Dazu braucht es ein Schema oder einen Validator.'
+  - question: 'Ein Kollege schlägt `get<T>(url: string): Promise<T>` als API-Client vor. Was sagst du?'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        interface Product { id: number; name: string; price: number }
+        // ---cut---
+        async function get<T>(url: string): Promise<T> {
+          const res = await fetch(url);
+          return res.json();
+        }
+
+        const product = await get<Product>('/api/products/3');
+    short: |
+      Das sieht typsicher aus, ist aber eine Type Assertion in anderer Schreibweise. `T` steht nur im Rückgabetyp, und `res.json()` liefert `any`, das zu jedem `T` passt. Ich würde ein Schema als Parameter verlangen: `get(url, schema: z.ZodType<T>)`. Dann kommt `T` aus dem Schema, und das prüft die Daten zur Laufzeit.
+    detail: |
+      Mit `get<Order>('/api/products/3')` kompiliert auch ein falscher Aufruf. Im erzeugten JavaScript bleibt `get('/api/products/3')`, das Typargument verschwindet.
+
+      Außerdem fehlt die Prüfung von `res.ok`: Bei 404 mit JSON-Body kommt `{ "error": "not found" }` als `Product` zurück.
+    pitfalls:
+      - 'Zu denken, das Typargument werde zur Laufzeit geprüft.'
+      - 'Zusätzlich zum Schema ein Typargument zu schreiben. Widersprechen sich beide, meldet der Compiler TS2345.'
+    followups:
+      - 'Und ohne Typargument? Dann ist `T` `unknown`, weil es keinen Kandidaten gibt. Das ist sogar ehrlicher.'
+  - question: 'Welche Arten von Fehlern können bei einem API-Aufruf mit fetch auftreten, und wie erkennst du sie?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Vier Ebenen. Netzwerk: `fetch` lehnt mit einem `TypeError` ab, bei Abbruch mit einer `DOMException`. HTTP: `fetch` erfüllt, aber `res.ok` ist `false`, also prüfe ich `res.ok` und `res.status`. Parse: `res.json()` lehnt mit `SyntaxError` ab, etwa bei einer HTML-Fehlerseite. Validierung: gültiges JSON mit falscher Form, das findet nur ein Schema.
+    detail: |
+      Die Reihenfolge ist wichtig: erst `res.ok`, dann `json()`, dann das Schema. Wer `json()` vor `res.ok` aufruft, bekommt bei einer 500er-HTML-Seite einen `SyntaxError`, und der eigentliche Status geht im Log verloren.
+
+      Im `catch` ist der Fehler unter `strict` `unknown` (`useUnknownInCatchVariables`, seit 4.4 Teil von strict). Unterschieden wird mit `instanceof`.
+    pitfalls:
+      - 'Zu erwarten, dass `fetch` bei 404 oder 500 ablehnt.'
+      - 'Im `catch` `error.message` ohne Prüfung zu lesen.'
+    followups:
+      - 'Wie erkennst du ein Timeout? Mit `AbortSignal.timeout(ms)` lehnt `fetch` mit einer `DOMException` namens `TimeoutError` ab.'
+  - question: 'Exceptions oder Result-Typ: Wie gibst du API-Fehler zurück?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Für API-Aufrufe gern ein Result-Typ: `{ ok: true; data: T } | { ok: false; error: ApiError }`, wobei `ApiError` eine Union mit `kind` ist. Dann steht der Fehler im Typ, der Compiler zwingt den Aufrufer zur Prüfung, und ein `switch` über `kind` meldet vergessene Fälle. Unerwartete Programmierfehler werfe ich weiter.
+    detail: |
+      `Promise<Product>` beschreibt nur den Erfolg, ob die Funktion wirft, steht nirgends. Mit dem Result-Typ ist `result.data` ohne `if (result.ok)` TS2339.
+
+      Der Preis ist ein `if` an jeder Aufrufstelle. Wichtig: Eine Funktion mit Result-Rückgabe darf nicht zusätzlich werfen. `fetch`, `res.json()` und die Prüfung gehören in `try` bzw. `safeParse`, sonst prüft der Aufrufer `ok` und die häufigsten Fehler laufen trotzdem ungefangen durch.
+    pitfalls:
+      - 'Result und throw in einer Funktion zu mischen.'
+      - 'Fehler im `catch` zu verschlucken und `[]` zurückzugeben. Dann sieht „Server down“ aus wie „keine Daten“.'
+    followups:
+      - 'Was ist mit Bibliotheken wie TanStack Query? Die erwarten meist eine Funktion, die wirft. Dann passt ein werfender Client oder ein kleiner Adapter, der das Result auspackt.'
+  - question: 'Fangfrage: Dieser Client gibt ein `ApiResult` zurück. Kann der Aufrufer sicher sein, dass nichts geworfen wird?'
+    level: schwer
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        type ApiError = { kind: 'network'; message: string } | { kind: 'http'; status: number } | { kind: 'parse' } | { kind: 'validation'; issues: string[] };
+        type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+        // ---cut---
+        async function fetchJson<T>(path: string, schema: z.ZodType<T>): Promise<ApiResult<T>> {
+          const res = await fetch(path);
+          if (!res.ok) return { ok: false, error: { kind: 'http', status: res.status } };
+          return { ok: true, data: schema.parse(await res.json()) };
+        }
+    short: |
+      Nein. Der Typ verspricht Fehler als Wert, aber die Funktion wirft an drei Stellen: `fetch` bei Netzwerkfehlern, `res.json()` bei Nicht-JSON und `schema.parse` bei falscher Form. Nur HTTP-Fehler kommen als Result. Der Compiler merkt das nicht, weil TypeScript nicht prüft, ob eine Funktion wirft.
+    detail: |
+      Repariert wird mit `try` um `fetch` und um `res.json()` und mit `safeParse` statt `parse`. Jeder Fehler bekommt eine eigene Variante in `ApiError`.
+    pitfalls:
+      - 'Zu glauben, der Rückgabetyp beschreibe auch Exceptions.'
+    followups:
+      - 'Gibt es `throws` in TypeScript wie in Java? Nein, Exceptions stehen in keinem Funktionstyp.'
+  - question: 'Wie typisierst du eine API, die manche Felder weglässt oder als null schickt?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      So, wie der Server es wirklich tut: `.optional()` für Felder, die fehlen können (Typ `x?: T`), `.nullable()` für Felder, die `null` sind (`T | null`), `.nullish()` für beides. Hat ein fehlender Wert eine klare Bedeutung, setze ich mit `.default()` an der Grenze einen Standard, dann ist das Feld im Typ Pflicht.
+    detail: |
+      JSON kennt `null`, aber kein `undefined`: `JSON.stringify` lässt Felder mit `undefined` weg. Deshalb ist „fehlt“ und „ist null“ wirklich zweierlei.
+
+      `.default()` greift nur, wenn das Feld fehlt. Bei `null` schlägt die Prüfung fehl. Für beides: `.nullish().transform((v) => v ?? [])`.
+    pitfalls:
+      - '`.optional()` zu schreiben, obwohl der Server `null` schickt.'
+      - 'Den Standardwert in jeder Komponente mit `??` zu setzen statt einmal beim Prüfen.'
+    followups:
+      - 'Und Teilantworten wie `?fields=id,name`? Mit `ProductSchema.pick({ id: true, name: true })` ein eigenes Schema ableiten.'
+exercises:
+  - title: 'Vorhersage: Was kompiliert, was prüft?'
+    difficulty: Grundlagen
+    task: |
+      Sag für jede Zeile, ob der Compiler einen Fehler meldet und ob zur Laufzeit geprüft wird, dass wirklich ein Produkt ankommt.
+    start:
+      lang: ts
+      code: |
+        // @noErrors
+        import { z } from 'zod';
+        interface Product { id: number; name: string; price: number }
+        interface Order { id: number; status: 'open' | 'paid' | 'shipped' | 'cancelled' }
+        const ProductSchema = z.object({ id: z.number(), name: z.string(), price: z.number() });
+        declare function getUnchecked<T>(path: string): Promise<T>;
+        declare function get<T>(path: string, schema: z.ZodType<T>): Promise<T>;
+        // ---cut---
+        const a = await fetch<Product>('/api/products/3');
+        const b = await getUnchecked<Product>('/api/products/3');
+        const c = await getUnchecked<Order>('/api/products/3');
+        const d = await get('/api/products/3', ProductSchema);
+        const e = await get<Order>('/api/products/3', ProductSchema);
+    goal: |
+      Für jede Zeile: Compilerfehler ja/nein und Laufzeitprüfung ja/nein, mit einem Satz Begründung.
+    hint: |
+      Hat `fetch` einen Typparameter? Wo kommt `T` vor: nur im Rückgabetyp oder auch in einem Parameter, der zur Laufzeit etwas tut?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        // @errors: 2558 2345
+        import { z } from 'zod';
+        interface Product { id: number; name: string; price: number }
+        interface Order { id: number; status: 'open' | 'paid' | 'shipped' | 'cancelled' }
+        const ProductSchema = z.object({ id: z.number(), name: z.string(), price: z.number() });
+        declare function getUnchecked<T>(path: string): Promise<T>;
+        declare function get<T>(path: string, schema: z.ZodType<T>): Promise<T>;
+        // ---cut---
+        const a = await fetch<Product>('/api/products/3');
+        const b = await getUnchecked<Product>('/api/products/3');
+        const c = await getUnchecked<Order>('/api/products/3');
+        const d = await get('/api/products/3', ProductSchema);
+        const e = await get<Order>('/api/products/3', ProductSchema);
+    explanation: |
+      **Schritte:**
+
+      - `a`: TS2558. `fetch` hat keinen Typparameter. Geprüft wird nichts.
+      - `b`: kompiliert, prüft nichts. `T` steht nur im Rückgabetyp, das Typargument ist eine Behauptung.
+      - `c`: kompiliert ebenfalls, obwohl Adresse und Typ nicht passen. Genau das zeigt, dass `b` nichts prüft.
+      - `d`: kompiliert, `T` kommt aus dem Schema, und `parse` prüft zur Laufzeit.
+      - `e`: TS2345. Mit `<Order>` muss das Schema ein `z.ZodType<Order>` sein, dem Produktschema fehlt `status`.
+
+      **Konzepte:** Typparameter nur im Rückgabetyp, Inferenz aus einem Argument, Type Erasure.
+
+      **Typischer Fehler:** `b` für sicher zu halten, weil der Typ `Product` im Editor erscheint.
+  - title: 'Fehler beheben: die Reihenfolge der Prüfungen'
+    difficulty: Fortgeschritten
+    task: |
+      Der Client meldet bei einem Serverausfall `Unexpected token '<'` statt `HTTP 500`. Finde die Ursache und ordne die Prüfungen richtig.
+    start:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        async function get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+          const res = await fetch(path);
+          const body: unknown = await res.json();
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return schema.parse(body);
+        }
+    goal: |
+      Bei 500 mit HTML-Seite wirft die Funktion `HTTP 500`. Bei gültigen Daten liefert sie wie bisher ein `T`.
+    hint: |
+      Was steht bei einem Serverfehler oft im Body? Und was macht `res.json()` mit HTML?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        async function get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+          const res = await fetch(path);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const body: unknown = await res.json();
+          return schema.parse(body);
+        }
+    explanation: |
+      **Schritte:**
+
+      1. `fetch` lehnt bei 500 nicht ab, die Funktion läuft weiter.
+      2. `res.json()` versucht, die HTML-Fehlerseite als JSON zu lesen, und lehnt mit `SyntaxError: Unexpected token '<'` ab (in Node 24 ausprobiert).
+      3. Die Prüfung von `res.ok` kommt nie dran. Also: `res.ok` vor `json()`.
+
+      **Warum der Compiler nichts sagt:** Beide Reihenfolgen sind typkorrekt. Die Reihenfolge ist Laufzeitlogik.
+
+      **Konzepte:** Fehlerebenen Netzwerk, HTTP, Parse, Validierung.
+
+      **Typischer Fehler:** den `SyntaxError` für einen Fehler im eigenen JSON-Code zu halten und das Schema zu lockern.
+
+      **Alternative:** ein `ApiResult` statt `throw`, wie `fetchJson` in der Lektion.
+  - title: 'Typ ergänzen: der Fehler als Wert'
+    difficulty: Fortgeschritten
+    task: |
+      Ein Validierungsfehler soll neu auch das erste fehlerhafte Feld nennen, und Timeouts sollen eine eigene Art bekommen. Erweitere `ApiError` und sag voraus, welche Stelle der Compiler danach meldet.
+    start:
+      lang: ts
+      code: |
+        type ApiError =
+          | { kind: 'network'; message: string }
+          | { kind: 'http'; status: number }
+          | { kind: 'parse' }
+          | { kind: 'validation'; issues: string[] };
+
+        function describe(error: ApiError): string {
+          switch (error.kind) {
+            case 'network': return 'Keine Verbindung';
+            case 'http': return `Serverfehler ${error.status}`;
+            case 'parse': return 'Antwort ist kein JSON';
+            case 'validation': return 'Unerwartete Daten';
+          }
+        }
+    goal: |
+      `ApiError` hat eine Variante `timeout`, `validation` hat zusätzlich `path: string`, und `describe` behandelt alle Fälle.
+    hint: |
+      Eine neue Variante in der Union ist ein neuer Fall für jeden `switch`. Was passiert mit einer Funktion mit Rückgabetyp `string`, die für einen Fall kein `return` hat?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        type ApiError =
+          | { kind: 'network'; message: string }
+          | { kind: 'timeout' }
+          | { kind: 'http'; status: number }
+          | { kind: 'parse' }
+          | { kind: 'validation'; path: string; issues: string[] };
+
+        function describe(error: ApiError): string {
+          switch (error.kind) {
+            case 'network': return 'Keine Verbindung';
+            case 'timeout': return 'Der Server antwortet nicht';
+            case 'http': return `Serverfehler ${error.status}`;
+            case 'parse': return 'Antwort ist kein JSON';
+            case 'validation': return `Unerwartete Daten bei ${error.path}`;
+          }
+        }
+    explanation: |
+      **Schritte:**
+
+      1. Neue Variante `{ kind: 'timeout' }` in die Union.
+      2. `path: string` in die Variante `validation`.
+      3. Vor dem neuen `case` meldet der Compiler an `describe` TS2366 („Function lacks ending return statement …“), weil der Fall `'timeout'` ohne `return` endet. Nach dem neuen `case` ist alles abgedeckt.
+
+      **Warum es geht:** `kind` ist die Diskriminante. In `case 'validation'` kennt TypeScript `path`, in `case 'http'` nur `status`.
+
+      **Konzepte:** Discriminated Union, Exhaustiveness Checking über den Rückgabetyp.
+
+      **Typischer Fehler:** `default: return 'Fehler'` einzubauen. Dann meldet der Compiler neue Fälle nie wieder.
+  - title: 'Entscheiden: optional, nullable oder default?'
+    difficulty: Herausforderung
+    task: |
+      Das Backend der Produktliste schickt: `description` fehlt bei manchen Produkten, `discountPrice` ist immer da, aber oft `null`, `tags` fehlt manchmal oder ist `null`, und das soll „keine Schlagwörter“ heißen. Schreib das Schema und sag den abgeleiteten Typ voraus.
+    goal: |
+      Ein Zod-Schema, dessen Typ `description` optional, `discountPrice` als `number | null` und `tags` als `string[]` ohne Fragezeichen hat.
+    hint: |
+      Welche Methode beschreibt „fehlt“, welche „ist null“? Und greift `.default()` auch bei `null`?
+    solution:
+      lang: ts
+      twoslash: true
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        const ProductSchema = z.object({
+          id: z.number(),
+          description: z.string().optional(),
+          discountPrice: z.number().nullable(),
+          tags: z.array(z.string()).nullish().transform((v) => v ?? []),
+        });
+        type Product = z.infer<typeof ProductSchema>;
+        //   ^?
+    explanation: |
+      **Schritte:**
+
+      1. `description` fehlt manchmal: `.optional()`, im Typ `description?: string | undefined`.
+      2. `discountPrice` ist immer da, kann `null` sein: `.nullable()`, im Typ `number | null`.
+      3. `tags` kann fehlen oder `null` sein und soll dann `[]` werden. `.default([])` reicht nicht, denn es greift nur bei fehlendem Feld, bei `null` schlägt die Prüfung fehl (mit Zod 4.6 ausprobiert). Deshalb `.nullish()` plus `transform`.
+
+      **Warum diese Lösung:** Der Standardwert wird einmal an der Grenze gesetzt. Danach ist `tags` im Typ Pflicht, und keine Komponente braucht `?? []`.
+
+      **Typischer Fehler:** alles `.optional()` zu machen. Dann lehnt Zod jedes `null` ab, und die ganze Liste scheitert an einem Produkt.
+
+      **Alternative:** Wenn `tags` nie `null` ist, reicht `.default([])`.
+quiz:
+  - question: 'Welchen Typ hat `body`?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        const res = await fetch('/api/products/3');
+        const body = await res.json();
+    options:
+      - '`any`'
+      - '`unknown`'
+      - '`object`'
+      - '`Response`'
+    answer: 0
+    explanation: |
+      Die DOM-Typbibliothek deklariert `json(): Promise<any>`, nach `await` ist `body` `any`. `unknown` wäre die ehrlichere Wahl, ist aber nicht, was die Bibliothek liefert. Deshalb weist man das Ergebnis selbst `unknown` zu oder gibt es direkt an ein Schema. `Response` ist der Typ von `res`, nicht des Bodys.
+  - question: 'Der Server antwortet mit Status 404 und dem Body `{"error":"not found"}`. Was passiert mit `await fetch(url)`?'
+    options:
+      - 'Das Promise wird erfüllt, `res.ok` ist `false`.'
+      - 'Das Promise wird mit einem `TypeError` abgelehnt.'
+      - 'Das Promise wird mit einem `SyntaxError` abgelehnt.'
+      - 'TypeScript meldet beim Build einen Fehler, weil `res.ok` nicht geprüft wird.'
+    answer: 0
+    explanation: |
+      `fetch` lehnt nur ab, wenn gar keine Antwort kommt, etwa bei einem Netzwerkfehler (dann mit `TypeError`). Ein Fehlerstatus ist für `fetch` eine gültige Antwort, du musst `res.ok` selbst prüfen. Ein `SyntaxError` kommt erst von `res.json()`, und nur, wenn der Body kein JSON ist. Der Compiler erzwingt die Prüfung von `ok` nicht.
+  - question: 'Welche markierte Zeile meldet einen Compilerfehler?'
+    kind: Compilerfehler
+    code:
+      lang: ts
+      code: |
+        // @errors: 2322
+        interface CreateOrderRequest { items: { productId: number; quantity: number }[] }
+        declare const input: CreateOrderRequest;
+        // ---cut---
+        await fetch('/api/orders', { method: 'PSOT' });                     // (1)
+        await fetch('/api/orders', { headers: { 'Content-Typ': 'json' } });  // (2)
+        await fetch('/api/orders', { method: 'POST', body: input });         // (3)
+        await fetch('/api/orders', { method: 'POST', body: JSON.stringify({ itms: [] }) }); // (4)
+    options:
+      - '(1)'
+      - '(2)'
+      - '(3)'
+      - '(4)'
+    answer: 2
+    explanation: |
+      Nur (3): Ein normales Objekt ist kein gültiger Body (`BodyInit`), TS2322. Zur Laufzeit käme `[object Object]` beim Server an. (1) kompiliert, weil `method` ein `string` ist. (2) kompiliert, weil Header beliebige Schlüssel haben dürfen. (4) kompiliert, weil `JSON.stringify` jeden Wert annimmt. Für den Inhalt des Bodys braucht es einen typisierten Parameter wie `input: CreateOrderRequest`.
+  - question: 'Welchen Typ hat `product`?'
+    kind: Typinferenz
+    code:
+      lang: ts
+      code: |
+        async function get<T>(path: string): Promise<T> {
+          const res = await fetch(path);
+          return res.json();
+        }
+        const product = await get('/api/products/3');
+    options:
+      - '`unknown`'
+      - '`any`'
+      - '`never`'
+      - '`Response`'
+    answer: 0
+    explanation: |
+      `T` kommt in keinem Parameter vor, also gibt es keinen Kandidaten, und TypeScript setzt für einen Typparameter ohne Constraint `unknown` ein. Das `any` aus `res.json()` bestimmt `T` nicht. Mit `get<Product>(…)` wäre `product` ein `Product`, geprüft wäre trotzdem nichts.
+  - question: 'Richtig oder falsch: `get(path, ProductSchema)` mit `schema: z.ZodType<T>` prüft beim Build, ob die Adresse wirklich Produkte liefert.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Beim Build leitet TypeScript nur `T` aus dem Schema ab. Ob Adresse und Schema zusammenpassen, weiß der Compiler nicht. Der Unterschied zu `get<Product>(path)` ist, dass das Schema zur Laufzeit prüft: Liefert die Adresse etwas anderes, schlägt die Prüfung im Browser fehl, statt falsche Daten weiterzureichen.
+  - question: 'Was meldet der Compiler bei `result.data`?'
+    kind: Codeverständnis
+    code:
+      lang: ts
+      code: |
+        // @errors: 2339
+        interface Product { id: number; name: string; price: number }
+        type ApiResult<T> = { ok: true; data: T } | { ok: false; error: { kind: string } };
+        declare const result: ApiResult<Product>;
+        // ---cut---
+        console.log(result.data);
+    options:
+      - 'TS2339: `data` gibt es nicht auf `ApiResult<Product>`, erst nach `if (result.ok)`.'
+      - 'Nichts, `data` ist `Product | undefined`.'
+      - 'TS18048: `result.data` ist möglicherweise `undefined`.'
+      - 'Nichts, `ok` ist zur Laufzeit meist `true`.'
+    answer: 0
+    explanation: |
+      `data` steht nur in einer Variante der Union. Auf einer Union darfst du nur Eigenschaften lesen, die alle Varianten haben, deshalb TS2339. `Product | undefined` wäre es bei einem optionalen Feld `data?: Product`, aber dann ginge die Verbindung zwischen `ok` und `data` verloren. Erst `if (result.ok)` grenzt auf die Erfolgsvariante ein.
+  - question: 'Das Backend schickt `"tags": null`. Welche Schemas lassen die Antwort durch?'
+    code:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        const a = z.array(z.string()).optional();
+        const b = z.array(z.string()).nullable();
+        const c = z.array(z.string()).default([]);
+        const d = z.array(z.string()).nullish();
+    options:
+      - '`a`'
+      - '`b`'
+      - '`c`'
+      - '`d`'
+    answer: [1, 3]
+    explanation: |
+      `null` ist für Zod nicht dasselbe wie „fehlt“. `.nullable()` (b) und `.nullish()` (d) erlauben `null`. `.optional()` (a) erlaubt nur ein fehlendes Feld, und `.default([])` (c) setzt den Standard nur, wenn das Feld fehlt, bei `null` schlägt die Prüfung fehl (mit Zod 4.6 ausprobiert).
+  - question: 'Warum meldet TypeScript hier TS7022 („result implicitly has type any …“)?'
+    kind: Codeverständnis
+    code:
+      lang: ts
+      code: |
+        // @errors: 7022
+        import { z } from 'zod';
+        interface Order { id: number; status: 'open' | 'paid' | 'shipped' | 'cancelled' }
+        declare const OrderSchema: z.ZodType<Order>;
+        interface CursorPage<T> { items: T[]; nextCursor: string | null }
+        declare function cursorPageOf<T>(item: z.ZodType<T>): z.ZodType<CursorPage<T>>;
+        type ApiResult<T> = { ok: true; data: T } | { ok: false; error: { kind: string } };
+        declare function fetchJson<T>(path: string, schema: z.ZodType<T>): Promise<ApiResult<T>>;
+        // ---cut---
+        let cursor: string | null = null;
+        do {
+          const result = await fetchJson(`/api/orders?cursor=${cursor ?? ''}`, cursorPageOf(OrderSchema));
+          if (!result.ok) throw new Error('Laden fehlgeschlagen');
+          cursor = result.data.nextCursor;
+        } while (cursor !== null);
+    options:
+      - 'Der Typ von `result` hängt über `cursor` in der Schleife von sich selbst ab.'
+      - '`fetchJson` liefert `any`.'
+      - '`cursor` darf nicht `null` sein.'
+      - 'Template-Strings sind in Aufrufen generischer Funktionen nicht erlaubt.'
+    answer: 0
+    explanation: |
+      Um `result` zu typisieren, wertet TypeScript den Aufruf aus, und der benutzt `cursor`. Den Typ von `cursor` in der Schleife bestimmt die Zuweisung aus der vorigen Runde, also `result.data.nextCursor`. Das ist ein Kreis, und TypeScript gibt mit TS7022 auf. Eine Annotation wie `const result: ApiResult<CursorPage<Order>>` unterbricht ihn. `fetchJson` liefert sonst sehr wohl einen genauen Typ.
+sources:
+  - { title: 'MDN: Window.fetch()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch' }
+  - { title: 'MDN: Response.ok', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Response/ok' }
+  - { title: 'MDN: Response.json()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Response/json' }
+  - { title: 'MDN: AbortSignal.timeout()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static' }
+  - { title: 'MDN: AbortSignal.any()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/any_static' }
+  - { title: 'TypeScript Handbook: More on Functions (Guidelines for Writing Good Generic Functions)', url: 'https://www.typescriptlang.org/docs/handbook/2/functions.html#guidelines-for-writing-good-generic-functions' }
+  - { title: 'TypeScript Handbook: Narrowing (Discriminated unions)', url: 'https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions' }
+  - { title: 'TypeScript 4.4 Release Notes (useUnknownInCatchVariables)', url: 'https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-4.html#defaulting-to-the-unknown-type-in-catch-variables---useunknownincatchvariables' }
+  - { title: 'Announcing TypeScript 7.1', url: 'https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/' }
+  - { title: 'Zod: Basic usage', url: 'https://zod.dev/basics' }
+  - { title: 'Zod: Defining schemas (optional, nullable, default, pick)', url: 'https://zod.dev/api' }
+---
+
+import Callout from '@/components/site/Callout';
+import Deeper from '@/components/site/Deeper';
+import { TsPlayground } from '@/components/react/TsPlayground';
+import { SchichtenPlayground, FeldPlayground } from '@/components/react/demos/typescript/ApiKommunikationPlaygrounds';
+
+## Kurz gesagt
+
+`fetch` weiß nichts über deinen Server. Was als Antwort kommt, ist für TypeScript `any`, und Fehler stehen in keinem Typ. Ein **typsicherer API-Client** prüft deshalb jede Antwort zur Laufzeit mit einem Schema und gibt Erfolg und Fehler als einen Typ zurück, den der Compiler kennt:
+
+```ts twoslash
+import { z } from 'zod';
+interface Product { id: number; name: string; price: number }
+declare const ProductSchema: z.ZodType<Product>;
+type ApiError =
+  | { kind: 'network'; message: string }
+  | { kind: 'http'; status: number }
+  | { kind: 'parse' }
+  | { kind: 'validation'; issues: string[] };
+type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+declare function fetchJson<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<ApiResult<T>>;
+// ---cut---
+const result = await fetchJson('/api/products/3', ProductSchema);
+//    ^?
+if (result.ok) {
+  console.log(result.data.name);
+} else {
+  console.log(result.error.kind);
+}
+```
+
+Du schreibst kein Typargument, und trotzdem ist klar: Im Erfolgsfall gibt es ein `Product`, sonst einen Fehler mit einer Art (`kind`). Wie man zu diesem Client kommt und warum jeder Teil nötig ist, leiten wir hier Schritt für Schritt her.
+
+Nach dieser Lektion kannst du:
+
+- erklären, warum `response.json()` `any` liefert und warum es kein `fetch<T>` gibt,
+- Request und Response unterschiedlich behandeln: eigene Daten prüft der Compiler, fremde Daten das Schema,
+- einen generischen Client `get(path, schema)` schreiben und begründen, warum `get<T>(path)` ohne Schema nur ein `as` ist,
+- Netzwerk-, HTTP-, Parse- und Validierungsfehler unterscheiden und als Result-Typ zurückgeben,
+- Seiten (`Page<T>`, Cursor) und unvollständige Daten (fehlende Felder, `null`, Standardwerte) sauber typisieren.
+
+Die Grundlagen dazu stehen in anderen Lektionen, auf die wir aufbauen: `Promise` und `catch` in [Asynchrone Funktionen](/typescript/async-funktionen/), Zod in [Runtime Safety](/typescript/runtime-safety/), der Parser-Parameter in [Generics in der Praxis](/typescript/generics-praxis/).
+
+## Das Problem: fetch kennt deine Daten nicht
+
+### Ein Produkt laden, der erste Versuch
+
+Stell dir vor, die Produktseite im Shop soll ein Produkt vom Server laden. Die erste Fassung schreiben viele so:
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+// ---cut---
+async function loadProduct(id: number): Promise<Product> {
+  const res = await fetch(`/api/products/${id}`);
+  return res.json();
+}
+```
+
+Das kompiliert ohne Fehler, und der Aufrufer bekommt ein `Promise<Product>`. Alles sieht typsicher aus. Die Frage ist nur: Wer prüft eigentlich, dass der Server ein Produkt schickt?
+
+### Was response.json() wirklich liefert
+
+Schau dir an, was `json()` zurückgibt:
+
+```ts twoslash
+declare const res: Response;
+// ---cut---
+const body = await res.json();
+//    ^?
+```
+
+`body` ist `any`. Das steht so in der DOM-Typbibliothek, die TypeScript mitbringt: Die Methode ist als `json(): Promise<any>` deklariert. Das gilt für TypeScript 6.0 genauso wie für 7.1 (beide `lib.dom.d.ts` nachgesehen). Und `any` passt in jeden Typ, auch in `Product`. Deshalb hat der Compiler oben bei `return res.json()` nichts gemeldet. Er hat nichts geprüft, er hat geglaubt.
+
+Die Annotation `Promise<Product>` ist also kein Beweis, sondern ein Versprechen, das du dem Rest der Anwendung gibst. Ob der Server es hält, weiß beim Build niemand.
+
+### Was alles schiefgehen kann
+
+Zwischen `fetch` und deinem `Product` können vier ganz verschiedene Dinge schiefgehen:
+
+- **Netzwerk:** Der Server ist nicht erreichbar, das Gerät ist offline oder die Anfrage wird abgebrochen. Dann gibt es gar keine Antwort.
+- **HTTP:** Der Server antwortet, aber mit einem Fehlerstatus wie 404 oder 500.
+- **Parse:** Die Antwort ist kein JSON, zum Beispiel eine HTML-Fehlerseite oder ein leerer Body.
+- **Form:** Die Antwort ist gültiges JSON, hat aber eine andere Form, etwa `{ "error": "not found" }` oder eine `id` als String.
+
+Keiner dieser Fälle steht im Typ `Promise<Product>`. Manche werfen eine Exception, manche liefern stillschweigend falsche Daten. Diese Lektion behandelt jeden Fall einzeln und baut am Ende einen Client, der alle vier im Typ sichtbar macht.
+
+### Warum es kein generisches fetch gibt
+
+Aus anderen Lektionen kennst du generische Funktionen. Naheliegend wäre also, den Typ einfach an `fetch` oder `json` zu übergeben:
+
+```ts twoslash
+// @errors: 2558
+interface Product { id: number; name: string; price: number }
+// ---cut---
+const res = await fetch<Product>('/api/products/3');
+const body = await res.json<Product>();
+```
+
+Beides ist ein Fehler: `fetch` und `json` haben keinen Typparameter, sie erwarten null Typargumente. Das ist Absicht. Ein `fetch<T>` könnte nichts anderes tun, als `T` zu behaupten, denn die Funktion weiß nicht, was der Server schickt. Das wäre eine Type Assertion in anderer Schreibweise. Die Typbibliothek gibt dir lieber ehrlich `any`, als dir mit einem `T` Sicherheit vorzutäuschen.
+
+<Callout type="interview" title="Im Interview: Warum liefert response.json() any?">
+„Weil TypeScript beim Build nicht weiß, was der Server schickt. Die DOM-Typen deklarieren `json(): Promise<any>`, und `fetch` hat bewusst keinen Typparameter. Ich weise das Ergebnis deshalb `unknown` zu und prüfe es mit einem Schema, bevor es als `Product` gilt.“
+</Callout>
+
+## Request und Response typisieren
+
+### Eigene Daten, fremde Daten
+
+Bei einer API-Anfrage fließen Daten in zwei Richtungen. Den **Request** baust du selbst: die URL, die Methode, den Body. Die **Response** baut der Server. Daraus folgt eine einfache Regel, die den Rest der Lektion trägt:
+
+| Richtung | Wer schreibt die Daten? | Wer prüft? |
+|---|---|---|
+| Request (zum Server) | dein Code | der Compiler, beim Build |
+| Response (vom Server) | fremder Code | ein Schema, zur Laufzeit |
+
+Für den Request reichen Typen, weil der Compiler deinen Code sieht. Für die Response reichen sie nicht, weil der Compiler den Server nicht sieht. Schauen wir beide Seiten an.
+
+### Was fetch beim Request prüft
+
+Eine Bestellung wird mit `POST` angelegt. Der erste Versuch hat drei Tippfehler:
+
+```ts twoslash
+await fetch('/api/orders', {
+  method: 'PSOT',
+  headers: { 'Content-Typ': 'application/json' },
+  body: JSON.stringify({ itms: [] }),
+});
+```
+
+Der Compiler meldet keinen davon. `method` ist in `RequestInit` einfach ein `string`, Header sind beliebige Schlüssel mit String-Werten, und `JSON.stringify` nimmt jeden Wert an und liefert einen String. `fetch` schickt die Anfrage so ab, und erst der Server lehnt sie ab.
+
+Eine Sache prüft der Compiler aber doch: Der Body muss ein Typ sein, den `fetch` senden kann, also zum Beispiel ein String, `FormData` oder ein `Blob`. Ein normales Objekt gehört nicht dazu:
+
+```ts twoslash
+// @errors: 2322
+interface CartItem { productId: number; quantity: number }
+interface CreateOrderRequest { items: CartItem[]; couponCode?: string }
+declare const input: CreateOrderRequest;
+// ---cut---
+await fetch('/api/orders', { method: 'POST', body: input });
+```
+
+Der Fehler ist hilfreich. Zur Laufzeit würde `fetch` das Objekt in einen String umwandeln, und beim Server käme `[object Object]` an (in Node 24 ausprobiert). Die Lösung ist `JSON.stringify(input)`.
+
+### Der Request-Typ gehört in eine eigene Funktion
+
+Damit der Compiler den Inhalt des Bodys prüft, braucht er einen Typ für genau diese Anfrage. Den bekommt er, wenn der Aufruf in einer kleinen Funktion steckt, deren Parameter typisiert ist:
+
+```ts twoslash
+// @errors: 2561
+interface CartItem { productId: number; quantity: number }
+// ---cut---
+interface CreateOrderRequest {
+  items: CartItem[];
+  couponCode?: string;
+}
+
+function createOrder(input: CreateOrderRequest) {
+  return fetch('/api/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+createOrder({ itms: [{ productId: 3, quantity: 1 }] });
+```
+
+Jetzt fällt der Tippfehler auf, und TypeScript schlägt sogar `items` vor. Der Trick ist nicht kompliziert: `JSON.stringify` prüft nichts, aber der Parameter `input` davor schon. Methode und Header stehen jetzt an genau einer Stelle, die du einmal richtig schreibst. Ohne den Header `Content-Type` schickt `fetch` einen String-Body übrigens als `text/plain;charset=UTF-8` (in Node 24 nachgesehen), und viele Server erwarten `application/json`.
+
+### Request und Response sind verschiedene Typen
+
+Was du schickst und was zurückkommt, ist selten dasselbe. Für eine neue Bestellung schickst du nur die Positionen. Der Server vergibt die `id`, rechnet Zwischensumme und Versand aus und setzt den Status:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Request <span>du schreibst ihn</span></p>
+
+```ts twoslash
+interface CartItem { productId: number; quantity: number }
+// ---cut---
+interface CreateOrderRequest {
+  items: CartItem[];
+  couponCode?: string;
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Response <span>der Server schreibt sie</span></p>
+
+```ts twoslash
+import { z } from 'zod';
+const CartItemSchema = z.object({ productId: z.number(), quantity: z.number() });
+// ---cut---
+const OrderSchema = z.object({
+  id: z.number(),
+  items: z.array(CartItemSchema),
+  subtotal: z.number(),
+  shipping: z.number(),
+  status: z.enum(['open', 'paid', 'shipped', 'cancelled']),
+});
+type Order = z.infer<typeof OrderSchema>;
+```
+
+</div>
+</div>
+
+Links reicht ein Interface, denn der Compiler prüft jeden Aufruf von `createOrder`. Rechts steht ein Zod-Schema, weil die Antwort zur Laufzeit geprüft werden muss. Den Typ `Order` leitest du mit `z.infer` daraus ab, so gibt es nur eine Beschreibung ([Runtime Safety](/typescript/runtime-safety/#den-typ-ableiten-zinfer)). Wie man Formularwerte, Create- und Update-Modelle sauber trennt, zeigt [Formulare und Datenmodelle](/typescript/formulare-datenmodelle/).
+
+## Ein generischer API-Client
+
+### Der Client, wie man ihn oft sieht
+
+Niemand will `fetch` und `json` in jeder Funktion wiederholen. Also baut man einen kleinen Client. Die Fassung, die man in vielen Projekten findet, sieht so aus:
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+// ---cut---
+async function get<T>(path: string): Promise<T> {
+  const res = await fetch(path);
+  return res.json();
+}
+
+const product = await get<Product>('/api/products/3');
+//    ^?
+```
+
+Das liest sich gut: „Hole ein `Product` von dieser Adresse.“ `product` hat den Typ `Product`, der Editor schlägt `name` und `price` vor. Wo ist das Problem?
+
+### Das Typargument ist ein as in Verkleidung
+
+Schau, wo `T` vorkommt: nur im Rückgabetyp. Kein Parameter liefert einen Wert vom Typ `T`. Im Rumpf passt `res.json()` nur deshalb zu `Promise<T>`, weil es `any` liefert. Das Typargument `<Product>` ist also eine Behauptung des Aufrufers, genau wie ein `as`:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Generic <span>sieht geprüft aus</span></p>
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+declare function get<T>(path: string): Promise<T>;
+// ---cut---
+const product = await get<Product>(
+  '/api/products/3',
+);
+```
+
+</div>
+<div>
+<p className="pair-label">Assertion <span>sagt, was es ist</span></p>
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+// ---cut---
+const res = await fetch('/api/products/3');
+const product = (await res.json()) as Product;
+```
+
+</div>
+</div>
+
+Beide Fassungen tun zur Laufzeit dasselbe und prüfen dasselbe, nämlich nichts. Rechts sieht man es wenigstens am `as` ([Type Assertions](/typescript/type-assertions/#json-und-api-daten)). Links versteckt es sich hinter einer Schreibweise, die nach Typsicherheit aussieht. In [Einführung in Generics](/typescript/generics-einfuehrung/#der-typparameter-steht-nur-im-rückgabetyp) hast du die Faustregel dazu gesehen: Ein Typparameter, der nur im Rückgabetyp steht, verbindet nichts.
+
+Wie wenig das Typargument prüft, zeigt ein falscher Aufruf. Probier es aus: Setz statt `Product` den Typ `Order` ein, obwohl die Adresse ein Produkt liefert, oder lass das Typargument weg.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TsPlayground
+    title="Was prüft get<T>?"
+    code={`
+      interface Product { id: number; name: string; price: number }
+      interface Order { id: number; status: 'open' | 'paid' }
+
+      async function get<T>(path: string): Promise<T> {
+        const res = await fetch(path);
+        return res.json();
+      }
+
+      // Probier: get<Order>(…) oder ganz ohne <Product>
+      const product = await get<Product>('/api/products/3');
+      //    ^?
+    `}
+  />
+</div>
+
+Mit `get<Order>('/api/products/3')` kompiliert alles, obwohl Adresse und Typ nicht zusammenpassen. Ohne Typargument wird `T` zu `unknown`, weil es keinen Kandidaten gibt. Das ist sogar die ehrlichere Antwort.
+
+### Das Schema als Parameter
+
+Die Lösung kennst du aus [Generics in der Praxis](/typescript/generics-praxis/#laden-mit-prüfung): Der Client bekommt einen zweiten Parameter, der die Daten prüft. Mit Zod ist das ein Schema:
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+async function get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+  const res = await fetch(path);
+  return schema.parse(await res.json());
+}
+```
+
+Neu ist nur der Parametertyp `z.ZodType<T>`. Lies ihn als „ein Zod-Schema, das bei Erfolg einen Wert vom Typ `T` liefert“. Jedes Schema wie `z.object({ … })` passt dazu. Im Rumpf ruft `schema.parse` die Prüfung auf ([Runtime Safety](/typescript/runtime-safety/#parse-daten-oder-exception)). Passen die Daten, gibt `parse` sie als `T` zurück. Passen sie nicht, wirft `parse` einen `ZodError`. Das `any` aus `res.json()` landet nicht mehr im Ergebnis, denn `parse` nimmt `unknown` an und liefert `T`.
+
+### Woher T jetzt kommt
+
+Beim Aufruf übergibst du das Schema. Ein Typargument brauchst du nicht:
+
+```ts twoslash
+import { z } from 'zod';
+declare function get<T>(path: string, schema: z.ZodType<T>): Promise<T>;
+// ---cut---
+const ProductSchema = z.object({ id: z.number(), name: z.string(), price: z.number() });
+
+const product = await get('/api/products/3', ProductSchema);
+//    ^?
+```
+
+TypeScript legt den Typ von `ProductSchema` neben `z.ZodType<T>` und liest ab, was das Schema liefert: ein Objekt mit `id`, `name` und `price`. Das ist `T`. Der Editor zeigt die ausgeschriebene Form, weil `z.infer` den Typ ausrechnet. In den folgenden Beispielen ist `ProductSchema` als `z.ZodType<Product>` vorbereitet, deshalb steht dort kurz `Product`.
+
+Der Unterschied zur ersten Fassung: `T` kommt jetzt aus einem Argument, das zur Laufzeit etwas tut. Ruft jemand die falsche Adresse mit dem Produktschema auf, kompiliert das zwar auch. Aber die Prüfung schlägt im Browser fehl, statt falsche Daten weiterzureichen.
+
+### Fehlerfall: Typargument und Schema widersprechen sich
+
+Und wenn jemand aus Gewohnheit trotzdem ein Typargument schreibt?
+
+```ts twoslash
+// @errors: 2345
+import { z } from 'zod';
+declare function get<T>(path: string, schema: z.ZodType<T>): Promise<T>;
+interface Order { id: number; status: 'open' | 'paid' | 'shipped' | 'cancelled' }
+const ProductSchema = z.object({ id: z.number(), name: z.string(), price: z.number() });
+// ---cut---
+const order = await get<Order>('/api/products/3', ProductSchema);
+```
+
+Jetzt widersprechen sich Behauptung und Prüfung, und der Compiler merkt es. Mit `<Order>` legst du `T` fest, also muss das Schema ein `z.ZodType<Order>` sein. Das Produktschema liefert aber kein `status`. Die Meldung ist lang, die wichtige Zeile ist die letzte: `Property 'status' is missing`. Die Lösung: das Typargument weglassen. Das Schema bestimmt den Typ.
+
+<Callout type="interview" title="Im Interview: Ist get<T>(url) typsicher?">
+„Nein. `T` steht nur im Rückgabetyp, und `res.json()` liefert `any`. Das Typargument ist eine Type Assertion, die niemand prüft. Ich gebe dem Client ein Schema mit: `get(path, schema)`. Dann leitet TypeScript `T` aus dem Schema ab, und das Schema prüft die Antwort zur Laufzeit.“
+</Callout>
+
+## Fehlerbehandlung: vier Ebenen
+
+### Netzwerkfehler: fetch lehnt ab
+
+Unser `get` hat noch Lücken. Die erste Ebene ist das Netzwerk. Kommt gar keine Antwort, lehnt `fetch` sein Promise ab, laut MDN mit einem `TypeError`. Den Text bestimmt die Umgebung: Node 24 meldet `fetch failed`, Browser formulieren es anders. Ein abgebrochener Request lehnt mit einer `DOMException` namens `AbortError` ab (mehr unter [Für Fortgeschrittene](#abbrechen-und-timeouts)).
+
+Das fängst du mit `try`/`catch`. Im `catch` hat der Fehler unter `strict` den Typ `unknown`:
+
+```ts twoslash
+// @errors: 18046
+try {
+  await fetch('/api/products/3');
+} catch (e) {
+  console.log(e.message);
+}
+```
+
+`unknown` ist hier richtig, denn in JavaScript kann man alles werfen, nicht nur `Error`-Objekte. Die Option dahinter heißt `useUnknownInCatchVariables` und gehört seit 4.4 zu `strict` ([Asynchrone Funktionen](/typescript/async-funktionen/#fehler-abfangen-catch-und-unknown)). Vor dem Zugriff prüfst du also, etwa mit `e instanceof Error`.
+
+### HTTP-Fehler: res.ok prüfen
+
+Die zweite Ebene überrascht viele. Antwortet der Server mit 404 oder 500, lehnt `fetch` **nicht** ab. Für `fetch` ist das ein Erfolg, der Server hat ja geantwortet. MDN sagt es deutlich: Das Promise wird bei Fehlerstatus wie 404 nicht abgelehnt, du musst `Response.ok` oder `Response.status` selbst prüfen.
+
+```ts twoslash
+declare const res: Response;
+// ---cut---
+if (!res.ok) {
+  throw new Error(`HTTP ${res.status}`);
+}
+```
+
+`res.ok` ist `true` bei einem Status von 200 bis 299. Der Typ ist schlicht `boolean`, TypeScript erinnert dich nicht an die Prüfung. Du musst selbst daran denken, am besten genau einmal im Client.
+
+### Parse-Fehler: kein JSON
+
+Die dritte Ebene: Der Status ist in Ordnung, aber der Body ist kein JSON. Das passiert öfter, als man denkt. Ein Proxy liefert eine HTML-Anmeldeseite, ein Dev-Server antwortet auf eine falsch geschriebene API-Adresse mit der `index.html` der App, oder der Server schickt bei 204 gar keinen Body. Dann lehnt `res.json()` mit einem `SyntaxError` ab. In Node 24 ausprobiert:
+
+```text
+HTML statt JSON:  SyntaxError: Unexpected token '<', "<!DOCTYPE "... is not valid JSON
+leerer Body:      SyntaxError: Unexpected end of JSON input
+```
+
+Für TypeScript ist auch dieser Fehler im `catch` `unknown`. Mit `e instanceof SyntaxError` erkennst du ihn.
+
+### Validierungsfehler: falsche Form
+
+Die vierte Ebene ist das gültige JSON mit falscher Form, etwa eine `id` als String und ein fehlender Preis. Das fängt nur das Schema. `schema.parse` wirft dann einen `ZodError` mit einer Meldung pro Feld, Zod 4.6 schreibt dafür:
+
+```text
+✖ Invalid input: expected number, received string
+  → at id
+✖ Invalid input: expected number, received undefined
+  → at price
+```
+
+Ohne Schema käme dieses Objekt als `Product` durch, und der Fehler zeigte sich erst irgendwo auf der Seite, wenn `price` `undefined` ist.
+
+### Die vier Ebenen im Überblick
+
+| Ebene | Beispiel | Was passiert | So erkennst du es |
+|---|---|---|---|
+| Netzwerk | offline, Server aus, Abbruch | `fetch` lehnt ab | `catch`, `e instanceof TypeError` oder `DOMException` |
+| HTTP | 404, 500 | `fetch` erfüllt, `res.ok` ist `false` | `if (!res.ok)`, `res.status` |
+| Parse | HTML-Seite, leerer Body | `res.json()` lehnt ab | `catch`, `e instanceof SyntaxError` |
+| Validierung | `id` als String, Feld fehlt | `schema.parse` wirft | `ZodError` oder `safeParse` mit `success: false` |
+
+Die Reihenfolge ist wichtig, denn jede Ebene setzt die vorige voraus. Ohne Antwort gibt es keinen Status, ohne Erfolgsstatus ist der Body meist eine Fehlermeldung, und ohne JSON gibt es nichts zu prüfen.
+
+### Fehlerfall: json() vor res.ok
+
+Ein häufiger Fehler ist, den Body zu lesen, bevor man den Status prüft:
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+async function get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+  const res = await fetch(path);
+  const body: unknown = await res.json();
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return schema.parse(body);
+}
+```
+
+Der Compiler hat nichts dagegen. Aber antwortet der Server mit 500 und einer HTML-Fehlerseite, wirft schon `res.json()` einen `SyntaxError`. Im Log steht dann `Unexpected token '<'`, und die eigentliche Ursache, der Status 500, geht verloren. Deshalb gilt: erst `res.ok`, dann `json()`, dann das Schema. Genau so ist die Tabelle oben sortiert.
+
+## Result statt throw
+
+### Werfen: der Fehler steht nicht im Typ
+
+Unser `get` wirft jetzt bei jedem der vier Fehler. Das funktioniert, hat aber eine Schwäche, die du schon aus [Asynchrone Funktionen](/typescript/async-funktionen/#erwartete-fehler-als-wert-zurückgeben) kennst: `Promise<Product>` beschreibt nur den Erfolg. Ob und was die Funktion wirft, steht nirgends. Der Aufrufer kann das `try` vergessen, und der Compiler erinnert ihn nicht daran.
+
+Bei API-Aufrufen sind Fehler aber keine Ausnahme, sondern Alltag. Ein Produkt wurde gelöscht (404), der Zug fährt durch einen Tunnel (Netzwerk). Die Oberfläche soll darauf reagieren, nicht abstürzen. Deshalb geben viele Clients Fehler als **Wert** zurück.
+
+### Ein Result-Typ als Discriminated Union
+
+Zuerst beschreiben wir die vier Fehlerarten als Union. Jede Variante hat ein Feld `kind` mit einem eigenen Literal-Typ und genau die Daten, die zu ihr passen:
+
+```ts twoslash
+type ApiError =
+  | { kind: 'network'; message: string }
+  | { kind: 'http'; status: number }
+  | { kind: 'parse' }
+  | { kind: 'validation'; issues: string[] };
+```
+
+Ein HTTP-Fehler hat einen Status, ein Validierungsfehler eine Liste von Meldungen, ein Parse-Fehler braucht nichts weiter. Das ist eine Discriminated Union, `kind` ist die Diskriminante ([Discriminated Unions](/typescript/discriminated-unions/)).
+
+Darum legen wir den eigentlichen Result-Typ. Er ist generisch, weil die Daten je nach Endpunkt anders aussehen:
+
+```ts twoslash
+type ApiError =
+  | { kind: 'network'; message: string }
+  | { kind: 'http'; status: number }
+  | { kind: 'parse' }
+  | { kind: 'validation'; issues: string[] };
+// ---cut---
+type ApiResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: ApiError };
+```
+
+Ein `ApiResult<Product>` ist entweder ein Erfolg mit `data: Product` oder ein Fehler mit `error: ApiError`. Die Diskriminante ist hier `ok` mit den Literal-Typen `true` und `false` ([Auch Booleans gehen](/typescript/discriminated-unions/#auch-booleans-gehen-der-result-typ)). Manche Projekte nennen die Felder `value` statt `data` oder machen auch den Fehlertyp generisch (`Result<T, E>` in [Generische Typen](/typescript/generische-typen/)). Das Prinzip ist dasselbe.
+
+### Der vollständige Client
+
+Jetzt fügen wir alles zusammen. Jede Ebene aus dem vorigen Abschnitt bekommt ihre eigene Rückgabe:
+
+```ts twoslash
+import { z } from 'zod';
+type ApiError =
+  | { kind: 'network'; message: string }
+  | { kind: 'http'; status: number }
+  | { kind: 'parse' }
+  | { kind: 'validation'; issues: string[] };
+type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+// ---cut---
+async function fetchJson<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<ApiResult<T>> {
+  let res: Response;
+  try {
+    res = await fetch(path, init);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return { ok: false, error: { kind: 'network', message } };
+  }
+  if (!res.ok) return { ok: false, error: { kind: 'http', status: res.status } };
+
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    return { ok: false, error: { kind: 'parse' } };
+  }
+
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) {
+    return { ok: false, error: { kind: 'validation', issues: parsed.error.issues.map((i) => i.message) } };
+  }
+  return { ok: true, data: parsed.data };
+}
+```
+
+Das ist der längste Block der Lektion, aber jeder Teil ist dir schon begegnet. Gehen wir ihn von oben nach unten durch.
+
+`let res: Response` steht vor dem `try`, weil wir `res` danach brauchen. TypeScript erkennt, dass `res` nach dem `try`/`catch` sicher zugewiesen ist: Der `catch`-Zweig endet ja mit `return`. Im `catch` ist `e` `unknown`, deshalb die Prüfung mit `instanceof Error`. Danach kommt `res.ok`, danach `res.json()` in einem eigenen `try`. Dort steht `catch` ohne Variable, denn wir brauchen den Fehler nicht, nur die Information, dass kein JSON kam. Der dritte Parameter `init` reicht Methode, Header und Body an `fetch` weiter, damit derselbe Client auch `POST` kann.
+
+Zuletzt prüft das Schema, diesmal mit `safeParse` statt `parse`. `safeParse` wirft nicht, sondern liefert selbst ein Ergebnis mit `success` ([Runtime Safety](/typescript/runtime-safety/#safeparse-ein-ergebnis-statt-einer-exception)). So bleibt die Funktion dabei: Sie wirft nie, jeder Fehler kommt als `{ ok: false }` zurück.
+
+Der Compiler prüft dabei jede Rückgabe gegen `ApiResult<T>`. Ein Tippfehler wie `kind: 'htpp'` oder ein vergessenes `status` wäre ein Fehler.
+
+### Der Compiler erzwingt die Prüfung
+
+Was hat der Aufrufer davon? Er kann den Fehlerfall nicht übersehen:
+
+```ts twoslash
+// @errors: 2339
+import { z } from 'zod';
+interface Product { id: number; name: string; price: number }
+declare const ProductSchema: z.ZodType<Product>;
+type ApiError =
+  | { kind: 'network'; message: string }
+  | { kind: 'http'; status: number }
+  | { kind: 'parse' }
+  | { kind: 'validation'; issues: string[] };
+type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+declare function fetchJson<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<ApiResult<T>>;
+// ---cut---
+const result = await fetchJson('/api/products/3', ProductSchema);
+result.data;
+
+if (result.ok) {
+  console.log(result.data.name);
+}
+```
+
+Ohne Prüfung gibt es kein `data`, denn im Fehlerfall existiert das Feld nicht: TS2339. Erst `if (result.ok)` grenzt auf die Erfolgsvariante ein. Beim Werfen hätte der Compiler hier geschwiegen.
+
+Für den Fehlerfall schreibst du meist eine Funktion, die aus dem Fehler einen Text für die Oberfläche macht. Mit `switch` über `kind` kennt TypeScript in jedem Zweig die passenden Felder, etwa `status` nur bei `'http'`. Und es merkt, wenn ein Fall fehlt:
+
+```ts twoslash
+// @errors: 2366
+type ApiError =
+  | { kind: 'network'; message: string }
+  | { kind: 'http'; status: number }
+  | { kind: 'parse' }
+  | { kind: 'validation'; issues: string[] };
+// ---cut---
+function describe(error: ApiError): string {
+  switch (error.kind) {
+    case 'network': return 'Keine Verbindung';
+    case 'http': return `Serverfehler ${error.status}`;
+    case 'parse': return 'Antwort ist kein JSON';
+  }
+}
+```
+
+Der Fall `'validation'` fehlt. Weil der Rückgabetyp `string` ist und die Funktion in diesem Fall ohne `return` endet, meldet der Compiler TS2366. Kommt später eine fünfte Fehlerart dazu, etwa `'timeout'`, zeigt dir der Compiler jede Stelle, die sie noch nicht behandelt. Mehr dazu unter Exhaustiveness Checking in [Discriminated Unions](/typescript/discriminated-unions/#ein-neuer-zustand-exhaustiveness-checking).
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TsPlayground
+    title="Welcher Fall fehlt?"
+    libs="none"
+    code={`
+      type ApiError =
+        | { kind: 'network' } | { kind: 'http'; status: number }
+        | { kind: 'parse' } | { kind: 'validation'; issues: string[] };
+
+      function describe(error: ApiError): string {
+        switch (error.kind) {
+          case 'network': return 'Keine Verbindung';
+          case 'http': return \`Serverfehler \${error.status}\`;
+          case 'parse': return 'Antwort ist kein JSON';
+        }
+      }
+    `}
+  />
+</div>
+
+### Welche Ebene fängt den Fehler?
+
+In der Demo schickt ein simulierter Server verschiedene Antworten. Vergleiche den naiven Client `get<T>` mit dem geprüften `fetchJson`: Wo bleibt der Fehler hängen, und was kommt beim Aufrufer an?
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <SchichtenPlayground />
+</div>
+
+Achte auf zwei Dinge. Beim naiven Client ist der Typ immer `Product`, egal was ankommt. Bei 404 und bei der falschen Form liefert er stillschweigend ein falsches Objekt, bei 500 wirft er einen `SyntaxError`, der den Status verschweigt. Beim geprüften Client ist der Typ immer `ApiResult<Product>`, und jeder Fehler landet in genau einer Variante.
+
+### Werfen oder Result?
+
+Beide Stile sind verbreitet. Stell die Aufrufer nebeneinander:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Werfen <span>Fehler laufen nach oben</span></p>
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+declare function loadProduct(id: number): Promise<Product>;
+declare function showProduct(p: Product): void;
+declare function showError(text: string): void;
+// ---cut---
+try {
+  const product = await loadProduct(3);
+  showProduct(product);
+} catch (e) {
+  showError(e instanceof Error ? e.message : 'Fehler');
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Result <span>Fehler sind ein Wert</span></p>
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+type ApiError = { kind: 'network'; message: string } | { kind: 'http'; status: number } | { kind: 'parse' } | { kind: 'validation'; issues: string[] };
+type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+declare function loadProduct(id: number): Promise<ApiResult<Product>>;
+declare function showProduct(p: Product): void;
+declare function showError(text: string): void;
+declare function describe(error: ApiError): string;
+// ---cut---
+const result = await loadProduct(3);
+if (result.ok) {
+  showProduct(result.data);
+} else {
+  showError(describe(result.error));
+}
+```
+
+</div>
+</div>
+
+Links muss der Aufrufer wissen, dass `loadProduct` wirft, und im `catch` ist der Fehler `unknown`. Rechts steht alles im Typ: Ohne `if` kommt er nicht an `data`, und `error` hat einen genauen Typ.
+
+| Kriterium | Werfen (`Promise<T>`) | Result (`Promise<ApiResult<T>>`) |
+|---|---|---|
+| Fehler im Typ sichtbar | nein | ja, mit allen Varianten |
+| Typ im Fehlerfall | `unknown` im `catch` | `ApiError` |
+| Vergessene Behandlung | fällt erst zur Laufzeit auf | Compilerfehler beim Zugriff auf `data` |
+| Code beim Aufrufer | kurz, ein `try` kann viele Aufrufe umfassen | ein `if` pro Aufruf |
+| Passt gut zu | unerwarteten Fehlern, die eine Fehlerseite oder ein globaler Handler fängt | erwartbaren Fehlern, auf die die Oberfläche reagiert |
+
+Eine verbreitete Aufteilung: Der API-Client gibt ein Result zurück, weil Netzwerk- und HTTP-Fehler bei API-Aufrufen erwartbar sind. Echte Programmierfehler, etwa ein `TypeError` in deinem eigenen Code, werden weiter geworfen und landen in einer allgemeinen Fehlerbehandlung. Wichtig ist nur, dass eine Funktion bei einem Stil bleibt (siehe [Typische Fehler](#result-und-throw-mischen)).
+
+<Callout type="interview" title="Im Interview: Exceptions oder Result-Typ für API-Fehler?">
+„Für API-Aufrufe nehme ich gern einen Result-Typ: `{ ok: true; data: T } | { ok: false; error: ApiError }`. Dann steht der Fehler im Typ, der Compiler zwingt den Aufrufer zur Prüfung, und `ApiError` unterscheidet Netzwerk, HTTP, Parse und Validierung. Für unerwartete Programmierfehler bleibe ich bei Exceptions.“
+</Callout>
+
+### Praxis: ein kleiner Shop-Client
+
+Auf `fetchJson` bauen die Funktionen für die einzelnen Endpunkte auf. Jede ist ein Einzeiler und kennt ihre Adresse, ihren Request-Typ und ihr Schema:
+
+```ts twoslash
+import { z } from 'zod';
+interface Product { id: number; name: string; price: number }
+interface CartItem { productId: number; quantity: number }
+interface Order { id: number; items: CartItem[]; subtotal: number; shipping: number; status: 'open' | 'paid' | 'shipped' | 'cancelled' }
+interface CreateOrderRequest { items: CartItem[]; couponCode?: string }
+declare const ProductSchema: z.ZodType<Product>;
+declare const OrderSchema: z.ZodType<Order>;
+type ApiError =
+  | { kind: 'network'; message: string }
+  | { kind: 'http'; status: number }
+  | { kind: 'parse' }
+  | { kind: 'validation'; issues: string[] };
+type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+declare function fetchJson<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<ApiResult<T>>;
+// ---cut---
+export const shopApi = {
+  getProduct: (id: number) => fetchJson(`/api/products/${id}`, ProductSchema),
+  createOrder: (input: CreateOrderRequest) =>
+    fetchJson('/api/orders', OrderSchema, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }),
+};
+
+const created = await shopApi.createOrder({ items: [{ productId: 3, quantity: 2 }] });
+//    ^?
+```
+
+Hier treffen beide Richtungen zusammen. Den Request prüft der Compiler über den Parameter `input: CreateOrderRequest`. Die Response prüft `OrderSchema` zur Laufzeit, und daraus leitet TypeScript `ApiResult<Order>` ab. Kein Typargument, kein `as`. Der Rest der App ruft `shopApi.getProduct(3)` auf und kennt weder URLs noch `fetch`.
+
+## Pagination
+
+### Eine Seite als generischer Typ
+
+Listen liefert der Server in Seiten. Eine Produktliste hat Einträge und Angaben zur Seite. Den Typ dafür kennst du als `Paginated<T>` aus [Generische Typen](/typescript/generische-typen/#generische-type-aliases). Für den Client brauchen wir zusätzlich ein Schema, und zwar eines, das für jeden Eintragstyp funktioniert:
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+interface Page<T> {
+  items: T[];
+  page: number;
+  pageSize: number;
+  total: number;
+}
+
+function pageOf<T>(item: z.ZodType<T>): z.ZodType<Page<T>> {
+  return z.object({
+    items: z.array(item),
+    page: z.number().int(),
+    pageSize: z.number().int(),
+    total: z.number().int(),
+  });
+}
+```
+
+`pageOf` ist eine Funktion, die ein Schema baut. Sie bekommt das Schema für einen Eintrag und liefert das Schema für eine ganze Seite. Der Rückgabetyp `z.ZodType<Page<T>>` verbindet beides: Wer `pageOf` ein Schema für `T` gibt, bekommt ein Schema für `Page<T>`. Der Compiler prüft dabei, dass das gebaute `z.object` wirklich zu `Page<T>` passt. Ein vergessenes `total` wäre ein Fehler.
+
+Beim Aufruf setzt TypeScript alles von selbst zusammen:
+
+```ts twoslash
+import { z } from 'zod';
+interface Product { id: number; name: string; price: number }
+declare const ProductSchema: z.ZodType<Product>;
+interface Page<T> { items: T[]; page: number; pageSize: number; total: number }
+declare function pageOf<T>(item: z.ZodType<T>): z.ZodType<Page<T>>;
+type ApiError =
+  | { kind: 'network'; message: string }
+  | { kind: 'http'; status: number }
+  | { kind: 'parse' }
+  | { kind: 'validation'; issues: string[] };
+type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+declare function fetchJson<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<ApiResult<T>>;
+// ---cut---
+const result = await fetchJson('/api/products?page=2', pageOf(ProductSchema));
+//    ^?
+```
+
+Lies den Typ von innen nach außen: Einträge vom Typ `Product`, in einer `Page`, in einem `ApiResult`. Das Schema prüft jeden einzelnen Eintrag. Ist das dritte Produkt kaputt, nennt die Meldung den Pfad, zum Beispiel `items.2.price`.
+
+### Offset oder Cursor
+
+Es gibt zwei verbreitete Arten, Seiten zu bilden. Bei **Offset-Pagination** fragst du nach einer Seitennummer (`?page=2`) und bekommst die Gesamtzahl mit, wie oben. Bei **Cursor-Pagination** schickt der Server statt einer Nummer einen Zeiger auf die nächste Seite. Ist er `null`, ist die Liste zu Ende:
+
+```ts twoslash
+interface CursorPage<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+```
+
+Der Typ `string | null` ist hier die ganze Logik: Solange ein String kommt, gibt es eine weitere Seite. `null` heißt „fertig“. Weil `strictNullChecks` zu `strict` gehört, musst du diesen Fall prüfen, bevor du den Cursor weitergibst.
+
+| Merkmal | Offset (`Page<T>`) | Cursor (`CursorPage<T>`) |
+|---|---|---|
+| Anfrage | `?page=2&pageSize=20` | `?cursor=abc123` |
+| Ende erkennen | `page * pageSize >= total` | `nextCursor === null` |
+| Direkt zu Seite 7 springen | ja | nein |
+| Neue Einträge während des Blätterns | können Einträge verschieben oder doppeln | stabil, der Cursor zeigt auf eine feste Stelle |
+
+### Fehlerfall: alle Seiten in einer Schleife
+
+Für einen Export sollen alle Bestellungen geladen werden, Seite für Seite, bis der Cursor `null` ist. Der naheliegende Code löst einen merkwürdigen Fehler aus:
+
+```ts twoslash
+// @errors: 7022
+import { z } from 'zod';
+interface Order { id: number; status: 'open' | 'paid' | 'shipped' | 'cancelled' }
+declare const OrderSchema: z.ZodType<Order>;
+interface CursorPage<T> { items: T[]; nextCursor: string | null }
+declare function cursorPageOf<T>(item: z.ZodType<T>): z.ZodType<CursorPage<T>>;
+type ApiError =
+  | { kind: 'network'; message: string }
+  | { kind: 'http'; status: number }
+  | { kind: 'parse' }
+  | { kind: 'validation'; issues: string[] };
+type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+declare function fetchJson<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<ApiResult<T>>;
+// ---cut---
+async function loadAllOrders(): Promise<Order[]> {
+  const all: Order[] = [];
+  let cursor: string | null = null;
+  do {
+    const result = await fetchJson(`/api/orders?cursor=${cursor ?? ''}`, cursorPageOf(OrderSchema));
+    if (!result.ok) throw new Error(`Laden fehlgeschlagen: ${result.error.kind}`);
+    all.push(...result.data.items);
+    cursor = result.data.nextCursor;
+  } while (cursor !== null);
+  return all;
+}
+```
+
+`result` soll `any` sein? Der Grund ist ein Kreis. Um den Typ von `result` zu bestimmen, muss TypeScript den Aufruf auswerten, und der benutzt `cursor`. Welchen Typ `cursor` dort hat, hängt in einer Schleife aber davon ab, was in der vorigen Runde zugewiesen wurde, nämlich `result.data.nextCursor`. Der Typ von `result` hängt also von sich selbst ab. Statt endlos zu rechnen, gibt TypeScript auf und meldet TS7022 (in 6.0 und in `tsc` 7.1 gleich).
+
+Die Lösung ist eine Annotation, die den Kreis unterbricht:
+
+```ts twoslash
+import { z } from 'zod';
+interface Order { id: number; status: 'open' | 'paid' | 'shipped' | 'cancelled' }
+declare const OrderSchema: z.ZodType<Order>;
+interface CursorPage<T> { items: T[]; nextCursor: string | null }
+declare function cursorPageOf<T>(item: z.ZodType<T>): z.ZodType<CursorPage<T>>;
+type ApiError =
+  | { kind: 'network'; message: string }
+  | { kind: 'http'; status: number }
+  | { kind: 'parse' }
+  | { kind: 'validation'; issues: string[] };
+type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+declare function fetchJson<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<ApiResult<T>>;
+let cursor: string | null = null;
+// ---cut---
+const result: ApiResult<CursorPage<Order>> = await fetchJson(
+  `/api/orders?cursor=${cursor ?? ''}`,
+  cursorPageOf(OrderSchema),
+);
+```
+
+Jetzt steht der Typ von `result` fest, ohne dass TypeScript den Aufruf dafür auswerten muss, und der Rest der Schleife kompiliert. Merk dir das Muster: Meldet TypeScript TS7022 in einer Schleife, hilft fast immer eine Annotation an der Variablen aus der Meldung.
+
+## Unvollständige Daten
+
+### Optionale Felder: das Feld fehlt
+
+Echte APIs liefern selten jedes Feld in jedem Fall. Manche Produkte haben eine Beschreibung, andere nicht. Fehlt das Feld im JSON ganz, beschreibst du es mit `.optional()`:
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+const ProductSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  description: z.string().optional(),
+});
+type Product = z.infer<typeof ProductSchema>;
+//   ^?
+```
+
+Aus `.optional()` wird im Typ `description?: string | undefined`, ein optionales Feld ([Objekte typisieren](/typescript/objekte-typisieren/)). Zod lässt die Antwort durch, wenn `description` fehlt oder ein String ist. Kommt aber `"description": null`, schlägt die Prüfung fehl. Für Zod ist `null` nicht dasselbe wie „fehlt“.
+
+### null vom Backend
+
+Viele Backends schreiben ein leeres Feld nicht weg, sondern als `null`. Das liegt auch an JSON selbst: JSON kennt `null`, aber kein `undefined`. `JSON.stringify({ a: undefined, b: null })` ergibt `{"b":null}`, das Feld `a` verschwindet. Ein Rabattpreis, den es nicht immer gibt, kommt deshalb oft so an: `"discountPrice": null`.
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+const ProductSchema = z.object({
+  id: z.number(),
+  discountPrice: z.number().nullable(),
+  note: z.string().nullish(),
+});
+type Product = z.infer<typeof ProductSchema>;
+//   ^?
+```
+
+`.nullable()` heißt: Das Feld ist immer da, darf aber `null` sein. Im Typ steht `number | null`, ohne Fragezeichen. `.nullish()` erlaubt beides, fehlen und `null`. Welche Variante richtig ist, entscheidet der Vertrag mit dem Backend. Wenn du es nicht genau weißt, ist `.nullish()` die tolerante Wahl.
+
+| Im JSON | Zod | Typ in TypeScript |
+|---|---|---|
+| Feld fehlt manchmal | `.optional()` | `description?: string \| undefined` |
+| Feld ist immer da, manchmal `null` | `.nullable()` | `discountPrice: number \| null` |
+| fehlt oder `null` | `.nullish()` | `note?: string \| null \| undefined` |
+| fehlt, soll aber einen Wert haben | `.default(…)` | `tags: string[]` |
+
+### Fehlerfall: ehrlicher Typ, strenger Compiler
+
+Sobald der Typ ehrlich sagt, dass ein Wert fehlen kann, verlangt der Compiler, dass du damit umgehst:
+
+```ts twoslash
+// @errors: 18048 18047
+interface Product { id: number; name: string; description?: string; discountPrice: number | null }
+declare const product: Product;
+// ---cut---
+const length = product.description.length;
+const label = product.discountPrice.toFixed(2);
+```
+
+Das ist kein Hindernis, sondern der Gewinn. Mit dem alten Interface ohne Fragezeichen und ohne `null` hätte der Code kompiliert und im Browser geworfen. Jetzt behandelst du den Fall dort, wo er auftritt, etwa mit `product.description ?? ''` oder `if (product.discountPrice !== null)` ([Assertion Functions und Nullability](/typescript/assertion-nullability/)).
+
+### Defaults an der Grenze
+
+Manchmal hat ein fehlender Wert eine klare Bedeutung. Fehlt die Liste der Schlagwörter, heißt das: keine Schlagwörter. Dann ist es besser, den Standardwert **einmal** beim Prüfen einzusetzen, statt in jeder Komponente `product.tags ?? []` zu schreiben:
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+const ProductSchema = z.object({
+  id: z.number(),
+  tags: z.array(z.string()).default([]),
+});
+type Product = z.infer<typeof ProductSchema>;
+//   ^?
+```
+
+Mit `.default([])` ist `tags` im Ergebnis immer ein Array, und der Typ sagt das auch: kein Fragezeichen, kein `undefined`. Der Rest der App muss sich um den fehlenden Fall nicht mehr kümmern. Das ist die Idee „an der Grenze normalisieren“: Unordentliche Serverdaten werden einmal beim Hereinkommen aufgeräumt, danach arbeitet der Code mit sauberen Typen.
+
+Eine Falle: `.default()` greift nur, wenn das Feld fehlt, nicht bei `null`. Kommt `"tags": null`, schlägt die Prüfung fehl (mit Zod 4.6 ausprobiert). Soll auch `null` zum Standardwert werden, kombinierst du `.nullish()` mit einer Umwandlung: `z.array(z.string()).nullish().transform((v) => v ?? [])`. Probier die Varianten in der Demo aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <FeldPlayground />
+</div>
+
+### Teilantworten
+
+Manche APIs liefern auf Wunsch nur ausgewählte Felder, etwa für eine schnelle Vorschauliste: `/api/products?fields=id,name`. Dafür brauchst du kein neues Schema von Hand. Zod kann aus einem Objekt-Schema einzelne Felder herausnehmen, so wie `Pick` bei Typen ([Utility Types für Objekte](/typescript/utility-objekte/)):
+
+```ts twoslash
+import { z } from 'zod';
+const ProductSchema = z.object({ id: z.number(), name: z.string(), price: z.number() });
+// ---cut---
+const ProductPreviewSchema = ProductSchema.pick({ id: true, name: true });
+type ProductPreview = z.infer<typeof ProductPreviewSchema>;
+//   ^?
+```
+
+`pick` bekommt ein Objekt mit den gewünschten Feldern und liefert ein neues Schema, das nur diese prüft. Typ und Prüfung bleiben mit dem vollen Produktschema verbunden: Ändert sich `name` dort, ändert es sich auch hier. Das Gegenstück heißt `omit`, für Antworten, in denen alle Felder optional sein dürfen, gibt es `partial`.
+
+<Callout type="interview" title="Im Interview: Wie gehst du mit unvollständigen API-Daten um?">
+„Ich bilde den echten Vertrag im Schema ab: `.optional()` für Felder, die fehlen können, `.nullable()` für `null`. Wo ein fehlender Wert eine klare Bedeutung hat, setze ich mit `.default()` einmal an der Grenze einen Standard. Danach hat der Rest der App ehrliche Typen, und der Compiler erinnert an jeden Fall, der noch fehlen kann.“
+</Callout>
+
+## Was zur Laufzeit bleibt
+
+Was vom ganzen Client übrig bleibt, zeigt die Ausgabe des Compilers. Links der TypeScript-Code mit beiden Fassungen, rechts das JavaScript, das `tsc` 7.1 daraus macht:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">TypeScript <span>was der Compiler sieht</span></p>
+
+```ts
+import { z } from 'zod';
+const ProductSchema = z.object({ id: z.number(), name: z.string(), price: z.number() });
+type Product = z.infer<typeof ProductSchema>;
+
+async function getUnchecked<T>(path: string): Promise<T> {
+  const res = await fetch(path);
+  return res.json();
+}
+async function get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+  const res = await fetch(path);
+  return schema.parse(await res.json());
+}
+
+export const a = await getUnchecked<Product>('/api/products/3');
+export const b = await get('/api/products/3', ProductSchema);
+```
+
+</div>
+<div>
+<p className="pair-label">JavaScript <span>Ausgabe von tsc 7.1</span></p>
+
+```js
+import { z } from 'zod';
+const ProductSchema = z.object({ id: z.number(), name: z.string(), price: z.number() });
+async function getUnchecked(path) {
+    const res = await fetch(path);
+    return res.json();
+}
+async function get(path, schema) {
+    const res = await fetch(path);
+    return schema.parse(await res.json());
+}
+export const a = await getUnchecked('/api/products/3');
+export const b = await get('/api/products/3', ProductSchema);
+```
+
+</div>
+</div>
+
+Von `getUnchecked<Product>` bleibt nur `getUnchecked('/api/products/3')`. Das `<Product>` ist weg, und mit ihm jede Spur einer Prüfung. Der Typ `Product` verschwindet ebenfalls. Was bleibt, sind Werte: das Schema-Objekt `ProductSchema` und der Aufruf `schema.parse`. Genau deshalb muss die Prüfung ein Wert sein. Ein Typ kann zur Laufzeit nichts prüfen, weil es ihn dann nicht mehr gibt.
+
+Dasselbe gilt für `ApiResult` und `ApiError`. Die Typen verschwinden, aber die Objekte `{ ok: false, error: { kind: 'http', status: 404 } }` sind normales JavaScript und existieren im Browser. Deshalb funktioniert `if (result.ok)` zur Laufzeit genauso wie beim Build.
+
+## Typische Fehler
+
+### Fehler im catch verschlucken
+
+Um den Compiler und die Konsole ruhig zu halten, schreiben manche:
+
+```ts twoslash
+interface Product { id: number; name: string; price: number }
+// ---cut---
+async function loadProducts(): Promise<Product[]> {
+  try {
+    const res = await fetch('/api/products');
+    return await res.json();
+  } catch {
+    return [];
+  }
+}
+```
+
+Der Typ ist zufrieden, und die Seite stürzt nicht ab. Aber ist der Server nicht erreichbar, zeigt der Shop „Keine Produkte gefunden“, als wäre das Sortiment leer. Der Nutzer kann nicht unterscheiden, ob es keine Produkte gibt oder ob gerade etwas kaputt ist. Und `res.ok` wird gar nicht geprüft: Bei 404 mit JSON-Body kommt `{ "error": … }` als „Produktliste“ zurück. Besser ist ein `ApiResult<Product[]>`. Dann kann die Oberfläche „Keine Produkte“ und „Verbindung fehlgeschlagen“ unterschiedlich anzeigen.
+
+### Result und throw mischen
+
+Eine Funktion verspricht ein Result, wirft aber trotzdem:
+
+```ts twoslash
+import { z } from 'zod';
+type ApiError = { kind: 'network'; message: string } | { kind: 'http'; status: number } | { kind: 'parse' } | { kind: 'validation'; issues: string[] };
+type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError };
+// ---cut---
+async function fetchJson<T>(path: string, schema: z.ZodType<T>): Promise<ApiResult<T>> {
+  const res = await fetch(path);
+  if (!res.ok) return { ok: false, error: { kind: 'http', status: res.status } };
+  return { ok: true, data: schema.parse(await res.json()) };
+}
+```
+
+Der Compiler ist zufrieden, aber diese Fassung wirft gleich dreimal: `fetch` bei Netzwerkfehlern, `res.json()` bei HTML, `schema.parse` bei falscher Form. Der Aufrufer prüft brav `result.ok` und schreibt kein `try`, weil der Typ sagt, Fehler kämen als Wert. Genau die Fehler, die am häufigsten vorkommen, laufen dann ungefangen durch. TypeScript kann nicht prüfen, ob eine Funktion wirft. Achte im Code-Review darauf: In einer Funktion mit Result-Rückgabe gehört jeder Aufruf, der werfen kann, in ein `try`, und statt `parse` steht `safeParse`.
+
+### Den Fehler im catch als Error behandeln
+
+```ts twoslash
+async function load(path: string) {
+  try {
+    return await fetch(path);
+  } catch (e) {
+    const error = e as Error;
+    console.log(error.message);
+  }
+}
+```
+
+Das `as Error` bringt den Compiler zum Schweigen, prüft aber nichts. Wirft irgendwo jemand einen String oder ein eigenes Objekt, ist `error.message` `undefined`. Im `catch` prüfst du mit `instanceof`, so wie im vollständigen Client oben. Ausführlich in [Asynchrone Funktionen](/typescript/async-funktionen/#unknown-prüfen-statt-error-annehmen).
+
+## Für Fortgeschrittene
+
+### Abbrechen und Timeouts
+
+Ein Request, der nie antwortet, blockiert die Oberfläche. Mit einem `AbortSignal` kannst du ihn abbrechen. Das Signal gibst du in `RequestInit` mit, Typ `AbortSignal`. Für ein Zeitlimit gibt es `AbortSignal.timeout`:
+
+```ts twoslash
+const res = await fetch('/api/products', { signal: AbortSignal.timeout(5000) });
+```
+
+Nach 5000 Millisekunden bricht `fetch` ab und lehnt sein Promise ab. Will der Nutzer selbst abbrechen, etwa weil er die Seite wechselt, nimmst du einen `AbortController` und rufst `controller.abort()` auf. Beides kombiniert `AbortSignal.any([…])`. Laut MDN sind `AbortSignal.timeout` und `AbortSignal.any` in allen aktuellen Browsern verfügbar.
+
+Im `catch` unterscheidest du die Gründe am Namen. Beide sind `DOMException`, eine Unterklasse von `Error`:
+
+```ts twoslash
+declare function loadWithTimeout(): Promise<Response>;
+// ---cut---
+try {
+  await loadWithTimeout();
+} catch (e) {
+  if (e instanceof DOMException && e.name === 'TimeoutError') {
+    console.log('Server antwortet nicht');
+  } else if (e instanceof DOMException && e.name === 'AbortError') {
+    console.log('Abgebrochen');
+  }
+}
+```
+
+In Node 24 ausprobiert: Das Zeitlimit liefert `TimeoutError` („The operation was aborted due to timeout“), `abort()` liefert `AbortError`. Im Typ steht der Name nur als `string`, deshalb der Vergleich mit dem Text. Für den Client von oben heißt das: `ApiError` bekommt eine weitere Variante, zum Beispiel `{ kind: 'timeout' }`, und im ersten `catch` prüfst du sie vor dem allgemeinen Netzwerkfehler. Der `switch` in `describe` meldet dir dann, wo der neue Fall noch fehlt.
+
+<Deeper title="Ein Schema ohne Zod">
+
+`fetchJson` hängt mit `z.ZodType<T>` an Zod. Willst du die Bibliothek austauschbar halten, beschreibst du nur, was der Client wirklich braucht, als eigenes Interface:
+
+```ts twoslash
+import { z } from 'zod';
+// ---cut---
+interface Schema<T> {
+  parse(data: unknown): T;
+}
+
+declare function get<T>(path: string, schema: Schema<T>): Promise<T>;
+
+const ProductSchema = z.object({ id: z.number(), name: z.string() });
+const product = await get('/api/products/3', ProductSchema);
+//    ^?
+```
+
+Ein Zod-Schema hat eine Methode `parse`, die `unknown` annimmt und die geprüften Daten liefert. Durch Structural Typing passt es deshalb ohne Anpassung zu `Schema<T>` ([Structural Typing](/typescript/structural-typing/)). Genauso passt ein Objekt mit einer handgeschriebenen `parse`-Funktion oder ein Schema einer anderen Bibliothek mit derselben Methode. Das ist dasselbe Muster wie der Parser-Parameter `(data: unknown) => T` in [Generics in der Praxis](/typescript/generics-praxis/#laden-mit-prüfung), nur als Objekt.
+
+</Deeper>
+
+## Wie es weitergeht
+
+- **Zustände in der Oberfläche:** Aus `ApiResult` wird ein Ladezustand mit `loading`, `success` und `error`. Wie man ihn als Discriminated Union modelliert und mit Reducern ändert, zeigt [Typsicheres State Management](/typescript/state-management/).
+- **Formulare und Modelle:** Request-Typen aus Formularwerten bauen, Create- und Update-Modelle trennen in [Formulare und Datenmodelle](/typescript/formulare-datenmodelle/).
+- **Schemas vertiefen:** `parse`, `safeParse`, Umwandlungen und Fehlermeldungen von Zod in [Runtime Safety](/typescript/runtime-safety/).
+- **Generische Bausteine:** Repositories und Services auf Basis eines Parsers in [Generics in der Praxis](/typescript/generics-praxis/).

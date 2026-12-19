@@ -17,7 +17,9 @@ const [topic, slug] = arg.split('/');
 const dir = path.join(root, 'src', 'content', 'lessons', topic);
 const files = slug ? [`${slug}.mdx`] : fs.readdirSync(dir).filter((f) => f.endsWith('.mdx'));
 
-const twoslasher = createTwoslasher({ compilerOptions: twoslashCompilerOptions });
+// Eine Instanz pro Lektion: Twoslash teilt sein virtuelles Dateisystem zwischen Aufrufen, sonst stören sich
+// gleichnamige Dateien (`// @filename: cart.ts`) aus verschiedenen Lektionen.
+const newTwoslasher = () => createTwoslasher({ compilerOptions: twoslashCompilerOptions });
 const opts = { handbookOptions: { noStaticSemanticInfo: true } };
 
 const dedent = (s) => {
@@ -53,6 +55,7 @@ let failed = 0;
 let checked = 0;
 let skipped = 0;
 for (const f of files) {
+  const twoslasher = newTwoslasher();
   const src = fs.readFileSync(path.join(dir, f), 'utf8');
   const fm = src.match(/^---\n([\s\S]*?)\n---\n/);
   const blocks = [...(fm ? frontmatterCode(YAML.parse(fm[1])) : []), ...fences(fm ? src.slice(fm[0].length) : src)];
