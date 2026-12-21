@@ -14,6 +14,168 @@ cheatsheet:
   - 'Retry nur bei vorübergehenden Fehlern (Netzwerk, 429, 5xx), nur bei idempotenten Anfragen, mit Obergrenze und wachsender Wartezeit (Backoff).'
   - 'Interview: **Debounce** ruft erst nach einer Pause auf (Suche, Autosave). **Throttle** ruft höchstens einmal pro Intervall auf, auch während es weitergeht (Scroll, Mausbewegung).'
   - 'Lade-Zustand als ein Objekt mit `status` (`idle`, `loading`, `success`, `error`) statt mehrerer Booleans. So gibt es keine unmöglichen Kombinationen.'
+notes:
+  - point: 'Abhängige Anfragen wartest du nacheinander ab, unabhängige startest du gleichzeitig mit `Promise.all`.'
+    explain: 'Im Alltag mischt sich das: erst die Bestellung, dann Produkt und Bewertungen parallel. Wartezeit sparst du nur bei den unabhängigen Teilen.'
+    code:
+      lang: js
+      code: |
+        const wait = (ms, v) =>
+          new Promise((r) => setTimeout(() => r(v), ms));
+        const order =
+          await wait(20, { id: 101, productId: 7 });
+        const [product, reviews] = await Promise.all([
+          wait(20, { id: order.productId,
+            name: 'Keyboard' }),
+          wait(20, [5, 4]),
+        ]);
+        console.log(product.name, reviews.length);
+        // Keyboard 2
+  - point: '`Promise.all` lehnt beim ersten Fehler ab. Optionale Teile gehören in `Promise.allSettled`.'
+    explain: 'Fällt ein unwichtiger Teil aus, soll nicht die ganze Seite eine Fehlerseite zeigen. Trenne Pflicht und optional: Pflichtteile prüfen, bei optionalen einen Ersatzwert nehmen.'
+    code:
+      lang: js
+      code: |
+        const ok = (ms, v) =>
+          new Promise((r) => setTimeout(r, ms, v));
+        const fail = (ms, m) => new Promise((_, rej) =>
+          setTimeout(rej, ms, new Error(m)));
+        const [product, reviews] =
+          await Promise.allSettled([
+            ok(10, 'Keyboard'), fail(20, 'reviews 503'),
+          ]);
+        const list = reviews.status === 'fulfilled'
+          ? reviews.value : [];
+        console.log(product.value, list); // Keyboard []
+  - point: 'Eine **Race Condition** im Suchfeld: Eine ältere Antwort kommt nach einer neueren an und überschreibt sie.'
+    explain: 'JavaScript führt nie zwei Funktionen gleichzeitig aus. Aber die Anfragen laufen gleichzeitig beim Server, und die Antworten kommen in der Reihenfolge, in der sie fertig werden. Nach dem `await` macht jede Funktion einfach weiter, und die letzte gewinnt.'
+    code:
+      lang: js
+      code: |
+        const load = (q, ms) => new Promise((r) =>
+          setTimeout(r, ms, 'Treffer für ' + q));
+        async function onInput(q, ms) {
+          const result = await load(q, ms);
+          console.log('Liste zeigt:', result);
+        }
+        onInput('k', 40);
+        onInput('key', 10);
+        // Treffer für key, dann Treffer für k
+  - point: 'Gegen die Race Condition hilft eine **Request-ID**: Nur die neueste Antwort darf die Anzeige setzen.'
+    explain: 'Jeder Aufruf zieht eine Nummer und prüft **nach** dem `await`, ob er noch der neueste ist. Der Zähler liegt außerhalb der Funktion. Das funktioniert mit jedem Promise, die alte Anfrage läuft aber weiter.'
+    code:
+      lang: js
+      code: |
+        const load = (q, ms) => new Promise((r) =>
+          setTimeout(r, ms, 'Treffer für ' + q));
+        let latestId = 0;
+        async function onInput(q, ms) {
+          const id = ++latestId;
+          const result = await load(q, ms);
+          if (id !== latestId) return; // veraltet
+          console.log('Liste zeigt:', result);
+        }
+        onInput('k', 40);
+        onInput('key', 10); // Liste zeigt: Treffer für key
+  - point: 'Oder du brichst die alte Anfrage mit einem `AbortController` ab und zeigst den `AbortError` nicht an.'
+    explain: 'Vor jeder neuen Anfrage rufst du `abort()` auf der vorigen auf. Ein Abbruch ist gewollt und keine Fehlermeldung wert, darum prüfst du den Namen. Er beendet nur das Warten im Browser, die Anfrage kann den Server schon erreicht haben. `fetchJson` steht für einen Helfer, der `fetch`, `res.ok` und `res.json()` zusammenfasst.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        let controller;
+        async function onInput(q) {
+          controller?.abort(); // alte Suche abbrechen
+          controller = new AbortController();
+          try {
+            show(await fetchJson(`/api/search?q=${q}`,
+              { signal: controller.signal }));
+          } catch (err) {
+            if (err.name !== 'AbortError') showError(err);
+          }
+        }
+  - point: '`fetch` hat keine Timeout-Option: `AbortSignal.timeout(ms)` bricht nach `ms` mit einem `TimeoutError` ab.'
+    explain: 'Hängt der Server, bleibt das Promise sonst pending. Für Timeout **und** Abbruch durch den Nutzer kombiniert `AbortSignal.any([...])` beide Signale. Ein `Promise.race` gegen einen Timer liefert zwar rechtzeitig einen Fehler, die Anfrage läuft aber weiter.'
+    code:
+      lang: js
+      code: |
+        const signal = AbortSignal.timeout(20);
+        const server = new Promise((resolve, reject) => {
+          setTimeout(resolve, 50); // Server hängt
+          signal.addEventListener('abort', () =>
+            reject(signal.reason));
+        });
+        server.catch((err) => console.log(err.name));
+        // TimeoutError
+        // Mit Abbruch durch den Nutzer zusammen:
+        // AbortSignal.any([controller.signal, signal])
+  - point: 'Ein Retry lohnt nur bei vorübergehenden Fehlern: Netzwerkfehler, 429 und 5xx.'
+    explain: 'Die Wartezeit wächst mit jedem Versuch (Backoff). Nur idempotente Anfragen wiederholen (GET, PUT, DELETE), sonst entsteht eine Bestellung doppelt. Und eine Obergrenze setzen. 400 und 404 werden beim zweiten Mal nicht besser.'
+    code:
+      lang: js
+      code: |
+        const again = (s) => s === 429 || s >= 500;
+        async function withRetry(request, delay = 10) {
+          for (let i = 1; i <= 3; i++) {
+            const res = await request();
+            if (res.ok || !again(res.status)) return res;
+            await new Promise((r) => setTimeout(r, delay));
+            delay *= 2; // Backoff
+          }
+        }
+        const answers = [{ status: 503 }, { ok: true }];
+        withRetry(async () => answers.shift())
+          .then((res) => console.log(res.ok)); // true
+  - point: '**Debounce** ruft erst nach einer Pause auf, **Throttle** höchstens einmal pro Intervall.'
+    explain: 'Debounce passt für Suche und Autosave, Throttle für Scroll und Mausbewegung. Beide halten ihren Zustand in einer Closure. Die einfache Throttle-Version hat keinen Aufruf am Ende, der letzte Wert geht verloren.'
+    code:
+      lang: js
+      code: |
+        function debounce(fn, ms) {
+          let timer;
+          return (...args) => {
+            clearTimeout(timer);
+            timer = setTimeout(() => fn(...args), ms);
+          };
+        }
+        const search = debounce(
+          (q) => console.log('Suche:', q), 30);
+        search('k');
+        search('ke');
+        search('key'); // Suche: key
+  - point: 'Rufe `debounce` einmal auf und nutze die zurückgegebene Funktion, nicht bei jedem Event neu.'
+    explain: 'Jeder Aufruf von `debounce` erzeugt eine neue Closure mit eigenem, leerem Timer. Ein alter Timer, den sie verwerfen könnte, existiert dann nie. Im Event-Listener ist das ein häufiger Fehler.'
+    code:
+      lang: js
+      code: |
+        function debounce(fn, ms) {
+          let timer;
+          return (...args) => {
+            clearTimeout(timer);
+            timer = setTimeout(() => fn(...args), ms);
+          };
+        }
+        const search = (q) => console.log('Suche:', q);
+        // Falsch: jedes Event baut eine neue Funktion
+        for (const q of ['k', 'ke'])
+          debounce(search, 30)(q);
+        // Suche: k, Suche: ke
+  - point: 'Bilde den Lade-Zustand als **ein** Objekt mit `status` ab, nicht als mehrere Variablen.'
+    explain: 'Mit `idle`, `loading`, `success` und `error` gibt es keine unmöglichen Kombinationen. Jeder Übergang ersetzt das ganze Objekt, ein alter Fehler bleibt nicht übrig. Jeder Weg aus der Funktion muss einen Endzustand setzen, sonst dreht sich die Ladeanzeige ewig.'
+    code:
+      lang: js
+      code: |
+        let state = { status: 'idle' };
+        async function load(request) {
+          state = { status: 'loading' };
+          state = await request().then(
+            (data) => ({ status: 'success', data }),
+            (error) => ({ status: 'error', error }));
+        }
+        await load(() => Promise.reject(new Error('500')));
+        await load(() => Promise.resolve(['Keyboard']));
+        console.log(state);
+        // { status: 'success', data: ['Keyboard'] }
 terms:
   - { term: 'Race Condition', definition: 'Fehler, bei dem das Ergebnis von der zeitlichen Reihenfolge abhängt, etwa davon, welche von zwei Antworten zuletzt ankommt.' }
   - { term: 'AbortController', definition: 'Objekt zum Abbrechen. Sein `signal` gibst du an `fetch` (oder eigene Funktionen), `abort()` bricht ab. Das Promise lehnt dann mit einem `AbortError` ab.' }

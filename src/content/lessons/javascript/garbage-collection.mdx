@@ -16,6 +16,158 @@ cheatsheet:
   - 'Interview: Ein Memory Leak ist Speicher, der erreichbar bleibt, obwohl ihn niemand mehr braucht: Caches ohne Grenze, nie entfernte Listener, laufende Timer, Closures mit großen Daten.'
   - '`removeEventListener` braucht **dieselbe** Funktion wie `addEventListener`. Einfacher: `{ signal }` mit einem `AbortController` und beim Aufräumen `abort()`.'
   - 'Interview: `WeakMap` und `WeakSet` halten ihre Schlüssel nicht fest. Ideal für Zusatzdaten zu Objekten, die jemand anderes verwaltet. Keine `size`, keine Iteration, Schlüssel nur Objekte (und nicht registrierte Symbole).'
+notes:
+  - point: 'In JavaScript gibst du Speicher nie selbst frei: Die Engine reserviert ihn beim Erzeugen und die Garbage Collection (GC) gibt ihn wieder frei.'
+    explain: 'Ein `free()` gibt es nicht. `delete` entfernt nur Eigenschaften von Objekten, keine Variablen und keinen Speicher. Auf einer Variable liefert es in einem Skript `false`, im Strict Mode ist es ein Syntaxfehler.'
+    code:
+      lang: js
+      code: |
+        let product = { id: 7, name: 'Keyboard' };
+        console.log(delete product);  // false
+        console.log(product.name);    // Keyboard
+        delete product.name;          // Eigenschaft weg
+        console.log(product.name);    // undefined
+  - point: 'Stack und Heap sind ein vereinfachtes Modell: Aufrufe mit lokalen Variablen auf dem Stack, Objekte auf dem Heap.'
+    explain: 'Lokale Variablen haben ein festes Ende, nämlich das Ende ihres Aufrufs. Objekte bleiben, solange jemand auf sie zeigt. Die Spezifikation kennt Stack und Heap nicht, Engines legen Werte ab, wie sie wollen.'
+    code:
+      lang: js
+      code: |
+        function addToCart(cart, productId) {
+          const quantity = 1;
+          cart.items.push({ productId, quantity });
+        }
+        const cart = { items: [] };
+        addToCart(cart, 7);
+        // quantity ist weg, das Objekt bleibt
+        console.log(cart.items);
+        // [{ productId: 7, quantity: 1 }]
+  - point: 'Merk dir die Regel hinter dem Modell: Was erreichbar ist, bleibt. Was unerreichbar ist, darf weg.'
+    explain: 'Auch Variablen können länger leben als ihr Aufruf, wenn noch eine Funktion auf sie zugreift (Closure). Das einfache Stack-Bild passt dort nicht mehr.'
+    code:
+      lang: js
+      code: |
+        function createCartCounter() {
+          let count = 0;
+          return () => ++count;
+        }
+        const nextItem = createCartCounter();
+        nextItem();
+        console.log(nextItem()); // 2
+  - point: 'Lokale Variablen enden mit ihrem Aufruf, Blockvariablen mit ihrem Block. Ein Objekt lebt, solange ein Weg zu ihm führt.'
+    explain: 'Lebensdauer einer Variable und Lebensdauer eines Objekts sind zwei verschiedene Dinge. Legt eine Funktion ihr Objekt in einer langlebigen Sammlung ab, bleibt es nach dem Aufruf.'
+    code:
+      lang: js
+      code: |
+        const recentlyViewed = [];
+        function viewProduct(id) {
+          const product = { id, viewedAt: '2026-12-20' };
+          recentlyViewed.push(product);
+        }
+        viewProduct(7);
+        viewProduct(8);
+        console.log(recentlyViewed.length); // 2
+  - point: 'Die GC ersetzt „gebraucht“ durch „**erreichbar**“: Von den Wurzeln aus führt eine Kette von Referenzen zum Objekt.'
+    explain: 'Wurzeln sind das globale Objekt und die Variablen der laufenden Funktionen. Ein Objekt ist erst unerreichbar, wenn **alle** Wege weg sind. Dann **darf** die GC es freigeben, wann, entscheidet die Engine.'
+    code:
+      lang: js
+      code: |
+        let user = { name: 'Ada' };
+        let admin = user;
+        user = null;
+        console.log(admin.name); // Ada
+        admin = null;
+        // jetzt führt kein Weg mehr zum Objekt
+  - point: 'Erreichbarkeit gilt für jedes Objekt einzeln: Das äußere kann unerreichbar werden, während ein inneres weiterlebt.'
+    explain: 'Hier ist der Benutzer nach `user = null` unerreichbar, die Adresse nicht, denn `address` führt direkt zu ihr.'
+    code:
+      lang: js
+      code: |
+        let user = {
+          name: 'Ada',
+          address: { city: 'Berlin' },
+        };
+        const address = user.address;
+        user = null;
+        console.log(address.city); // Berlin
+  - point: '`x = null` gibt keinen Speicher frei, es entfernt nur **einen** Weg zum Objekt.'
+    explain: 'Gibt es weitere Wege (eine Kopie, eine Eigenschaft, einen Cache), bleibt das Objekt. Willst du es loswerden, musst du alle Wege kappen. Der Zeitpunkt der Freigabe bleibt Sache der Engine.'
+    code:
+      lang: js
+      code: |
+        const session = { currentUser: { name: 'Ada' } };
+        let user = session.currentUser;
+        user = null;
+        console.log(session.currentUser.name); // Ada
+        session.currentUser = null; // Weg gekappt
+  - point: 'Moderne Engines nutzen **Mark-and-Sweep**: Von den Wurzeln aus alles Erreichbare markieren, den Rest freigeben.'
+    explain: 'Referenzzählung scheitert an Zyklen, weil jedes Objekt noch einen Verweis vom anderen sieht. Mark-and-Sweep fragt „Kann das Programm dich erreichen?“, deshalb sind Zyklen kein Problem. Auslösen kannst du die GC aus JavaScript nicht.'
+    code:
+      lang: js
+      code: |
+        function checkout() {
+          const order = { id: 101 };
+          const customer = { lastOrder: order };
+          order.customer = customer; // Zyklus
+        }
+        checkout();
+        // Von außen führt kein Weg zu den beiden:
+        // Mark-and-Sweep gibt sie frei.
+  - point: 'Ein **Memory Leak** ist Speicher, der erreichbar bleibt, obwohl ihn niemand mehr braucht. Ein Cache ohne Grenze ist der Klassiker.'
+    explain: 'Die GC gibt nur Unerreichbares frei. Alles in einer langlebigen `Map` bleibt erreichbar. Abhilfe ist eine Obergrenze: Ist sie überschritten, löschst du den ältesten Eintrag.'
+    code:
+      lang: js
+      code: |
+        const MAX = 2;
+        const cache = new Map();
+        function remember(id, label) {
+          cache.set(id, label);
+          if (cache.size > MAX) {
+            const oldest = cache.keys().next().value;
+            cache.delete(oldest);
+          }
+        }
+        remember(7, 'a');
+        remember(8, 'b');
+        remember(9, 'c');
+        console.log([...cache.keys()]); // [8, 9]
+  - point: 'Listener und Timer an Langlebigem brauchen ein Gegenstück zum Aufräumen. `removeEventListener` braucht **dieselbe** Funktion.'
+    explain: 'Eine neu geschriebene Arrow Function ist ein neues Objekt, es gibt nichts zu entfernen. Einfacher ist ein `AbortController`: `{ signal }` beim Registrieren, `abort()` beim Aufräumen. Dasselbe gilt für `setInterval` und `clearInterval`.'
+    code:
+      lang: js
+      code: |
+        const shopEvents = new EventTarget();
+        const controller = new AbortController();
+        let calls = 0;
+        const { signal } = controller;
+        shopEvents.addEventListener('currency-change',
+          () => calls++, { signal });
+        controller.abort();
+        shopEvents.dispatchEvent(new Event('currency-change'));
+        console.log(calls); // 0
+  - point: 'Eine Closure hält jede Variable fest, die sie benutzt. Zieh nur den kleinen Wert heraus, den du brauchst.'
+    explain: 'Lebt die Closure lange (etwa als Listener an einem Button), lebt auch ein großer Bericht, auf den sie zeigt. Benutzt sie nur `rowCount`, darf der Bericht freigegeben werden.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        async function setupExport(button) {
+          const report = await loadReport(); // groß
+          const rowCount = report.rows.length;
+          button.addEventListener('click', () => {
+            console.log(rowCount);
+          });
+        }
+  - point: '`WeakMap` und `WeakSet` halten ihre Schlüssel nicht fest. Ideal für Zusatzdaten zu Objekten, die jemand anderes verwaltet.'
+    explain: 'Eine `Map` hält Schlüssel stark fest. Die WeakMap hat dafür keine `size`, kein `keys()` und keine Schleife, und Schlüssel müssen Objekte (oder nicht registrierte Symbole) sein. Sonst wäre der Zustand der GC sichtbar.'
+    code:
+      lang: js
+      code: |
+        const viewCount = new WeakMap();
+        let product = { id: 7, name: 'Keyboard' };
+        viewCount.set(product, 1);
+        console.log(viewCount.get(product));  // 1
+        console.log(typeof viewCount.size);   // undefined
+        product = null; // Eintrag darf verschwinden
 terms:
   - { term: 'Speicherallokation', definition: 'Das Reservieren von Speicher für einen Wert. In JavaScript passiert das automatisch, sobald ein Wert entsteht: beim Objektliteral, beim Array, bei einer neuen Funktion oder einem neuen String.' }
   - { term: 'Stack (Modell)', definition: 'Der Call Stack: ein Stapel der laufenden Aufrufe, jeder mit seinen lokalen Variablen. Als Speichermodell eine Vereinfachung, die Spezifikation schreibt keinen Ablageort vor.' }

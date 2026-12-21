@@ -13,6 +13,124 @@ cheatsheet:
   - 'Interview: Das `storage`-Event feuert in **anderen** Dokumenten derselben Origin, nie in dem, das geschrieben hat.'
   - 'Interview: Alles in Web Storage kann jedes Skript der Seite lesen, auch eins aus einer XSS-Lücke. Session-IDs und Tokens gehören in ein `HttpOnly`-Cookie mit `Secure` und `SameSite`.'
   - '**IndexedDB** ist eine asynchrone Datenbank im Browser für größere, strukturierte Daten (Objekte, Blobs). Web Storage ist synchron und für kleine Werte gedacht.'
+notes:
+  - point: '**Web Storage** (`localStorage`, `sessionStorage`) speichert nur **Strings**. Andere Werte werden beim Speichern umgewandelt.'
+    explain: 'Eine Zahl wird zu `''3''`, ein Objekt zu `''[object Object]''`. Beim Lesen bekommst du deshalb immer einen String. Der Browser-Speicher ist hier mit einer `Map` nachgebaut.'
+    code:
+      lang: js
+      code: |
+        const data = new Map();
+        const storage = {
+          setItem: (k, v) => data.set(String(k), String(v)),
+          getItem: (k) => data.has(k) ? data.get(k) : null,
+        };
+        storage.setItem('visits', 3);
+        const visits = storage.getItem('visits');
+        console.log(typeof visits); // string
+        console.log(storage.getItem('currency')); // null
+  - point: 'Objekte gehören mit `JSON.stringify` in den Speicher und mit `JSON.parse` wieder heraus.'
+    explain: 'Ohne `JSON.stringify` steht nur `[object Object]` im Speicher, der Inhalt ist schon beim Speichern verloren. `JSON.parse` baut ein neues Objekt, also eine tiefe Kopie und keine Referenz auf das Original.'
+    code:
+      lang: js
+      code: |
+        const cart = { items: [7, 8] };
+        console.log(String(cart)); // [object Object]
+        const text = JSON.stringify(cart);
+        console.log(text); // {"items":[7,8]}
+        const saved = JSON.parse(text);
+        console.log(saved === cart); // false
+  - point: '`getItem` liefert `null` für fehlende Schlüssel. `JSON.parse` brauchst du deshalb mit Absicherung.'
+    explain: '`JSON.parse(null)` wirft nicht, sondern gibt `null` zurück. Erst der Zugriff auf `items` wirft einen `TypeError`. Kaputter Text im Speicher wirft schon in `JSON.parse` einen `SyntaxError`. Ein kleiner Helfer fängt beide Fälle ab.'
+    code:
+      lang: js
+      code: |
+        function parseOr(text, fallback) {
+          try {
+            return JSON.parse(text) ?? fallback;
+          } catch {
+            return fallback;
+          }
+        }
+        const empty = { items: [] };
+        console.log(parseOr(null, empty)); // { items: [] }
+        const bad = '[object Object]';
+        console.log(parseOr(bad, empty)); // { items: [] }
+  - point: '`localStorage` gilt pro **Origin** und bleibt, bis er gelöscht wird. `sessionStorage` gilt zusätzlich nur für **einen Tab**.'
+    explain: 'Die Origin besteht aus Protokoll, Host und Port. `sessionStorage` übersteht Neuladen, endet aber, wenn der Tab zugeht. Ein neuer Tab mit derselben Seite bekommt einen eigenen, leeren `sessionStorage`.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        sessionStorage.setItem('checkoutStep', '2');
+        // in einem neuen Tab derselben Seite:
+        const step = sessionStorage.getItem('checkoutStep');
+        console.log(step); // null
+  - point: 'Das `storage`-Event feuert in **anderen** Dokumenten derselben Origin, nie in dem, das geschrieben hat.'
+    explain: 'Bei `localStorage` bekommen es alle anderen Tabs und Fenster der Origin. Damit hältst du mehrere Tabs synchron, etwa Warenkorb oder Logout. `key`, `oldValue` und `newValue` stehen im Event. Nach `removeItem` ist `newValue` `null`.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        // parseOr: JSON.parse mit Absicherung
+        // renderBadge: zeigt die Anzahl an
+        window.addEventListener('storage', (e) => {
+          if (e.key !== 'cart') return;
+          const cart = parseOr(e.newValue, { items: [] });
+          renderBadge(cart.items.length);
+        });
+  - point: 'Den eigenen Tab aktualisierst du direkt nach dem Schreiben, nicht über das `storage`-Event.'
+    explain: 'Wer das Badge nur im Listener aktualisiert, sieht im schreibenden Tab nie eine Änderung. Die Funktion, die schreibt, rendert den eigenen Tab. Der Listener kümmert sich um die anderen Tabs.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        // renderBadge: zeigt die Anzahl an
+        function saveCart(cart) {
+          const json = JSON.stringify(cart);
+          localStorage.setItem('cart', json);
+          renderBadge(cart.items.length); // eigener Tab
+        }
+  - point: '**Cookies** schickt der Browser bei jedem passenden Request im Header `Cookie` an den Server mit.'
+    explain: 'Darum nimmst du sie für Dinge, die der Server braucht, vor allem die Session. Der Server setzt sie mit `Set-Cookie`. `HttpOnly` macht ein Cookie für JavaScript unsichtbar, `Secure` sendet es nur über HTTPS, `SameSite` steuert den Versand bei fremden Seiten. Viele Cookies machen alle Requests größer.'
+    code:
+      lang: text
+      code: |
+        Set-Cookie: sessionId=a3f9c2; Path=/;
+          Secure; HttpOnly; SameSite=Lax
+  - point: 'Alles in Web Storage kann **jedes** Skript der Seite lesen, auch eins aus einer XSS-Lücke. Tokens gehören nicht dorthin.'
+    explain: 'Session-IDs und Tokens setzt der Server besser in ein Cookie mit `HttpOnly`, `Secure` und `SameSite`. Dann sieht JavaScript sie nie. In Web Storage legst du nur Daten, die jeder sehen darf, etwa das Theme. Gespeicherten Werten vertraust du nicht: Preise berechnet der Server.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        // token: kommt aus dem Login
+        // schlecht: jedes Skript kann es lesen
+        localStorage.setItem('authToken', token);
+        // besser: Server setzt ein HttpOnly-Cookie,
+        // der Browser schickt es selbst mit
+        fetch('/api/orders');
+  - point: '**IndexedDB** ist die asynchrone Datenbank im Browser für größere, strukturierte Daten.'
+    explain: 'Web Storage hat laut MDN etwa 5 MiB pro Origin. Darüber wirft `setItem` einen `QuotaExceededError`. IndexedDB blockiert den Main Thread nicht, speichert Objekte direkt ohne `JSON.stringify` und bietet Indizes und Transaktionen. Fang `setItem` in `try…catch` ab: Speichern ist ein Extra, die Seite soll auch ohne laufen.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        try {
+          localStorage.setItem('theme', 'dark');
+        } catch {
+          // Platz voll oder Speichern blockiert
+        }
+  - point: 'Ein gespeichertes `false` kommt als String `''false''` zurück, und der ist truthy.'
+    explain: '`if (localStorage.getItem(''newsletter''))` ist deshalb immer wahr, sobald etwas gespeichert ist. Vergleiche mit `=== ''true''` oder lies mit `JSON.parse`. Auch ein `Date` wird mit JSON zum String und kommt nicht als `Date` zurück.'
+    code:
+      lang: js
+      code: |
+        const stored = String(false);
+        console.log(Boolean(stored)); // true
+        console.log(stored === 'true'); // false
+        const order = { at: new Date(0) };
+        const saved = JSON.parse(JSON.stringify(order));
+        console.log(typeof saved.at); // string
 terms:
   - { term: 'Web Storage', definition: 'Browser-API mit `localStorage` und `sessionStorage`. Schlüssel-Wert-Speicher, Schlüssel und Werte sind immer Strings.' }
   - { term: 'Origin', definition: 'Protokoll, Host und Port einer Adresse, zum Beispiel `https://shop.example:443`. Web Storage und IndexedDB sind pro Origin getrennt.' }

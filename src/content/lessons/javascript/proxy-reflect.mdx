@@ -14,6 +14,152 @@ cheatsheet:
   - '`receiver` ist das Objekt, auf dem der Zugriff begann, meist der Proxy. `Reflect.get(target, key, receiver)` gibt ihn als `this` an Getter weiter. `target[key]` verliert ihn.'
   - 'Interview: Reaktive Systeme merken sich in `get`, wer eine Property liest, und lösen in `set` die passenden Updates aus. Vue 3 nutzt Proxies für reaktive Objekte.'
   - 'Grenzen: `proxy !== target`, private Felder (`#x`) und Objekte mit internen Slots (Map, Set, Date) funktionieren nicht durch einen leeren Proxy, und jede Operation läuft durch eine zusätzliche Schicht.'
+notes:
+  - point: 'Ein **Proxy** steht vor einem Ziel-Objekt und fängt Operationen darauf mit **Traps** im Handler ab.'
+    explain: '`new Proxy(target, handler)` bekommt das Ziel und einen Handler. Hat der Handler keine passende Trap, leitet der Proxy die Operation unverändert ans Ziel weiter. Das nennt man Metaprogramming.'
+    code:
+      lang: js
+      code: |
+        const product = { name: 'Keyboard', price: 4999 };
+        const proxy = new Proxy(product, {
+          get(t, key) {
+            return key in t ? t[key] : 'unbekannt';
+          },
+        });
+        console.log(proxy.price); // 4999
+        console.log(proxy.color); // unbekannt
+  - point: 'Die Daten liegen im **Ziel**, der Proxy ist ein eigenes Objekt: `proxy !== target`.'
+    explain: 'Der Proxy speichert selbst nichts. Schreibst du über ihn, landet der Wert im Ziel. Der Proxy schützt nur Zugriffe, die über ihn laufen.'
+    code:
+      lang: js
+      code: |
+        const product = { name: 'Keyboard', price: 4999 };
+        const proxy = new Proxy(product, {});
+        proxy.price = 3999;
+        console.log(product.price); // 3999
+        console.log(proxy === product); // false
+  - point: 'Die wichtigsten Traps sind `get`, `set`, `has` und `deleteProperty`. Jede fängt nur ihre eigene Operation ab.'
+    explain: 'Es gibt 13 Traps, im Alltag brauchst du fast nur diese vier. `has` versteckt eine Property vor `in`, aber nicht vor dem Lesen. Willst du sie wirklich verstecken, brauchst du `get`, `has` und `ownKeys`.'
+    code:
+      lang: js
+      code: |
+        const product = { id: 7, _cost: 2100 };
+        const guarded = new Proxy(product, {
+          has(target, key) {
+            return !String(key).startsWith('_')
+              && Reflect.has(target, key);
+          },
+        });
+        console.log('_cost' in guarded); // false
+        console.log(guarded._cost); // 2100
+  - point: 'Die `set`-Trap muss `true` zurückgeben. Sonst gilt das Schreiben als gescheitert.'
+    explain: 'Gibt die Trap `false` oder `undefined` zurück, wirft das im Strict Mode (Module, Klassen) einen TypeError. Im klassischen Skript scheitert die Zuweisung still. Der Wert kann trotzdem schon im Ziel stehen, wenn die Trap vorher geschrieben hat.'
+    code:
+      lang: js
+      code: |
+        'use strict'; // Module, Klassen: immer strict
+        const product = { price: 4999 };
+        const proxy = new Proxy(product, {
+          set(target, key, value) {
+            target[key] = value; // kein return
+          },
+        });
+        try { proxy.price = 3999; }
+        catch (e) { console.log(e.name); } // TypeError
+        console.log(product.price); // 3999
+  - point: '**Reflect** hat zu jeder Trap eine Methode mit gleichem Namen und Parametern. Sie führt das Standardverhalten aus.'
+    explain: '`Reflect.set` gibt den Erfolg als Boolean zurück, genau das, was die set-Trap braucht. Bei einem eingefrorenen Objekt liefert sie `false` statt zu werfen. Deshalb ist `return Reflect.set(target, key, value, receiver)` die passende letzte Zeile.'
+    code:
+      lang: js
+      code: |
+        const p = Object.freeze({ price: 4999 });
+        console.log(Reflect.get(p, 'price')); // 4999
+        console.log(Reflect.has(p, 'price')); // true
+        console.log(Reflect.set(p, 'price', 1)); // false
+  - point: 'Der `receiver` ist das Objekt, auf dem der Zugriff begann, meist der Proxy. `Reflect.get(target, key, receiver)` gibt ihn weiter.'
+    explain: 'Getter bekommen den receiver als `this`. Mit `target[key]` ist `this` das Ziel, und die inneren Zugriffe sehen die Traps nicht. Mit `Reflect.get` laufen auch sie durch den Proxy.'
+    code:
+      lang: js
+      code: |
+        const product = {
+          price: 4999, discount: 1000,
+          get total() { return this.price - this.discount },
+        };
+        const logged = new Proxy(product, {
+          get(target, key, receiver) {
+            console.log(`get ${String(key)}`);
+            return Reflect.get(target, key, receiver);
+          },
+        });
+        console.log(logged.total);
+        // get total, get price, get discount, 3999
+  - point: 'Validiere in der `set`-Trap: prüfen, bei Fehler **werfen**, sonst mit Reflect weiterleiten.'
+    explain: 'Werfen mit eigener Meldung ist klarer als `false`. Gib nur den Proxy heraus, sonst schreibt jemand direkt ins Ziel und umgeht die Prüfung. Eine Funktion, die das Ziel selbst erzeugt, löst das.'
+    code:
+      lang: js
+      code: |
+        const validator = {
+          set(t, key, value, receiver) {
+            if (key === 'price' && value < 0)
+              throw new RangeError('price < 0');
+            return Reflect.set(t, key, value, receiver);
+          },
+        };
+        const createProduct = (data) =>
+          new Proxy({ ...data }, validator);
+        const keyboard = createProduct({ price: 4999 });
+        try { keyboard.price = -500; }
+        catch (e) { console.log(e.message); } // price < 0
+  - point: 'Reaktive Systeme merken sich in `get`, wer eine Property liest, und lösen in `set` genau diese Updates aus.'
+    explain: 'Die get-Trap trägt den laufenden Effekt bei der gelesenen Property ein. Die set-Trap schreibt und führt dann die Effekte dieser Property aus. Laut Vue-Dokumentation nutzt Vue 3 Proxies für reaktive Objekte, Vue 2 nur Getter und Setter.'
+    code:
+      lang: js
+      code: |
+        // Skizze: track und trigger sind Hilfsfunktionen
+        const state = new Proxy({ count: 1 }, {
+          get(t, key, receiver) {
+            track(key); // merkt: wer liest diese Property?
+            return Reflect.get(t, key, receiver);
+          },
+          set(t, key, value, receiver) {
+            const ok = Reflect.set(t, key, value, receiver);
+            trigger(key); // führt diese Effekte neu aus
+            return ok;
+          },
+        });
+  - point: 'Nimm Getter und Setter für ein, zwei bekannte Felder, einen Proxy für das Verhalten des ganzen Objekts.'
+    explain: 'Ein Setter gilt nur für eine vorher bekannte Property. Ein Proxy fängt alle Operationen ab, auch für Properties, die es noch nicht gibt. Dafür läuft jede Operation durch eine zusätzliche Schicht.'
+    code:
+      lang: js
+      code: |
+        const product = { price: 4999 };
+        product.prise = 3999; // Tippfehler, erlaubt
+        console.log(Object.keys(product));
+        // ['price', 'prise']
+        const strict = new Proxy({ price: 4999 }, {
+          set(t, key, value) {
+            if (!(key in t)) throw new TypeError(key);
+            return Reflect.set(t, key, value);
+          },
+        });
+        try { strict.prise = 1; }
+        catch (e) { console.log(e.name); } // TypeError
+  - point: 'Grenzen: Proxy und Ziel sind nicht identisch, und private Felder sowie interne Slots (Map, Set, Date) brechen.'
+    explain: 'Ein Set findet den Proxy nicht, wenn es das Ziel enthält. Eine Map-Methode über einen leeren Proxy wirft einen TypeError, weil `this` der Proxy ist. Die übliche Lösung bindet Methoden mit `bind` an das Ziel.'
+    code:
+      lang: js
+      code: |
+        const prices = new Proxy(new Map([[7, 4999]]), {});
+        try { prices.get(7); }
+        catch (e) { console.log(e.name); } // TypeError
+        const fixed = new Proxy(new Map([[7, 4999]]), {
+          get(target, key) {
+            const v = Reflect.get(target, key, target);
+            return typeof v === 'function'
+              ? v.bind(target) : v;
+          },
+        });
+        console.log(fixed.get(7), fixed.size); // 4999 1
 terms:
   - { term: 'Proxy', definition: 'Ein Objekt, das vor einem anderen Objekt (dem Ziel) steht und Operationen darauf abfangen kann. Erzeugt mit `new Proxy(target, handler)`.' }
   - { term: 'Target (Ziel)', definition: 'Das Objekt hinter dem Proxy. Es speichert die Daten. Operationen ohne Trap landen unverändert hier.' }

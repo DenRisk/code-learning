@@ -267,7 +267,9 @@ Infrastruktur (19.12.2026):
 - Prüfungen: check-js 2095 Codeblöcke (1523 ausgeführt, 13 nocheck), 70 Schrittfolgen, 0 Fehler; Schema ok (48); tsc ok; Anker 1059, 0 Probleme; run3 alle 48 Seiten ohne axe-Befund.
 - Build dauert inzwischen 190–310 s (inkl. Pagefind); im Hintergrund bauen.
 
-Offen: Veröffentlichung der Runden 7 und 8 (auf Wunsch des Nutzers). Danach ggf. Karteikarten für JavaScript.
+Runden 7 und 8 veröffentlicht (21.12.2026): main bdb50921, gh-pages f03e8fa7 (4519 Dateien, vor dem Push geprüft); live alle 48 Lektionen 200, TDZ-Fall online geprüft.
+
+Karteikarten JavaScript (21.12.2026): alle 48 Lektionen haben `notes` (8–12 Karten, zusammen 523), geschrieben aus der jeweiligen Lektion (Auftrag scratchpad/brief-js-notes.md). Neues Hilfsskript scratchpad/notes-js-run.mjs führt den JS-Code jeder Karte mit Node aus und zeigt die echte Ausgabe; Karten mit Browser-Code beginnen mit `// im Browser` und übernehmen ihre Ausgaben aus der Lektion. Zweiter Durchgang mit frischen Prüfern (scratchpad/brief-js-notes-review.md): Ausgaben ins Format der Lektion (`['a', 'b']` statt Node-`[ 'a', 'b' ]`), zu allgemeine Regeln („nie“, „nur“, „immer“) auf das Maß der Lektion zurückgenommen, Karten, deren Code nicht zeigte, was der Text sagt, umgebaut, lange Zeilen umbrochen. Geprüft: Schema ok; nur das Feld `notes` geändert (Skriptvergleich mit HEAD); alle 523 Karten laufen, die 5 Fehler darin sind gewollt und angekündigt; Build ok; axe und Überlauf auf /karteikarten/ und allen 48 JS-Karteikartenseiten bei 375 hell und 1280 dunkel.
 
 ## Thema Performance
 

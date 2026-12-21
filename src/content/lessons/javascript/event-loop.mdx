@@ -14,6 +14,149 @@ cheatsheet:
   - '`then` ruft seinen Callback nie synchron auf, auch nicht bei einem schon erfüllten Promise. Der Executor von `new Promise(…)` läuft dagegen sofort.'
   - 'Gerendert wird nur zwischen zwei Tasks, nach den Microtasks, und nur wenn der Browser es für nötig hält. Was ein Task am DOM ändert, sieht der Nutzer erst danach.'
   - '`requestAnimationFrame` läuft direkt vor dem nächsten Zeichnen und ist der Ort für Animationen. Ob es vor oder nach einem `setTimeout(fn, 0)` läuft, ist nicht festgelegt.'
+notes:
+  - point: 'Eine Runde der Event Loop: **ein Task**, danach **alle Microtasks**, danach kann der Browser rendern. Dann der nächste Task.'
+    explain: 'Der Task läuft bis zum Ende, nichts unterbricht ihn. Das Skript selbst ist der erste Task. Die Event Loop gehört nicht zur Sprache, der Host legt fest, wie und wann Callbacks laufen.'
+    code:
+      lang: text
+      code: |
+        // Modell, kein echter Code
+        while (true) {
+          run(nextTask());
+          while (microtaskQueue.length > 0) {
+            run(microtaskQueue.shift());
+          }
+          if (shouldRender()) render();
+        }
+  - point: 'Tasks: Skript, `setTimeout`, `setInterval`, Events, `postMessage`. Microtasks: `then`, `catch`, `finally`, `await`, `queueMicrotask`.'
+    explain: 'Auch `MutationObserver`-Callbacks sind Microtasks. In älteren Texten heißen Tasks oft Macrotasks. Aus welcher Task Queue der nächste Task kommt, darf der Browser wählen, verlass dich also nie auf eine Reihenfolge zwischen Timer und Klick.'
+    code:
+      lang: js
+      code: |
+        console.log('Start');
+        setTimeout(() => console.log('Timeout'), 0);
+        Promise.resolve().then(() =>
+          console.log('Promise'));
+        queueMicrotask(() => console.log('Microtask'));
+        // Start
+        // Promise
+        // Microtask
+        // Timeout
+  - point: '`Promise.then` läuft vor `setTimeout(fn, 0)`: Microtasks kommen direkt nach dem Task, der Timer-Callback ist ein neuer Task.'
+    explain: 'Zwischen Tasks kann der Browser rendern und auf Klicks reagieren, zwischen Microtasks nicht. Soll etwas direkt nach dem aktuellen Code passieren, nimmst du `queueMicrotask`.'
+    code:
+      lang: js
+      code: |
+        setTimeout(() => console.log('Timer'), 0);
+        Promise.resolve().then(() =>
+          console.log('Promise'));
+        console.log('Sync');
+        // Sync
+        // Promise
+        // Timer
+  - point: 'Ein neuer Task stellt sich **hinten** an. Jeder Task kommt in einer eigenen Runde dran, keiner drängelt sich vor.'
+    explain: 'Timer 3 wird erst von Timer 1 eingeplant, steht aber hinter dem schon wartenden Timer 2. Bei Microtasks ist das anders: Neue laufen noch in derselben Runde.'
+    code:
+      lang: js
+      code: |
+        setTimeout(() => {
+          console.log('Timer 1');
+          setTimeout(() => console.log('Timer 3'), 0);
+        }, 0);
+        setTimeout(() => console.log('Timer 2'), 0);
+        // Timer 1
+        // Timer 2
+        // Timer 3
+  - point: '`then` ruft seinen Callback nie synchron auf, auch nicht bei einem schon erfüllten Promise.'
+    explain: '`then` stellt den Callback in die Microtask Queue. Dein Code verhält sich so immer gleich, egal ob das Promise schon fertig ist. Der Executor von `new Promise(…)` läuft dagegen sofort.'
+    code:
+      lang: js
+      code: |
+        const order = Promise.resolve({ status: 'paid' });
+        order.then((o) => console.log('Status:', o.status));
+        console.log('then ist registriert');
+        // then ist registriert
+        // Status: paid
+  - point: 'Mit `queueMicrotask` sammelst du Änderungen: Mehrere Aufrufe im selben Task lösen nur **ein** Speichern aus.'
+    explain: 'Der erste Aufruf plant das Speichern ein, die weiteren fügen nur hinzu. Der Microtask läuft einmal nach dem synchronen Code und sieht alles. Weil Microtasks vor dem Rendern laufen, ist der Zustand gespeichert, bevor der Nutzer etwas sieht.'
+    code:
+      lang: js
+      code: |
+        const cart = [];
+        let queued = false;
+        function add(id) {
+          cart.push(id);
+          if (queued) return;
+          queued = true;
+          queueMicrotask(() =>
+            console.log('Speichere', cart));
+        }
+        add(7); add(8); add(9);
+        console.log('Drei Klicks'); // Drei Klicks
+        // Speichere [ 7, 8, 9 ]
+  - point: 'Microtasks, die sich endlos neu einplanen, blockieren Timer, Klicks und Rendering (**Microtask Starvation**).'
+    explain: 'Jeder Aufruf endet sauber, einen Stack Overflow gibt es nicht. Die Event Loop hängt aber beim Leeren der Microtask Queue fest. Wiederkehrende Arbeit gehört in Tasks, zum Beispiel mit `setTimeout`.'
+    code:
+      lang: text
+      code: |
+        // Nicht ausführen: Die Seite friert ein.
+        function checkStock() {
+          queueMicrotask(checkStock);
+        }
+        setTimeout(() => console.log('Timer'), 0);
+        // läuft nie
+        checkStock();
+  - point: 'Task gegen Microtask: Ein Task lässt zwischendurch Luft, ein Microtask läuft am Stück vor allem anderen.'
+    explain: 'Nimm einen Task, wenn der Browser zwischendurch Luft bekommen soll, etwa bei langer Arbeit. Nimm einen Microtask, wenn etwas direkt nach dem aktuellen Code passieren soll, bevor gerendert wird oder ein anderer Callback dazwischenkommt.'
+    code:
+      lang: js
+      code: |
+        let n = 0;
+        function step() {
+          console.log('Schritt', ++n);
+          if (n < 3) queueMicrotask(step);
+        }
+        queueMicrotask(step);
+        setTimeout(() => console.log('Anderer Task'), 0);
+        // Schritt 1, 2, 3
+        // Anderer Task
+  - point: 'Gerendert wird nur zwischen zwei Tasks, nach den Microtasks. Was ein Task am DOM ändert, sieht der Nutzer erst danach.'
+    explain: 'Der Browser entscheidet selbst, ob er die Gelegenheit nutzt. Im Beispiel läuft alles im selben Task, der Hinweis wird nie gezeichnet. Ein `await Promise.resolve()` hilft nicht, denn Microtasks laufen auch vor dem Zeichnen.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        status.textContent = 'Berechne …';
+        calculateShipping(cart); // 2 Sekunden synchron
+        status.textContent = 'Fertig';
+        // Der Hinweis „Berechne …“ wird nie gezeichnet.
+  - point: '`requestAnimationFrame` läuft direkt vor dem nächsten Zeichnen und ist der Ort für Animationen.'
+    explain: 'rAF ist weder Task noch Microtask. Rechne die Position aus der vergangenen Zeit, denn wie oft gezeichnet wird, hängt vom Gerät ab. Ob rAF vor oder nach `setTimeout(fn, 0)` läuft, ist nicht festgelegt.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        let start;
+        function frame(now) {
+          start ??= now;
+          const p = Math.min((now - start) / 500, 1);
+          badge.style.transform =
+            `translateX(${p * 200}px)`;
+          if (p < 1) requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+  - point: 'Reihenfolge-Aufgaben löst du in drei Schritten: synchron durchgehen, Microtasks leeren, nächster Task.'
+    explain: 'Notiere Task Queue und Microtask Queue als zwei Spalten. Neue Microtasks hängst du hinten an und arbeitest sie mit ab, neue Tasks kommen hinten in die Task Queue. Der Executor von `new Promise` läuft synchron, eine `then`-Kette wird nicht auf einmal eingeplant.'
+    code:
+      lang: js
+      code: |
+        console.log(1);
+        setTimeout(() => console.log(2), 0);
+        Promise.resolve()
+          .then(() => console.log(3))
+          .then(() => console.log(4));
+        console.log(5);
+        // 1, 5, 3, 4, 2
 terms:
   - { term: 'Event Loop', definition: 'Der Mechanismus des Hosts, der immer wieder den nächsten wartenden Task auf den leeren Call Stack holt, danach die Microtasks abarbeitet und dem Browser Gelegenheit zum Rendern gibt.' }
   - { term: 'Task', definition: 'Eine Arbeitseinheit, die die Event Loop pro Runde ausführt: das Skript, ein Timer-Callback, ein Event-Handler. In älteren Texten oft Macrotask genannt.' }

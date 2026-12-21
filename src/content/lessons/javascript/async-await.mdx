@@ -14,6 +14,157 @@ cheatsheet:
   - '`forEach` wartet **nicht** auf async-Callbacks. Nacheinander: `for…of` mit `await`. Gleichzeitig: `await Promise.all(items.map(…))`.'
   - 'Fehler fängst du mit `try`/`catch` um das `await`. In `try` immer `return await`, sonst rauscht die Ablehnung am `catch` vorbei.'
   - 'Top-Level `await` geht nur in **Modulen**, nicht in klassischen Skripten.'
+notes:
+  - point: 'Eine **async-Funktion gibt immer ein Promise zurück**: `return` erfüllt es, `throw` lehnt es ab.'
+    explain: 'Das gilt auch, wenn der Wert sofort feststeht. An den Wert kommst du mit `then` oder `await`. Ein `throw` ist kein synchroner Fehler, sondern eine Ablehnung des Promises.'
+    code:
+      lang: js
+      code: |
+        async function getPrice() {
+          return 4999;
+        }
+        const result = getPrice();
+        console.log(result instanceof Promise); // true
+        result.then((p) => console.log(p)); // 4999
+  - point: 'Wer das Promise wie den Wert benutzt, bekommt kein Fehler, sondern ein falsches Ergebnis.'
+    explain: 'Ohne `await` ist das Ergebnis ein Promise-Objekt. Bei `+` wird es in einen String umgewandelt. Die Lösung: `await` in einer async-Funktion oder `then`.'
+    code:
+      lang: js
+      code: |
+        async function getTotal(cart) {
+          return cart.items
+            .reduce((s, i) => s + i.price, 0);
+        }
+        const total = getTotal({ items: [{ price: 1 }] });
+        console.log(total + 100); // [object Promise]100
+  - point: '`await` pausiert **nur die eigene Funktion**. Der Aufrufer läuft sofort weiter.'
+    explain: 'Die async-Funktion läuft synchron bis zum ersten `await`. Dort gibt sie ihr Promise zurück. Die Fortsetzung läuft später als Microtask auf demselben Thread, der Thread wird nie blockiert.'
+    code:
+      lang: js
+      code: |
+        async function loadUser() {
+          console.log('2: in loadUser');
+          const user = await Promise.resolve('Ada');
+          console.log('4: weiter mit', user);
+        }
+        console.log('1: Start');
+        loadUser();
+        console.log('3: nach dem Aufruf');
+        // 1, 2, 3, 4
+  - point: '`await` gibt bei Erfolg den Wert und bei Ablehnung **wirft** es den Grund an dieser Stelle.'
+    explain: 'Deshalb funktioniert normales `try`/`catch`, und `finally` läuft in beiden Fällen. Eine 404-Antwort ist für `fetch` keine Ablehnung, dann wirfst du selbst.'
+    code:
+      lang: js
+      code: |
+        async function show(load) {
+          try {
+            console.log(await load());
+          } catch (err) {
+            console.log('Fehler:', err.message);
+          } finally {
+            console.log('Ladeanzeige aus');
+          }
+        }
+        show(() => Promise.reject(new Error('404')));
+        // Fehler: 404, dann Ladeanzeige aus
+  - point: '`await` geht nur direkt in einer async-Funktion, nicht in einem normalen Callback darin.'
+    explain: 'Steht `await` im Callback von `map`, der nicht `async` ist, gibt es einen `SyntaxError`, und keine Zeile der Datei läuft. Machst du den Callback `async`, liefert `map` ein Array von Promises.'
+    code:
+      lang: text
+      code: |
+        // SyntaxError: await ist hier nicht erlaubt
+        async function loadCartPrices(cart) {
+          return cart.items.map((item) => {
+            const p = await loadProduct(item.productId);
+            return p.price;
+          });
+        }
+  - point: '`async`/`await` und `then`-Ketten sind dasselbe Werkzeug in anderer Schreibweise.'
+    explain: 'Mit `await` sind Zwischenwerte normale Variablen, Fehler fängt `try`/`catch`, und Bedingungen und Schleifen sehen aus wie in synchronem Code. `then` passt für einen kurzen Schritt. Mischen ist erlaubt, `await` wartet auf jedes Promise.'
+    code:
+      lang: js
+      code: |
+        async function showStatus(id) {
+          const user = await loadUser(id);
+          let status = null;
+          if (user.hasOpenOrder) {
+            const o = await loadOrder(user.openOrderId);
+            status = o.status;
+          }
+          console.log(status ?? 'keine');
+        }
+  - point: '`return` ohne `await` im `try` umgeht das `catch`: Die Ablehnung geht an den Aufrufer.'
+    explain: '`return loadUser(id)` gibt das Promise zurück, ohne zu warten. Der `try`-Block ist dann schon verlassen, wenn es ablehnt. Innerhalb von `try` schreibst du deshalb `return await`.'
+    code:
+      lang: js
+      code: |
+        const load = () => Promise.reject(new Error('404'));
+        async function noAwait() {
+          try { return load(); }
+          catch { return 'gefangen'; }
+        }
+        async function withAwait() {
+          try { return await load(); }
+          catch { return 'gefangen'; }
+        }
+        withAwait().then((v) => console.log(v)); // gefangen
+        noAwait().catch((e) => console.log(e.message));
+        // 404
+  - point: '`await` in einer Schleife läuft **nacheinander**, die Wartezeiten addieren sich.'
+    explain: 'Jedes `await` pausiert die Funktion, bis die Anfrage fertig ist. Erst dann startet die nächste. Das ist richtig, wenn ein Schritt das Ergebnis des vorigen braucht oder die Reihenfolge zählt.'
+    code:
+      lang: js
+      code: |
+        const request = (name, ms) =>
+          new Promise((r) => setTimeout(r, ms, name));
+        async function loadPage() {
+          const list = [['user', 30], ['products', 10]];
+          for (const [n, ms] of list) {
+            console.log('Start', n);
+            await request(n, ms);
+          }
+        }
+        loadPage(); // Start user, dann Start products
+  - point: 'Unabhängige Anfragen erst starten, dann mit `Promise.all` gemeinsam warten: **gleichzeitig**.'
+    explain: 'Die Aufrufe im Array-Literal starten die Anfragen, nicht `Promise.all`. Die Dauer ist die der langsamsten. Das Ergebnis-Array hat die Reihenfolge der Eingabe.'
+    code:
+      lang: js
+      code: |
+        const request = (name, ms) =>
+          new Promise((r) => setTimeout(r, ms, name));
+        async function loadPage() {
+          const results = await Promise.all([
+            request('user', 30),
+            request('products', 10),
+          ]);
+          console.log(results);
+          // ['user', 'products']
+        }
+        loadPage();
+  - point: '`forEach` wartet **nicht** auf async-Callbacks: Es ignoriert deren Promises.'
+    explain: 'Das `await` pausiert nur den Callback, nicht die äußere Funktion. Fehler erreichen den Aufrufer auch nicht. Nacheinander nimmst du `for…of` mit `await`, gleichzeitig `await Promise.all(items.map(…))`.'
+    code:
+      lang: js
+      code: |
+        const save = () =>
+          new Promise((r) => setTimeout(r, 10));
+        async function saveCart(items) {
+          items.forEach(async (item) => {
+            await save();
+          });
+          console.log('Gespeichert'); // kommt sofort
+        }
+        saveCart([1, 2]);
+  - point: 'Top-Level `await` geht nur in **ES-Modulen**, in einem klassischen `<script>` ist es ein `SyntaxError`.'
+    explain: 'Das Modul pausiert an dieser Stelle, andere Skripte und Klicks laufen weiter. In einem klassischen Skript hilft eine async-Funktion, die du sofort aufrufst.'
+    code:
+      lang: js
+      code: |
+        // Modul (type="module" oder .mjs)
+        const loadSettings = async () =>
+          ({ currency: 'EUR' });
+        const settings = await loadSettings();
+        console.log(settings.currency); // EUR
 terms:
   - { term: 'async-Funktion', definition: 'Funktion mit dem Schlüsselwort `async`. Sie gibt immer ein Promise zurück und darf `await` benutzen.' }
   - { term: 'await', definition: 'Wartet auf ein Promise und liefert dessen Wert. Bei Ablehnung wirft es den Grund. Pausiert nur die umgebende async-Funktion.' }

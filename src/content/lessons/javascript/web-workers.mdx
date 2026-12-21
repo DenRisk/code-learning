@@ -14,6 +14,134 @@ cheatsheet:
   - '**Transferable Objects** wie `ArrayBuffer` werden verschoben statt kopiert: `postMessage(buf, [buf])`. Danach ist das Original leer (`byteLength` 0).'
   - 'Ein Worker lohnt sich für Rechenarbeit, nicht fürs Warten. `fetch` blockiert auch im Main Thread nicht.'
   - 'Interview: Ein **Service Worker** ist kein Rechenhelfer. Er sitzt als Proxy zwischen Seite und Netzwerk, hat einen eigenen Lebenszyklus und läuft nur in sicheren Kontexten (HTTPS).'
+notes:
+  - point: '`async` schiebt keine Arbeit auf einen anderen Thread. Schwere Rechnung blockiert den **Main Thread** trotzdem.'
+    explain: 'Der Main Thread macht Event-Handler, Layout und Zeichnen und immer nur eine Aufgabe zur Zeit. Rechnet dein Code 300 ms am Stück, gibt es 300 ms lang kein neues Bild, und Klicks warten. Für Rechenarbeit brauchst du einen zweiten Thread, einen Web Worker.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        async function buildReport(orders) {
+          let total = 0;
+          for (const order of orders) {
+            total += calculateTotal(order); // aufwendig
+          }
+          return { total }; // Seite hängt bis hierhin
+        }
+  - point: 'Ein **Web Worker** führt eine eigene Skriptdatei auf einem eigenen Thread aus, Seite und Worker reden über `postMessage`.'
+    explain: 'Der Worker hat ein eigenes globales Objekt `self`, eigenen Speicher und einen eigenen Event Loop. `postMessage` kehrt sofort zurück. Die Nachricht löst im Worker das `message`-Event aus, die Daten stehen in `event.data`.'
+    code:
+      lang: js
+      code: |
+        // im Browser: main.js
+        const worker = new Worker('report-worker.js');
+        worker.onmessage = (event) => {
+          console.log('Umsatz:', event.data.total);
+        };
+        worker.postMessage({ orders });
+        // report-worker.js
+        self.onmessage = ({ data }) => {
+          const total = data.orders
+            .reduce((s, o) => s + o.total, 0);
+          self.postMessage({ total });
+        };
+  - point: 'Im Worker gibt es kein `document` und kein `window`. Das DOM gehört allein dem Main Thread.'
+    explain: 'Auch `localStorage` und `alert` fehlen. Vorhanden sind unter anderem `self`, `postMessage`, `fetch`, `setTimeout`, Promises und IndexedDB. Der Worker rechnet und schickt das Ergebnis, der Main Thread ändert das DOM.'
+    code:
+      lang: js
+      code: |
+        // im Browser: report-worker.js
+        self.onmessage = (event) => {
+          const total = event.data.total;
+          const el = document.querySelector('#total');
+          el.textContent = total; // ReferenceError
+        };
+  - point: 'Ein Worker läuft, bis du ihn beendest. Erzeuge ihn einmal, verwende ihn wieder und rufe `terminate()` auf.'
+    explain: 'Jeder Worker braucht Zeit zum Starten und eigenen Speicher. Ein neuer Worker pro Klick, der nie beendet wird, lässt immer mehr Threads laufen. Ein Fehler im Worker löst das `error`-Event am Worker-Objekt aus. Hör darauf, sonst wartet ein Promise ewig.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        worker.onerror = (event) => {
+          console.log('Fehler im Worker:', event.message);
+        };
+        worker.terminate(); // von außen: sofort beenden
+        // im Worker selbst: self.close();
+  - point: 'Jede Nachricht per `postMessage` ist eine **Kopie**. Seite und Worker teilen keinen Speicher.'
+    explain: 'Ändert der Worker sein Objekt, bleibt das Original im Main Thread unverändert. Zwei Threads können sich so nie gegenseitig ein Objekt mitten in der Arbeit verändern. Der Preis ist die Zeit fürs Kopieren. `structuredClone` nutzt denselben Algorithmus.'
+    code:
+      lang: js
+      code: |
+        const order = { status: 'open' };
+        const copy = structuredClone(order);
+        copy.status = 'paid'; // Worker ändert seine Kopie
+        console.log(order.status, copy.status); // open paid
+  - point: '`postMessage` gibt nichts zurück. Die Antwort kommt später als `message`-Event.'
+    explain: 'Willst du mit `await` arbeiten, verpackst du das Warten auf die Antwort in ein Promise. Es wird bei `message` erfüllt und bei `error` abgelehnt. Bei zwei gleichzeitigen Anfragen kann die Antwort beim falschen Promise landen. Dann gibst du jeder Nachricht eine id mit.'
+    code:
+      lang: js
+      code: |
+        // im Browser
+        const result = worker.postMessage({ orders });
+        console.log(result); // undefined
+        // Antwort kommt später:
+        worker.onmessage = (event) => {
+          console.log(event.data);
+        };
+  - point: 'Structured Clone kopiert nur Daten. Von einer Klasseninstanz kommt ein einfaches Objekt ohne Methoden an.'
+    explain: 'Die Methoden stecken im Prototyp, und der wird nicht kopiert. Im Worker scheitert `data.pay()` mit einem `TypeError`. Funktionen und DOM-Knoten lösen beim Senden einen `DataCloneError` aus. Schick reine Daten und bau im Worker bei Bedarf wieder eine Instanz.'
+    code:
+      lang: js
+      code: |
+        class Order {
+          constructor(id) {
+            this.id = id;
+            this.status = 'open';
+          }
+          pay() { this.status = 'paid'; }
+        }
+        const copy = structuredClone(new Order(101));
+        console.log(copy.status); // open
+        console.log(copy instanceof Order); // false
+        console.log(typeof copy.pay); // undefined
+  - point: '**Transferable Objects** wie `ArrayBuffer` werden verschoben statt kopiert. Das Original ist danach leer.'
+    explain: 'Der Speicher wechselt nur den Besitzer, das Original ist **detached** mit `byteLength` 0. Im Browser gibst du sie als zweites Argument mit: `worker.postMessage(image, [image])`. Wer den Puffer danach benutzt, bekommt keinen Fehler, nur leere Daten.'
+    code:
+      lang: js
+      code: |
+        const image = new ArrayBuffer(8_000_000);
+        const moved = structuredClone(image, {
+          transfer: [image],
+        });
+        console.log(moved.byteLength); // 8000000
+        console.log(image.byteLength); // 0
+  - point: 'Asynchroner Code löst das Warten, ein Worker löst das Rechnen.'
+    explain: 'Nimm einen Worker, wenn reine Rechenarbeit den Main Thread spürbar blockiert und sich Eingabe und Ergebnis gut als Nachricht verschicken lassen. Für `fetch` brauchst du keinen, Warten blockiert nicht. Für kleine Rechnungen von wenigen Millisekunden kosten Start und Kopieren mehr, als sie sparen.'
+    code:
+      lang: text
+      code: |
+        Worker lohnt sich:
+          große Listen auswerten
+          Bilder bearbeiten, große CSV parsen
+        Kein Worker nötig:
+          fetch (Warten blockiert nicht)
+          kleine Rechnungen
+        Geht nicht: DOM ändern
+  - point: 'Ein **Web Worker** rechnet für eine Seite. Ein **Service Worker** sitzt als Proxy zwischen Seiten und Netzwerk.'
+    explain: 'Der Service Worker fängt Anfragen ab und beantwortet sie zum Beispiel aus einem Cache, so werden Seiten offline nutzbar. Er wird einmal registriert, hat einen eigenen Lebenszyklus und braucht HTTPS (`localhost` zum Entwickeln). Beide haben kein DOM.'
+    code:
+      lang: js
+      code: |
+        // im Browser, nur zum Lesen
+        navigator.serviceWorker.register('/sw.js');
+
+        // sw.js
+        self.addEventListener('fetch', (event) => {
+          event.respondWith(
+            caches.match(event.request)
+              .then((hit) => hit ?? fetch(event.request))
+          );
+        });
 terms:
   - { term: 'Main Thread', definition: 'Der Thread, auf dem der Browser deinen JavaScript-Code, Event-Handler, Style, Layout und das Zeichnen der Seite ausführt. Blockiert er, reagiert die Seite nicht.' }
   - { term: 'Web Worker', definition: 'Ein Skript, das auf einem eigenen Thread läuft, mit eigenem globalen Objekt, eigenem Speicher und eigenem Event Loop. Kein Zugriff auf das DOM.' }
