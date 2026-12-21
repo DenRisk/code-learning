@@ -251,7 +251,23 @@ Infrastruktur (19.12.2026):
 - Prüfungen (alle 36 Lektionen): check-js 1761 Codeblöcke (1320 ausgeführt, 13 nocheck), 60 Schrittfolgen, 0 Fehler; Schema ok; tsc ok; Build ok; Anker 754, 0 Probleme; run3 auf /javascript/, /, /themen/ und allen 36 Lektionen ohne Befund.
 - Erste Messung: PropagationPlayground 667 px bei 375 (jetzt höchstens 557 in allen Kombinationen) und Stepper `searchRequestId` 650 px bei 1280 mit offener Notiz (Notiz und Schritttexte gekürzt). Die Live-Collection-Schrittfolge (nur Browser) im echten Browser nachgeprüft: Monitor bleibt, Ausgabe `1`.
 
-Nächste Runde: Kategorien 13–14 (Browser APIs und Speicherung, Module und Fehlerbehandlung), erst nach Rückmeldung des Nutzers.
+**Veröffentlicht (21.12.2026):** Lektionen 19–36 mit Commit 8c19f3d0, gh-pages e7fc0360; alle Seiten 200, Übersicht verlinkt 36 Lektionen, Suche erreichbar, Event-Loop-Stepper live geprüft.
+- **Zwischenfall beim Deploy:** `git add -A` im gh-pages-Klon brach mit „Permission denied“ beim Schreiben eines Objekts ab. Weil die Ausgabe durch `grep` lief, ging der Fehler im Exit-Code verloren; ein **leerer** Commit (27ea79cf) wurde gepusht, die Seite war kurz ohne Dateien. Der zweite Versuch lief durch (e7fc0360, 4346 Dateien). Ab jetzt vor dem Push prüfen: `git ls-tree -r --name-only HEAD | wc -l` muss der Dateizahl in `out/` entsprechen; `git add` nie in eine Pipe ohne `pipefail`.
+
+**Runde 7 (Kategorien 13–14, Lektionen 37–42): fertig, nicht veröffentlicht (21.12.2026).** browser-storage (2.599 Wörter), browser-apis (2.459), web-workers (2.348), module (2.920), error-handling (2.592), debugging (2.736).
+- Sicherheitsregel: Demos fassen nie den echten localStorage, sessionStorage, Cookies oder IndexedDB an (die Seite speichert dort den Lernfortschritt), sondern einen nachgebauten Speicher; keine Änderung von URL/History, keine Zwischenablage, kein Standort, kein Service Worker. Der echte Worker in web-workers entsteht aus einer Blob-URL mit festem Code und wird beim Verlassen beendet. Per grep und im Browser geprüft (0 Service-Worker-Registrierungen).
+- Prüfungen (alle 42 Lektionen): check-js 1910 Codeblöcke (1388 ausgeführt, 13 nocheck), 66 Schrittfolgen, 0 Fehler; Schema ok; tsc ok; Anker 876, 0 Probleme; Messung aller Zustände ≤ 636 px; run3: nur eine leere Tabellen-Kopfzelle in browser-apis (behoben).
+- Im Browser nachgeprüft: Hash-Navigation löst `popstate` und `hashchange` aus (Angabe in browser-apis stimmt).
+- Build: `next build` war diesmal langsamer, das Gesamt-Timeout von 580 s lief während Pagefind ab; Pagefind einzeln lief in 113 s durch. Beim Deploy mehr Zeit einplanen bzw. im Hintergrund bauen.
+
+**Runde 8 (Kategorien 15–16, Lektionen 43–48): fertig, nicht veröffentlicht (21.12.2026). Damit sind alle 48 JavaScript-Lektionen geschrieben.** iterators-generators (2.550 Wörter), proxy-reflect (2.759), design-patterns (2.987), clean-code (3.033), typische-fehler (2.396), interviewvorbereitung (2.729; Abschlusstest mit 12 Quizfragen über den ganzen Kurs).
+- Lernende tippen nie eigenen Code: Challenges werden durch Nachdenken, Auswählen und Aufdecken gelöst; Demos führen nur festen Code aus.
+- Minifier-Falle: In typische-fehler wurde der TDZ-Fall im Produktions-Build falsch angezeigt (`undefined` statt `ReferenceError`), weil der Minifier `let` zu `var` umbaut. Behoben: Der feste, angezeigte Code-Text läuft über `new Function` (keine Eingabe, keine CSP auf der Seite). Bei künftigen Demos, die Engine-Verhalten zeigen (TDZ, Hoisting), nicht dem gebündelten Code vertrauen, sondern im Produktions-Build prüfen.
+- Höhen: drei Schrittfolgen waren bei 375 px zu hoch (Proxy 650, Observer 663, Promise.all 669) und die Pub/Sub-Grafik bei 1280 px (660, wuchs mit der Breite). Behoben durch kompaktere Memory-Panels, nur eine Markierung pro Schritt, eine überflüssige Notiz weniger und max-width 340 px für die Grafik. Danach alle Zustände ≤ 637 px.
+- Prüfungen: check-js 2095 Codeblöcke (1523 ausgeführt, 13 nocheck), 70 Schrittfolgen, 0 Fehler; Schema ok (48); tsc ok; Anker 1059, 0 Probleme; run3 alle 48 Seiten ohne axe-Befund.
+- Build dauert inzwischen 190–310 s (inkl. Pagefind); im Hintergrund bauen.
+
+Offen: Veröffentlichung der Runden 7 und 8 (auf Wunsch des Nutzers). Danach ggf. Karteikarten für JavaScript.
 
 ## Thema Performance
 
