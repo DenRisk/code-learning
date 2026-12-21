@@ -203,6 +203,36 @@ Karteikarten TypeScript (19.12.2026): alle 48 Lektionen haben `notes` (10–12 K
 - **Zentrale Korrekturen:** `.pair-compare` mit drei und mehr Spalten steht ab 900 px untereinander; Tabellen brauchen eine nicht leere erste Kopfzelle (axe `empty-table-header`); Links aus Frontmatter-Texten (Interview, Übungen, Quiz) auf geplante Lektionen werden wie im MDX-Text zu „geplant“-Text statt 404-Link (`src/lib/mini-md.ts`; vorher 24 tote Links live).
 - **Geprüft auf dem Build:** 1238 Codeblöcke ohne Fehler, tsc ok, 461 Sprungmarken zwischen Seiten ohne Fehler (`scratchpad/anchor-check.mjs`), axe 0, kein Überlauf und Demo-Höhen ok bei 375 hell und 1280 dunkel auf allen 20 Lektionen und der Themenseite; Interfaces-Demos in allen Zuständen höchstens 634 px.
 
+## Thema JavaScript (ab 19. Dezember 2026)
+
+Auftrag des Nutzers (19.12.2026): 16 Kategorien, 48 Lektionen, nur JavaScript in den Beispielen, für Entwickler mit Erfahrung und Interviewvorbereitung. Vorher gab es keine JavaScript-Lektionen, nur den geplanten Themeneintrag. Kursplan `src/data/curriculum/javascript.ts`, Regeln, Erklärstil (mit dem Closure-Beispiel des Nutzers) und Pflichtinhalte je Lektion in `docs/JAVASCRIPT.md`. Thema ist seit Runde 1 „aktiv“ mit neuer Beschreibung; verlinkt sind nur fertige Lektionen, die übrigen stehen als „geplant“ ohne Link. Agenten-Auftrag: scratchpad/brief-js-neu.md.
+
+Infrastruktur (19.12.2026):
+- **Echte Konsolenausgaben:** `scripts/check-js.mjs` (`npm run check:js`) prüft die Syntax aller js-Blöcke und führt Blöcke mit `js run` / `js run module` (Frontmatter: `run: true` / `run: module`) in einem eigenen Node-Prozess aus (`scripts/js-runner.mjs`). Die Ausgabe muss zu den Kommentaren passen: hinter der console-Zeile, als `// Ausgabe:`-Abschnitt am Blockende oder als angekündigter `Uncaught …`-Fehler. Gegenproben mit absichtlich falschen Ausgaben, fehlender Ankündigung, Modus Modul und Syntaxfehler schlagen wie erwartet an.
+- **CodeStepper** (`src/components/react/code-stepper/`, `src/styles/code-stepper.css`): Schritt-für-Schritt-Ausführung mit Zurück/Weiter/Abspielen/Pause/Zurücksetzen/Tempo, Pfeiltasten, aktueller Zeile und Erklärung als Live-Region. Panels: Call Stack, Scopes, Speicher mit Referenzen, Warteschlangen, Tabelle, Prototype Chain, Konsole. Die Schritte sind reine Daten in `*.steps.ts`; check-js vergleicht ihre Konsolenzeilen mit der echten Ausgabe. Am Handy auf höchstens 629 px gebracht (Closure-Beispiel, 9 Schritte), Layout per Container Query.
+- **Schema:** Übungen auch mit `Einfach/Mittel/Anspruchsvoll`, Interviewstufen auch `Junior/Professional/Senior`, Quiz-Arten `Reihenfolge` und `Mehrfachauswahl`, Code-Objekte mit `run`. Ältere Themen unverändert.
+
+**Runde 1 (Kategorien 01–02, Lektionen 01–06): fertig, nicht veröffentlicht (20.12.2026).** wie-javascript-funktioniert, variablen-datentypen, operatoren-kontrollstrukturen, type-coercion, equality-vergleiche, truthy-falsy. Je Lektion Schrittfolgen (`*.steps.ts`) und eigene Demos (`*Playgrounds.tsx`, CSS `src/styles/demos/js-*.css`), Übungen in drei Stufen, Interviewfragen Junior/Professional/Senior, Wissenstest.
+- Prüfungen: check-js 379 Codeblöcke (310 ausgeführt, 7 nocheck), 11 Schrittfolgen, 0 Fehler; Schema 263 Lektionen ok; tsc ok; Build ok; Anker 127, 0 Probleme; axe/Überlauf/Höhe (run3) auf /javascript/, /, /themen/ und allen 6 Lektionen bei 375 hell und 1280 dunkel ohne Befund.
+- Höhe: alle 19 Demos und Schrittfolgen in **jedem** Zustand (alle Schritte, Auswahlen, Radios, Regler) gemessen: höchstens 636 px bei 375, 606 px bei 1280.
+- Zentrale Stepper-Änderungen dafür: Kicker entfernt (Titel trägt „Schritt für Schritt“ als sr-only), Aufgabe steht im ersten Erklärschritt, Hinweis „Vereinfachtes Modell“ zugeklappt im Kopf, Speicher immer zweispaltig, Konsole höchstens 84 px mit Mitscrollen, Code am Handy 122 px / Desktop 260 px, Innenabstand 12 px, Badge-Farbe fest #b8105c (Kontrast dunkel), Tabellen-Region mit eindeutigem Namen.
+- Einzelne Kürzungen: Engine-Demo (Beschriftungen, Texte, Stufenhöhe), `||`/`??`-Demo zeigt nur den Fehlertyp statt der browserabhängigen Meldung, const-Schrittfolge ohne `length`-Zeile, zwei Schlusstexte kürzer.
+- Hinweis Build: Läuft der Preview-Server (`pagefind --serve` auf `out/`) während `npm run build`, bleibt Pagefind beim Parsen hängen. Vor dem Build den Preview-Server stoppen.
+
+**Runde 2 (Kategorien 03–04, Lektionen 07–12): fertig, nicht veröffentlicht (20.12.2026).** values-references, mutability, garbage-collection, scope-lexical-environment, hoisting-tdz, execution-context-call-stack. Brief vorher um Höhenregeln aus Runde 1 ergänzt (Titel ≤ 30 Zeichen, Schritttexte ≤ 110, Speicher ≤ 4 Variablen/3 Objekte, Konsole ≤ 4 Zeilen, Demo-Texte ≤ 120, keine browserabhängigen Fehlermeldungen in der Oberfläche).
+- Prüfungen (alle 12 Lektionen): check-js 690 Codeblöcke (535 ausgeführt, 8 nocheck), 23 Schrittfolgen, 0 Fehler; Schema ok; tsc ok; Build ok; Anker 257, 0 Probleme; run3 auf /javascript/, /, /themen/ und 12 Lektionen bei 375 hell und 1280 dunkel ohne Befund; alle 38 Demos und Schrittfolgen in jedem Zustand ≤ 640 px bei 375 und 1280.
+- Erste Messung: 9 von 19 neuen Visualisierungen zu hoch (bis 780 px). Die Agenten haben ihre Dateien gekürzt (weniger Objekte/Variablen pro Schritt, Auswahllisten statt zweier Umschalterreihen, kürzere Texte).
+- Zentral: Speicher-Panel ab 400 px Breite einspaltig (Variablen in einer Zeile, Objekte nebeneinander; am Desktop bis zu 70 px niedriger); bei Marke „entfernt“ entfällt die Marke „nicht erreichbar“; `task` im Playground optional (vorher leeres Element bzw. per CSS versteckte Aufgaben).
+- docs/JAVASCRIPT.md: Fehler-Kommentar nie hinter `console.log` (das Prüfskript liest ihn sonst als Ausgabe).
+
+**Runde 3 (Kategorien 05–06, Lektionen 13–18): fertig, nicht veröffentlicht (20.12.2026).** funktionen, callbacks-higher-order, closures (übernimmt die Pilot-Schrittfolge `counterClosure`), this-keyword, arrow-functions-this, call-apply-bind.
+- Prüfungen (alle 18 Lektionen): check-js 1040 Codeblöcke (806 ausgeführt, 10 nocheck), 34 Schrittfolgen, 0 Fehler; Schema ok; tsc ok; Build ok; Anker 385, 0 Probleme; run3 auf /javascript/, /, /themen/ und 18 Lektionen ohne Befund; die 18 neuen Visualisierungen in jedem Zustand ≤ 640 px (höchstens 638 bei 375, 618 bei 1280).
+- Erste Messung: 7 Schrittfolgen zu hoch (bis 880 px), alle mit Call Stack und Speicher im selben Schritt. Agenten haben gekürzt (je Schritt entweder Stack oder Speicher, ≤ 2 Variablen pro Rahmen, lange Fehlermeldung als `err.name` geloggt und im Text erklärt).
+- run3 klappt im dunklen Modus alle `details` auf, also auch „Vereinfachtes Modell“: zwei Hinweise gekürzt. Neue Regel im Brief: `note` ≤ 180 Zeichen; nie Stack und Speicher mit mehreren Einträgen im selben Schritt.
+- Korrigiert: arrow-functions-this verwies für den Zeilenumbruch vor `=>` auf funktionen, das ihn nicht erklärt; Satz angepasst (SyntaxError mit Node geprüft).
+
+Nächste Runde: Kategorien 07–08 (Objekte und Prototypen, Arrays), erst nach Rückmeldung des Nutzers.
+
 ## Thema Performance
 
 Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 32 Lektionen). **Komplett: 32 von 32.** Die Gruppen „Daten und gefühlte Performance“ und „Praxis und Interview“ sind im neuen, verständlichen Stil geschrieben. Brief für Agents: Scratchpad `brief-performance.md`.

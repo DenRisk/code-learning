@@ -23,6 +23,11 @@ const codeSchema = z.object({
    * Unerwartete Fehler brechen den Build ab. Siehe docs/TYPESCRIPT.md.
    */
   twoslash: z.boolean().optional(),
+  /**
+   * Nur js: Code mit scripts/check-js.mjs in Node ausführen und die Ausgabe-Kommentare prüfen
+   * (`true` = klassisches Skript, `'module'` = ES-Modul). Ändert die Anzeige nicht. Siehe docs/JAVASCRIPT.md.
+   */
+  run: z.union([z.boolean(), z.literal('module')]).optional(),
 });
 
 const prioritySchema = z.enum(['interview', 'praxis', 'vertiefung']);
@@ -82,7 +87,8 @@ const lessonSchema = z.object({
     .array(
       z.object({
         question: z.string(),
-        level: z.enum(['leicht', 'mittel', 'schwer']),
+        /** leicht/mittel/schwer (ältere Themen) oder Junior/Professional/Senior (JavaScript) */
+        level: z.enum(['leicht', 'mittel', 'schwer', 'Junior', 'Professional', 'Senior']),
         kind: z.enum(['Definition', 'Vergleich', 'Zusammenhang', 'Codeanalyse', 'Vorhersage', 'Debugging', 'Architektur']),
         /** Code, der zur Frage gehört (z.B. „Was passiert hier?“) */
         code: codeSchema.optional(),
@@ -103,7 +109,7 @@ const lessonSchema = z.object({
       z.object({
         title: z.string(),
         /** Schwierigkeit, wenn eine Lektion Übungen in Stufen anbietet */
-        difficulty: z.enum(['Grundlagen', 'Fortgeschritten', 'Herausforderung']).optional(),
+        difficulty: z.enum(['Grundlagen', 'Fortgeschritten', 'Herausforderung', 'Einfach', 'Mittel', 'Anspruchsvoll']).optional(),
         task: z.string(),
         start: codeSchema.optional(),
         /** Woran du erkennst, dass die Aufgabe gelöst ist */
@@ -118,7 +124,7 @@ const lessonSchema = z.object({
     z.object({
       question: z.string(),
       /** Fragetyp, falls es nicht nur Auswahl ist (wird als kleines Label gezeigt) */
-      kind: z.enum(['Vorhersage', 'Fehlersuche', 'Richtig oder falsch', 'Typinferenz', 'Compilerfehler', 'Codeverständnis']).optional(),
+      kind: z.enum(['Vorhersage', 'Fehlersuche', 'Richtig oder falsch', 'Typinferenz', 'Compilerfehler', 'Codeverständnis', 'Reihenfolge', 'Mehrfachauswahl']).optional(),
       code: codeSchema.optional(),
       options: z.array(z.string()).min(2),
       /** Eine Zahl = eine richtige Antwort. Liste = Mehrfachauswahl. */

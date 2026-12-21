@@ -15,7 +15,7 @@ export interface ComputedValue {
 interface Props {
   title: string;
   /** Was du ausprobieren sollst */
-  task: ReactNode;
+  task?: ReactNode;
   controls: ReactNode;
   /** Meist eine <LivePreview>, manchmal eine eigene Visualisierung */
   preview: ReactNode;
@@ -55,7 +55,7 @@ export function Playground({ title, task, controls, preview, code = [], computed
           <Icon name="reset" size={16} /> Zurücksetzen
         </button>
       </header>
-      <div className="gb-task">{task}</div>
+      {task ? <div className="gb-task">{task}</div> : null}
 
       <div className="pg-body">
         <div className="pg-controls" role="group" aria-label="Einstellungen">

@@ -3,6 +3,7 @@ import { accessibilityGroups } from './curriculum/accessibility';
 import { angularGroups } from './curriculum/angular';
 import { cssGroups } from './curriculum/css';
 import { htmlGroups } from './curriculum/html';
+import { javascriptGroups } from './curriculum/javascript';
 import { performanceGroups } from './curriculum/performance';
 import { typescriptGroups } from './curriculum/typescript';
 import type { TopicGroup } from './types';
@@ -67,11 +68,11 @@ export const topics: Topic[] = [
     id: 'javascript',
     title: 'JavaScript',
     subtitle: 'Die Sprache des Browsers',
-    description: 'Event Loop, Promises, Module, moderne Syntax und die Web-APIs, die man kennen sollte.',
+    description: 'JavaScript wirklich verstehen: Typumwandlung, Referenzen, Scope, Closures, this, Event Loop und Promises, mit echten Konsolenausgaben und Schritt-für-Schritt-Visualisierungen.',
     short: 'Interaktive Webanwendungen und moderne Sprachfeatures.',
     icon: 'braces',
-    status: 'planned',
-    groups: [],
+    status: 'active',
+    groups: javascriptGroups,
   },
   {
     id: 'typescript',
