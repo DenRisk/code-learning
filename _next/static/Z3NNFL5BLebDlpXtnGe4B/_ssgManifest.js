@@ -1,0 +1,1 @@
+self.__SSG_MANIFEST=new Set(["\u002F[topic]","\u002Fkarteikarten\u002F[topic]\u002F[lesson]"]);self.__SSG_MANIFEST_CB&&self.__SSG_MANIFEST_CB()
