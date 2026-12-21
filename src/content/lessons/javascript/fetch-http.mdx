@@ -1,0 +1,746 @@
+---
+title: Fetch und HTTP-Kommunikation
+navTitle: Fetch und HTTP
+topic: javascript
+group: async-await
+summary: 'Wie eine HTTP-Anfrage aufgebaut ist, wie du mit fetch Daten lädst und sendest, warum ein 404 kein Fehler für fetch ist, was CORS macht und wie du Anfragen abbrichst.'
+level: Fortgeschritten
+tags: [fetch, HTTP, Response, response.ok, JSON, Statuscodes, CORS, AbortController]
+cheatsheet:
+  - 'Interview: `fetch` lehnt nur ab, wenn **keine Antwort** kommt (Netzwerkfehler, CORS blockiert, Abbruch). Ein 404 oder 500 erfüllt das Promise. Prüfe deshalb immer `res.ok` (true bei Status 200–299).'
+  - 'Zwei Schritte, zwei Promises: `await fetch(url)` liefert die Response mit Status und Headern, `await res.json()` liest den Body.'
+  - 'Der Body lässt sich nur **einmal** lesen. Ein zweites `res.json()` wirft einen `TypeError`. Brauchst du ihn zweimal: vorher `res.clone()`.'
+  - 'JSON senden: `body: JSON.stringify(data)` und `headers: { ''Content-Type'': ''application/json'' }`. Ohne `stringify` kommt `[object Object]` an.'
+  - 'Idempotent laut RFC 9110: GET, PUT, DELETE (mehrfach senden = gleiche Wirkung). POST und PATCH sind es nicht garantiert.'
+  - 'Interview: CORS erzwingt der **Browser**. Erlauben kann es nur der **Server** mit `Access-Control-Allow-Origin`. Im Frontend lässt es sich nicht abschalten.'
+  - 'Abbrechen mit `AbortController` (→ `AbortError`) oder `AbortSignal.timeout(ms)` (→ `TimeoutError`). Einen gewollten Abbruch zeigst du nicht als Fehler an.'
+terms:
+  - { term: 'HTTP', definition: 'Protokoll, mit dem Browser und Server Nachrichten austauschen. Der Client schickt einen Request, der Server antwortet mit einer Response.' }
+  - { term: 'Request', definition: 'Die Anfrage: Methode (GET, POST …), URL, Header und bei Bedarf ein Body.' }
+  - { term: 'Response', definition: 'Die Antwort: Statuscode, Header und Body. `fetch` liefert sie als `Response`-Objekt mit `status`, `ok`, `headers` und Methoden wie `json()`.' }
+  - { term: 'Header', definition: 'Zusatzinformationen zu Request oder Response, als Name und Wert, zum Beispiel `Content-Type: application/json`. Die Namen sind unabhängig von Groß- und Kleinschreibung.' }
+  - { term: 'Idempotent', definition: 'Eine Methode ist idempotent, wenn mehrere gleiche Requests dieselbe beabsichtigte Wirkung haben wie einer. Laut RFC 9110: GET, HEAD, OPTIONS, TRACE, PUT, DELETE.' }
+  - { term: 'Origin', definition: 'Schema, Host und Port einer URL, zum Beispiel `https://shop.example`. Weicht einer der drei ab, ist es ein anderer Origin.' }
+  - { term: 'CORS', definition: 'Cross-Origin Resource Sharing. Regeln, nach denen der Browser einer Seite erlaubt, Antworten von einem anderen Origin zu lesen. Der Server erlaubt es mit `Access-Control-*`-Headern.' }
+  - { term: 'Preflight', definition: 'Eine `OPTIONS`-Anfrage, die der Browser vor bestimmten Cross-Origin-Requests schickt, um zu fragen, ob Methode und Header erlaubt sind.' }
+  - { term: 'AbortController', definition: 'Objekt mit einem `signal`, das du an `fetch` übergibst. `controller.abort()` bricht die Anfrage ab, `fetch` lehnt dann mit einem `AbortError` ab.' }
+related:
+  - javascript/promises
+  - javascript/async-await
+  - javascript/async-praxis
+  - javascript/error-handling
+  - javascript/browser-storage
+  - typescript/api-kommunikation
+interview:
+  - question: 'Fangfrage: Der Server antwortet mit 404. Landet das im catch?'
+    level: Junior
+    kind: Zusammenhang
+    short: |
+      Nein. Das Promise von `fetch` wird erfüllt, sobald eine Antwort kommt, auch bei 404 oder 500. Abgelehnt wird es nur, wenn gar keine Antwort kommt: Netzwerkfehler, von CORS blockiert, abgebrochen. Deshalb prüfe ich `res.ok`, das ist bei Status 200 bis 299 `true`, und werfe selbst einen Fehler.
+    detail: |
+      Für `fetch` ist eine Antwort mit 404 ein Erfolg auf Transportebene: Der Server hat geantwortet. Ob das fachlich ein Fehler ist, entscheidet der Code. Ein 404 bei einer Suche kann zum Beispiel „nichts gefunden“ bedeuten, kein Fehler.
+
+      In der Praxis kapselt man das in einen Helfer wie `fetchJson`, der `res.ok` prüft und bei Bedarf wirft.
+    example:
+      lang: js
+      run: true
+      code: |
+        const fetch = async (url) => new Response('{}', { status: 404 });
+        fetch('/api/products/99')
+          .then((res) => console.log('erfüllt', res.status, res.ok)) // erfüllt 404 false
+          .catch(() => console.log('catch'));
+    pitfalls:
+      - 'Zu glauben, `fetch` verhalte sich wie Axios. Axios lehnt bei Status außerhalb von 2xx standardmäßig ab, `fetch` nicht.'
+    followups:
+      - 'Und wenn der Server kein JSON schickt? Dann lehnt `res.json()` mit einem `SyntaxError` ab, auch wenn `res.ok` true ist.'
+  - question: 'Was ist der Unterschied zwischen POST, PUT und PATCH?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      POST legt meist etwas Neues an, etwa eine Bestellung. PUT ersetzt eine Ressource an einer bekannten URL komplett. PATCH ändert nur einzelne Felder. PUT ist laut RFC 9110 idempotent: Zweimal senden hat dieselbe Wirkung wie einmal. POST und PATCH sind es nicht garantiert.
+    detail: |
+      Idempotenz ist wichtig für Wiederholungen. Ist unklar, ob ein Request angekommen ist, darf man einen idempotenten Request gefahrlos erneut senden. Ein doppelter POST kann dagegen zwei Bestellungen anlegen.
+
+      Idempotent heißt nicht „gleiche Antwort“: Ein zweites DELETE liefert oft 404, die Wirkung (Ressource weg) ist aber dieselbe. PATCH ist nicht in RFC 9110 definiert, sondern in RFC 5789.
+    pitfalls:
+      - 'Idempotent mit „ohne Nebenwirkung“ zu verwechseln. Ohne Nebenwirkung heißt in HTTP „safe“ (GET, HEAD). PUT und DELETE ändern etwas, sind aber idempotent.'
+    followups:
+      - 'Darf ich einen fehlgeschlagenen POST automatisch wiederholen? Nur, wenn der Server doppelte Requests erkennt, etwa über eine eindeutige ID. Retry-Strategien stehen in Async in der Praxis.'
+  - question: 'Was gibt dieser Code aus, und warum?'
+    level: Professional
+    kind: Codeanalyse
+    code:
+      lang: js
+      code: |
+        async function show(res) {
+          console.log(await res.text());
+          const data = await res.json();
+          console.log(data.name);
+        }
+        show(new Response('{"name":"Keyboard"}'));
+    short: |
+      Erst `{"name":"Keyboard"}`, dann eine Ablehnung mit `TypeError`. Der Body ist ein Stream und lässt sich nur einmal lesen. `text()` hat ihn verbraucht, `bodyUsed` ist jetzt `true`, und `json()` wirft. Lösung: einmal lesen und das Ergebnis merken, oder vorher `res.clone()`.
+    detail: |
+      Das passiert oft beim Debuggen: Man loggt `await res.text()` und wundert sich, dass danach `res.json()` scheitert. Wer Text und JSON braucht, liest `text()` und ruft danach `JSON.parse` selbst auf.
+    example:
+      lang: js
+      run: true
+      code: |
+        async function show(res) {
+          const text = await res.text();
+          console.log(text); // {"name":"Keyboard"}
+          console.log(JSON.parse(text).name); // Keyboard
+        }
+        show(new Response('{"name":"Keyboard"}'));
+    pitfalls:
+      - 'Zu glauben, `json()` gebe die Daten synchron zurück. Es gibt ein Promise zurück, weil der Body noch geladen werden kann.'
+    followups:
+      - 'Was macht `clone()`? Es erzeugt eine zweite Response mit eigenem Body-Stream. Klonen musst du, bevor der Body gelesen wird.'
+  - question: 'Die API funktioniert mit curl, aber im Browser kommt ein CORS-Fehler. Warum, und was tust du?'
+    level: Professional
+    kind: Debugging
+    short: |
+      CORS erzwingt nur der Browser. curl kennt keine Same-Origin Policy, deshalb klappt es dort. Der Browser gibt die Antwort eines anderen Origins nur an die Seite weiter, wenn der Server es mit `Access-Control-Allow-Origin` erlaubt. Die Lösung liegt also beim Server: den Origin der Seite erlauben, bei Preflights auch Methoden und Header. In der Entwicklung hilft ein Proxy über denselben Origin.
+    detail: |
+      Für JavaScript sieht ein CORS-Fehler aus wie ein Netzwerkfehler: `fetch` lehnt mit einem `TypeError` ab. Die genaue Ursache steht aus Sicherheitsgründen nur in der Konsole des Browsers.
+
+      Ein `POST` mit `Content-Type: application/json` löst einen Preflight aus. Dann muss der Server auch auf die `OPTIONS`-Anfrage richtig antworten.
+    pitfalls:
+      - '`mode: ''no-cors''` als Lösung. Damit bekommst du eine „opaque“ Response, deren Status und Body du nicht lesen kannst.'
+      - 'Zu glauben, CORS schütze den Server. Es schützt Nutzer davor, dass fremde Seiten mit ihren Daten im Browser mitlesen.'
+    followups:
+      - 'Warum reicht `*` mit Cookies nicht? Bei Requests mit Credentials verbietet CORS den Platzhalter `*`. Der Server muss den Origin ausdrücklich nennen und `Access-Control-Allow-Credentials: true` senden.'
+  - question: 'Wie würdest du einen kleinen fetch-Wrapper für eine App bauen?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Eine Funktion wie `fetchJson(url, options)`. Sie setzt gemeinsame Header, prüft `res.ok` und wirft bei HTTP-Fehlern einen eigenen Fehler mit Status, liest JSON und behandelt 204 ohne Body. Ein `signal` reiche ich durch, damit Aufrufer abbrechen können, und ich kann einen Standard-Timeout mit `AbortSignal.timeout` setzen.
+    detail: |
+      Wichtig ist, die drei Fehlerarten zu unterscheiden: keine Antwort (`TypeError`, `AbortError`, `TimeoutError`), Antwort mit Fehlerstatus (eigener Fehler mit `status`) und ungültiges JSON (`SyntaxError`). Die Oberfläche reagiert unterschiedlich: Offline-Hinweis, Login bei 401, Fehlerseite bei 500, nichts bei gewolltem Abbruch.
+
+      Retries, Loading-States und Race Conditions gehören eine Ebene höher, siehe Async in der Praxis.
+    pitfalls:
+      - 'Alle Fehler gleich zu behandeln und so einen gewollten Abbruch als Fehlermeldung anzuzeigen.'
+    followups:
+      - 'Warum nicht einfach Axios? Geht auch. Aber `fetch` ist eingebaut, und mit einem Wrapper von 15 Zeilen hast du die wichtigsten Komfortfunktionen.'
+exercises:
+  - title: 'Ausgabe vorhersagen: Status 500'
+    difficulty: Einfach
+    task: |
+      Der Fake-Server antwortet mit Status 500. Was erscheint in der Konsole: `catch` oder etwas anderes?
+    start:
+      lang: js
+      code: |
+        const fetch = async (url) =>
+          new Response('{"error":"Server down"}', { status: 500 });
+
+        fetch('/api/orders')
+          .then((res) => console.log('then:', res.status, res.ok))
+          .catch(() => console.log('catch'));
+    goal: |
+      Die genaue Ausgabe und ein Satz, warum.
+    hint: |
+      Wann lehnt `fetch` ab: wenn eine Antwort kommt oder wenn keine kommt?
+    solution:
+      lang: js
+      run: true
+      code: |
+        const fetch = async (url) =>
+          new Response('{"error":"Server down"}', { status: 500 });
+
+        fetch('/api/orders')
+          .then((res) => console.log('then:', res.status, res.ok)) // then: 500 false
+          .catch(() => console.log('catch'));
+    explanation: |
+      **Erwartete Ausgabe:** `then: 500 false`.
+
+      **Warum:** Der Server hat geantwortet, also wird das Promise von `fetch` mit der Response erfüllt. Der Status 500 steht in `res.status`, und `res.ok` ist `false`, weil 500 nicht zwischen 200 und 299 liegt. `catch` läuft nicht.
+
+      **Typischer Fehler:** sich auf `catch` zu verlassen und so Serverfehler nie zu bemerken. Die Daten wären dann `{ error: 'Server down' }` statt der Bestellungen.
+  - title: 'Fehler beheben: Artikel in den Warenkorb'
+    difficulty: Mittel
+    task: |
+      `addToCart` soll einen Artikel als JSON an den Server schicken. Der Server antwortet aber mit 415 (Unsupported Media Type), und trotzdem wird „Im Warenkorb“ ausgegeben. Finde die drei Fehler.
+    start:
+      lang: js
+      code: |
+        // Fake-Server: nimmt nur JSON an
+        const fetch = async (url, options) => {
+          if (options.headers?.['Content-Type'] !== 'application/json') {
+            return new Response('{"error":"JSON erwartet"}', { status: 415 });
+          }
+          return new Response(options.body, { status: 201 });
+        };
+
+        async function addToCart(item) {
+          const res = await fetch('/api/cart', { method: 'POST', body: item });
+          const data = await res.json();
+          console.log('Im Warenkorb:', data.productId);
+        }
+        addToCart({ productId: 7, quantity: 2 });
+    goal: |
+      Ausgabe `Im Warenkorb: 7`. Bei einem Fehlerstatus soll `addToCart` einen Fehler werfen.
+    hint: |
+      Was macht `fetch` mit einem Objekt als `body`? Welcher Header fehlt? Und was passiert bei Status 415?
+    solution:
+      lang: js
+      run: true
+      code: |
+        const fetch = async (url, options) => {
+          if (options.headers?.['Content-Type'] !== 'application/json') {
+            return new Response('{"error":"JSON erwartet"}', { status: 415 });
+          }
+          return new Response(options.body, { status: 201 });
+        };
+
+        async function addToCart(item) {
+          const res = await fetch('/api/cart', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(item),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          console.log('Im Warenkorb:', data.productId); // Im Warenkorb: 7
+        }
+        addToCart({ productId: 7, quantity: 2 });
+    explanation: |
+      **Fehler 1:** `body: item` übergibt ein Objekt. `fetch` macht daraus den Text `[object Object]`. Richtig ist `JSON.stringify(item)`.
+
+      **Fehler 2:** Ohne Header schickt `fetch` einen String-Body als `text/plain;charset=UTF-8`. Der Server erkennt kein JSON und antwortet mit 415.
+
+      **Fehler 3:** Es fehlt die Prüfung von `res.ok`. Im Original wurde der Fehler-Body `{ error: … }` gelesen und als Erfolg ausgegeben (`Im Warenkorb: undefined`).
+
+      **Merksatz:** JSON senden heißt immer: `stringify`, `Content-Type`, `res.ok` prüfen.
+  - title: 'Praxisproblem: nur die letzte Suche zählt'
+    difficulty: Anspruchsvoll
+    task: |
+      Die Suche schickt bei jedem Tastendruck eine Anfrage. Alte Anfragen sollen abgebrochen werden, sobald eine neue startet. Abbrüche sollen keine Fehlermeldung erzeugen. Schreib `search(query)`.
+    start:
+      lang: js
+      code: |
+        // Fake-Server: antwortet nach 30 ms und hört auf das Signal
+        const fetch = (url, { signal }) =>
+          new Promise((resolve, reject) => {
+            const timer = setTimeout(() => resolve(new Response(JSON.stringify([url]))), 30);
+            signal.addEventListener('abort', () => {
+              clearTimeout(timer);
+              reject(signal.reason);
+            });
+          });
+
+        async function search(query) {
+          // deine Lösung
+        }
+
+        search('k');
+        search('ke');
+        search('key');
+    goal: |
+      Genau eine Ausgabe: `Treffer: [ '/api/search?q=key' ]`. Keine Fehlermeldung.
+    hint: |
+      Merk dir den `AbortController` der laufenden Suche außerhalb der Funktion. Rufe `abort()` auf, bevor du eine neue Suche startest. Im `catch` prüfst du `err.name`.
+    solution:
+      lang: js
+      run: true
+      code: |
+        const fetch = (url, { signal }) =>
+          new Promise((resolve, reject) => {
+            const timer = setTimeout(() => resolve(new Response(JSON.stringify([url]))), 30);
+            signal.addEventListener('abort', () => {
+              clearTimeout(timer);
+              reject(signal.reason);
+            });
+          });
+
+        let controller = null;
+
+        async function search(query) {
+          controller?.abort();
+          controller = new AbortController();
+          try {
+            const url = `/api/search?q=${encodeURIComponent(query)}`;
+            const res = await fetch(url, { signal: controller.signal });
+            console.log('Treffer:', await res.json()); // Treffer: [ '/api/search?q=key' ]
+          } catch (err) {
+            if (err.name === 'AbortError') return; // gewollt, kein Fehler
+            console.log('Fehler:', err.message);
+          }
+        }
+
+        search('k');
+        search('ke');
+        search('key');
+    explanation: |
+      **Ablauf:** `search('k')` startet mit Controller 1. `search('ke')` bricht Controller 1 ab und startet mit Controller 2. `search('key')` bricht Controller 2 ab. Die ersten beiden Anfragen lehnen mit `AbortError` ab und kehren still zurück. Nur die dritte antwortet nach 30 ms.
+
+      **Wichtige Zeilen:** `controller?.abort()` vor dem neuen Request. `encodeURIComponent` schützt die URL vor Sonderzeichen wie `&`. Die Prüfung auf `AbortError` trennt gewollte Abbrüche von echten Fehlern.
+
+      **Weiter:** Zusammen mit Debouncing (weniger Anfragen) ist das die Standardlösung für Suchfelder, siehe [Async in der Praxis](/javascript/async-praxis/).
+quiz:
+  - question: 'Der Server antwortet mit 404. Was gibt dieser Code aus?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        fetch('/api/products/99')
+          .then((res) => console.log(res.ok))
+          .catch(() => console.log('Fehler'));
+    options:
+      - '`false`'
+      - '`Fehler`'
+      - '`true`'
+      - '`undefined`'
+    answer: 0
+    explanation: |
+      Eine Antwort ist da, also wird `fetch` erfüllt, und `then` läuft. `res.ok` ist `false`, weil 404 nicht im Bereich 200–299 liegt. `Fehler` wäre richtig bei einem Netzwerkfehler. `true` gäbe es nur bei Status 2xx.
+  - question: 'In welchen Fällen wird das Promise von fetch abgelehnt?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Das Gerät ist offline.'
+      - 'Der Browser blockiert die Antwort wegen CORS.'
+      - 'Die Anfrage wird mit `controller.abort()` abgebrochen.'
+      - 'Der Server antwortet mit 500.'
+      - 'Der Server antwortet mit 401.'
+    answer: [0, 1, 2]
+    explanation: |
+      `fetch` lehnt ab, wenn es keine nutzbare Response gibt: Netzwerkfehler und CORS-Blockade (beide `TypeError`), Abbruch (`AbortError`). Bei 500 und 401 hat der Server geantwortet. Das Promise wird erfüllt, `res.ok` ist `false`.
+  - question: 'Welche Methoden sind laut RFC 9110 idempotent?'
+    kind: Mehrfachauswahl
+    options:
+      - 'GET'
+      - 'PUT'
+      - 'DELETE'
+      - 'POST'
+      - 'PATCH'
+    answer: [0, 1, 2]
+    explanation: |
+      RFC 9110 nennt die sicheren Methoden (GET, HEAD, OPTIONS, TRACE) sowie PUT und DELETE idempotent. POST ist es nicht: Zwei gleiche POSTs können zwei Bestellungen anlegen. PATCH ist in RFC 9110 gar nicht definiert. Laut MDN ist es nicht garantiert idempotent.
+  - question: 'Richtig oder falsch: CORS verhindert, dass fremde Seiten Anfragen an deinen Server schicken.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. CORS regelt, ob der **Browser** einer Seite erlaubt, die Antwort eines anderen Origins zu **lesen**. Einfache Anfragen kommen beim Server trotzdem an, und Werkzeuge wie curl kennen CORS gar nicht. Den Server schützen Authentifizierung und eigene Prüfungen.
+  - question: 'Der Server bekommt `[object Object]` statt der Bestellung. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        await fetch('/api/orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: { userId: 1, items: [{ productId: 7, quantity: 2 }] },
+        });
+    options:
+      - '`body` ist ein Objekt. fetch wandelt es in einen String um, und das ergibt `[object Object]`. Es fehlt `JSON.stringify`.'
+      - 'Der Header muss `Content-Type: json` heißen.'
+      - 'Bei POST muss der Body in `data` statt in `body` stehen.'
+      - 'fetch kann bei POST keinen Body senden.'
+    answer: 0
+    explanation: |
+      `fetch` akzeptiert als Body unter anderem Strings, `FormData`, `Blob` und `URLSearchParams`. Ein normales Objekt wird zu einem String umgewandelt, und `String({})` ist `[object Object]`. Der Header stimmt, er ändert aber nichts am Inhalt. `data` ist die Option von Axios, nicht von fetch.
+  - question: 'Was gibt dieser Code aus?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        const res = new Response('{"id":7}');
+        res.json()
+          .then(() => res.json())
+          .then((data) => console.log(data.id))
+          .catch((err) => console.log(err.name));
+    options:
+      - '`TypeError`'
+      - '`7`'
+      - '`SyntaxError`'
+      - '`undefined`'
+    answer: 0
+    explanation: |
+      Das erste `json()` liest den Body. Danach ist `bodyUsed` `true`, und das zweite `json()` lehnt mit einem `TypeError` ab. `7` käme, wenn der Body mehrfach lesbar wäre. `SyntaxError` gäbe es bei ungültigem JSON, das JSON hier ist gültig.
+sources:
+  - { title: 'MDN: Window.fetch()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch' }
+  - { title: 'MDN: Using the Fetch API', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch' }
+  - { title: 'MDN: Response', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Response' }
+  - { title: 'MDN: Response.ok', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Response/ok' }
+  - { title: 'MDN: Response.bodyUsed', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Response/bodyUsed' }
+  - { title: 'MDN: HTTP request methods', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Methods' }
+  - { title: 'MDN: HTTP response status codes', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status' }
+  - { title: 'MDN: Idempotent', url: 'https://developer.mozilla.org/en-US/docs/Glossary/Idempotent' }
+  - { title: 'MDN: Cross-Origin Resource Sharing (CORS)', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS' }
+  - { title: 'MDN: AbortController', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortController' }
+  - { title: 'MDN: AbortSignal.timeout()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static' }
+  - { title: 'RFC 9110: HTTP Semantics', url: 'https://www.rfc-editor.org/rfc/rfc9110.html' }
+  - { title: 'RFC 5789: PATCH Method for HTTP', url: 'https://www.rfc-editor.org/rfc/rfc5789.html' }
+  - { title: 'WHATWG: Fetch Standard', url: 'https://fetch.spec.whatwg.org/' }
+---
+
+import Callout from '@/components/site/Callout';
+import Deeper from '@/components/site/Deeper';
+import { CodeStepper } from '@/components/react/code-stepper/CodeStepper';
+import { fetch404 } from '@/components/react/demos/javascript/fetch-http.steps';
+import { RequestWerkstatt } from '@/components/react/demos/javascript/FetchHttpPlaygrounds';
+
+## Kurz gesagt
+
+Mit `fetch` schickt der Browser eine HTTP-Anfrage und bekommt ein Promise auf die Antwort. Die Antwort ist ein `Response`-Objekt mit Status, Headern und Body. Den Body liest du in einem zweiten Schritt, etwa mit `res.json()`.
+
+```js
+// im Browser
+async function loadProduct(id) {
+  const res = await fetch(`/api/products/${id}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+```
+
+Nach dieser Lektion kannst du:
+
+- erklären, woraus ein HTTP-Request und eine Response bestehen,
+- mit `fetch` Daten laden und JSON senden,
+- die drei Fehlerarten unterscheiden: keine Antwort, Fehlerstatus, kaputtes JSON,
+- sagen, was CORS ist und wer es löst,
+- Anfragen mit `AbortController` und Timeout abbrechen.
+
+## Eine Frage zum Einstieg
+
+Der Shop lädt Produkt 99, das es nicht gibt. Der Server antwortet mit Status 404. Landet das im `catch`?
+
+In allen Beispielen ersetzt ein kleiner **Fake** das Netzwerk. Er gibt ein echtes `Response`-Objekt zurück, genau wie der Browser. So laufen die Beispiele ohne Server, und die Ausgaben sind echt.
+
+```js run
+// Fake statt Netzwerk: Der Server kennt Produkt 99 nicht
+const fetch = async (url) =>
+  new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+
+fetch('/api/products/99')
+  .then((res) => res.json())
+  .then((product) => console.log('Produkt:', product.name)) // Produkt: undefined
+  .catch((err) => console.log('Fehler:', err.message));
+```
+
+Kein Fehler. Das `catch` läuft nie. Der Code liest den Fehler-Body `{ error: 'Not found' }` als Produkt und gibt `undefined` aus. Im Shop stünde jetzt eine leere Produktseite statt eines Hinweises.
+
+Der Grund: `fetch` lehnt nur ab, wenn **keine Antwort** kommt. Ein 404 ist eine Antwort. Damit du verstehst, warum das so gedacht ist, schauen wir zuerst auf HTTP selbst.
+
+## HTTP-Grundlagen
+
+### Request und Response
+
+HTTP ist ein Frage-Antwort-Protokoll. Der Browser (Client) schickt einen **Request**, der Server antwortet mit einer **Response**. Beide sind Textnachrichten mit derselben Form: eine erste Zeile, dann **Header** (Name: Wert), dann eine Leerzeile und optional der **Body** (die eigentlichen Daten).
+
+```text
+GET /api/products/7 HTTP/1.1
+Host: shop.example
+Accept: application/json
+
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"id":7,"name":"Keyboard","price":4999}
+```
+
+Oben der Request: Methode `GET`, Pfad, Header. `Accept` sagt, welches Format der Client möchte. Unten die Response: Statuscode `200`, der Header `Content-Type` beschreibt den Body, dann folgt der Body als JSON-Text. JSON ist ein Textformat. Erst `JSON.parse` (oder `res.json()`) macht daraus ein JavaScript-Objekt.
+
+### Methoden
+
+Die Methode sagt, was der Request will. **Idempotent** heißt: Mehrere gleiche Requests haben dieselbe beabsichtigte Wirkung wie einer. Das ist wichtig, wenn ein Request wiederholt werden soll.
+
+| Methode | Wofür im Shop | Body | Idempotent (RFC 9110) |
+|---|---|---|---|
+| `GET` | Produkt laden | nein | ja |
+| `POST` | Bestellung anlegen | ja | nein |
+| `PUT` | Adresse komplett ersetzen | ja | ja |
+| `PATCH` | nur `status` der Bestellung ändern | ja | nicht garantiert (RFC 5789) |
+| `DELETE` | Artikel aus dem Warenkorb entfernen | selten | ja |
+
+Zweimal `DELETE` auf denselben Artikel: Er ist danach weg, egal wie oft. Zweimal `POST /api/orders`: zwei Bestellungen. Darum wiederholt man POST nie blind.
+
+### Statuscodes
+
+Die erste Ziffer sagt, in welche Gruppe die Antwort gehört:
+
+| Status | Bedeutung | Häufig |
+|---|---|---|
+| `2xx` | Erfolg | `200 OK`, `201 Created`, `204 No Content` |
+| `3xx` | Umleitung, Cache | `301 Moved Permanently`, `304 Not Modified` |
+| `4xx` | Fehler des Clients | `400 Bad Request`, `401 Unauthorized`, `403 Forbidden`, `404 Not Found` |
+| `5xx` | Fehler des Servers | `500 Internal Server Error`, `503 Service Unavailable` |
+
+`401` heißt: nicht angemeldet. `403` heißt: angemeldet, aber nicht berechtigt. Und `res.ok` ist genau dann `true`, wenn der Status zwischen 200 und 299 liegt.
+
+## Request und Response in JavaScript
+
+### fetch liefert zuerst die Response
+
+`fetch(url)` gibt ein Promise zurück. Es wird mit einem `Response`-Objekt erfüllt, sobald Status und Header da sind. Den Body liest du danach mit einer zweiten Methode, die wieder ein Promise zurückgibt. `await` wartet jeweils darauf (Details in [Async und Await](/javascript/async-await/)):
+
+```js run
+const fetch = async (url) =>
+  new Response(JSON.stringify({ id: 7, name: 'Keyboard', price: 4999 }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+async function showProduct() {
+  const res = await fetch('/api/products/7');
+  console.log(res.status, res.ok); // 200 true
+  console.log(res.headers.get('content-type')); // application/json
+  const product = await res.json();
+  console.log(product.name); // Keyboard
+}
+showProduct();
+```
+
+Das erste `await` liefert die Response. Status und Header kannst du sofort lesen. `headers.get` ignoriert Groß- und Kleinschreibung, deshalb findet `'content-type'` den Header `Content-Type`. Erst das zweite `await` liest den Body und macht mit `JSON.parse` ein Objekt daraus.
+
+Warum zwei Schritte? Der Body kann groß sein und noch laden, während die Header längst da sind. So kannst du am Status entscheiden, ob du den Body überhaupt brauchst. Neben `json()` gibt es `text()`, `blob()` und `formData()`.
+
+### Typischer Fehler: den Body zweimal lesen
+
+Der Body ist ein Stream. Er lässt sich nur **einmal** lesen:
+
+```js run
+const res = new Response(JSON.stringify({ id: 7, name: 'Keyboard' }));
+
+async function readTwice() {
+  console.log(res.bodyUsed); // false
+  const product = await res.json();
+  console.log(product.name, res.bodyUsed); // Keyboard true
+  try {
+    await res.json();
+  } catch (err) {
+    console.log(err.name); // TypeError
+  }
+}
+readTwice();
+```
+
+Nach dem ersten `json()` ist `bodyUsed` `true`. Das zweite `json()` lehnt mit einem `TypeError` ab. Die Meldung formuliert jede Engine anders, verlass dich nur auf den Typ. Das passiert oft beim Debuggen, wenn man zuerst `await res.text()` loggt. Die Lösung: einmal lesen und das Ergebnis in einer Variable merken. Brauchst du den Body wirklich zweimal, rufst du **vorher** `res.clone()` auf.
+
+## response.ok und Fehlerbehandlung
+
+### Ein 404 ist kein Fehler für fetch
+
+Im Stepper siehst du den Weg einer 404-Antwort. Achte darauf, dass das fetch-Promise erfüllt wird und erst unser eigenes `throw` den Fehler erzeugt:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <CodeStepper script={fetch404} />
+</div>
+
+Die Ausgabe ist `fetch erfüllt: 404 false` und dann `catch: HTTP 404`. Für `fetch` ist die Anfrage gelungen: Der Server hat geantwortet. Ob 404 fachlich ein Fehler ist, entscheidet dein Code. Bei einer Suche kann 404 auch „nichts gefunden“ bedeuten.
+
+### Ein Helfer für alle Anfragen
+
+Weil du die Prüfung bei jeder Anfrage brauchst, packst du sie in eine Funktion. Der Fake-Server kennt hier drei Fälle:
+
+```js run
+// Fake-Server: Erfolg, 404 oder keine Antwort
+const fetch = async (url) => {
+  if (url === '/api/products/7') return new Response('{"id":7,"name":"Keyboard"}');
+  if (url === '/api/products/99') return new Response('{"error":"Not found"}', { status: 404 });
+  throw new TypeError('Netzwerkfehler'); // so lehnt fetch ohne Antwort ab
+};
+
+async function fetchJson(url, options) {
+  const res = await fetch(url, options);
+  if (!res.ok) throw new Error(`HTTP ${res.status} bei ${url}`);
+  return res.json();
+}
+
+async function main() {
+  for (const url of ['/api/products/7', '/api/products/99', '/offline']) {
+    try {
+      const data = await fetchJson(url);
+      console.log('Daten:', data.name);
+    } catch (err) {
+      console.log(`${err.name}: ${err.message}`);
+    }
+  }
+}
+main();
+// Ausgabe:
+// Daten: Keyboard
+// Error: HTTP 404 bei /api/products/99
+// TypeError: Netzwerkfehler
+```
+
+`main` probiert die drei URLs nacheinander. Beim Erfolg gibt `fetchJson` die Daten zurück. Bei 404 wirft es einen eigenen `Error`. Bei keiner Antwort reicht es den `TypeError` von `fetch` einfach durch. Echte Browser schreiben dort eigene Meldungen, der Typ ist immer `TypeError`.
+
+So sieht die Übersicht aus, wo welcher Fehler landet:
+
+| Was passiert | Promise von fetch | Was du im Code siehst |
+|---|---|---|
+| Offline, Server nicht erreichbar, CORS blockiert | abgelehnt | `TypeError` |
+| Status 404, 500 … | erfüllt | `res.ok === false` |
+| Antwort ist kein gültiges JSON | erfüllt | `res.json()` lehnt ab: `SyntaxError` |
+| Abbruch oder Timeout | abgelehnt | `AbortError` oder `TimeoutError` |
+
+Probier die Fälle in der Werkstatt aus. Die Demo nutzt denselben `fetchJson`-Helfer mit einem Fake-Server und echten `Response`-Objekten:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <RequestWerkstatt />
+</div>
+
+Achte auf das Feld „Response“. Bei 404 gibt es eine Response mit `ok: false`. Bei Netzwerkfehler und Abbruch gibt es gar keine.
+
+<Callout type="interview" title="Im Interview: Wann lehnt fetch ab?">
+„`fetch` lehnt nur ab, wenn keine Antwort kommt: Netzwerkfehler, CORS-Blockade oder Abbruch. Ein 404 oder 500 erfüllt das Promise. Deshalb prüfe ich `res.ok` und werfe selbst. Ungültiges JSON fällt erst beim Lesen des Bodys als `SyntaxError` auf.“
+</Callout>
+
+## Daten senden: Header und Body
+
+### Eine Bestellung als JSON senden
+
+Für `POST`, `PUT` und `PATCH` übergibst du `fetch` ein zweites Argument mit `method`, `headers` und `body`. Der Fake-Server legt die Bestellung an und antwortet mit `201 Created`:
+
+```js run
+// Fake-Server: liest den Body und antwortet mit der neuen Bestellung
+const fetch = async (url, options) => {
+  const data = JSON.parse(options.body);
+  return new Response(JSON.stringify({ id: 101, ...data, status: 'open' }), { status: 201 });
+};
+
+async function placeOrder() {
+  const res = await fetch('/api/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId: 1, items: [{ productId: 7, quantity: 2 }] }),
+  });
+  const order = await res.json();
+  console.log(res.status, order.id, order.status); // 201 101 open
+}
+placeOrder();
+```
+
+`JSON.stringify` macht aus dem Objekt einen JSON-Text, denn über HTTP gehen nur Text oder Bytes. `Content-Type: application/json` sagt dem Server, wie er den Body lesen soll. Der Server antwortet mit 201 und der neuen Bestellung inklusive ID. `PUT` und `PATCH` funktionieren genauso, nur mit anderer `method` und URL, etwa `PATCH /api/orders/101` mit `{ "status": "cancelled" }`.
+
+### Typischer Fehler: Objekt ohne stringify
+
+Was kommt beim Server an, wenn du `stringify` oder den Header vergisst? `fetch` baut intern ein `Request`-Objekt. Das kannst du selbst erzeugen und lesen, ohne etwas zu senden:
+
+```js run
+const url = 'https://shop.example/api/cart';
+const item = { productId: 7, quantity: 2 };
+
+const wrong = new Request(url, { method: 'POST', body: item });
+const right = new Request(url, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(item),
+});
+
+async function compare() {
+  console.log(await wrong.text(), wrong.headers.get('content-type')); // [object Object] text/plain;charset=UTF-8
+  console.log(await right.text(), right.headers.get('content-type')); // {"productId":7,"quantity":2} application/json
+}
+compare();
+```
+
+Ein normales Objekt als `body` wird in einen String umgewandelt, und das ergibt `[object Object]`. Bei einem String-Body setzt `fetch` außerdem selbst `text/plain;charset=UTF-8`, wenn du keinen `Content-Type` angibst. Viele Server lehnen das ab oder lesen einen leeren Body. Merke dir für JSON immer beides: `JSON.stringify` und den Header.
+
+## CORS-Grundlagen
+
+Ein **Origin** ist Schema, Host und Port, zum Beispiel `https://shop.example`. Die Shop-Seite läuft dort, die API unter `https://api.shop.example`. Das ist ein anderer Origin.
+
+Der Browser schützt Nutzer mit der **Same-Origin Policy**: Ein Skript darf Antworten von einem fremden Origin nicht lesen. Sonst könnte jede Webseite mit deinen Cookies Daten von anderen Seiten abrufen. **CORS** (Cross-Origin Resource Sharing) ist der Weg, wie ein Server Ausnahmen erlaubt:
+
+```text
+Request des Browsers:   Origin: https://shop.example
+Response der API:       Access-Control-Allow-Origin: https://shop.example
+```
+
+Der Browser schickt den `Origin` automatisch mit. Steht der passende Origin (oder `*`) in `Access-Control-Allow-Origin`, gibt er die Antwort an dein Skript weiter. Sonst blockiert er sie, und `fetch` lehnt mit einem `TypeError` ab. Die genaue Ursache steht aus Sicherheitsgründen nur in der Konsole des Browsers, nicht im Fehlerobjekt.
+
+Bei manchen Requests fragt der Browser vorher mit einer **Preflight**-Anfrage (`OPTIONS`) nach, ob Methode und Header erlaubt sind. Das passiert zum Beispiel bei `PUT`, `DELETE` oder einem `POST` mit `Content-Type: application/json`. Nur `GET`, `HEAD` und `POST` mit einfachen Headern kommen ohne Preflight aus.
+
+Was folgt daraus für die Praxis?
+
+- CORS erzwingt der **Browser**. curl oder ein Server-zu-Server-Aufruf kennen es nicht.
+- Erlauben kann es nur der **Server**. Im Frontend gibt es keinen Schalter dafür.
+- `mode: 'no-cors'` löst nichts. Du bekommst eine „opaque“ Response, deren Status und Body du nicht lesen kannst.
+- In der Entwicklung hilft ein Proxy im Dev-Server, damit Seite und API denselben Origin haben.
+
+<Callout type="interview" title="Im Interview: Was ist CORS?">
+„Der Browser lässt ein Skript Antworten von einem fremden Origin nur lesen, wenn der Server es mit `Access-Control-Allow-Origin` erlaubt. Für manche Requests fragt er vorher per `OPTIONS`-Preflight. Ein CORS-Fehler wird also am Server gelöst, nicht im Frontend.“
+</Callout>
+
+## Anfragen abbrechen: AbortController
+
+### Abbruch und Timeout
+
+Der Nutzer tippt im Suchfeld weiter, die alte Anfrage ist überflüssig. Oder die API hängt, und nach einigen Sekunden soll Schluss sein. Für beides übergibst du `fetch` ein **Signal**. Der Fake hört darauf wie der echte `fetch`:
+
+```js run
+// Fake: antwortet nach 50 ms, außer das Signal bricht vorher ab
+const fetch = (url, { signal }) =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(new Response('[]')), 50);
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    });
+  });
+const logName = (err) => console.log(err.name);
+
+// 1. Selbst abbrechen
+const controller = new AbortController();
+fetch('/api/search?q=key', { signal: controller.signal }).catch(logName);
+controller.abort();
+
+// 2. Automatisch nach 20 ms
+fetch('/api/products', { signal: AbortSignal.timeout(20) }).catch(logName);
+// Ausgabe:
+// AbortError
+// TimeoutError
+```
+
+Ein `AbortController` hat ein `signal`, das du an `fetch` übergibst. `controller.abort()` löst das Signal aus, und `fetch` lehnt mit einem `AbortError` ab. `AbortSignal.timeout(20)` erzeugt ein Signal, das sich nach 20 ms selbst auslöst. Dann heißt der Fehler `TimeoutError`. `AbortSignal.timeout` ist laut MDN seit April 2024 in allen aktuellen Browsern verfügbar. Ein Controller gilt für eine Anfrage: Nach `abort()` brauchst du für die nächste einen neuen.
+
+### Typischer Fehler: Abbruch als Fehler anzeigen
+
+Ein gewollter Abbruch landet im selben `catch` wie ein echter Fehler. Zeigst du dort einfach eine Meldung an, sieht der Nutzer beim Tippen ständig „Fehler beim Laden“. Prüfe deshalb den Namen:
+
+```js
+// im Browser
+async function search(url, signal) {
+  try {
+    showResults(await fetchJson(url, { signal }));
+  } catch (err) {
+    if (err.name === 'AbortError') return; // gewollt, kein Hinweis
+    showError(err);
+  }
+}
+```
+
+Einen `TimeoutError` zeigst du dagegen an, denn der Nutzer hat ihn nicht ausgelöst. Wie du Abbruch, Wiederholung und Race Conditions bei mehreren Anfragen kombinierst, zeigt [Async in der Praxis](/javascript/async-praxis/).
+
+## Typische Fehler
+
+### await vor res.json() vergessen
+
+`res.json()` gibt ein Promise zurück, nicht die Daten. Ohne `await` steht in `product` ein Promise, und `product.name` ist `undefined`.
+
+### json() bei 204 No Content
+
+`DELETE` antwortet oft mit `204` ohne Body. `res.ok` ist `true`, aber `res.json()` lehnt mit einem `SyntaxError` ab, weil der leere Text kein JSON ist. Prüfe im Helfer `res.status === 204` und gib dann zum Beispiel `null` zurück.
+
+### GET mit Body
+
+`fetch` lehnt bei `GET` oder `HEAD` mit Body sofort mit einem `TypeError` ab. Filter für ein GET gehören in die URL, etwa `/api/products?category=keyboards`.
+
+## Für Fortgeschrittene
+
+<Deeper title="Cookies bei Cross-Origin-Requests und Fehler mit Status">
+**Cookies:** Bei Requests an einen anderen Origin schickt `fetch` standardmäßig keine Cookies. Dafür brauchst du `credentials: 'include'`. Der Server muss dann `Access-Control-Allow-Credentials: true` senden und den Origin ausdrücklich nennen. Der Platzhalter `*` ist mit Credentials laut MDN nicht erlaubt.
+
+**Status im Fehler:** Damit die Oberfläche auf 401 anders reagieren kann als auf 500, gibt man dem Fehler den Status mit, etwa über eine eigene Klasse `HttpError` mit einem Feld `status`. Wie eigene Fehlerklassen aussehen, zeigt [Error Handling](/javascript/error-handling/).
+</Deeper>
+
+## Wie es weitergeht
+
+- **async und await:** Wie `await` genau arbeitet und wie du mehrere Anfragen nacheinander oder gleichzeitig startest, in [Async und Await](/javascript/async-await/).
+- **Async in der Praxis:** Abhängige und parallele Requests, Retries, Race Conditions und Loading-States, in [Async in der Praxis](/javascript/async-praxis/).
+- **TypeScript:** Wie du Antworten typisierst und zur Laufzeit prüfst, in [API-Kommunikation mit TypeScript](/typescript/api-kommunikation/).

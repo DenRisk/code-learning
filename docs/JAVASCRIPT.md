@@ -39,12 +39,14 @@ console.log(createCounter()); // 1
 
 Danach die Lösung (Funktion gibt eine Funktion zurück, Ausgabe 1, 2, 3), dann erst der Begriff. Danach Schritt für Schritt: wann `count` entsteht, was `createCounter` zurückgibt, was in `counter` steht, warum `count` erreichbar bleibt, warum sich der Wert ändert, was ein zweiter Counter macht, wann der Speicher frei wird, wo man das in echten Anwendungen nutzt. **Diesen Stil in allen Lektionen.**
 
-**Beispielreihe pro Konzept** (so weit sinnvoll, bei schwierigen Themen mehr Beispiele):
-1. einfaches Einstiegsbeispiel (nur das neue Konzept)
-2. schrittweise Erweiterung (was ändert sich?)
-3. typischer Fehlerfall (warum scheitert er?)
-4. korrigierte Lösung
-5. realistischer Anwendungsfall aus der Webentwicklung
+**Länge (Wunsch des Nutzers, 21.12.2026, gilt ab Runde 5):** Die Lektionen sollen verständlich bleiben, aber **nur relevante Informationen** enthalten. Ziel: **höchstens etwa 3.000 Wörter** im MDX-Text (Code mitgezählt, Frontmatter nicht). Rein kommt, was man zum Verstehen, für die Praxis oder im Interview braucht. Raus: Randfälle ohne Praxisbezug, Spec-Details, Wiederholungen, Zusammenfassungen am Abschnittsende, zweite Beispiele für dieselbe Aussage. Im Zweifel streichen oder in ein kurzes `<Deeper>`.
+
+**Beispiele pro Konzept: in der Regel zwei, höchstens drei** (vorher fünf):
+1. ein Einstiegsbeispiel, das das Konzept zeigt (darf die Erweiterung gleich enthalten)
+2. der typische Fehler mit Korrektur (ein Block mit Fehler, ein kurzer mit Lösung, oder beides in einem)
+3. optional ein realistischer Anwendungsfall, wenn er etwas Neues zeigt
+
+Kleine Konzepte (eine Methode, ein Flag) brauchen kein eigenes `###`: lieber eine Tabelle oder ein Block mit mehreren Zeilen und Kommentaren.
 
 **Jeder Codeblock wird erklärt**, davor ein, zwei Sätze (was wir vorhaben), danach im Fließtext: was der Code macht, in welcher Reihenfolge er läuft, was mit den Variablen passiert, was zurückgegeben und **was in der Konsole ausgegeben** wird und **warum genau dieses Ergebnis** entsteht. Wo es hilft: „Was passiert, wenn wir … ändern?“. Lieber drei Blöcke mit vier Zeilen als einer mit fünfzehn. Höchstens **ein** neues Konzept pro Block. Keine „Zeile n:“-Listen, kein `code-num`.
 
@@ -158,10 +160,10 @@ Jede angezeigte Ausgabe einer Demo muss mit echtem JavaScript geprüft sein (Erg
 
 ## Übungen, Interview, Wissenstest (Frontmatter)
 
-- **Übungen:** 3–4 pro Lektion mit `difficulty` `Einfach`, `Mittel` oder `Anspruchsvoll` (mindestens je eine). Formate abwechseln: Konsolenausgabe vorhersagen, Code vervollständigen, Fehler finden, Fehler beheben, Funktion implementieren, refaktorieren, Ausführungsreihenfolge bestimmen, Speicherzustand nachvollziehen, Lösungen vergleichen, Praxisproblem. Am Handy **ohne Tippen** lösbar (vorhersagen, nachdenken, Lösung vergleichen). Felder: `task`, optional `start` (Code), `goal`, `hint` (wird separat aufgeklappt), `solution` (vollständiger Code, mit `run`, Ausgabe als Kommentar), `explanation`. Die `explanation` enthält: erwartete Ausgabe, Schritte, warum dieser Weg, die wichtigen Zeilen, typische Fehler und, wo sinnvoll, eine Alternative.
-- **Interview:** 5–7 Fragen, `level` `Junior`, `Professional` oder `Senior` (alle drei vertreten). `kind` abwechseln (Definition, Vergleich, Zusammenhang, Codeanalyse, Vorhersage, Debugging, Architektur), eine Fangfrage dabei. Bevorzugt Fragen, bei denen man Verständnis erklären muss („Warum kann ich ein const-Objekt verändern?“). `short` ist im Gespräch wörtlich verwendbar, `detail` erklärt ausführlich, `example` zeigt Code (mit `run`), `pitfalls` nennt Missverständnisse, `followups` Rückfragen mit kurzer Antwortrichtung.
-- **Wissenstest (quiz):** 6–8 Fragen (Vorgabe 5–10), gemischt: Auswahl, Mehrfachauswahl (`answer` als Liste, `kind: Mehrfachauswahl`), `Richtig oder falsch`, `Codeverständnis`, `Vorhersage` (Konsolenausgabe), `Reihenfolge`, `Fehlersuche`. Keine reinen Definitionsfragen, keine offensichtlich falschen Optionen. Die Erklärung sagt, warum die Antwort richtig ist und welches Missverständnis hinter den falschen Optionen steckt.
-- **Zusammenfassung:** `cheatsheet` (6–9 Merksätze, interviewrelevante mit „Interview:“) und `terms`. Keine `notes` (Karteikarten kommen später).
+- **Übungen:** 3 pro Lektion (je eine pro Stufe) mit `difficulty` `Einfach`, `Mittel` oder `Anspruchsvoll` (mindestens je eine). Formate abwechseln: Konsolenausgabe vorhersagen, Code vervollständigen, Fehler finden, Fehler beheben, Funktion implementieren, refaktorieren, Ausführungsreihenfolge bestimmen, Speicherzustand nachvollziehen, Lösungen vergleichen, Praxisproblem. Am Handy **ohne Tippen** lösbar (vorhersagen, nachdenken, Lösung vergleichen). Felder: `task`, optional `start` (Code), `goal`, `hint` (wird separat aufgeklappt), `solution` (vollständiger Code, mit `run`, Ausgabe als Kommentar), `explanation`. Die `explanation` enthält: erwartete Ausgabe, Schritte, warum dieser Weg, die wichtigen Zeilen, typische Fehler und, wo sinnvoll, eine Alternative.
+- **Interview:** 4–5 Fragen, `level` `Junior`, `Professional` oder `Senior` (alle drei vertreten). `kind` abwechseln (Definition, Vergleich, Zusammenhang, Codeanalyse, Vorhersage, Debugging, Architektur), eine Fangfrage dabei. Bevorzugt Fragen, bei denen man Verständnis erklären muss („Warum kann ich ein const-Objekt verändern?“). `short` ist im Gespräch wörtlich verwendbar, `detail` erklärt ausführlich, `example` zeigt Code (mit `run`), `pitfalls` nennt Missverständnisse, `followups` Rückfragen mit kurzer Antwortrichtung.
+- **Wissenstest (quiz):** 5–6 Fragen, gemischt: Auswahl, Mehrfachauswahl (`answer` als Liste, `kind: Mehrfachauswahl`), `Richtig oder falsch`, `Codeverständnis`, `Vorhersage` (Konsolenausgabe), `Reihenfolge`, `Fehlersuche`. Keine reinen Definitionsfragen, keine offensichtlich falschen Optionen. Die Erklärung sagt, warum die Antwort richtig ist und welches Missverständnis hinter den falschen Optionen steckt.
+- **Zusammenfassung:** `cheatsheet` (5–7 Merksätze, interviewrelevante mit „Interview:“) und `terms`. Keine `notes` (Karteikarten kommen später).
 
 ## Fachliche Qualität
 

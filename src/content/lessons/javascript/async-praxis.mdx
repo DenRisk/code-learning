@@ -1,0 +1,819 @@
+---
+title: Asynchrone Programmierung in der Praxis
+navTitle: Async in der Praxis
+topic: javascript
+group: async-await
+summary: 'Die Muster, die du im Alltag schreibst: abhängige und gleichzeitige Anfragen, Race Conditions im Suchfeld, Abbruch und Timeout, Retry mit Backoff, Debounce und Throttle und ein sauberer Lade-Zustand.'
+level: Fortgeschritten
+tags: [Race Condition, AbortController, AbortSignal.timeout, Retry, Backoff, Debounce, Throttle, Loading State]
+cheatsheet:
+  - 'Unabhängige Anfragen gleichzeitig starten (`Promise.all`), abhängige nacheinander mit `await`. Optionale Teile mit `Promise.allSettled`, damit sie die Seite nicht mitreißen.'
+  - 'Interview: Eine **Race Condition** im Suchfeld entsteht, wenn eine ältere Antwort nach einer neueren ankommt und sie überschreibt. JavaScript ist single-threaded, die Antworten kommen trotzdem in beliebiger Reihenfolge.'
+  - 'Gegenmittel: eine **Request-ID** (nur die neueste Antwort zählt) oder **AbortController** (die alte Anfrage abbrechen). Ein Abbruch lehnt mit `AbortError` ab, den zeigst du nicht als Fehler an.'
+  - '`fetch` hat keine Timeout-Option. `AbortSignal.timeout(ms)` bricht nach `ms` ab und lehnt mit `TimeoutError` ab. `AbortSignal.any` kombiniert Timeout und Nutzer-Abbruch.'
+  - 'Retry nur bei vorübergehenden Fehlern (Netzwerk, 429, 5xx), nur bei idempotenten Anfragen, mit Obergrenze und wachsender Wartezeit (Backoff).'
+  - 'Interview: **Debounce** ruft erst nach einer Pause auf (Suche, Autosave). **Throttle** ruft höchstens einmal pro Intervall auf, auch während es weitergeht (Scroll, Mausbewegung).'
+  - 'Lade-Zustand als ein Objekt mit `status` (`idle`, `loading`, `success`, `error`) statt mehrerer Booleans. So gibt es keine unmöglichen Kombinationen.'
+terms:
+  - { term: 'Race Condition', definition: 'Fehler, bei dem das Ergebnis von der zeitlichen Reihenfolge abhängt, etwa davon, welche von zwei Antworten zuletzt ankommt.' }
+  - { term: 'AbortController', definition: 'Objekt zum Abbrechen. Sein `signal` gibst du an `fetch` (oder eigene Funktionen), `abort()` bricht ab. Das Promise lehnt dann mit einem `AbortError` ab.' }
+  - { term: 'AbortSignal.timeout()', definition: 'Statische Methode, die ein Signal liefert, das sich nach der angegebenen Zeit selbst abbricht. Grund ist ein `TimeoutError`.' }
+  - { term: 'Retry mit Backoff', definition: 'Eine fehlgeschlagene Anfrage nach einer Wartezeit wiederholen, die mit jedem Versuch wächst, zum Beispiel sich verdoppelt.' }
+  - { term: 'Idempotent', definition: 'Eine Anfrage ist idempotent, wenn mehrfaches Senden dieselbe Wirkung hat wie einmaliges. Laut HTTP-Standard gilt das für GET, PUT und DELETE, nicht für POST.' }
+  - { term: 'Debounce', definition: 'Eine Funktion erst aufrufen, wenn für eine bestimmte Zeit kein neues Ereignis kam. Viele schnelle Ereignisse werden zu einem Aufruf.' }
+  - { term: 'Throttle', definition: 'Eine Funktion höchstens einmal pro Zeitintervall aufrufen. Ereignisse dazwischen werden ignoriert.' }
+related:
+  - javascript/async-await
+  - javascript/fetch-http
+  - javascript/promises
+  - javascript/closures
+  - javascript/event-handling
+  - javascript/error-handling
+interview:
+  - question: 'Was ist der Unterschied zwischen Debounce und Throttle?'
+    level: Junior
+    kind: Vergleich
+    short: |
+      Debounce wartet, bis eine Weile Ruhe ist, und ruft dann einmal auf. Throttle ruft höchstens einmal pro Intervall auf, auch während die Ereignisse weiterkommen. Für ein Suchfeld nehme ich Debounce, weil nur der fertige Begriff zählt. Für Scroll-Positionen Throttle, weil ich auch während des Scrollens regelmäßig Updates will.
+    detail: |
+      Debounce startet bei jedem Ereignis einen Timer neu. Erst wenn er abläuft, ohne dass ein neues Ereignis kam, läuft die Funktion. Bei Dauerfeuer kommt also gar kein Aufruf, bis es aufhört.
+
+      Throttle merkt sich den Zeitpunkt des letzten Aufrufs und ignoriert alles, was zu früh kommt. Die einfache Version verliert dabei das letzte Ereignis. Deshalb haben viele Implementierungen einen zusätzlichen Aufruf am Ende (trailing).
+    example:
+      lang: js
+      run: true
+      code: |
+        function debounce(fn, ms) {
+          let timer;
+          return (...args) => {
+            clearTimeout(timer);
+            timer = setTimeout(() => fn(...args), ms);
+          };
+        }
+        const search = debounce((q) => console.log('Suche:', q), 20);
+        search('k');
+        search('ke');
+        search('key');
+        // Ausgabe:
+        // Suche: key
+    pitfalls:
+      - 'Beide für dasselbe zu halten, weil beide Aufrufe sparen. Der Unterschied ist, wann der Aufruf kommt: nach der Pause oder regelmäßig.'
+    followups:
+      - 'Warum braucht debounce eine Closure? Der Timer muss zwischen den Aufrufen erhalten bleiben. Er lebt in der Closure der zurückgegebenen Funktion.'
+  - question: 'Ein Suchfeld zeigt manchmal Treffer für einen alten Suchbegriff. Woran liegt das, und wie behebst du es?'
+    level: Professional
+    kind: Debugging
+    short: |
+      Das ist eine Race Condition. Jede Eingabe startet eine Anfrage, und die Antworten kommen nicht in der Reihenfolge der Anfragen. Kommt die Antwort für einen alten Begriff zuletzt, überschreibt sie die richtige Liste. Ich breche die alte Anfrage mit einem AbortController ab oder ignoriere jede Antwort, die nicht zur neuesten Anfrage gehört, zum Beispiel über eine Request-ID.
+    detail: |
+      Ein kurzer Begriff kann zum Beispiel länger dauern, weil er mehr Treffer hat. Ob das passiert, hängt von Netz und Last ab. Deshalb tritt der Fehler nur manchmal auf und ist lokal schwer zu sehen.
+
+      Abbrechen spart Bandbreite, braucht aber eine API mit Signal. Die Request-ID funktioniert mit jedem Promise. Debounce allein reicht nicht: Es verringert die Zahl der Anfragen, aber zwei Anfragen können sich trotzdem überholen.
+    pitfalls:
+      - 'Den Fehler mit Debounce „lösen“ zu wollen. Er wird seltener, verschwindet aber nicht.'
+      - 'Den `AbortError` der abgebrochenen Anfrage als Fehlermeldung anzuzeigen.'
+    followups:
+      - 'Was passiert auf dem Server beim Abbruch? Nichts Garantiertes. Der Browser hört auf zu warten, die Anfrage kann den Server aber schon erreicht haben.'
+  - question: 'Fangfrage: JavaScript ist single-threaded. Kann es da überhaupt Race Conditions geben?'
+    level: Professional
+    kind: Zusammenhang
+    short: |
+      Ja. Single-threaded heißt nur, dass zwei Stücke JavaScript nie gleichzeitig laufen. Zwischen zwei `await` kann aber anderer Code laufen, und die Antworten von Netz und Timern kommen in beliebiger Reihenfolge an. Wer annimmt, dass die Antworten in der Reihenfolge der Anfragen kommen, hat eine Race Condition.
+    detail: |
+      Typische Stellen: ein Suchfeld, Tabs, die schnell gewechselt werden, ein Formular, das doppelt abgeschickt wird, oder ein Wert, der vor dem `await` gelesen und danach geschrieben wird, während ein zweiter Aufruf dasselbe tut.
+    pitfalls:
+      - 'Race Conditions nur mit Threads und gemeinsamem Speicher zu verbinden.'
+    followups:
+      - 'Wie testest du so etwas? Mit simulierten Antworten, deren Verzögerung du festlegst, zum Beispiel die langsame Antwort zuerst anfragen.'
+  - question: 'Wie würdest du eine Retry-Strategie für API-Anfragen bauen?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Ich wiederhole nur vorübergehende Fehler: Netzwerkfehler, 429 und 5xx. Keine 4xx wie 400 oder 404, die werden beim zweiten Mal nicht besser. Nur idempotente Anfragen, also GET, PUT oder DELETE, ein POST nur, wenn der Server dafür einen Idempotenzschlüssel unterstützt. Mit Obergrenze für die Versuche und einer Wartezeit, die wächst, plus etwas Zufall, damit nicht alle Clients gleichzeitig wiederkommen.
+    detail: |
+      Schickt der Server einen `Retry-After`-Header (typisch bei 429 und 503), richte ich mich danach. Abbrüche durch den Nutzer wiederhole ich nie. Ein Timeout pro Versuch gehört dazu, sonst hängt ein Versuch ewig.
+
+      Die konkreten Zahlen (Anzahl Versuche, Startwartezeit) hängen von der Anwendung ab. Bei einer Suche lohnt kein langes Warten, bei einem Upload schon.
+    pitfalls:
+      - 'Endlos zu wiederholen oder ohne Wartezeit. Das belastet einen überlasteten Server noch mehr.'
+      - 'Einen POST zu wiederholen, der vielleicht schon angekommen ist. Dann gibt es die Bestellung doppelt.'
+    followups:
+      - 'Warum Zufall in der Wartezeit? Damit viele Clients, die gleichzeitig gescheitert sind, nicht im selben Takt wiederkommen.'
+  - question: 'Warum ist ein Status-Feld besser als isLoading, error und data als einzelne Variablen?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Drei unabhängige Variablen erlauben Kombinationen, die es nicht geben darf, etwa `isLoading` und `error` gleichzeitig oder ein alter Fehler neben neuen Daten. Ein Feld `status` mit `idle`, `loading`, `success` und `error` macht jeden Zustand eindeutig. Jeder Übergang setzt das ganze Objekt neu, also kann nichts übrig bleiben.
+    detail: |
+      Die Anzeige wird dann ein `switch` über `status`. Bei `success` kann es zusätzlich einen leeren Zustand geben (keine Treffer), der sich von `error` unterscheidet. In TypeScript lässt sich das als Discriminated Union typisieren, sodass `data` nur bei `success` existiert.
+    pitfalls:
+      - 'Vergessen, den alten Fehler beim neuen Laden zurückzusetzen.'
+    followups:
+      - 'Wie passt das zur Race Condition? Der Zustand darf nur von der neuesten Anfrage gesetzt werden. Also Request-ID oder Abbruch auch hier.'
+exercises:
+  - title: 'Debounce oder Throttle: Ausgabe vorhersagen'
+    difficulty: Einfach
+    task: |
+      `onScroll` ist mit der einfachen Throttle-Funktion aus der Lektion gebaut. Welche Positionen werden ausgegeben?
+    start:
+      lang: js
+      code: |
+        function throttle(fn, ms) {
+          let last = 0;
+          return (...args) => {
+            const now = Date.now();
+            if (now - last < ms) return;
+            last = now;
+            fn(...args);
+          };
+        }
+        const onScroll = throttle((y) => console.log('Position:', y), 50);
+        onScroll(100);
+        onScroll(200);
+        onScroll(300);
+        setTimeout(() => onScroll(800), 80);
+    goal: |
+      Die Ausgabe und ein Satz, warum `300` fehlt.
+    hint: |
+      Wann wird `last` gesetzt, und wie viel Zeit vergeht zwischen den ersten drei Aufrufen?
+    solution:
+      lang: js
+      run: true
+      code: |
+        function throttle(fn, ms) {
+          let last = 0;
+          return (...args) => {
+            const now = Date.now();
+            if (now - last < ms) return;
+            last = now;
+            fn(...args);
+          };
+        }
+        const onScroll = throttle((y) => console.log('Position:', y), 50);
+        onScroll(100);
+        onScroll(200);
+        onScroll(300);
+        setTimeout(() => onScroll(800), 80);
+        // Ausgabe:
+        // Position: 100
+        // Position: 800
+    explanation: |
+      **Erwartete Ausgabe:** `Position: 100`, dann `Position: 800`.
+
+      **Schritte:** Der erste Aufruf geht durch, weil `last` noch 0 ist und `Date.now()` sehr groß. `last` wird auf die aktuelle Zeit gesetzt. `200` und `300` kommen in derselben Millisekunde oder kurz danach, also unter 50 ms: ignoriert. Nach 80 ms ist die Sperrzeit vorbei, `800` geht durch.
+
+      **Typischer Fehler:** zu erwarten, dass `300` am Ende noch kommt. Diese einfache Throttle-Version hat keinen Aufruf am Ende. Für eine Fortschrittsanzeige wäre das ein Fehler, dann brauchst du die Variante mit trailing Aufruf (Für Fortgeschrittene).
+  - title: 'Fehler beheben: Die Produktseite zeigt das falsche Produkt'
+    difficulty: Mittel
+    task: |
+      Der Nutzer klickt schnell erst Produkt 7, dann Produkt 8. Angezeigt wird am Ende Produkt 7. Behebe den Fehler, ohne die Anfragen zu verändern.
+    start:
+      lang: js
+      code: |
+        const loadProduct = (id, ms) =>
+          new Promise((resolve) => setTimeout(() => resolve({ id, name: id === 7 ? 'Keyboard' : 'Mouse' }), ms));
+
+        async function showProduct(id, ms) {
+          const product = await loadProduct(id, ms);
+          console.log('Angezeigt:', product.name);
+        }
+        showProduct(7, 40);
+        showProduct(8, 10);
+    goal: |
+      Ausgabe nur `Angezeigt: Mouse`.
+    hint: |
+      Merk dir in einer äußeren Variable, welcher Aufruf der neueste ist, und prüf das nach dem `await`.
+    solution:
+      lang: js
+      run: true
+      code: |
+        const loadProduct = (id, ms) =>
+          new Promise((resolve) => setTimeout(() => resolve({ id, name: id === 7 ? 'Keyboard' : 'Mouse' }), ms));
+
+        let latestId = 0;
+        async function showProduct(id, ms) {
+          const requestId = ++latestId;
+          const product = await loadProduct(id, ms);
+          if (requestId !== latestId) return; // veraltet
+          console.log('Angezeigt:', product.name);
+        }
+        showProduct(7, 40);
+        showProduct(8, 10);
+        // Ausgabe:
+        // Angezeigt: Mouse
+    explanation: |
+      **Ursache:** Beide Anfragen laufen gleichzeitig. Die für Produkt 8 ist nach 10 ms fertig, die für Produkt 7 erst nach 40 ms. Ohne Schutz überschreibt die spätere, aber ältere Antwort die Anzeige.
+
+      **Lösung:** Jeder Aufruf zieht eine neue Nummer. Nach dem `await` prüft er, ob er noch der neueste ist. Der Aufruf für Produkt 7 hat Nummer 1, `latestId` ist inzwischen 2, also kehrt er still zurück.
+
+      **Alternative:** Mit `fetch` brichst du die alte Anfrage zusätzlich per `AbortController` ab. Wichtig ist der Vergleich **nach** dem `await`, davor weiß der Aufruf noch nichts von späteren Klicks.
+  - title: 'Praxisproblem: Timeout und Abbrechen-Knopf kombinieren'
+    difficulty: Anspruchsvoll
+    task: |
+      Ein Export soll abbrechen, wenn der Nutzer auf „Abbrechen“ klickt **oder** wenn er länger als 30 ms dauert (im echten Projekt eher Sekunden). Schreib `exportOrders(ms, userSignal)`. Sie gibt `'fertig'`, `'abgebrochen'` oder `'zu langsam'` zurück. `fakeFetch` steht für den Server und reagiert auf ein Signal wie `fetch`.
+    start:
+      lang: js
+      code: |
+        function fakeFetch(data, ms, { signal } = {}) {
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => resolve(new Response(JSON.stringify(data))), ms);
+            signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              reject(signal.reason);
+            });
+          });
+        }
+
+        async function exportOrders(ms, userSignal) {
+          // deine Lösung
+        }
+    goal: |
+      Drei Aufrufe: schneller Export → `fertig`, Nutzer bricht ab → `abgebrochen`, Server zu langsam → `zu langsam`.
+    hint: |
+      `AbortSignal.any([a, b])` bricht ab, sobald eines der Signale abbricht, und übernimmt dessen Grund. Den Grund erkennst du an `err.name`.
+    solution:
+      lang: js
+      run: true
+      code: |
+        function fakeFetch(data, ms, { signal } = {}) {
+          return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => resolve(new Response(JSON.stringify(data))), ms);
+            signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              reject(signal.reason);
+            });
+          });
+        }
+
+        async function exportOrders(ms, userSignal) {
+          const signal = AbortSignal.any([userSignal, AbortSignal.timeout(30)]);
+          try {
+            await fakeFetch({ rows: 2 }, ms, { signal });
+            return 'fertig';
+          } catch (err) {
+            if (err.name === 'AbortError') return 'abgebrochen';
+            if (err.name === 'TimeoutError') return 'zu langsam';
+            throw err;
+          }
+        }
+
+        const user = new AbortController();
+        exportOrders(10, new AbortController().signal).then(console.log);
+        exportOrders(20, user.signal).then(console.log);
+        exportOrders(60, new AbortController().signal).then(console.log);
+        user.abort(); // Nutzer klickt sofort auf Abbrechen
+        // Ausgabe:
+        // abgebrochen
+        // fertig
+        // zu langsam
+    explanation: |
+      **Erwartete Ausgabe:** `abgebrochen` (sofort), `fertig` (nach 10 ms), `zu langsam` (nach 30 ms).
+
+      **Warum `AbortSignal.any`:** `fetch` nimmt nur **ein** Signal. `any` baut eines, das abbricht, sobald der Nutzer oder der Timeout abbricht, und übernimmt den Grund des ersten. Daran unterscheidest du die Fälle: `controller.abort()` ohne Argument liefert einen `AbortError`, `AbortSignal.timeout` einen `TimeoutError`.
+
+      **Wichtig:** Andere Fehler wirft der `catch` weiter. Sonst würde ein Serverfehler still als „abgebrochen“ oder gar nicht gemeldet.
+
+      **Typischer Fehler:** Ein `Promise.race` gegen einen Timer. Das liefert zwar rechtzeitig einen Fehler, aber die Anfrage läuft weiter.
+quiz:
+  - question: 'Was gibt dieser Code aus?'
+    kind: Vorhersage
+    code:
+      lang: js
+      code: |
+        function debounce(fn, ms) {
+          let timer;
+          return (...args) => {
+            clearTimeout(timer);
+            timer = setTimeout(() => fn(...args), ms);
+          };
+        }
+        const save = debounce((text) => console.log('Gespeichert:', text), 30);
+        save('A');
+        setTimeout(() => save('AB'), 10);
+        setTimeout(() => save('ABC'), 100);
+    options:
+      - '`Gespeichert: AB`, dann `Gespeichert: ABC`'
+      - '`Gespeichert: A`, `Gespeichert: AB`, `Gespeichert: ABC`'
+      - 'Nur `Gespeichert: ABC`'
+      - '`Gespeichert: A`, dann `Gespeichert: ABC`'
+    answer: 0
+    explanation: |
+      `save('AB')` kommt nach 10 ms, also bevor der Timer von `'A'` (30 ms) abläuft. Er wird verworfen und neu gestartet. Danach kommt 30 ms nichts, also wird bei etwa 40 ms `AB` gespeichert. `'ABC'` kommt nach 100 ms, lange nach der Pause, und wird bei etwa 130 ms gespeichert. Drei Ausgaben gäbe es ohne Debounce, nur `ABC`, wenn die Pause nie lang genug wäre. `A` wäre bei Throttle der erste Aufruf.
+  - question: 'Bei welchen Antworten ist ein automatischer Retry einer GET-Anfrage sinnvoll?'
+    kind: Mehrfachauswahl
+    options:
+      - '503 Service Unavailable'
+      - '429 Too Many Requests'
+      - '404 Not Found'
+      - '400 Bad Request'
+    answer: [0, 1]
+    explanation: |
+      503 und 429 sind vorübergehend: Der Server ist überlastet oder du bist zu schnell. Nach einer Wartezeit kann es klappen, oft sagt ein `Retry-After`-Header sogar, wie lange. 404 und 400 sind Fehler der Anfrage selbst. Dieselbe Anfrage scheitert beim zweiten Mal genauso, ein Retry belastet nur den Server.
+  - question: 'Richtig oder falsch: Nach `controller.abort()` ist sicher, dass der Server die Anfrage nicht verarbeitet hat.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Der Abbruch beendet das Warten im Browser, und das Promise lehnt mit `AbortError` ab. Die Anfrage kann den Server aber schon erreicht haben und dort fertig verarbeitet werden. Deshalb sind Abbruch und Retry bei Bestellungen oder Zahlungen heikel: Für den Server zählt, was angekommen ist.
+  - question: 'Eine Lesefortschritts-Leiste soll beim Scrollen flüssig mitlaufen, aber nicht bei jedem einzelnen Scroll-Event neu rechnen. Was passt?'
+    kind: Codeverständnis
+    options:
+      - 'Throttle, damit sie auch während des Scrollens regelmäßig aktualisiert wird'
+      - 'Debounce, damit nur einmal gerechnet wird'
+      - 'Promise.race mit einem Timer'
+      - 'Ein AbortController pro Scroll-Event'
+    answer: 0
+    explanation: |
+      Die Leiste soll **während** des Scrollens mitlaufen. Debounce würde erst nach dem Scrollen einmal aktualisieren, die Leiste stünde solange still. `Promise.race` und `AbortController` sind für Anfragen da, nicht für das Ausdünnen von Ereignissen.
+  - question: 'In welcher Reihenfolge erscheinen die Ausgaben?'
+    kind: Reihenfolge
+    code:
+      lang: js
+      code: |
+        const load = (name, ms) => new Promise((resolve) => {
+          console.log('Start', name);
+          setTimeout(() => resolve(name), ms);
+        });
+        const order = await load('order', 20);
+        await Promise.all([load('product', 30), load('reviews', 10)]);
+        console.log('fertig');
+    options:
+      - 'Start order, Start product, Start reviews, fertig'
+      - 'Start product, Start reviews, Start order, fertig'
+      - 'Start order, Start reviews, Start product, fertig'
+      - 'Start order, Start product, fertig, Start reviews'
+    answer: 0
+    explanation: |
+      `order` muss fertig sein, bevor es weitergeht. Danach erzeugt das Array-Literal beide Promises sofort hintereinander, also starten `product` und `reviews` direkt nacheinander, ohne aufeinander zu warten. `Promise.all` wartet dann auf beide (30 ms), erst dann kommt `fertig`. Die kürzere Dauer von `reviews` ändert nur, wann es fertig ist, nicht wann es startet.
+  - question: 'Das Suchfeld schickt trotz Debounce bei jedem Buchstaben eine Anfrage. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: js
+      code: |
+        input.addEventListener('input', (event) => {
+          debounce(search, 300)(event.target.value);
+        });
+    options:
+      - 'Bei jedem Event entsteht eine neue debounce-Funktion mit eigenem Timer. Es gibt nie einen alten Timer, den sie verwerfen könnte.'
+      - 'debounce funktioniert nur mit scroll-Events.'
+      - '300 ms sind zu kurz für Tippen.'
+      - 'event.target.value ist beim Aufruf schon leer.'
+    answer: 0
+    explanation: |
+      Der Timer lebt in der Closure der Funktion, die `debounce` zurückgibt. Wird `debounce` bei jedem Event neu aufgerufen, bekommt jedes Event eine frische Closure mit leerem Timer. Jede wartet 300 ms und ruft dann `search` auf. Richtig: einmal außerhalb bauen, `const onInput = debounce(search, 300);`, und `onInput` als Listener übergeben.
+sources:
+  - { title: 'MDN: AbortController', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortController' }
+  - { title: 'MDN: AbortSignal.timeout()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static' }
+  - { title: 'MDN: AbortSignal.any()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/any_static' }
+  - { title: 'MDN: Using the Fetch API, Canceling a request', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch#canceling_a_request' }
+  - { title: 'MDN: Promise.allSettled()', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/allSettled' }
+  - { title: 'MDN Glossary: Debounce', url: 'https://developer.mozilla.org/en-US/docs/Glossary/Debounce' }
+  - { title: 'MDN Glossary: Throttle', url: 'https://developer.mozilla.org/en-US/docs/Glossary/Throttle' }
+  - { title: 'MDN Glossary: Idempotent', url: 'https://developer.mozilla.org/en-US/docs/Glossary/Idempotent' }
+  - { title: 'MDN: 429 Too Many Requests', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/429' }
+  - { title: 'MDN: Retry-After', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Retry-After' }
+  - { title: 'RFC 9110: Idempotent Methods', url: 'https://www.rfc-editor.org/rfc/rfc9110#name-idempotent-methods' }
+---
+
+import Callout from '@/components/site/Callout';
+import Deeper from '@/components/site/Deeper';
+import { CodeStepper } from '@/components/react/code-stepper/CodeStepper';
+import { searchRace, searchRequestId } from '@/components/react/demos/javascript/async-praxis.steps';
+import { DebounceThrottleTimeline } from '@/components/react/demos/javascript/AsyncPraxisPlaygrounds';
+
+## Kurz gesagt
+
+`async`/`await` und `fetch` kennst du. Im Alltag kommt dazu: mehrere Anfragen auf einmal, Nutzer, die schneller tippen als der Server antwortet, und Server, die hängen oder kurz ausfallen. Dafür gibt es eine Handvoll fester Muster.
+
+```js run module
+const wait = (ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+
+const order = await wait(20, { id: 101, productId: 7 }); // zuerst: die anderen brauchen productId
+const [product, reviews] = await Promise.all([            // dann beide gleichzeitig
+  wait(20, { id: order.productId, name: 'Keyboard' }),
+  wait(20, [5, 4]),
+]);
+console.log(product.name, reviews.length); // Keyboard 2
+```
+
+Nach dieser Lektion kannst du:
+
+- abhängige und unabhängige Anfragen richtig kombinieren,
+- eine Race Condition erkennen und mit Request-ID oder `AbortController` beheben,
+- Timeouts und Retries mit Backoff einbauen,
+- Debounce und Throttle selbst schreiben und begründet wählen,
+- Lade-, Fehler- und Erfolgszustand sauber abbilden.
+
+## Eine Frage zum Einstieg
+
+Ein Suchfeld im Shop startet bei jeder Eingabe eine Anfrage. Der Nutzer tippt `k` und gleich danach `key`. Am Ende steht `key` im Feld, aber die Liste zeigt Treffer für `k`. Wie kann das sein, wenn JavaScript doch alles nacheinander ausführt?
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <CodeStepper script={searchRace} />
+</div>
+
+Die Ausgabe ist erst `Liste zeigt: Treffer für key`, dann `Liste zeigt: Treffer für k`. JavaScript führt zwar nie zwei Funktionen gleichzeitig aus. Aber **beide Anfragen laufen gleichzeitig** beim Server, und die Antworten kommen in der Reihenfolge, in der sie fertig werden. Die kurze Suche `k` braucht hier länger, etwa weil sie mehr Treffer findet. Nach dem `await` macht jede Funktion einfach weiter, und die letzte gewinnt.
+
+Das ist eine **Race Condition** (Wettlaufsituation): Das Ergebnis hängt von der zeitlichen Reihenfolge ab, die du nicht kontrollierst. Lokal tritt er kaum auf, bei echten Nutzern in langsamen Netzen schon. Wie du ihn behebst, zeigt der Abschnitt [Race Conditions verhindern](#race-conditions-verhindern).
+
+## Mehrere Anfragen kombinieren
+
+Die Grundregel kennst du aus [Async und Await](/javascript/async-await/): Braucht eine Anfrage das Ergebnis einer anderen, wartest du mit `await`. Sonst startest du sie gleichzeitig und wartest gemeinsam mit `Promise.all`. In der Praxis mischt sich das, wie im Beispiel oben: erst die Bestellung, dann Produkt und Bewertungen parallel.
+
+### Typischer Fehler: Ein unwichtiger Teil reißt die Seite mit
+
+Die Produktseite lädt Produkt und Bewertungen mit `Promise.all`. Der Bewertungsdienst fällt aus:
+
+```js run module
+const ok = (ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+const fail = (ms, msg) => new Promise((_, reject) => setTimeout(() => reject(new Error(msg)), ms));
+
+try {
+  const [product, reviews] = await Promise.all([ok(10, 'Keyboard'), fail(20, 'reviews 503')]);
+} catch (err) {
+  console.log('Fehlerseite:', err.message); // Fehlerseite: reviews 503
+}
+```
+
+`Promise.all` lehnt beim ersten Fehler ab. Das Produkt ist da, aber der Nutzer sieht eine Fehlerseite, weil ein Zusatz fehlt. Trenne deshalb **Pflicht** und **optional**: Pflichtteile mit `await` oder `Promise.all`, optionale Teile mit `Promise.allSettled` und einem Ersatzwert.
+
+```js run module
+const ok = (ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+const fail = (ms, msg) => new Promise((_, reject) => setTimeout(() => reject(new Error(msg)), ms));
+
+const [product, reviews] = await Promise.allSettled([ok(10, 'Keyboard'), fail(20, 'reviews 503')]);
+if (product.status === 'rejected') throw product.reason; // Pflicht: ohne Produkt keine Seite
+const reviewList = reviews.status === 'fulfilled' ? reviews.value : []; // optional: leer ist ok
+console.log(product.value, reviewList); // Keyboard []
+```
+
+Jetzt erscheint das Produkt, die Bewertungen sind einfach leer. Die Seite kann dort „Bewertungen gerade nicht verfügbar“ zeigen. Wie `all` und `allSettled` genau arbeiten, steht in [Promises](/javascript/promises/).
+
+## Race Conditions verhindern
+
+Zurück zum Suchfeld. Es gibt zwei Wege: die alte Antwort **ignorieren** oder die alte Anfrage **abbrechen**.
+
+### Request-ID: nur die neueste Antwort zählt
+
+Jeder Aufruf zieht eine fortlaufende Nummer. Nach dem `await` prüft er, ob er noch der neueste ist:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <CodeStepper script={searchRequestId} />
+</div>
+
+Ausgegeben wird nur `Liste zeigt: Treffer für key`. Die Suche `k` merkt sich `id` 1. Als ihre Antwort nach 40 ms ankommt, ist `latestId` schon 2, also kehrt sie still zurück. `latestId` liegt außerhalb der Funktion, damit alle Aufrufe denselben Zähler sehen. Der Vergleich muss **nach** dem `await` stehen, denn erst dann weißt du, ob inzwischen eine neuere Anfrage kam. Das funktioniert mit jedem Promise, nicht nur mit `fetch`. Die alte Anfrage läuft aber weiter und verbraucht Bandbreite.
+
+### AbortController: die alte Anfrage abbrechen
+
+Ein `AbortController` hat ein `signal`, das du an `fetch` übergibst, und eine Methode `abort()`. Nach `abort()` lehnt das Promise von `fetch` mit einem `AbortError` ab. Die Grundlagen stehen in [Fetch und HTTP](/javascript/fetch-http/). Hier ersetzt `fakeFetch` den Server: Sie gibt nach `ms` Millisekunden eine echte `Response` zurück und reagiert auf das Signal wie `fetch`.
+
+```js run
+function fakeFetch(data, ms, { signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(new Response(JSON.stringify(data))), ms);
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    });
+  });
+}
+
+let controller;
+async function onInput(query, ms) {
+  controller?.abort(); // vorherige Suche abbrechen
+  controller = new AbortController();
+  try {
+    const res = await fakeFetch([`Treffer für ${query}`], ms, { signal: controller.signal });
+    console.log('Liste zeigt:', await res.json());
+  } catch (err) {
+    if (err.name === 'AbortError') return; // gewollt, kein Fehler für den Nutzer
+    throw err;
+  }
+}
+onInput('k', 40);
+onInput('key', 10); // Liste zeigt: [ 'Treffer für key' ]
+```
+
+Der zweite Aufruf bricht den ersten ab, bevor er seine eigene Anfrage startet. Die Suche `k` lehnt sofort mit `AbortError` ab und kehrt im `catch` still zurück. Nur `key` kommt an. Wichtig ist die Prüfung auf `err.name`: Ein Abbruch ist gewollt und darf keine Fehlermeldung auslösen. Echte Fehler wirft der `catch` weiter.
+
+Ein Abbruch beendet nur das Warten im Browser. Die Anfrage kann den Server schon erreicht haben. Bei einer Suche ist das egal, bei einer Bestellung nicht.
+
+<Callout type="interview" title="Im Interview: Warum zeigt das Suchfeld alte Treffer?">
+„Das ist eine Race Condition. Die Anfragen laufen gleichzeitig, und eine ältere Antwort kann nach einer neueren ankommen und sie überschreiben. Ich breche die alte Anfrage mit einem AbortController ab oder ignoriere Antworten, die nicht zur neuesten Anfrage gehören. Debounce allein macht den Fehler nur seltener.“
+</Callout>
+
+## Timeouts
+
+`fetch` hat keine Option für einen Timeout. Hängt der Server, bleibt das Promise pending, bis Browser oder Netz aufgeben, und die Ladeanzeige dreht sich. `AbortSignal.timeout(ms)` liefert ein Signal, das sich nach `ms` Millisekunden selbst abbricht, mit einem `TimeoutError`:
+
+```js run
+function fakeFetch(data, ms, { signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(new Response(JSON.stringify(data))), ms);
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    });
+  });
+}
+
+async function loadProducts(serverMs) {
+  try {
+    const res = await fakeFetch(['Keyboard'], serverMs, { signal: AbortSignal.timeout(30) });
+    console.log(await res.json());
+  } catch (err) {
+    console.log(err.name);
+  }
+}
+loadProducts(10);  // Server antwortet schnell
+loadProducts(100); // Server hängt
+// Ausgabe:
+// [ 'Keyboard' ]
+// TimeoutError
+```
+
+Die erste Anfrage ist nach 10 ms fertig, der Timeout kommt zu spät und stört nicht. Die zweite würde 100 ms brauchen, nach 30 ms bricht das Signal ab, und `catch` bekommt einen `TimeoutError`. Den Namen kannst du nutzen, um eine passende Meldung zu zeigen („Der Server antwortet gerade nicht“) statt einer allgemeinen. Die 30 ms sind ein Beispielwert.
+
+Willst du Timeout **und** Abbruch durch den Nutzer, kombiniert `AbortSignal.any([controller.signal, AbortSignal.timeout(ms)])` beide zu einem Signal (dritte Übung). Ein `Promise.race` gegen einen Timer liefert zwar rechtzeitig einen Fehler, die Anfrage selbst läuft aber weiter.
+
+## Retry mit Backoff
+
+Manche Fehler gehen von selbst weg: Der Server ist kurz überlastet (503) oder du schickst zu viele Anfragen (429). Dann lohnt ein zweiter Versuch, aber nicht sofort. **Backoff** heißt: Die Wartezeit wächst mit jedem Versuch, damit der Server sich erholen kann.
+
+```js run module
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Simulierter Server: antwortet nacheinander mit den angegebenen Statuscodes
+const fakeServer = (...statuses) => () =>
+  wait(5).then(() => new Response('["Keyboard"]', { status: statuses.shift() }));
+
+const shouldRetry = (status) => status === 429 || status >= 500;
+
+async function fetchWithRetry(request, retries = 3, delay = 10) {
+  for (let attempt = 1; ; attempt++) {
+    const res = await request();
+    if (res.ok || !shouldRetry(res.status) || attempt > retries) return res;
+    console.log(`Versuch ${attempt}: ${res.status}, nächster in ${delay} ms`);
+    await wait(delay);
+    delay *= 2; // Backoff: jedes Mal doppelt so lange
+  }
+}
+
+const a = await fetchWithRetry(fakeServer(503, 503, 200));
+console.log(a.status, await a.json());
+const b = await fetchWithRetry(fakeServer(404));
+console.log(b.status);
+// Ausgabe:
+// Versuch 1: 503, nächster in 10 ms
+// Versuch 2: 503, nächster in 20 ms
+// 200 [ 'Keyboard' ]
+// 404
+```
+
+`fetchWithRetry` bekommt eine Funktion, die die Anfrage startet, im echten Code `() => fetch('/api/products')`. Eine Funktion, weil jeder Versuch eine **neue** Anfrage braucht. Der erste Server scheitert zweimal mit 503. Nach 10 und 20 ms kommt der dritte Versuch durch. Der zweite Server antwortet 404. `shouldRetry` sagt nein, die Antwort geht sofort zurück. Ein fehlendes Produkt ist beim zweiten Versuch immer noch weg.
+
+Die Zahlen (3 Versuche, 10 ms Start, Verdopplung) sind Beispielwerte. Allgemein beste Werte gibt es nicht.
+
+Drei Regeln, damit ein Retry nicht schadet:
+
+- **Nur vorübergehende Fehler:** Netzwerkfehler (`fetch` lehnt mit `TypeError` ab, dafür bräuchte die Funktion noch `try`/`catch`), 429 und 5xx. Nie 400 oder 404 und nie einen Abbruch durch den Nutzer.
+- **Nur idempotente Anfragen:** GET, PUT und DELETE haben bei mehrfacher Ausführung dieselbe Wirkung. Ein POST, der vielleicht schon angekommen ist, legt die Bestellung sonst doppelt an.
+- **Mit Obergrenze:** Sonst hämmert der Client endlos auf einen Server, der schon überlastet ist.
+
+## Debounce und Throttle
+
+Manche Ereignisse kommen sehr schnell hintereinander: `input` bei jedem Tastendruck, `scroll` und `mousemove` viele Male pro Sekunde. Wenn jedes davon eine Anfrage oder eine teure Berechnung auslöst, wird die Seite langsam oder der Server überlastet. Zwei Muster dünnen die Aufrufe aus. Beide sind Higher-Order Functions: Sie bekommen eine Funktion und geben eine neue zurück, die sich ihren Zustand in einer [Closure](/javascript/closures/) merkt.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Erst nach einer Pause <span>Debounce</span></p>
+
+```js run
+function debounce(fn, ms) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer); // alten Timer verwerfen
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}
+
+const search = debounce((q) => console.log('Suche:', q), 30);
+search('k');
+search('ke');
+search('key');
+setTimeout(() => search('keyboard'), 60);
+// Ausgabe:
+// Suche: key
+// Suche: keyboard
+```
+
+</div>
+<div>
+<p className="pair-label">Höchstens einmal pro Intervall <span>Throttle</span></p>
+
+```js run
+function throttle(fn, ms) {
+  let last = 0;
+  return (...args) => {
+    const now = Date.now();
+    if (now - last < ms) return; // zu früh
+    last = now;
+    fn(...args);
+  };
+}
+
+const onScroll = throttle((y) => console.log('y:', y), 50);
+onScroll(100);
+onScroll(200);
+onScroll(300);
+setTimeout(() => onScroll(900), 80);
+// Ausgabe:
+// y: 100
+// y: 900
+```
+
+</div>
+</div>
+
+**Debounce** startet bei jedem Aufruf den Timer neu. `k`, `ke` und `key` kommen direkt hintereinander, jeder verwirft den Timer des vorigen. Erst nach 30 ms Ruhe läuft die Funktion, einmal, mit dem letzten Wert `key`. `keyboard` kommt nach 60 ms, also nach der Pause, und bekommt einen eigenen Aufruf.
+
+**Throttle** merkt sich, wann es zuletzt aufgerufen hat. Der erste Aufruf geht durch. `200` und `300` kommen innerhalb von 50 ms und werden ignoriert. `900` kommt nach 80 ms, die Sperre ist vorbei. Beachte: `300` geht verloren. Diese einfache Version hat keinen Aufruf am Ende, mehr dazu unter [Für Fortgeschrittene](#für-fortgeschrittene).
+
+### Auf der Zeitleiste
+
+Die Demo zeigt feste Ereignisfolgen: jemand tippt `keyboard` mit einer kurzen Pause, oder jemand scrollt ohne Pause. Die Aufrufe rechnet eine Simulation derselben Funktionen aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <DebounceThrottleTimeline />
+</div>
+
+Vergleiche beim Tippen Debounce und Throttle: Debounce liefert `keyb` und `keyboard`, also die Stände nach jeder Pause. Throttle liefert Zwischenstände, aber `keyboard` fehlt. Beim Scrollen ist es umgekehrt: Debounce ruft erst ganz am Ende einmal auf, Throttle regelmäßig.
+
+| Merkmal | Debounce | Throttle |
+|---|---|---|
+| Ruft auf | nach `ms` Ruhe | höchstens einmal pro `ms` |
+| Bei Dauerfeuer | gar nicht, bis es aufhört | regelmäßig |
+| Letzter Wert | kommt immer an | geht in der einfachen Version verloren |
+| Typisch | Suche, Autosave, Validierung | Scroll, Mausbewegung, Fortschritt |
+
+**Entscheidungshilfe:**
+
+- **Nimm Debounce**, wenn nur das Ergebnis nach der Eingabe zählt. Beispiel: Suchvorschläge, Entwurf speichern, Feld prüfen, wenn der Nutzer fertig getippt hat.
+- **Nimm Throttle**, wenn du auch während der Bewegung Updates brauchst. Beispiel: Lesefortschritt, „Nach oben“-Knopf einblenden, Position beim Ziehen.
+
+Die Wartezeiten sind Beispielwerte. Im echten Projekt probierst du aus, was sich für den Nutzer gut anfühlt.
+
+<Callout type="interview" title="Im Interview: Debounce oder Throttle?">
+„Debounce wartet, bis eine Weile Ruhe ist, und ruft dann einmal auf. Das nehme ich für Suche oder Autosave. Throttle ruft höchstens einmal pro Intervall auf, auch während die Ereignisse weiterkommen. Das nehme ich für Scroll oder Mausbewegung. Beide halten ihren Zustand in einer Closure.“
+</Callout>
+
+### Typischer Fehler: debounce bei jedem Event neu aufrufen
+
+```js run
+function debounce(fn, ms) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}
+const search = (q) => console.log('Suche:', q);
+
+// Falsch: jedes Event baut eine neue debounce-Funktion
+for (const q of ['k', 'ke', 'key']) debounce(search, 30)(q);
+// Ausgabe:
+// Suche: k
+// Suche: ke
+// Suche: key
+```
+
+Jeder Aufruf von `debounce` erzeugt eine neue Closure mit eigenem, leerem `timer`. Es gibt nie einen alten Timer, den sie verwerfen könnte. So sieht der Fehler oft im Event-Listener aus: `input.addEventListener('input', (e) => debounce(search, 300)(e.target.value))`. Richtig ist, die Funktion **einmal** zu bauen: `const onInput = debounce(search, 300);` und dann `onInput` aufrufen oder als Listener übergeben.
+
+## Loading-, Error- und Success-States
+
+Jede Anfrage hat für die Oberfläche vier Zustände: noch nichts passiert, lädt, fertig, fehlgeschlagen. Oft wird das mit einzelnen Variablen gebaut, und genau da entstehen Fehler.
+
+### Typischer Fehler: drei Variablen, die sich widersprechen
+
+```js run
+let isLoading = false;
+let error = null;
+let products = [];
+
+async function load(request) {
+  isLoading = true;
+  try {
+    products = await request();
+  } catch (err) {
+    error = err.message;
+  }
+  isLoading = false;
+}
+
+load(() => Promise.reject(new Error('HTTP 500')))
+  .then(() => load(() => Promise.resolve(['Keyboard'])))
+  .then(() => console.log({ isLoading, error, products }));
+// Ausgabe:
+// { isLoading: false, error: 'HTTP 500', products: [ 'Keyboard' ] }
+```
+
+Der erste Versuch scheitert und setzt `error`. Der zweite klappt, aber niemand setzt `error` zurück. Jetzt gibt es Produkte **und** einen Fehler. Die Oberfläche zeigt beides oder das Falsche. Drei Variablen erlauben Kombinationen, die es nicht geben darf.
+
+### Ein Objekt mit status
+
+Besser ist **ein** Zustandsobjekt mit einem Feld `status`. Jeder Übergang ersetzt das ganze Objekt, also bleibt nichts Altes übrig:
+
+```js run module
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const fakeFetch = (data, status) =>
+  wait(10).then(() => new Response(JSON.stringify(data), { status }));
+
+let state = { status: 'idle' };
+
+function render(s) {
+  if (s.status === 'loading') return 'Lädt …';
+  if (s.status === 'error') return `Fehler: ${s.error} [Erneut versuchen]`;
+  if (s.status === 'success') return s.data.length ? s.data.join(', ') : 'Keine Treffer';
+  return '';
+}
+
+async function loadProducts(status) {
+  state = { status: 'loading' };
+  console.log(render(state));
+  try {
+    const res = await fakeFetch(['Keyboard', 'Mouse'], status);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state = { status: 'success', data: await res.json() };
+  } catch (err) {
+    state = { status: 'error', error: err.message };
+  }
+  console.log(render(state));
+}
+
+await loadProducts(500);
+await loadProducts(200);
+// Ausgabe:
+// Lädt …
+// Fehler: HTTP 500 [Erneut versuchen]
+// Lädt …
+// Keyboard, Mouse
+```
+
+Der erste Aufruf scheitert, `render` zeigt den Fehler mit einem Knopf zum erneuten Versuch. Der zweite setzt `state` zuerst auf `loading`. Der alte Fehler ist damit weg, ohne dass jemand daran denken muss. `render` ist eine reine Funktion: Zustand rein, Anzeige raus. Sie unterscheidet auch „Keine Treffer“ (Erfolg mit leerer Liste) von einem Fehler.
+
+`fetch` lehnt bei 404 oder 500 nicht ab, deshalb die Prüfung auf `res.ok` (mehr in [Fetch und HTTP](/javascript/fetch-http/)). Kombiniert mit dem Suchfeld gilt außerdem: Den Zustand darf nur die neueste Anfrage setzen, also gehört die Request-ID oder der Abbruch von oben dazu.
+
+## Typische Fehler
+
+### Den Abbruch als Fehler anzeigen
+
+Ein abgebrochener `fetch` landet im `catch`. Wer dort pauschal „Etwas ist schiefgelaufen“ anzeigt, meldet jeden gewollten Abbruch als Fehler. Prüfe `err.name === 'AbortError'` und kehre still zurück.
+
+### Timer nicht aufräumen
+
+Ein Debounce-Timer läuft weiter, wenn der Nutzer den Dialog schon geschlossen hat, und startet eine Suche für eine Ansicht, die es nicht mehr gibt. Gib der debounce-Funktion eine `cancel`-Methode (`clearTimeout(timer)`) und ruf sie beim Aufräumen auf, für laufende Anfragen `abort()`.
+
+### Die Ladeanzeige bleibt hängen
+
+Wird `loading` nur im Erfolgsfall zurückgesetzt, dreht sich die Anzeige nach einem Fehler ewig. Jeder Weg aus der Funktion muss einen Endzustand setzen: im `try` und im `catch` wie oben, oder im `finally`.
+
+## Für Fortgeschrittene
+
+<Deeper title="Throttle mit Aufruf am Ende, Jitter, begrenzte Parallelität">
+**Throttle mit trailing Aufruf:** Kommt während der Sperre ein Ereignis, wird es gemerkt und am Ende der Sperre nachgeholt. So geht der letzte Stand nicht verloren:
+
+```js run
+function throttle(fn, ms) {
+  let last = 0;
+  let timer;
+  return (...args) => {
+    const wait = ms - (Date.now() - last);
+    clearTimeout(timer);
+    if (wait <= 0) {
+      last = Date.now();
+      fn(...args);
+    } else {
+      timer = setTimeout(() => { last = Date.now(); fn(...args); }, wait);
+    }
+  };
+}
+const onScroll = throttle((y) => console.log('y:', y), 50);
+onScroll(100);
+onScroll(200);
+onScroll(300);
+// Ausgabe:
+// y: 100
+// y: 300
+```
+
+**Jitter:** Scheitern viele Clients gleichzeitig, kommen sie mit reinem Verdoppeln auch gleichzeitig wieder. Ein zufälliger Anteil in der Wartezeit (zum Beispiel `delay * Math.random()`) verteilt sie. Schickt der Server einen `Retry-After`-Header, hat dessen Wert Vorrang.
+
+**Begrenzte Parallelität:** 200 Produktbilder mit `Promise.all` auf einmal anzufragen, überlastet Server und Verbindung. Besser in Gruppen, zum Beispiel immer 5 gleichzeitig. Bibliotheken wie `p-limit` machen das, selbst gebaut ist es eine Warteschlange mit einem Zähler.
+</Deeper>
+
+## Wie es weitergeht
+
+- **Event Handling:** Woher `input`- und `scroll`-Events kommen, die du mit Debounce und Throttle bändigst, in [Event Handling](/javascript/event-handling/).
+- **Fehlerbehandlung:** eigene Fehlerklassen und wo du Fehler fängst, in [Error Handling](/javascript/error-handling/).
+- **Fetch und HTTP:** Statuscodes, `response.ok` und `AbortController` im Detail, in [Fetch und HTTP](/javascript/fetch-http/).

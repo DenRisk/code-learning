@@ -34,7 +34,9 @@ const callerLine = () => {
 
 const fmt = (args) => util.formatWithOptions({ colors: false, depth: 4 }, ...args);
 for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
-  console[level] = (...args) => out.push({ line: callerLine(), text: fmt(args) });
+  console[level] = (...args) => {
+    out.push({ line: callerLine(), text: fmt(args) });
+  };
 }
 
 const errText = (e, prefix) => {

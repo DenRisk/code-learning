@@ -231,7 +231,27 @@ Infrastruktur (19.12.2026):
 - run3 klappt im dunklen Modus alle `details` auf, also auch „Vereinfachtes Modell“: zwei Hinweise gekürzt. Neue Regel im Brief: `note` ≤ 180 Zeichen; nie Stack und Speicher mit mehreren Einträgen im selben Schritt.
 - Korrigiert: arrow-functions-this verwies für den Zeilenumbruch vor `=>` auf funktionen, das ihn nicht erklärt; Satz angepasst (SyntaxError mit Node geprüft).
 
-Nächste Runde: Kategorien 07–08 (Objekte und Prototypen, Arrays), erst nach Rückmeldung des Nutzers.
+**Veröffentlicht (21.12.2026):** Lektionen 01–18 mit Commit d9d856ab, gh-pages 2c29f651; alle Seiten 200, Schrittfolge live geprüft. Hinweis Deploy: `git add -A` im gh-pages-Klon brach einmal mit Exit 128 ab; mit `git -c core.autocrlf=false add -A` lief es durch.
+
+**Runde 4 (Kategorien 07–08, Lektionen 19–24): fertig, nicht veröffentlicht (21.12.2026).** objekte-properties, prototypen-vererbung, klassen-oop, arrays-grundlagen, map-filter-reduce, funktionale-programmierung.
+- Prüfungen (alle 24 Lektionen): check-js 1438 Codeblöcke (1135 ausgeführt, 12 nocheck), 45 Schrittfolgen, 0 Fehler; Schema ok; tsc ok; Build ok; Anker 532, 0 Probleme; run3 auf /javascript/, /, /themen/ und allen 24 Lektionen ohne Befund; Messung aller Zustände ≤ 640 px (höchstens 627 bei 375).
+- Erste Messung: 6 Visualisierungen zu hoch (bis 783 px), vor allem die Prototype Chain. Zentral: Kettenkästen zeigen Name und Eigenschaften nebeneinander, engere Abstände (`code-stepper.css`); Agenten haben Code, Konsole und Eigenschaften je Ebene gekürzt.
+- Zentral behoben: Quiz-Antworten brechen um (`.quiz-opt` mit `min-width: 0` und `overflow-wrap: anywhere`; lange Ausdrücke ohne Code-Format verbreiterten die Seite); Zeilennummer auf der aktuellen Stepper-Zeile heller (Kontrast 3,9 → 6,4:1); im Prüf-Runner gibt `console.log` jetzt `undefined` zurück wie im echten JavaScript.
+- objekte-properties nutzte dasselbe CSS-Präfix wie operatoren-kontrollstrukturen (`jsop-`), umbenannt in `jsobj-`. Prototyp-Demo: blasse Kästen per `opacity` hatten zu wenig Kontrast, jetzt dünner Rahmen.
+
+**Kürzere Lektionen (Wunsch des Nutzers, 21.12.2026):** TypeScript-Lektionen waren verständlich, aber zu lang (Schnitt ~6.800 Wörter, JS Runden 1–4 ~5.700). Ab Runde 5 gilt in docs/JAVASCRIPT.md „Länge“: ≤ ~3.000 Wörter, pro Konzept meist zwei Beispiele, schlankeres Frontmatter (3 Übungen, 4–5 Interviewfragen, 5–6 Quizfragen). Ältere Lektionen sind noch lang; Kürzen nur auf Wunsch.
+
+**Runde 5 (Kategorien 09–10, Lektionen 25–30): fertig, nicht veröffentlicht (21.12.2026).** map-set (2.373 Wörter), strings-numbers (2.585), date-intl-regex (2.459), sync-async (2.260), event-loop (2.381), promises (2.337).
+- Prüfungen (alle 30 Lektionen): check-js 1609 Codeblöcke (1254 ausgeführt, 12 nocheck), 53 Schrittfolgen, 0 Fehler; Schema ok; tsc ok; Build ok; Anker 643, 0 Probleme; run3 auf /javascript/, /, /themen/ und allen 30 Lektionen: nur Map/Set-Demo zu hoch (666 px), gekürzt auf 631; alle anderen Zustände ≤ 630.
+- check-js startet den Runner jetzt mit `TZ=Europe/Berlin` (feste Ausgaben für Date-Beispiele).
+- Fakten nachgeprüft: Temporal laut MDN „Baseline 2026, Newly available“ seit Dezember 2026; Promise.withResolvers ES2024 laut TC39-Liste; Node beendet bei unbehandelter Rejection seit v15 den Prozess (Quelle Node-Doku).
+
+**Runde 6 (Kategorien 11–12, Lektionen 31–36): fertig, nicht veröffentlicht (21.12.2026).** async-await (2.686 Wörter), fetch-http (2.500), async-praxis (2.989), dom-manipulation (2.660), event-handling (2.570), event-propagation (2.643).
+- Sicherheitsregel: kein Beispiel und keine Demo ruft einen echten Server auf; Fetch-Code nutzt ein nachgebautes `fetch` mit echten `Response`-Objekten; DOM-Demos arbeiten nur in ihrer eigenen Insel mit vorgegebenem Inhalt (`innerHTML` nur mit einer Konstanten).
+- Prüfungen (alle 36 Lektionen): check-js 1761 Codeblöcke (1320 ausgeführt, 13 nocheck), 60 Schrittfolgen, 0 Fehler; Schema ok; tsc ok; Build ok; Anker 754, 0 Probleme; run3 auf /javascript/, /, /themen/ und allen 36 Lektionen ohne Befund.
+- Erste Messung: PropagationPlayground 667 px bei 375 (jetzt höchstens 557 in allen Kombinationen) und Stepper `searchRequestId` 650 px bei 1280 mit offener Notiz (Notiz und Schritttexte gekürzt). Die Live-Collection-Schrittfolge (nur Browser) im echten Browser nachgeprüft: Monitor bleibt, Ausgabe `1`.
+
+Nächste Runde: Kategorien 13–14 (Browser APIs und Speicherung, Module und Fehlerbehandlung), erst nach Rückmeldung des Nutzers.
 
 ## Thema Performance
 

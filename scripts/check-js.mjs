@@ -87,7 +87,7 @@ async function checkSyntax(code, mode) {
 
 function exec(cmd, args, stdin, timeout = 8000) {
   return new Promise((resolve) => {
-    const p = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const p = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TZ: 'Europe/Berlin' } });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
