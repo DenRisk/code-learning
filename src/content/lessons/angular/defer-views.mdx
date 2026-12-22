@@ -1,0 +1,710 @@
+---
+title: 'Deferrable Views: @defer und seine Trigger'
+navTitle: '@defer'
+topic: angular
+group: performance
+summary: 'Wie du Teile eines Templates erst später lädst. Schritt für Schritt an einer Produktseite: ein @defer-Block mit Platzhalter, der passende Auslöser (idle, viewport, interaction, hover, immediate, timer, when), was der Compiler daraus macht, welche Abhängigkeiten sich verzögern lassen, prefetch, @loading und @error, Fehler, die alles wieder eager machen, und kurz SSR und Hydration. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: ['@defer', Lazy Loading, Trigger, Prefetch, Performance]
+cheatsheet:
+  - '`@defer` legt Komponenten, Direktiven und Pipes aus dem Block in einen **eigenen Chunk**. Angular lädt ihn erst, wenn der Auslöser feuert. Stabil seit v18.'
+  - 'Interview: `@if` erstellt später, `@defer` **lädt** später. Bei `@if` steckt der Code trotzdem im Startpaket.'
+  - 'Ohne Auslöser gilt `on idle`. Weitere: `viewport`, `interaction` (click, keydown), `hover` (mouseover, focusin), `immediate`, `timer(2s)`, `when ausdruck`. Mehrere mit `;` getrennt wirken als ODER.'
+  - '`viewport`, `interaction` und `hover` beobachten ohne Argument den `@placeholder`. Der braucht dann genau ein Wurzelelement. Sonst gibst du eine Template-Referenz an: `on viewport(ref)`.'
+  - 'Interview: Verzögerbar sind nur **standalone** Abhängigkeiten, die in derselben Datei nirgends außerhalb von `@defer` vorkommen, auch nicht in `viewChild()`. Sonst lädt Angular sie eager, ohne Fehler.'
+  - '`prefetch on hover` lädt den Code vorab, gezeigt wird erst beim Haupt-Auslöser. `@loading (after 100ms; minimum 1s)` verhindert Flackern.'
+  - 'Nichts verzögern, was beim Laden sichtbar ist (LCP, Layout Shifts). Beim Server-Rendering rendert Angular den Platzhalter, mit `hydrate`-Auslösern den Inhalt.'
+notes:
+  - point: '`@defer` lädt einen Teil des Templates **später**: den Code und das Rendern. Stabil seit v18.'
+    explain: 'Der Compiler legt Komponenten, Direktiven und Pipes aus dem Block in einen eigenen Chunk. Das Startpaket wird kleiner. Bis der Block lädt, steht der `@placeholder` da.'
+    code:
+      lang: html
+      code: |
+        @defer {
+          <app-review-list [productId]="product().id" />
+        } @placeholder {
+          <section class="reviews-slot">
+            Bewertungen
+          </section>
+        }
+  - point: '`@if` erstellt später, `@defer` lädt später. Bei `@if` steckt der Code trotzdem im Startpaket.'
+    explain: '`@if` reagiert auf seine Bedingung in beide Richtungen. `@defer` lädt einmal nach und bleibt dann. Den Code dafür spaltet nur `@defer` ab.'
+    code:
+      lang: html
+      code: |
+        @if (showReviews()) {
+          <app-review-list />  <!-- Code im Startpaket -->
+        }
+        @defer {
+          <app-review-list />  <!-- eigener Chunk -->
+        }
+  - point: 'Ohne Angabe gilt `on idle`. Mehrere Auslöser trennst du mit `;`, sie wirken als ODER.'
+    explain: '`on idle(500)` mit Timeout ist neu in v22. `interaction` reagiert auf `click` oder `keydown`, `hover` auf `mouseover` oder `focusin`. `immediate` lädt, sobald der übrige Inhalt gerendert ist.'
+    code:
+      lang: text
+      code: |
+        on idle        Leerlauf (Standard)
+        on viewport    sichtbar
+        on interaction click, keydown
+        on hover       mouseover, focusin
+        on immediate   nach dem übrigen Inhalt
+        on timer(2s)   nach Zeit
+        when ausdruck  Ausdruck wahr, einmalig
+  - point: '`viewport`, `interaction` und `hover` beobachten ohne Argument den Platzhalter. Er braucht dann genau ein Wurzelelement.'
+    explain: '`on viewport` nutzt dafür einen `IntersectionObserver`. Alternativ gibst du eine Template-Referenz aus demselben Template an. Dann braucht der Auslöser keinen Platzhalter.'
+    code:
+      lang: html
+      code: |
+        @defer (on viewport) {
+          <app-review-list [productId]="product().id" />
+        } @placeholder {
+          <section class="reviews-slot">
+            Bewertungen
+          </section>
+        }
+  - point: 'Ein `@defer`-Block geht einmal von `@placeholder` zum Inhalt, dazwischen steht `@loading`, wenn es ihn gibt. Scheitert das Laden, kommt `@error`.'
+    explain: 'Beim Bauen entsteht der Chunk, zur Laufzeit beobachtet Angular den Auslöser, lädt und tauscht die Blöcke. Erst dann wird die Komponente erstellt, und erst dann starten ihre Requests. Zum Platzhalter kehrt der Block nicht zurück.'
+    code:
+      lang: text
+      code: |
+        @placeholder --Auslöser--> @loading (optional)
+        @loading --Chunk da--> Inhalt (bleibt)
+        @loading --Fehler--> @error
+  - point: 'Verzögerbar sind nur **standalone** Abhängigkeiten, die in derselben Datei nirgends außerhalb von `@defer` vorkommen.'
+    explain: 'Auch eine View-Query wie `viewChild(ReviewList)` zählt als Verwendung außerhalb. Dann lädt Angular die Komponente eager, ohne Fehler. Komponenten aus einem NgModule werden ebenfalls eager geladen.'
+    code:
+      lang: ts
+      code: |
+        // falsch: ReviewList wird eager
+        readonly reviews = viewChild(ReviewList);
+
+        // richtig: Query auf eine Template-Referenz
+        // Template: <app-review-list #reviews />
+        readonly reviews = viewChild('reviews',
+          { read: ElementRef });
+  - point: 'Die Abhängigkeiten von `@placeholder`, `@loading` und `@error` lädt Angular immer eager.'
+    explain: 'Nur der Hauptblock wird verzögert. Darum gehören in Platzhalter und Ladehinweis keine schweren Komponenten, sondern schlichtes HTML.'
+    code:
+      lang: html
+      code: |
+        } @loading {
+          <p>Bewertungen laden …</p>
+        } @error {
+          <p>Bewertungen konnten nicht geladen werden.</p>
+        }
+  - point: '`prefetch` trennt Laden und Rendern: Der Code kommt beim eigenen Auslöser, gezeigt wird erst beim Haupt-Auslöser.'
+    explain: 'Die Größentabelle rendert beim Klick auf den Button, ihr Code lädt schon beim Zeigen oder Fokussieren. Ist der Chunk beim Klick da, erscheint sie ohne Wartezeit. Die Template-Referenz muss im selben Template stehen.'
+    code:
+      lang: html
+      code: |
+        <button #sizeBtn type="button">
+          Größe wählen
+        </button>
+        @defer (on interaction(sizeBtn);
+                prefetch on hover(sizeBtn)) {
+          <app-size-chart [sizes]="product().sizes" />
+        }
+  - point: '`@loading (after 100ms; minimum 1s)` verhindert Flackern bei schnellem Laden.'
+    explain: '`after` wartet ab dem Auslöser, bevor `@loading` erscheint. Ist der Code früher da, erscheint `@loading` gar nicht. `minimum` hält einen sichtbaren Block mindestens so lange, das gibt es auch für `@placeholder`.'
+    code:
+      lang: html
+      code: |
+        @defer (on viewport; prefetch on idle) {
+          <app-review-list [productId]="product().id" />
+        } @placeholder (minimum 500ms) {
+          <section class="reviews-slot">…</section>
+        } @loading (after 100ms; minimum 1s) {
+          <p>Bewertungen laden …</p>
+        }
+  - point: '`when` ist einmalig: Wird der Ausdruck später wieder falsch, bleibt der Inhalt stehen.'
+    explain: '`when` darf ein Signal lesen und lässt sich mit einem `on`-Auslöser kombinieren. Zum Ein- und Ausblenden setzt du `@if` um den `@defer`-Block.'
+    code:
+      lang: html
+      code: |
+        @defer (when cart.ready(); on timer(5s)) {
+          <app-recommendations />
+        } @placeholder {
+          <section class="recs-slot"></section>
+        }
+  - point: 'Nichts verzögern, was beim Laden sichtbar ist. Platzhalter reservieren die Höhe des späteren Inhalts.'
+    explain: 'Ein verzögertes Produktbild erscheint später und verschiebt die Seite (LCP, Layout Shifts). Verschachtelte `@defer`-Blöcke bekommen verschiedene Auslöser, sonst laden ihre Chunks als Kette.'
+    code:
+      lang: html
+      code: |
+        <!-- sichtbar: eager -->
+        <app-product-gallery [product]="product()" />
+
+        @defer (on viewport) {
+          <app-review-list [productId]="product().id" />
+        } @placeholder {
+          <section class="reviews-slot"
+                   style="min-height: 320px">…</section>
+        }
+  - point: 'Beim Server-Rendering rendert Angular den Platzhalter. Mit `hydrate`-Auslösern rendert der Server den Inhalt.'
+    explain: 'Ohne `hydrate`-Auslöser löst der Server keine Auslöser aus, erst im Browser greifen sie. Mit `hydrate on …` hydriert der Browser den Inhalt erst beim Auslöser. Inkrementelle Hydration ist seit v22 mit `provideClientHydration()` Standard.'
+    code:
+      lang: html
+      code: |
+        @defer (hydrate on viewport) {
+          <app-review-list [productId]="product().id" />
+        } @placeholder {
+          <section class="reviews-slot">…</section>
+        }
+terms:
+  - { term: 'Deferrable View', definition: 'Ein `@defer`-Block im Template. Sein Inhalt und dessen Code werden erst geladen und gerendert, wenn ein Auslöser feuert.' }
+  - { term: 'Auslöser (Trigger)', definition: 'Die Bedingung, wann ein `@defer`-Block lädt: `on idle`, `on viewport`, `on interaction`, `on hover`, `on immediate`, `on timer(…)` oder `when ausdruck`.' }
+  - { term: 'Chunk', definition: 'Eine eigene JavaScript-Datei, die der Build abspaltet und der Browser erst bei Bedarf lädt.' }
+  - { term: 'Prefetch', definition: 'Den Code eines Blocks vorab laden, ohne ihn zu zeigen. Gerendert wird erst beim Haupt-Auslöser.' }
+  - { term: 'Eager', definition: 'Sofort, mit dem Startpaket geladen. Gegenteil von lazy oder deferred.' }
+  - { term: 'Template-Referenz', definition: 'Ein Name wie `#sizeBtn` an einem Element im selben Template. Auslöser wie `on interaction(sizeBtn)` beobachten dann dieses Element statt des Platzhalters.' }
+related:
+  - performance/code-splitting
+  - performance/hydration-streaming
+  - performance/lcp-bild-layout-shifts
+  - angular/control-flow
+  - angular/dynamische-komponenten
+  - angular/router-grundlagen
+  - angular/resource
+  - angular/angular-performance
+  - angular/bundle-listen
+  - angular/hydration
+interview:
+  - question: 'Was macht `@defer`, und welche Blöcke gehören dazu?'
+    level: leicht
+    kind: Definition
+    short: |
+      `@defer` verschiebt einen Teil des Templates auf später. Der Compiler legt die Komponenten, Direktiven und Pipes aus dem Block in einen eigenen Chunk. Angular lädt ihn erst, wenn ein Auslöser feuert, standardmäßig `on idle`. Bis dahin zeigt `@placeholder` etwas, während des Ladens `@loading`, bei einem Fehler `@error`.
+    detail: |
+      Der Vorteil ist ein kleineres Startpaket. Laut angular.dev kann das LCP und TTFB verbessern. Die Abhängigkeiten von `@placeholder`, `@loading` und `@error` lädt Angular eager, nur der Hauptblock wird verzögert. Stabil ist `@defer` seit v18.
+    pitfalls:
+      - 'Zu glauben, `@defer` verzögere auch Daten. Es verzögert Code und Rendern. Startet die Komponente im Block einen Request, beginnt er erst, wenn sie erstellt wird.'
+  - question: 'Was ist hier falsch? Die Bewertungen landen trotz `@defer` im Startpaket.'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        @Component({
+          imports: [ReviewList],
+          template: `
+            @defer (on viewport) {
+              <app-review-list />
+            } @placeholder { <p>Bewertungen</p> }
+          `,
+        })
+        export class ProductPage {
+          readonly reviews = viewChild(ReviewList);
+        }
+    short: |
+      `viewChild(ReviewList)` verweist in derselben Datei außerhalb von `@defer` auf die Klasse. Laut angular.dev macht genau das die Abhängigkeit eager. Angular meldet keinen Fehler, der Chunk entsteht einfach nicht. Ohne die Query, oder mit einer Query auf eine Template-Referenz, wird `ReviewList` verzögert.
+    detail: |
+      Der Compiler kann Code nur abspalten, wenn ihn nichts anderes in der Datei braucht. Jede Referenz außerhalb des Blocks, im Template oder in der Klasse, zieht den Import ins Startpaket. Dasselbe passiert, wenn `ReviewList` nicht standalone ist oder über eine Barrel-Datei (`index.ts`) importiert wird.
+    pitfalls:
+      - 'Den Erfolg nur am Verhalten zu prüfen. Der Block wartet weiter auf seinen Auslöser, nur der Code ist schon da. Ob ein Chunk entsteht, zeigt erst die Build-Ausgabe oder der Network-Tab.'
+  - question: 'Worin unterscheiden sich `@if` und `@defer`?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `@if` entscheidet, ob ein Teil gerendert wird. Der Code dafür steckt trotzdem im Paket der Komponente. `@defer` entscheidet, wann ein Teil geladen und gerendert wird, und spaltet den Code in einen Chunk ab. Außerdem ist `@defer` einmalig: Ist der Inhalt da, kehrt der Block nicht zum Platzhalter zurück.
+    detail: |
+      `@if` reagiert in beide Richtungen auf seine Bedingung und zerstört den Inhalt, wenn sie falsch wird. `@defer (when x)` lädt, sobald `x` wahr ist, und bleibt dann. Zum Ein- und Ausblenden eines verzögerten Teils kombinierst du beide: `@if` außen, `@defer` innen.
+    pitfalls:
+      - '`@defer (when open())` zum Schließen eines Panels zu nutzen. Der Inhalt bleibt sichtbar, wenn `open()` wieder falsch wird.'
+  - question: 'Eine Produktseite ist langsam. Was verzögerst du mit welchem Auslöser, und was nicht?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Bild, Name, Preis und Warenkorb-Button bleiben eager: Sie sind beim Laden sichtbar, das Bild ist oft das LCP-Element. Die Bewertungen unter dem Falz bekommen `on viewport` mit `prefetch on idle`. Die Größentabelle hinter einem Button bekommt `on interaction` mit `prefetch on hover`. Empfehlungen, die nie im Blick sind, können `on idle` laden.
+    detail: |
+      Laut angular.dev soll nichts verzögert werden, was beim ersten Laden sichtbar ist, sonst leiden LCP und Layout-Stabilität. Platzhalter reservieren die Höhe des späteren Inhalts. Verschachtelte `@defer`-Blöcke bekommen verschiedene Auslöser, sonst laden ihre Chunks als Kette nacheinander.
+    pitfalls:
+      - 'Alles in `@defer` zu packen. Kleine Teile bringen kaum Ersparnis, kosten aber einen Request und einen Platzhalter.'
+      - '`on immediate` oder `on timer` für Inhalte im ersten Viewport. Die Doku rät davon ab, weil sie während des ersten Renderns nachladen und das Layout verschieben.'
+  - question: 'Was rendert der Server bei SSR für einen `@defer`-Block?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Laut angular.dev rendert der Server den `@placeholder` oder nichts, und er löst keine Auslöser aus. Erst im Browser greifen die Auslöser. Soll der Server den Inhalt rendern, brauchst du inkrementelle Hydration mit `hydrate`-Auslösern, etwa `@defer (hydrate on viewport)`.
+    detail: |
+      Mit `hydrate`-Auslöser lädt der Server die Abhängigkeiten und rendert den Hauptinhalt. Im Browser bleibt er unhydriert, bis der Auslöser feuert. Inkrementelle Hydration ist seit v22 mit `provideClientHydration()` Standard. Die `hydrate`-Auslöser gelten nur für den ersten Seitenaufruf, spätere Navigationen im Browser nutzen die normalen Auslöser.
+    pitfalls:
+      - 'Den `@placeholder` bei `hydrate`-Blöcken wegzulassen. Er wird beim ersten Aufruf nicht gezeigt, aber für spätere Renderings im Browser gebraucht.'
+exercises:
+  - title: 'Entscheiden: Welcher Auslöser passt?'
+    difficulty: Grundlagen
+    task: |
+      Die Produktseite hat diese Teile. Wähle für jeden: eager (kein `@defer`) oder `@defer` mit einem Auslöser.
+
+      1. Produktbild ganz oben
+      2. Bewertungen weit unten
+      3. Größentabelle, die erst nach Klick auf „Größe wählen“ erscheint
+      4. Ein Chat-Widget, das erst nach 10 Sekunden auftauchen soll
+    goal: 'Jeder Teil hat einen Auslöser, den du begründen kannst.'
+    hint: 'Ist der Teil beim Laden sichtbar? Wartet er auf Sichtbarkeit, eine Aktion oder eine Zeit?'
+    solution:
+      lang: text
+      code: |
+        1. eager: beim Laden sichtbar, oft das LCP-Element
+        2. @defer (on viewport; prefetch on idle)
+        3. @defer (on interaction; prefetch on hover)
+        4. @defer (on timer(10s))
+    explanation: |
+      Was beim Laden sichtbar ist, bleibt eager, sonst verschlechtern sich LCP und Layout. Die Bewertungen brauchen erst Code, wenn sie in den Viewport kommen. `prefetch on idle` lädt ihn vorher in einer ruhigen Phase. Die Größentabelle wartet auf den Klick, `prefetch on hover` gewinnt die Zeit zwischen Zeigen und Klicken. Für eine feste Wartezeit gibt es `on timer`.
+  - title: 'Fehler finden: Die Größentabelle lädt sofort'
+    difficulty: Fortgeschritten
+    task: |
+      Im Build entsteht kein eigener Chunk für `SizeChart`. Finde den Grund und korrigiere das Template.
+    start:
+      lang: html
+      code: |
+        <button #sizeBtn type="button">Größe wählen</button>
+
+        @defer (on interaction(sizeBtn)) {
+          <app-size-chart [sizes]="product().sizes" />
+        }
+
+        <!-- weiter unten: Kurzinfo -->
+        <app-size-chart [sizes]="product().sizes" compact />
+    goal: '`SizeChart` steckt nur noch im Chunk des `@defer`-Blocks.'
+    hint: 'Wo kommt `<app-size-chart>` überall in dieser Datei vor?'
+    solution:
+      lang: html
+      code: |
+        <button #sizeBtn type="button">Größe wählen</button>
+
+        @defer (on interaction(sizeBtn); prefetch on hover(sizeBtn)) {
+          <app-size-chart [sizes]="product().sizes" />
+        }
+        <!-- Kurzinfo ohne SizeChart, etwa als Text -->
+        <p>Größen {{ product().sizes.join(', ') }}</p>
+    explanation: |
+      Die Kurzinfo nutzt `<app-size-chart>` außerhalb von `@defer`. Laut angular.dev wird eine Abhängigkeit dann eager geladen. Ohne die zweite Verwendung kann der Compiler `SizeChart` abspalten. Die Kurzinfo braucht entweder eine eigene, kleine Komponente oder steht ebenfalls in einem `@defer`-Block. `prefetch on hover(sizeBtn)` ist optional und lädt den Code schon beim Zeigen.
+  - title: 'Bauen: Bewertungen ohne Flackern'
+    difficulty: Herausforderung
+    task: |
+      Schreib den Block für die Bewertungen: laden, wenn der Platzhalter in den Viewport kommt, Code vorab im Leerlauf holen. Der Platzhalter reserviert 320 px Höhe. Ein Ladehinweis erscheint erst nach 150 ms und bleibt dann mindestens 1 s. Schlägt das Laden fehl, steht dort ein kurzer Text.
+    goal: 'Ein vollständiger Block mit vier Teilen und zwei Auslösern.'
+    hint: 'Die Parameter heißen `after` und `minimum`. `on viewport` braucht einen Platzhalter mit genau einem Wurzelelement.'
+    solution:
+      lang: html
+      code: |
+        @defer (on viewport; prefetch on idle) {
+          <app-review-list [productId]="product().id" />
+        } @placeholder {
+          <section class="reviews-slot" style="min-height: 320px">
+            Bewertungen
+          </section>
+        } @loading (after 150ms; minimum 1s) {
+          <p>Bewertungen laden …</p>
+        } @error {
+          <p>Bewertungen konnten nicht geladen werden.</p>
+        }
+    explanation: |
+      `on viewport` beobachtet den Platzhalter, darum hat er genau ein Wurzelelement. Die Mindesthöhe verhindert einen Layout Shift, wenn der Inhalt kommt. `after 150ms` zeigt den Ladehinweis nur bei langsamem Laden, `minimum 1s` lässt ihn nicht kurz aufblitzen. `@error` erscheint, wenn das Laden fehlschlägt.
+quiz:
+  - question: 'Welcher Auslöser gilt für `@defer { … }` ohne Angabe?'
+    options:
+      - 'on viewport'
+      - 'on idle'
+      - 'on immediate'
+      - 'Keiner, der Block lädt nie'
+    answer: 1
+    explanation: |
+      Laut angular.dev ist `on idle` der Standard: Der Block lädt, wenn der Browser im Leerlauf ist. `on immediate` lädt direkt nach dem Rendern des übrigen Inhalts, `on viewport` wartet auf Sichtbarkeit. Beide musst du ausdrücklich angeben.
+  - question: 'Was passiert, wenn `open()` erst `true` und danach wieder `false` wird?'
+    kind: Vorhersage
+    code:
+      lang: html
+      code: |
+        @defer (when open()) {
+          <app-size-chart />
+        } @placeholder {
+          <p>Größentabelle</p>
+        }
+    options:
+      - 'Die Tabelle erscheint und verschwindet wieder, der Platzhalter kommt zurück'
+      - 'Die Tabelle erscheint und bleibt'
+      - 'Die Tabelle erscheint erst beim zweiten Wechsel auf true'
+      - 'Angular meldet einen Fehler, weil when keine Signals lesen darf'
+    answer: 1
+    explanation: |
+      `when` ist laut Doku einmalig: Ist die Bedingung einmal wahr, kehrt der Block nicht zum Platzhalter zurück. Wer ein- und ausblenden will, setzt `@if` um den `@defer`-Block. Signals im Ausdruck sind erlaubt.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: html
+      code: |
+        @defer (on viewport) {
+          <app-review-list />
+        } @placeholder {
+          <h2>Bewertungen</h2>
+          <p>Gleich da.</p>
+        }
+    options:
+      - 'Nichts'
+      - '`on viewport` beobachtet den Platzhalter, der hier zwei Wurzelelemente hat'
+      - '`on viewport` braucht immer eine Template-Referenz'
+      - '`@placeholder` darf kein `h2` enthalten'
+    answer: 1
+    explanation: |
+      Ohne Argument beobachtet `on viewport` den Platzhalter. Laut angular.dev muss er dann genau ein Wurzelelement haben. Ein umschließendes `<section>` behebt das. Eine Template-Referenz ist die Alternative, aber nicht Pflicht.
+  - question: 'Was bewirkt `@defer (on interaction; prefetch on hover)`?'
+    options:
+      - 'Beim Zeigen wird geladen und gerendert, der Klick ist egal'
+      - 'Beim Zeigen wird der Code geladen, gerendert wird erst beim Klick'
+      - 'Der Block lädt beim Klick und beim Zeigen zweimal'
+      - 'prefetch ist nur bei SSR wirksam'
+    answer: 1
+    explanation: |
+      `prefetch` trennt Laden und Rendern: Der Code kommt beim eigenen Auslöser, der Inhalt erscheint beim Haupt-Auslöser. Ist der Chunk beim Klick schon da, erscheint die Tabelle ohne Wartezeit. Geladen wird nur einmal.
+  - question: 'Welche Abhängigkeiten im Block kann Angular verzögern? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - 'Eine standalone Komponente, die nur im `@defer`-Block vorkommt'
+      - 'Eine standalone Pipe, die nur im `@defer`-Block vorkommt'
+      - 'Eine Komponente aus einem NgModule'
+      - 'Eine standalone Komponente, die auch in `viewChild()` derselben Klasse steht'
+    answer: [0, 1]
+    explanation: |
+      Verzögern lassen sich standalone Komponenten, Direktiven und Pipes, die in derselben Datei nur innerhalb von `@defer` vorkommen. NgModule-basierte Abhängigkeiten lädt Angular laut Doku eager. Eine Referenz in `viewChild()` zählt als Verwendung außerhalb und macht die Komponente ebenfalls eager.
+  - question: 'Der Chunk lädt in 50 ms. Was sieht der Nutzer bei `@loading (after 100ms)`?'
+    kind: Vorhersage
+    options:
+      - 'Den Ladehinweis 100 ms lang'
+      - 'Erst den Platzhalter, dann direkt den Inhalt, ohne Ladehinweis'
+      - 'Den Ladehinweis 50 ms lang'
+      - 'Nichts, bis 100 ms vergangen sind'
+    answer: 1
+    explanation: |
+      `after` wartet ab dem Auslöser, bevor `@loading` erscheint. Ist der Code vorher da, ersetzt der Inhalt direkt den Platzhalter. Genau dafür gibt es `after`: kein kurzes Aufblitzen bei schnellem Netz. Ohne `after` stünde der Ladehinweis 50 ms da.
+sources:
+  - { title: 'Angular: Deferred loading with @defer', url: 'https://angular.dev/guide/templates/defer' }
+  - { title: 'Angular: Incremental Hydration (Standard seit v22)', url: 'https://angular.dev/guide/incremental-hydration' }
+  - { title: 'Angular: @defer (API)', url: 'https://angular.dev/api/core/@defer' }
+  - { title: 'Angular v22.0.0 Release (on idle mit Timeout)', url: 'https://github.com/angular/angular/releases/tag/v22.0.0' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { PrefetchPlayground, LoadingAfterPlayground } from '@/components/react/demos/angular/DeferViewsPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Mit `@defer` lädt Angular einen Teil des Templates **später**: den Code und das Rendern. Das Startpaket wird kleiner, die Seite ist schneller bedienbar. Diese Lektion zeigt, wie du den Block schreibst, wann er lädt und was ihn unbemerkt wieder eager macht.
+
+Das Beispiel ist eine **Produktseite** in einem Shop. Oben stehen Bild, Name und Preis. Weiter unten kommen Bewertungen mit Sternen und Filtern, eine Größentabelle hinter einem Button und Empfehlungen. Die meisten Besucher sehen nur den oberen Teil. Trotzdem lädt die App den Code für alles, bevor die Seite steht.
+
+Das Prinzip von Code Splitting erklärt [Code Splitting](/performance/code-splitting/#angular-loadcomponent-preloading-und-defer). Hier geht es um die Angular-Details.
+
+## Wie ginge es ohne?
+
+Der naive Weg: Alles steht im Template, alles wird importiert.
+
+```ts
+@Component({
+  selector: 'app-product-page',
+  imports: [ProductGallery, ReviewList, SizeChart],
+  templateUrl: './product-page.html',
+})
+export class ProductPage {
+  readonly product = input.required<Product>();
+}
+```
+
+Jede Komponente in `imports` landet im Startpaket der Seite. Auch ein `@if` hilft nicht: Es entscheidet nur, **ob** etwas gerendert wird. Der Code ist trotzdem schon geladen.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>@if: später erstellen</span></p>
+
+```html
+@if (showReviews()) {
+  <app-review-list />
+}
+<!-- Code ist im Startpaket -->
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>@defer: später laden</span></p>
+
+```html
+@defer {
+  <app-review-list />
+}
+<!-- Code in eigenem Chunk -->
+```
+
+</div>
+</div>
+
+Beide Blöcke rendern ihren Inhalt nicht sofort. Der Unterschied: `@if` reagiert auf eine Bedingung, in beide Richtungen. `@defer` lädt einmal nach und bleibt dann. Den Code dafür spaltet der Compiler ab. Mehr zu `@if` in [Control Flow](/angular/control-flow/).
+
+## Schritt 1: Ein @defer-Block
+
+Die Bewertungen kommen in einen `@defer`-Block. `@defer` ist **stabil seit v18**.
+
+<div className="code-num">
+
+```html
+<app-product-gallery [product]="product()" />
+<h1>{{ product().name }}</h1>
+
+@defer {
+  <app-review-list [productId]="product().id" />
+} @placeholder {
+  <section class="reviews-slot">Bewertungen</section>
+}
+```
+
+</div>
+
+- **Zeile 1–2:** Bild und Name bleiben eager. Sie sind beim Laden sichtbar.
+- **Zeile 4:** Ohne Angabe gilt laut angular.dev der Auslöser `on idle`: Der Block lädt, wenn der Browser im Leerlauf ist.
+- **Zeile 5:** `ReviewList` und alles, was sie braucht, kommt in einen eigenen Chunk. In den `imports` der Klasse bleibt sie trotzdem stehen.
+- **Zeile 6–8:** Der **Platzhalter** steht da, bis der Inhalt geladen ist. Sein Code wird eager geladen, darum bleibt er schlicht.
+
+## Schritt 2: Der passende Auslöser
+
+`on idle` lädt bald nach dem Start, auch wenn niemand scrollt. Die Bewertungen braucht man erst, wenn sie sichtbar werden. Darum: `on viewport`.
+
+```html
+@defer (on viewport) {
+  <app-review-list [productId]="product().id" />
+} @placeholder {
+  <section class="reviews-slot">Bewertungen</section>
+}
+```
+
+Ohne Argument beobachtet `on viewport` den Platzhalter mit einem `IntersectionObserver`. Der Platzhalter braucht dann **genau ein Wurzelelement**. Alle Auslöser im Überblick:
+
+| Auslöser | Lädt, wenn … | Typisch für |
+|---|---|---|
+| `on idle` (Standard) | der Browser im Leerlauf ist; `on idle(500)` mit Timeout ist **neu in v22** | Teile, die bald gebraucht werden |
+| `on viewport` | der Platzhalter (oder `viewport(ref)`) sichtbar wird | Inhalte unter dem Falz |
+| `on interaction` | `click` oder `keydown` auf Platzhalter oder `interaction(ref)` | Panels hinter Buttons |
+| `on hover` | `mouseover` oder `focusin` auf Platzhalter oder `hover(ref)` | Vorschauen, Prefetch |
+| `on immediate` | der übrige Inhalt gerendert ist | nicht kritische Teile sofort nachladen |
+| `on timer(2s)` | die Zeit abgelaufen ist | Hinweise, Widgets |
+| `when ausdruck` | der Ausdruck wahr wird, **einmalig** | eigene Bedingungen |
+
+Mehrere Auslöser trennst du mit `;`. Sie wirken als ODER: Der erste, der feuert, lädt den Block.
+
+<Stufe nr={2} />
+
+## Was beim Bauen und zur Laufzeit passiert
+
+**Beim Bauen (Compile Time):** Der Compiler sieht, welche Komponenten, Direktiven und Pipes nur im `@defer`-Block vorkommen. Ihren Code samt Komponenten-CSS legt er in einen eigenen Chunk. Im Startpaket bleibt nur der Platzhalter.
+
+**Zur Laufzeit:** Der Block durchläuft Zustände. Er beginnt mit dem Platzhalter. Feuert der Auslöser, lädt Angular den Chunk und zeigt so lange `@loading`. Ist alles da, ersetzt der Inhalt den Platzhalter. Schlägt das Laden fehl, erscheint `@error`.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 214" role="img" aria-labelledby="ngdv-flow-title">
+    <title id="ngdv-flow-title">{"Zustände eines @defer-Blocks. Vorher: @placeholder ist sichtbar. Ein prefetch-Auslöser lädt den Chunk schon vorab, die Anzeige bleibt beim Platzhalter. Während: Der Haupt-Auslöser feuert, Angular lädt den Chunk und zeigt @loading. Nachher: Der Inhalt ersetzt Platzhalter oder @loading und bleibt. Schlägt das Laden fehl, erscheint @error."}</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#1e1226">
+      <text x="10" y="16" fontWeight="700" fill="#5c4a66">{"vorher"}</text>
+      <text x="138" y="16" fontWeight="700" fill="#5c4a66">{"während"}</text>
+      <text x="262" y="16" fontWeight="700" fill="#5c4a66">{"nachher"}</text>
+      <rect x="4" y="26" width="104" height="44" rx="8" fill="#ffffff" stroke="#8c7799" />
+      <text x="56" y="45" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5">{"@placeholder"}</text>
+      <text x="56" y="61" textAnchor="middle" fontSize="10.5">{"eager geladen"}</text>
+      <rect x="132" y="26" width="100" height="44" rx="8" fill="#fdf0d5" stroke="#b26a00" />
+      <text x="182" y="45" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5">{"@loading"}</text>
+      <text x="182" y="61" textAnchor="middle" fontSize="10.5">{"Chunk lädt"}</text>
+      <rect x="256" y="26" width="100" height="44" rx="8" fill="#e3f3ee" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="306" y="45" textAnchor="middle" fontWeight="700">{"Inhalt"}</text>
+      <text x="306" y="61" textAnchor="middle" fontSize="10.5">{"bleibt"}</text>
+      <rect x="256" y="140" width="100" height="40" rx="8" fill="#fbe9e2" stroke="#a8380b" />
+      <text x="306" y="158" textAnchor="middle" fontFamily="ui-monospace, monospace" fontSize="10.5">{"@error"}</text>
+      <text x="306" y="173" textAnchor="middle" fontSize="10.5">{"Laden scheitert"}</text>
+      <g stroke="#1e1226" strokeWidth="1.4" fill="none">
+        <path d="M108 48 L128 48" markerEnd="url(#ngdv-arr)" />
+        <path d="M232 48 L252 48" markerEnd="url(#ngdv-arr)" />
+      </g>
+      <path d="M220 70 L220 160 L252 160" stroke="#a8380b" strokeWidth="1.4" fill="none" strokeDasharray="4 3" markerEnd="url(#ngdv-arr-r)" />
+      <text x="224" y="154" fontSize="10.5" fill="#a8380b">{"Fehler"}</text>
+      <text x="118" y="88" textAnchor="middle" fontSize="10.5">{"Auslöser feuert"}</text>
+      <text x="228" y="88" fontSize="10.5">{"Chunk da"}</text>
+      <rect x="4" y="112" width="204" height="68" rx="8" fill="#ffffff" stroke="#0e5c4b" strokeDasharray="5 3" />
+      <text x="14" y="130" fontWeight="700" fill="#0e5c4b">{"prefetch (optional)"}</text>
+      <text x="14" y="148" fontSize="10.5">{"eigener Auslöser lädt den Chunk"}</text>
+      <text x="14" y="164" fontSize="10.5">{"vorab, Anzeige bleibt Platzhalter"}</text>
+      <path d="M56 112 L56 74" stroke="#0e5c4b" strokeWidth="1.4" fill="none" strokeDasharray="4 3" markerEnd="url(#ngdv-arr-g)" />
+      <text x="4" y="204" fontSize="10.5" fill="#5c4a66">{"@loading ist optional. Ohne ihn bleibt der Platzhalter."}</text>
+    </g>
+    <defs>
+      <marker id="ngdv-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#1e1226" /></marker>
+      <marker id="ngdv-arr-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" /></marker>
+      <marker id="ngdv-arr-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#a8380b" /></marker>
+    </defs>
+  </svg>
+  <figcaption>Der Weg ist einmalig: Ist der Inhalt da, kehrt der Block nicht zurück.</figcaption>
+</figure>
+
+**Du** wählst Auslöser und schreibst Platzhalter. **Angular** spaltet den Code ab, beobachtet die Auslöser, lädt und tauscht die Blöcke. Wird der Inhalt erstellt, starten erst dann seine Lifecycle-Hooks und seine Requests. Eine [Ressource](/angular/resource/) in `ReviewList` lädt ihre Daten also auch erst jetzt.
+
+## Was sich verzögern lässt
+
+Laut angular.dev gelten zwei Regeln für Abhängigkeiten im Block:
+
+1. Sie müssen **standalone** sein. Komponenten aus einem NgModule lädt Angular eager. Ihre eigenen, indirekten Abhängigkeiten dürfen aus NgModules kommen.
+2. Sie dürfen in **derselben Datei nirgends außerhalb** von `@defer` vorkommen, auch nicht in einer View-Query.
+
+Verletzt du eine Regel, gibt es **keinen Fehler**. Der Code landet einfach wieder im Startpaket.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="viewChild(ReviewList) verweist außerhalb des Blocks auf die Klasse: ReviewList wird eager"
+  goodNote="die Query zielt auf eine Template-Referenz, ReviewList bleibt im Chunk"
+  bad={`export class ProductPage {
+  readonly reviews = viewChild(ReviewList);
+}`}
+  good={`export class ProductPage {
+  // Template: <app-review-list #reviews />
+  readonly reviews = viewChild('reviews', { read: ElementRef });
+}`}
+/>
+
+Die Abhängigkeiten von `@placeholder`, `@loading` und `@error` lädt Angular immer eager. Darum gehören dort keine schweren Komponenten hinein.
+
+<Deeper title="Barrel-Dateien">
+
+Importierst du `ReviewList` über eine Sammeldatei (`index.ts`, ein „Barrel“), kann sie laut angular.dev trotzdem im Hauptpaket landen. Importiere verzögerte Komponenten direkt aus ihrer eigenen Datei.
+
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 3: Größentabelle mit prefetch
+
+Die Größentabelle erscheint erst nach einem Klick. `on interaction` passt. Aber dann wartet der Nutzer nach dem Klick auf den Download. `prefetch` trennt Laden und Rendern:
+
+<div className="code-num">
+
+```html
+<button #sizeBtn type="button">Größe wählen</button>
+
+@defer (on interaction(sizeBtn); prefetch on hover(sizeBtn)) {
+  <app-size-chart [sizes]="product().sizes" />
+}
+```
+
+</div>
+
+- **Zeile 1:** Eine Template-Referenz. Sie muss im selben Template stehen wie der Block.
+- **Zeile 3:** Rendern beim Klick oder Tastendruck auf den Button. Laden schon bei `mouseover` oder `focusin`, also beim Zeigen oder wenn der Button den Fokus bekommt.
+- **Zeile 4:** Mit Referenz braucht der Auslöser keinen Platzhalter.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <PrefetchPlayground />
+</div>
+
+## Schritt 4: @loading und @error
+
+Laden kann dauern oder scheitern. Für beides gibt es eigene Blöcke:
+
+<div className="code-num">
+
+```html
+@defer (on viewport; prefetch on idle) {
+  <app-review-list [productId]="product().id" />
+} @placeholder (minimum 500ms) {
+  <section class="reviews-slot">Bewertungen</section>
+} @loading (after 100ms; minimum 1s) {
+  <p>Bewertungen laden …</p>
+} @error {
+  <p>Bewertungen konnten nicht geladen werden.</p>
+}
+```
+
+</div>
+
+- **Zeile 1:** Der Code kommt im Leerlauf, gerendert wird beim Scrollen. Meist ist er dann schon da.
+- **Zeile 3:** `minimum 500ms`: Ist der Platzhalter einmal sichtbar, bleibt er mindestens so lange.
+- **Zeile 5:** `after 100ms`: `@loading` erscheint erst nach 100 ms. Ist der Code früher da, erscheint `@loading` gar nicht. `minimum 1s`: Ist er sichtbar, bleibt er mindestens 1 s. Beide Werte verhindern Flackern.
+- **Zeile 7:** `@error` erscheint, wenn das Laden fehlschlägt, etwa ohne Netz.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <LoadingAfterPlayground />
+</div>
+
+Gib `.reviews-slot` die ungefähre Höhe der Bewertungen. Sonst springt die Seite, wenn der Inhalt kommt. Screenreader melden den Tausch laut angular.dev nicht immer. Ein Container mit `aria-live="polite"` um den Block hilft, siehe [Live-Regionen](/accessibility/live-regionen/).
+
+## Schritt 5: Empfehlungen mit when
+
+Die Empfehlungen sollen laden, sobald der Warenkorb bereit ist, spätestens aber nach 5 Sekunden:
+
+```html
+@defer (when cart.ready(); on timer(5s)) {
+  <app-recommendations [productId]="product().id" />
+} @placeholder {
+  <section class="recs-slot"></section>
+}
+```
+
+`when` liest hier ein Signal. Wird es wahr, lädt der Block. **Einmalig:** Wird `cart.ready()` später wieder falsch, bleibt der Inhalt stehen. Willst du ein- und ausblenden, setzt du `@if` um den `@defer`-Block.
+
+## @defer, @if, Lazy Route oder import()?
+
+| Werkzeug | Lädt Code später? | Passt für |
+|---|---|---|
+| `@if` | nein | ein- und ausblenden, Code ist klein oder schon gebraucht |
+| `@defer` | ja, eigener Chunk | feste Komponente in einer Seite, nur der Zeitpunkt variiert |
+| Lazy Route (`loadComponent`) | ja | ganze Seiten mit eigener URL, siehe [Router](/angular/router-grundlagen/#schritt-7-lazy-loading) |
+| `import()` mit `ViewContainerRef` | ja | Komponente erst zur Laufzeit bekannt, siehe [Dynamische Komponenten](/angular/dynamische-komponenten/#lazy-loading-import-oder-defer) |
+
+`@defer` lohnt sich für große Teile. Eine kleine Komponente kostet als eigener Chunk einen Request und einen Platzhalter, spart aber kaum etwas. Dann reicht `@if` oder gar nichts.
+
+## Typische Fehler
+
+### Die Komponente kommt auch außerhalb vor
+
+<CodeCompare
+  stacked
+  badNote="die Kurzinfo nutzt SizeChart außerhalb von @defer: kein Chunk, alles eager"
+  goodNote="SizeChart kommt nur im Block vor, die Kurzinfo ist eigener Text"
+  bad={`@defer (on interaction(sizeBtn)) {
+  <app-size-chart [sizes]="product().sizes" />
+}
+<app-size-chart [sizes]="product().sizes" compact />`}
+  good={`@defer (on interaction(sizeBtn)) {
+  <app-size-chart [sizes]="product().sizes" />
+}
+<p>Größen {{ product().sizes.join(', ') }}</p>`}
+/>
+
+Eine einzige Verwendung außerhalb reicht. **Folge:** Der Block wartet weiter auf den Klick, aber der Code ist schon im Startpaket. Das fällt nur in der Build-Ausgabe oder im Network-Tab auf.
+
+### Sichtbares verzögern
+
+<CodeCompare
+  stacked
+  badNote="das Produktbild ist beim Laden sichtbar und oft das LCP-Element"
+  goodNote="Sichtbares bleibt eager, verzögert wird nur, was darunter liegt"
+  bad={`@defer (on immediate) {
+  <app-product-gallery [product]="product()" />
+}`}
+  good={`<app-product-gallery [product]="product()" />
+
+@defer (on viewport) {
+  <app-review-list [productId]="product().id" />
+} @placeholder { <section class="reviews-slot">Bewertungen</section> }`}
+/>
+
+**Folge:** Das wichtigste Bild erscheint später, und die Seite verschiebt sich. Laut angular.dev soll nichts verzögert werden, was beim ersten Laden sichtbar ist. Ist es doch nötig, sind `immediate`, `timer`, `viewport` und `when` dort ungünstig. Mehr in [LCP und Layout Shifts](/performance/lcp-bild-layout-shifts/).
+
+### Verschachtelte Blöcke mit gleichem Auslöser
+
+Steckt in den Bewertungen ein zweiter `@defer (on viewport)`, feuern beide kurz nacheinander. **Folge:** Die Chunks laden als Kette, einer nach dem anderen. Die Doku rät, verschachtelten Blöcken **verschiedene Auslöser** zu geben, etwa innen `on interaction`.
+
+<Stufe nr={4} />
+
+## Fortgeschritten
+
+- **SSR und Hydration:** Beim Server-Rendering rendert Angular laut angular.dev den `@placeholder` und löst keine Auslöser aus. Mit `hydrate`-Auslösern (`@defer (hydrate on viewport)`) rendert der Server den Inhalt, der Browser hydriert ihn erst beim Auslöser. Inkrementelle Hydration ist seit v22 mit `provideClientHydration()` Standard. Details in [Hydration und Streaming](/performance/hydration-streaming/#angular-inkrementelle-hydration-und-event-replay) und später in der Lektion Hydration.
+- **Testen:** Mit `deferBlockBehavior: DeferBlockBehavior.Manual` in `TestBed.configureTestingModule` steuerst du die Zustände selbst: `fixture.getDeferBlocks()` liefert die Blöcke, `render(DeferBlockState.Complete)` zeigt den Inhalt.
+- **HMR:** Ist Hot Module Replacement aktiv, lädt der Dev-Server alle `@defer`-Chunks laut Doku eager, Auslöser greifen nicht. Zum Prüfen startest du mit `ng serve --no-hmr`.

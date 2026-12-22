@@ -1,0 +1,675 @@
+---
+title: 'Gezielte Updates: OnPush, Signals, track und Pipes'
+navTitle: Gezielte Updates
+topic: angular
+group: performance
+summary: 'Wie eine Angular-App bei jeder Änderung nur die nötige Arbeit macht. Schritt für Schritt an einer Lagerliste mit 500 Artikeln, Suche, Uhr und Polling: vier Stellschrauben (wie oft, welche Komponenten, wie teuer, was neu gebaut wird), computed() statt Methoden, reine Pipes für Werte pro Zeile, track mit ID, schnelle Teile in eigene Komponenten, Zoneless als Rahmen, eine Entscheidungstabelle und typische Fehler. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Performance, OnPush, computed, Pipes, track]
+cheatsheet:
+  - 'Arbeit pro Update hat vier Stellschrauben: **wie oft** ein Lauf kommt (Zoneless, Signals), **welche** Komponenten er prüft (OnPush, kleine Komponenten), **wie teuer** eine Prüfung ist (`computed()`, reine Pipes), **was** im DOM neu gebaut wird (`track`).'
+  - 'Interview: Eine Prüfung wertet **alle** Ausdrücke im Template der Komponente aus. Eine Methode oder ein Getter läuft also bei jeder Prüfung, auch wenn nur die Uhr daneben tickt.'
+  - '`computed()` für Werte der Komponente: rechnet nur neu, wenn ein gelesenes Signal sich ändert. Reine Pipe für Werte pro Zeile: `transform()` läuft nur bei geänderten Eingabewerten.'
+  - 'Interview: Reine Pipes und OnPush vergleichen Referenzen. Eine Mutation am selben Objekt sehen sie nicht: Die Pipe zeigt den alten Wert. Darum immer neue Objekte erzeugen.'
+  - 'Daten vom Server sind nach jedem Laden neue Objekte. `track a.id` behält die Zeilen, `track a` baut alle neu.'
+  - 'Was oft tickt (Uhr, Fortschritt), bekommt eine eigene kleine Komponente. Dann prüft ein Tick nur sie, nicht die ganze Liste.'
+  - 'Erst messen, dann optimieren. Für drei Zeilen lohnt keine Pipe. Unreine Pipes (`pure: false`) laufen bei jeder Prüfung. Laut Pipes-Guide nur nehmen, wenn es nicht anders geht.'
+notes:
+  - point: 'Wie viel Arbeit ein Update macht, hängt an **vier Stellschrauben**: wie oft, welche Komponenten, wie teuer, was neu gebaut wird.'
+    explain: 'Die ersten beiden regelt Angular 22 weitgehend selbst: zoneless seit v21, OnPush als Standard seit v22. Die Schrauben 3 und 4 dreht nur der Code im Template: `computed()` und reine Pipes statt Methoden, `track` mit einer ID.'
+    code:
+      lang: text
+      code: |
+        Wie oft läuft ein Lauf?  → Zoneless + Signals
+        Welche Komponenten?      → OnPush, kleine Komp.
+        Was kostet eine Prüfung? → computed(), reine Pipe
+        Was baut das DOM neu?    → track a.id
+  - point: 'Eine Prüfung wertet **alle** Ausdrücke im Template der Komponente aus. Eine Methode läuft darum bei jeder Prüfung.'
+    explain: 'In der Lagerliste liest das Template `secondsAgo()`. Jeder Sekunden-Tick markiert die Liste, und die Prüfung ruft auch `visible()` einmal und `stockLabel(a)` für jede der 500 Zeilen auf. Laut angular.dev („Slow computations“) bremst eine langsame Stelle den ganzen Lauf.'
+    code:
+      lang: html
+      code: |
+        <p>Vor {{ secondsAgo() }} s aktualisiert</p>
+        @for (a of visible(); track a) {
+          <div>{{ a.name }} · {{ stockLabel(a) }}</div>
+        }
+  - point: 'Werte der Komponente leitest du mit `computed()` ab, nicht mit einer Methode.'
+    explain: 'Im Template sieht beides gleich aus. `computed()` merkt sich das Ergebnis und filtert nur, wenn sich `list()` oder `query()` geändert hat. Ein Uhr-Tick liest dann nur das gespeicherte Array.'
+    code:
+      lang: ts
+      code: |
+        readonly visible = computed(() =>
+          this.list()
+            .filter((a) => a.name.includes(this.query())));
+        // Template: visible()
+  - point: 'Für Werte **pro Zeile** gibt es kein `computed()`, solange die Zeile keine eigene Komponente ist. Dafür ist die reine Pipe da.'
+    explain: 'Ohne weitere Angabe ist jede Pipe rein. Angular ruft `transform()` nur auf, wenn sich ein Eingabewert ändert. Ändert sich nur ein Artikel, läuft die Pipe nur in seiner Zeile.'
+    code:
+      lang: ts
+      code: |
+        @Pipe({ name: 'stockLabel' })
+        export class StockLabelPipe
+          implements PipeTransform {
+          transform(a: Article): string {
+            return a.stock === 0 ? 'leer'
+              : a.stock < 5 ? 'knapp' : 'da';
+          }
+        }
+        // Template: {{ a | stockLabel }}
+  - point: 'Eine reine Pipe erkennt keine Mutation. Nach `a.stock--` zeigt sie das alte Etikett.'
+    explain: 'Sie vergleicht den Eingabewert `a` per Referenz, und das Objekt ist dasselbe. Mit einem neuen Objekt läuft sie für genau diese Zeile. Dieselbe Regel gilt für Signals und OnPush-Inputs: Wer ändert, erzeugt ein neues Objekt.'
+    code:
+      lang: ts
+      code: |
+        // falsch: dasselbe Objekt
+        a.stock--;
+        // richtig: neues Objekt
+        this.list.update((l) => l.map((x) =>
+          x.id === a.id
+            ? { ...x, stock: x.stock - 1 } : x));
+  - point: 'Eine unreine Pipe (`pure: false`) läuft bei jeder Prüfung. Als Filter bremst sie und liefert jedes Mal ein neues Array.'
+    explain: 'Laut Pipes-Guide solltest du unreine Pipes nur nehmen, wenn es nicht anders geht. Zum Filtern passt ein `computed()`, das nur von `list()` und `query()` abhängt. Auch als Reparatur für eine Mutation ist `pure: false` falsch: Es verdeckt den Fehler nur.'
+    code:
+      lang: ts
+      code: |
+        // falsch: filtert bei jedem Uhr-Tick
+        @Pipe({ name: 'search', pure: false })
+        // richtig:
+        readonly visible = computed(() =>
+          this.list().filter((a) =>
+            a.name.includes(this.query())));
+  - point: 'Daten vom Server sind nach jedem Laden **neue Objekte**. `track a.id` behält die Zeilen, `track a` baut alle neu.'
+    explain: 'Mit `track a` findet `@for` keines der neuen Objekte wieder, zerstört 500 Zeilen und baut 500 neu. Fokus und Eingaben gehen verloren. Mit `track a.id` setzt Angular nur die neuen Objekte ein.'
+    code:
+      lang: html
+      code: |
+        <!-- falsch bei Polling -->
+        @for (a of visible(); track a) { … }
+        <!-- richtig -->
+        @for (a of visible(); track a.id) { … }
+  - point: 'Was schnell tickt, bekommt eine eigene kleine Komponente. Dann prüft ein Tick nur sie.'
+    explain: 'Liest nur `UpdatedAgo` das Signal `seconds`, markiert ein Tick nur sie. Die OnPush-Liste wird nur durchlaufen, ihr Template nicht ausgewertet.'
+    code:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-updated-ago',
+          template: `Vor {{ seconds() }} s aktualisiert`,
+        })
+        export class UpdatedAgo {
+          protected readonly seconds = signal(0);
+        }
+        // Liste: <app-updated-ago />
+  - point: 'Zoneless ist der Rahmen: Ein Lauf kommt nur nach einer Benachrichtigung, etwa durch ein Signal.'
+    explain: 'Mit Zone.js löste jeder `setInterval`-Tick einen Lauf aus, egal ob sich etwas geändert hatte. Zoneless gibt es ohne geändertes Signal in der Liste keinen Grund, sie zu prüfen. Darum wirkt das Auslagern der Uhr so stark.'
+  - point: 'Ein Getter im Template ist eine Funktion. Er läuft bei jeder Prüfung, nur ohne Klammern.'
+    explain: 'Man sieht es dem Template nicht an: `{{ lowStock }}` wirkt wie ein Feld. Mit `computed()` wird das Ergebnis gespeichert und nur bei neuen Daten neu berechnet.'
+    code:
+      lang: ts
+      code: |
+        // falsch: filtert bei jedem Uhr-Tick
+        get lowStock() {
+          return this.list()
+            .filter((a) => a.stock < 5).length;
+        }
+        // richtig:
+        readonly lowStock = computed(() =>
+          this.list().filter((a) => a.stock < 5).length);
+        // Template: {{ lowStock() }}
+  - point: 'Erst messen, dann optimieren. Bei kleinen Listen und billigen Ausdrücken ist eine Methode im Template kein Problem.'
+    explain: 'Optimieren lohnt, wo Arbeit entsteht: Filtern, Sortieren und Formatieren über viele Zeilen. `a.name.toUpperCase()` für drei Artikel fällt nicht ins Gewicht. Wo die Arbeit liegt, zeigt das Profiling.'
+terms:
+  - { term: 'Prüfung (Check)', definition: 'Angular wertet die Ausdrücke im Template einer Komponente aus und schreibt geänderte Werte ins DOM.' }
+  - { term: 'Lauf (Change-Detection-Lauf)', definition: 'Ein Durchgang durch den Komponentenbaum. Er prüft nur die Komponenten, die laut Strategie einen Grund dafür haben.' }
+  - { term: 'Reine Pipe (pure pipe)', definition: 'Eine Pipe, deren `transform()` Angular nur aufruft, wenn sich ein Eingabewert ändert. Standard für jede Pipe.' }
+  - { term: 'Unreine Pipe (impure pipe)', definition: 'Eine Pipe mit `pure: false`. Sie läuft bei jeder Prüfung und sieht dadurch auch Mutationen, kostet aber entsprechend.' }
+  - { term: 'Memoisieren', definition: 'Ein Ergebnis speichern und wiederverwenden, solange die Eingaben gleich bleiben. `computed()` und reine Pipes tun das für das letzte Ergebnis.' }
+  - { term: 'track-Schlüssel', definition: 'Der Wert, über den `@for` alte und neue Einträge einander zuordnet. Gleicher Schlüssel heißt: Zeile behalten statt neu bauen.' }
+related:
+  - angular/change-detection
+  - angular/zone-zoneless
+  - angular/control-flow
+  - angular/signals-grundlagen
+  - angular/template-bindings
+  - angular/resource
+  - angular/profiling
+  - angular/defer-views
+  - angular/bundle-listen
+  - performance/performance-antipatterns
+  - performance/grosse-datenmengen
+interview:
+  - question: 'Welche Stellschrauben hast du in Angular, damit eine Änderung wenig Arbeit macht?'
+    level: leicht
+    kind: Definition
+    short: |
+      Vier: Wie oft läuft Change Detection, welche Komponenten werden geprüft, wie teuer ist eine Prüfung und was wird im DOM neu gebaut. In Angular 22 sind Zoneless und OnPush schon Standard, das regelt die ersten beiden weitgehend. Selbst sorge ich für billige Templates mit `computed()` und reinen Pipes, für `track` mit einer ID und dafür, dass schnell tickende Teile eigene Komponenten sind.
+    detail: |
+      Signals melden genau die Views, die sie lesen. OnPush überspringt Komponenten ohne Grund. Was dann noch geprüft wird, wertet alle Template-Ausdrücke aus. Dort liegt meist die vermeidbare Arbeit: Methoden, die filtern oder formatieren. Beim Rendern von Listen entscheidet `track`, ob Zeilen bleiben oder neu gebaut werden.
+    pitfalls:
+      - 'OnPush für die ganze Lösung zu halten. Eine geprüfte OnPush-Komponente wertet trotzdem ihr ganzes Template aus.'
+  - question: 'Methode im Template, reine Pipe oder computed()? Wann nimmst du was?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Eine Methode läuft bei jeder Prüfung der Komponente. `computed()` nehme ich für Werte der Komponente, etwa die gefilterte Liste: Es rechnet nur neu, wenn sich ein gelesenes Signal ändert. Eine reine Pipe nehme ich für Werte pro Zeile in einer Schleife, etwa ein Etikett pro Artikel: `transform()` läuft nur, wenn sich der Eingabewert der Zeile ändert.
+    detail: |
+      Ein `computed()` hängt an der Komponente, nicht an einer Zeile. Für jede Zeile ein eigenes `computed()` geht nur, wenn die Zeile eine eigene Komponente ist. Laut angular.dev merkt sich eine reine Pipe nur ihr letztes Ergebnis. Beide vergleichen Referenzen: Eine Mutation sehen sie nicht.
+    pitfalls:
+      - 'Eine billige Methode wie `a.name.toUpperCase()` sofort in eine Pipe zu verschieben. Das lohnt erst bei echter Arbeit oder vielen Zeilen.'
+      - 'Eine Pipe mit `pure: false` zu bauen, damit sie Mutationen sieht. Dann läuft sie bei jeder Prüfung.'
+  - question: 'Was ist hier falsch? Nach dem Verringern des Bestands zeigt die Zeile weiter „da“.'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        // Template: {{ a | stockLabel }}
+        sell(a: Article) {
+          a.stock--;
+        }
+    short: |
+      `a.stock--` verändert dasselbe Objekt. Für die reine Pipe ist der Eingabewert `a` unverändert, also ruft Angular `transform()` nicht auf und zeigt das alte Ergebnis. Richtig ist ein neues Objekt: `articles.update((l) => l.map((x) => x.id === a.id ? { ...x, stock: x.stock - 1 } : x))`.
+    detail: |
+      Laut Pipes-Guide erkennen reine Pipes keine Änderungen an Eigenschaften oder Array-Einträgen, nur eine neue Referenz. Dasselbe gilt für OnPush-Inputs und Signals. Mit einem neuen Objekt läuft die Pipe genau für diese eine Zeile.
+    pitfalls:
+      - 'Die Pipe auf `pure: false` zu stellen. Das verdeckt die Mutation und lässt die Pipe in jeder Zeile bei jeder Prüfung laufen.'
+  - question: 'Eine Liste lädt alle 10 Sekunden neu. Danach verlieren alle Zeilen ihren Fokus und ihre aufgeklappten Details. Woran liegt es?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Wahrscheinlich steht `track a` im `@for`. Nach jedem Laden sind die Artikel neue Objekte, Angular findet keinen alten Schlüssel wieder und baut alle Zeilen neu, samt Kindkomponenten. Mit `track a.id` bleiben die Zeilen, Angular setzt nur die neuen Objekte ein.
+    detail: |
+      Im Dev-Modus meldet Angular das als Warnung NG0956. Neu gebaute Zeilen verlieren alles, was im DOM lebt: Fokus, Eingaben, Zustand von Kindkomponenten. Details in der Lektion zu Control Flow.
+  - question: 'Eine Liste mit 500 Artikeln zeigt oben „vor 3 s aktualisiert“. Wie sorgst du dafür, dass der Sekunden-Tick die Liste nicht prüft?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Ich ziehe die Anzeige in eine eigene kleine Komponente mit eigenem Signal. Liest nur sie das tickende Signal, markiert ein Tick nur sie. Die Liste wird nur durchlaufen, ihr Template nicht ausgewertet. Steht der Zähler dagegen im Template der Liste, wertet jeder Tick alle Bindings der 500 Zeilen aus.
+    detail: |
+      Laut Signals-Guide markiert Angular die Komponente, deren Template ein geändertes Signal liest. Je kleiner diese Komponente, desto weniger wird geprüft. Seit v22 ist OnPush Standard, die Liste wird ohne neuen Input oder eigenes Signal übersprungen.
+    pitfalls:
+      - 'Das Problem mit `runOutsideAngular()` lösen zu wollen. In einer Zoneless-App gibt es keine Zone, die einen Lauf auslöst. Der Lauf kommt vom Signal.'
+exercises:
+  - title: 'Vorhersagen: Wie oft läuft die Methode?'
+    difficulty: Grundlagen
+    task: |
+      Die Lagerliste ist OnPush (Standard in v22). Ihr Template liest `secondsAgo()`, das jede Sekunde steigt, und ruft `visible()` auf, eine Methode, die 500 Artikel filtert. Niemand tippt. Wie oft läuft `visible()` in 10 Sekunden? Und wie oft mit `visible = computed(…)`?
+    goal: 'Du kannst begründen, warum eine Methode im Template an der Uhr hängt.'
+    hint: 'Was markiert ein Signal, das sich ändert? Was passiert bei der Prüfung mit allen Ausdrücken im Template?'
+    solution:
+      lang: text
+      code: |
+        Methode:     10 Mal (jeder Tick prüft die Liste)
+        computed():  0 Mal (Suche und Daten unverändert)
+    explanation: |
+      `secondsAgo` steht im Template der Liste. Jeder Tick markiert also die Liste, und die Prüfung wertet alle Ausdrücke aus, auch `visible()`. Das `computed()` hängt nur von `query()` und den Daten ab. Ändern die sich nicht, gibt es das gespeicherte Array zurück, ohne zu filtern.
+  - title: 'Fehler finden: Die Pipe sieht nichts'
+    difficulty: Fortgeschritten
+    task: |
+      Nach „Verkauft“ ändert sich das Etikett nicht. Ein Kollege schlägt `pure: false` vor. Finde die eigentliche Ursache und korrigiere sie.
+    start:
+      lang: ts
+      code: |
+        // Template:
+        // @for (a of visible(); track a.id) {
+        //   {{ a.name }} · {{ a | stockLabel }}
+        //   <button (click)="sell(a)">Verkauft</button>
+        // }
+        sell(a: Article) {
+          a.stock = a.stock - 1;
+        }
+    goal: 'Das Etikett stimmt nach jedem Verkauf, und die Pipe bleibt rein.'
+    hint: 'Was vergleicht eine reine Pipe? Wo liegen die Artikel als Signal?'
+    solution:
+      lang: ts
+      code: |
+        sell(a: Article) {
+          this.articles.update((list) =>
+            list.map((x) =>
+              x.id === a.id ? { ...x, stock: x.stock - 1 } : x,
+            ),
+          );
+        }
+    explanation: |
+      Die Zuweisung verändert dasselbe Objekt. Die reine Pipe bekommt dieselbe Referenz und ruft `transform()` nicht auf. Das neue Objekt ist eine neue Referenz: Das Signal meldet die Änderung, `visible` rechnet neu, und die Pipe läuft genau für diese Zeile. `pure: false` würde die Pipe bei jeder Prüfung in jeder Zeile laufen lassen und die Mutation nur verdecken.
+  - title: 'Entscheiden: Vier Stellen, vier Werkzeuge'
+    difficulty: Herausforderung
+    task: |
+      Ein Bestell-Dashboard hat vier langsame Stellen. Welches Werkzeug passt jeweils: `computed()`, reine Pipe, `track` mit ID oder eigene Komponente? Begründe kurz.
+
+      1. Die Summe aller 2.000 Bestellungen, oben angezeigt
+      2. Ein formatiertes Lieferdatum in jeder Zeile
+      3. Ein Fortschrittsbalken, der 10 Mal pro Sekunde wächst, im selben Template wie die Tabelle
+      4. Nach jedem Polling flackern alle Zeilen
+    goal: 'Jede Stelle bekommt das kleinste Werkzeug, das ihre Ursache behebt.'
+    hint: 'Gehört der Wert der Komponente oder einer Zeile? Kommt die Arbeit vom Rechnen, vom Prüfen oder vom DOM?'
+    solution:
+      lang: text
+      code: |
+        1. computed(): Wert der Komponente, rechnet nur bei neuen Daten
+        2. reine Pipe: Wert pro Zeile, läuft nur bei neuem Eingabewert
+        3. eigene Komponente: Tick prüft nur den Balken
+        4. track order.id: Zeilen bleiben nach dem Laden erhalten
+    explanation: |
+      Die Summe gehört der Komponente, also `computed()`. Das Datum gehört der Zeile, dafür ist die reine Pipe da (oder die eingebaute `date`-Pipe). Der Balken ist ein Problem der Prüfung: Liest die Tabelle sein Signal, prüft jeder Tick die ganze Tabelle. Das Flackern ist ein DOM-Problem: Neue Objekte ohne passenden Schlüssel bauen jede Zeile neu.
+quiz:
+  - question: 'Die Liste ist OnPush. Ihr Template liest `secondsAgo()` und ruft `stockLabel(a)` für 500 Zeilen auf. Was passiert bei einem Sekunden-Tick?'
+    kind: Vorhersage
+    options:
+      - 'Nichts, OnPush überspringt die Liste'
+      - '`stockLabel()` läuft 500 Mal'
+      - '`stockLabel()` läuft nur für geänderte Zeilen'
+      - 'Die 500 Zeilen werden neu gebaut'
+    answer: 1
+    explanation: |
+      Das Signal im Template markiert die Liste, die Prüfung wertet alle Ausdrücke aus, auch jeden Methodenaufruf. OnPush überspringt nur Komponenten ohne Grund, hier gibt es einen. Nur geänderte Zeilen wäre das Verhalten einer reinen Pipe. Neu gebaut wird nichts: Das entscheidet `track`, nicht die Prüfung.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        @Pipe({ name: 'search', pure: false })
+        export class SearchPipe implements PipeTransform {
+          transform(list: Article[], q: string) {
+            return list.filter((a) => a.name.includes(q));
+          }
+        }
+    options:
+      - 'Nichts, Filter-Pipes müssen unrein sein'
+      - 'Sie filtert bei jeder Prüfung und gibt jedes Mal ein neues Array zurück'
+      - '`transform()` darf nur ein Argument haben'
+      - 'Pipes dürfen keine Arrays zurückgeben'
+    answer: 1
+    explanation: |
+      `pure: false` heißt: Angular ruft `transform()` bei jeder Prüfung auf. Das neue Array ist außerdem jedes Mal eine neue Referenz für `@for` und für Inputs von Kindern. Laut Pipes-Guide solltest du unreine Pipes nur nehmen, wenn es nicht anders geht. Besser: `computed()` mit `query()` und den Daten. Pipes dürfen mehrere Argumente und jeden Rückgabetyp haben.
+  - question: 'Warum bleibt das Etikett der reinen Pipe nach `a.stock--` alt?'
+    options:
+      - 'Weil reine Pipes nur beim ersten Rendern laufen'
+      - 'Weil die Referenz von `a` gleich bleibt'
+      - 'Weil Pipes in `@for` nicht erlaubt sind'
+      - 'Weil OnPush Pipes abschaltet'
+    answer: 1
+    explanation: |
+      Eine reine Pipe läuft, wenn sich ein Eingabewert ändert, verglichen per Referenz. Die Mutation ändert eine Eigenschaft, nicht die Referenz. Ein neues Objekt würde die Pipe auslösen. Pipes in Schleifen sind normal, und OnPush schaltet nichts ab.
+  - question: 'Eine Liste lädt per Polling neu. Welche track-Variante behält die Zeilen, obwohl die Objekte neu sind?'
+    options:
+      - '`track a`'
+      - '`track a.id`'
+      - '`track $index`, weil es am schnellsten ist'
+      - 'Keine, neue Objekte heißen immer neue Zeilen'
+    answer: 1
+    explanation: |
+      `track a.id` vergleicht die ID, nicht das Objekt. Gleiche ID heißt: Zeile bleibt, nur die Bindings werden aktualisiert. `track a` findet keines der neuen Objekte wieder und baut alles neu. `$index` behält zwar die Zeilen, ordnet sie aber beim Sortieren oder Einfügen den falschen Artikeln zu.
+  - question: 'Welche Aussagen stimmen für Angular 22? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - 'Ohne `changeDetection`-Angabe ist eine Komponente OnPush'
+      - 'Eine geprüfte OnPush-Komponente wertet nur geänderte Bindings aus'
+      - 'Ein Signal im Template markiert die Komponente, die es liest'
+      - 'Ein Getter im Template läuft nur bei geänderten Daten'
+    answer: [0, 2]
+    explanation: |
+      OnPush ist seit v22 Standard, und ein gelesenes Signal markiert laut Signals-Guide die Komponente. Wird sie geprüft, wertet Angular alle Ausdrücke aus und schreibt nur geänderte Ergebnisse ins DOM. Ein Getter ist eine Funktion: Er läuft bei jeder Prüfung.
+  - question: 'Eine Komponente zeigt drei Artikel und ruft im Template `a.name.toUpperCase()` auf. Was ist die richtige Optimierung?'
+    options:
+      - 'Eine reine Pipe `upper` schreiben'
+      - 'Ein `computed()` pro Artikel anlegen'
+      - 'Nichts, das kostet praktisch nichts'
+      - '`ChangeDetectionStrategy.Eager` setzen'
+    answer: 2
+    explanation: |
+      Optimieren lohnt, wo Arbeit entsteht: Filtern, Sortieren und Formatieren über viele Zeilen. Drei kurze Strings in Großbuchstaben fallen nicht ins Gewicht. Eager würde die Komponente sogar öfter prüfen.
+sources:
+  - { title: 'Angular: Signals (OnPush, computed, equal)', url: 'https://angular.dev/guide/signals' }
+  - { title: 'Angular: Pipes (reine und unreine Pipes)', url: 'https://angular.dev/guide/templates/pipes' }
+  - { title: 'Angular: Pipe (API, Option pure)', url: 'https://angular.dev/api/core/Pipe' }
+  - { title: 'Angular: Slow computations', url: 'https://angular.dev/best-practices/slow-computations' }
+  - { title: 'Angular: Skipping component subtrees', url: 'https://angular.dev/best-practices/skipping-subtrees' }
+  - { title: 'Angular: @for (API, track)', url: 'https://angular.dev/api/core/@for' }
+  - { title: 'Angular: Zoneless', url: 'https://angular.dev/guide/zoneless' }
+  - { title: 'Angular: httpResource (API, stabil seit v22.0)', url: 'https://angular.dev/api/common/http/httpResource' }
+  - { title: 'Angular v22.0.0 Release Notes (OnPush als Standard)', url: 'https://github.com/angular/angular/releases/tag/v22.0.0' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Stufe from '@/components/site/Stufe';
+import { ComputedOderMethodePlayground, PipeOderMethodePlayground } from '@/components/react/demos/angular/AngularPerformancePlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Diese Lektion zeigt, wie eine Angular-App bei einer Änderung nur die nötige Arbeit macht. Die Grundlagen, also wann ein Lauf kommt und welche Komponenten er prüft, stehen in [Change Detection](/angular/change-detection/). Hier geht es um die Praxis: Wo entsteht Arbeit, die keiner braucht, und mit welchem Werkzeug fällt sie weg?
+
+Das Beispiel ist eine **Lagerliste** im Shop-Backoffice: 500 Artikel, ein Suchfeld, oben „vor 3 s aktualisiert“. Alle 10 Sekunden lädt die Liste neu. Das Problem: Tippen in der Suche fühlt sich zäh an, und nach jedem Neuladen springt der Fokus aus der Liste.
+
+## Vier Stellschrauben
+
+Wie viel Arbeit ein Update macht, hängt an vier Fragen. Jede hat ihr Werkzeug:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 232" role="img" aria-labelledby="ngpf-lever-title">
+    <title id="ngpf-lever-title">{"Vier Stellschrauben. Erstens: Wie oft läuft Change Detection? Werkzeug: Zoneless und Signals, Standard seit v21. Zweitens: Welche Komponenten werden geprüft? Werkzeug: OnPush, Standard seit v22, und kleine Komponenten. Drittens: Was kostet eine Prüfung? Werkzeug: computed() und reine Pipes statt Methoden. Viertens: Was baut das DOM neu? Werkzeug: track mit einer ID."}</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#1e1226">
+      <rect x="4" y="4" width="170" height="48" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="24" fontWeight="700">{"1  Wie oft"}</text>
+      <text x="14" y="41">{"läuft Change Detection?"}</text>
+      <rect x="196" y="4" width="160" height="48" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="206" y="24" fontWeight="700">{"Zoneless + Signals"}</text>
+      <text x="206" y="41" fontSize="10.5">{"Standard seit v21"}</text>
+
+      <rect x="4" y="62" width="170" height="48" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="82" fontWeight="700">{"2  Welche Komponenten"}</text>
+      <text x="14" y="99">{"werden geprüft?"}</text>
+      <rect x="196" y="62" width="160" height="48" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="206" y="82" fontWeight="700">{"OnPush (Standard v22)"}</text>
+      <text x="206" y="99" fontSize="10.5">{"+ kleine Komponenten"}</text>
+
+      <rect x="4" y="120" width="170" height="48" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="140" fontWeight="700">{"3  Was kostet"}</text>
+      <text x="14" y="157">{"eine Prüfung?"}</text>
+      <rect x="196" y="120" width="160" height="48" rx="8" fill="#fdf0d5" stroke="#b26a00" />
+      <text x="206" y="140" fontWeight="700">{"computed(), reine Pipe"}</text>
+      <text x="206" y="157" fontSize="10.5">{"statt Methoden"}</text>
+
+      <rect x="4" y="178" width="170" height="48" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="198" fontWeight="700">{"4  Was baut das DOM"}</text>
+      <text x="14" y="215">{"neu?"}</text>
+      <rect x="196" y="178" width="160" height="48" rx="8" fill="#fdf0d5" stroke="#b26a00" />
+      <text x="206" y="198" fontWeight="700">{"track a.id"}</text>
+      <text x="206" y="215" fontSize="10.5">{"statt track a"}</text>
+
+      <g stroke="#1e1226" strokeWidth="1.3">
+        <path d="M176 28 L192 28" markerEnd="url(#ngpf-arr)" />
+        <path d="M176 86 L192 86" markerEnd="url(#ngpf-arr)" />
+        <path d="M176 144 L192 144" markerEnd="url(#ngpf-arr)" />
+        <path d="M176 202 L192 202" markerEnd="url(#ngpf-arr)" />
+      </g>
+    </g>
+    <defs>
+      <marker id="ngpf-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#1e1226" /></marker>
+    </defs>
+  </svg>
+  <figcaption>Grün: in Angular 22 schon Standard. Gelb: deine Aufgabe in jedem Template.</figcaption>
+</figure>
+
+Die ersten beiden regelt Angular 22 weitgehend selbst: Die App ist seit v21 zoneless, und OnPush ist seit v22 die Standard-Strategie (geprüft Dezember 2026, Angular 22.3). Die Schrauben 3 und 4 dreht nur der Code im Template.
+
+## Schritt 1: Die naive Lagerliste
+
+So sieht die erste Fassung aus. Sie funktioniert, macht aber viel unnötige Arbeit:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-inventory',
+  template: `
+    <p>Vor {{ secondsAgo() }} s aktualisiert</p>
+    <input #q (input)="query.set(q.value)" placeholder="Suche" />
+    @for (a of visible(); track a) {
+      <div>{{ a.name }} · {{ stockLabel(a) }}</div>
+    }
+  `,
+})
+export class InventoryList {
+  private readonly res = httpResource<Article[]>(() => '/api/articles');
+  readonly query = signal('');
+  readonly secondsAgo = signal(0); // ein Timer zählt jede Sekunde hoch
+
+  visible() {
+    const list = this.res.hasValue() ? this.res.value() : [];
+    return list.filter((a) => a.name.includes(this.query()));
+  }
+  stockLabel(a: Article) {
+    return a.stock === 0 ? 'leer' : a.stock < 5 ? 'knapp' : 'da';
+  }
+}
+```
+
+</div>
+
+- **Zeile 4:** Das Template liest `secondsAgo()`. Jeder Tick markiert damit diese Komponente.
+- **Zeile 6:** `visible()` ist eine Methode. `track a` ordnet Zeilen über das Objekt selbst zu.
+- **Zeile 7:** `stockLabel(a)` läuft für jede der 500 Zeilen.
+- **Zeile 12:** `httpResource()` ist **stabil seit v22.0**. Alle 10 Sekunden ruft ein Timer `res.reload()` auf (nicht gezeigt). Mehr in [Asynchrone Daten](/angular/resource/).
+
+Was kostet das? Jede Sekunde prüft Angular die Liste und wertet alle Ausdrücke aus: 500 Artikel filtern, 500 Etiketten berechnen. Laut angular.dev („Slow computations“) wertet jede Prüfung alle Template-Ausdrücke aus, nacheinander. Eine langsame Stelle bremst den ganzen Lauf.
+
+## Schritt 2: Filtern mit computed()
+
+Die gefilterte Liste ist ein abgeleiteter Wert. Dafür ist `computed()` da:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Methode</span></p>
+
+```ts
+visible() {
+  return this.list()
+    .filter((a) => a.name.includes(this.query()));
+}
+// Template: visible()
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>computed()</span></p>
+
+```ts
+readonly visible = computed(() =>
+  this.list()
+    .filter((a) => a.name.includes(this.query())));
+
+// Template: visible()
+```
+
+</div>
+</div>
+
+Im Template sieht beides gleich aus. Der Unterschied: Die Methode filtert bei **jeder** Prüfung. `computed()` merkt sich das Ergebnis und filtert nur, wenn sich `list()` oder `query()` geändert hat. Ein Uhr-Tick liest dann nur das gespeicherte Array. (`list` steht hier vereinfacht für die Daten aus der Ressource.) Probier es aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ComputedOderMethodePlayground />
+</div>
+
+Warum `computed()` so funktioniert, steht in [Signals](/angular/signals-grundlagen/). Die Grundregel kennst du vielleicht aus [Rechnen im Template](/angular/change-detection/#schritt-8-rechnen-im-template-methode-reine-pipe-oder-computed).
+
+<Stufe nr={2} />
+
+## Was bei einem Uhr-Tick passiert
+
+Auch mit `computed()` bleibt Arbeit. Ein Tick in drei Schritten:
+
+1. **Vorher:** Beim letzten Rendern hat Angular sich gemerkt, dass das Template der Liste `secondsAgo()` und `visible()` liest.
+2. **Während:** Der Timer setzt `secondsAgo`. Laut Signals-Guide markiert Angular die Komponente, deren Template das Signal liest, und plant einen Lauf.
+3. **Nachher:** Der Lauf prüft die Liste und wertet **alle** Ausdrücke ihres Templates aus. `visible()` liefert das gespeicherte Array. Aber in jeder der 500 Zeilen läuft weiter `stockLabel(a)`, und die Bindings der Zeilen werden verglichen. Geändert hat sich nur eine Zahl.
+
+`computed()` hilft bei Werten der **Komponente**. Für Werte **pro Zeile** gibt es kein `computed()`, denn die Zeile ist hier keine eigene Komponente. Dafür gibt es die reine Pipe.
+
+## Schritt 3: Werte pro Zeile mit einer reinen Pipe
+
+<div className="code-num">
+
+```ts
+import { Pipe, PipeTransform } from '@angular/core';
+
+@Pipe({ name: 'stockLabel' })
+export class StockLabelPipe implements PipeTransform {
+  transform(a: Article): string {
+    return a.stock === 0 ? 'leer' : a.stock < 5 ? 'knapp' : 'da';
+  }
+}
+// in InventoryList: imports: [StockLabelPipe]
+// Template: {{ a.name }} · {{ a | stockLabel }}
+```
+
+</div>
+
+- **Zeile 3:** `name` ist der Name im Template. Ohne weitere Angabe ist die Pipe **rein** (pure).
+- **Zeile 5:** `transform()` bekommt den Wert links vom `|`. Laut API-Referenz ruft Angular es bei einer reinen Pipe nur auf, wenn sich die Eingabewerte ändern. Weitere Argumente stehen nach Doppelpunkten, etwa `date: 'hh:mm'`.
+- **Zeile 10:** Jede Zeile hat ihren eigenen Aufruf. Ändert sich nur ein Artikel, läuft die Pipe nur in seiner Zeile.
+
+Der Haken: „Eingabewert ändert sich“ heißt **neue Referenz**. Laut Pipes-Guide erkennt eine reine Pipe keine Änderungen an Eigenschaften eines Objekts oder an Einträgen eines Arrays. Schalte im Modell auf „Mutation“ und verringere den Bestand:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <PipeOderMethodePlayground />
+</div>
+
+Die Methode zeigt nach einer Mutation den richtigen Wert, weil sie immer läuft. Die Pipe zeigt den alten, weil `a` dasselbe Objekt ist. Die Regel aus [OnPush und Inputs](/angular/change-detection/#schritt-5-onpush-und-inputs-mutation-oder-neue-referenz) gilt also auch hier: **Wer ändert, erzeugt ein neues Objekt.**
+
+## Schritt 4: Zeilen behalten mit track
+
+Bleibt das Neuladen alle 10 Sekunden. `httpResource()` liefert danach **neue Objekte**, auch wenn sich kein Artikel geändert hat. Mit `track a` findet `@for` keines davon wieder: Es zerstört 500 Zeilen und baut 500 neu. Fokus und Eingaben in den Zeilen gehen verloren.
+
+<CodeCompare
+  lang="html"
+  stacked
+  badNote="neue Objekte nach jedem Laden: alle Zeilen werden neu gebaut"
+  goodNote="gleiche ID = gleiche Zeile, nur die Bindings werden aktualisiert"
+  bad={`@for (a of visible(); track a) { … }`}
+  good={`@for (a of visible(); track a.id) { … }`}
+/>
+
+Mit `track a.id` bleiben alle Zeilen. Angular setzt die neuen Objekte ein, und die Pipe läuft in jeder Zeile einmal, weil jedes Objekt neu ist. Das ist billig im Vergleich zu 500 neuen Zeilen. Warum `$index` keine Lösung ist und was die Warnung NG0956 meldet, steht in [$index, item.id oder item?](/angular/control-flow/#index-itemid-oder-item).
+
+<Stufe nr={3} />
+
+## Schritt 5: Was schnell tickt, wird eine eigene Komponente
+
+Die Liste wird immer noch jede Sekunde geprüft, nur wegen einer Zahl. Die Lösung: Die Anzeige zieht in eine eigene Komponente.
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-updated-ago',
+  template: `Vor {{ seconds() }} s aktualisiert`,
+})
+export class UpdatedAgo {
+  protected readonly seconds = signal(0);
+
+  constructor() {
+    const id = setInterval(() => this.seconds.update((s) => s + 1), 1000);
+    inject(DestroyRef).onDestroy(() => clearInterval(id));
+  }
+}
+// Template der Liste: <app-updated-ago /> statt secondsAgo()
+```
+
+</div>
+
+- **Zeile 3:** Nur dieses Template liest `seconds()`. Ein Tick markiert nur `UpdatedAgo`.
+- **Zeile 9–10:** Timer starten und beim Zerstören aufräumen, siehe [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+- **Zeile 13:** Die Liste liest kein tickendes Signal mehr. Sie ist OnPush und hat keinen Grund für eine Prüfung (vereinfacht: das Zurücksetzen nach dem Neuladen fehlt).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 176" role="img" aria-labelledby="ngpf-tick-title">
+    <title id="ngpf-tick-title">{"Ein Sekunden-Tick vorher und nachher. Vorher steht die Uhr im Template der Liste: InventoryList wird geprüft, mit secondsAgo(), visible() und den Bindings aller 500 Zeilen. Nachher hat die Uhr eine eigene Komponente: InventoryList wird nur durchlaufen, ihr Template nicht ausgewertet. Nur UpdatedAgo wird geprüft, ein Textknoten ändert sich."}</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11" fill="#1e1226">
+      <text x="4" y="14" fontWeight="700" fontSize="11.5">{"Vorher: Uhr in der Liste"}</text>
+      <rect x="4" y="24" width="168" height="98" rx="8" fill="#dff3e4" stroke="#c21366" strokeWidth="2.5" />
+      <text x="14" y="42" fontWeight="700">{"✓ InventoryList"}</text>
+      <text x="14" y="60" fontFamily="ui-monospace, monospace" fontSize="10.5">{"secondsAgo()"}</text>
+      <text x="14" y="76" fontFamily="ui-monospace, monospace" fontSize="10.5">{"visible()"}</text>
+      <text x="14" y="92" fontSize="10.5">{"500 Zeilen: Bindings,"}</text>
+      <text x="14" y="108" fontSize="10.5">{"Pipes, Methoden"}</text>
+      <text x="4" y="142" fontSize="10.5" fontWeight="700" fill="#9b1c1c">{"jeder Tick: ganzes Template"}</text>
+
+      <text x="188" y="14" fontWeight="700" fontSize="11.5">{"Nachher: eigene Komponente"}</text>
+      <rect x="188" y="24" width="168" height="44" rx="8" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="198" y="42" fontWeight="700">{"↓ InventoryList"}</text>
+      <text x="198" y="58" fontSize="10.5" fill="#5b4a63">{"nur durchlaufen"}</text>
+      <path d="M272 68 L272 82" stroke="#8c7799" strokeWidth="1.2" />
+      <rect x="188" y="82" width="168" height="40" rx="8" fill="#dff3e4" stroke="#c21366" strokeWidth="2.5" />
+      <text x="198" y="99" fontWeight="700">{"✓ UpdatedAgo"}</text>
+      <text x="198" y="114" fontFamily="ui-monospace, monospace" fontSize="10.5">{"seconds()"}</text>
+      <text x="188" y="142" fontSize="10.5" fontWeight="700" fill="#0e5c4b">{"jeder Tick: ein Textknoten"}</text>
+      <text x="4" y="168" fontSize="10.5" fill="#4a3a55">{"✓ geprüft · ↓ durchlaufen · dicker Rand: Signal geändert"}</text>
+    </g>
+  </svg>
+  <figcaption>Modell nach dem Signals-Guide und „Skipping component subtrees“, Angular 22.3, zoneless.</figcaption>
+</figure>
+
+Dasselbe Prinzip trägt weiter: Wird jede Zeile eine eigene Komponente (`<app-article-row [article]="a" />`), kann sie ihr Etikett als `computed()` aus dem Input ableiten. Dann prüft Angular nur Zeilen mit neuem Input. Bei 500 einfachen Zeilen reicht meist die Pipe.
+
+## Und Zoneless?
+
+Zoneless ist hier der Rahmen, keine eigene Stellschraube in deinem Code. Mit Zone.js löste jeder `setInterval`-Tick einen Lauf aus, egal ob sich etwas geändert hatte. Zoneless gibt es einen Lauf nur nach einer Benachrichtigung, etwa durch ein Signal. Darum wirkt Schritt 5 so stark: Ohne geändertes Signal in der Liste gibt es keinen Grund, sie zu prüfen. Wie Zone.js arbeitet und wie man umstellt, steht in [Zone.js und Zoneless](/angular/zone-zoneless/).
+
+## Welche Stellschraube wann?
+
+| Symptom | Ursache | Werkzeug |
+|---|---|---|
+| Tippen ist zäh, viel Rechenzeit in einer Komponente | Methode oder Getter filtert, sortiert im Template | `computed()` |
+| Formatierung in vielen Zeilen kostet | Methode pro Zeile | reine Pipe, oder Zeile als eigene Komponente |
+| Nach dem Laden flackern Zeilen, Fokus springt | neue Objekte, `track a` | `track a.id` |
+| Eine große Komponente wird ständig geprüft | ein schnell tickendes Signal in ihrem Template | eigene kleine Komponente |
+| Liste mit Tausenden Zeilen bleibt langsam | zu viele DOM-Knoten | Virtual Scroll, Seiten: [Bundles und große Listen](/angular/bundle-listen/) |
+
+**Wann reicht das Einfache?** Bei kleinen Listen und billigen Ausdrücken ist eine Methode im Template kein Problem. Optimiere, wo du Arbeit gemessen hast. Wie du misst, zeigt [Profiling](/angular/profiling/). Allgemeine Muster ohne Angular stehen in [Performance-Antipatterns](/performance/performance-antipatterns/).
+
+## Typische Fehler
+
+### Eine unreine Pipe zum Filtern
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="läuft bei jeder Prüfung und liefert jedes Mal ein neues Array"
+  goodNote="filtert nur bei neuer Suche oder neuen Daten"
+  bad={`@Pipe({ name: 'search', pure: false })
+export class SearchPipe implements PipeTransform {
+  transform(list: Article[], q: string) {
+    return list.filter((a) => a.name.includes(q));
+  }
+}`}
+  good={`readonly visible = computed(() =>
+  this.list().filter((a) => a.name.includes(this.query())));`}
+/>
+
+**Warum falsch:** `pure: false` lässt `transform()` bei jeder Prüfung laufen. Laut Pipes-Guide können unreine Pipes deutlich bremsen. **Folge:** Jeder Uhr-Tick filtert 500 Artikel. **Warum die Korrektur geht:** `computed()` hängt nur von `list()` und `query()` ab.
+
+### Mutation hinter einer reinen Pipe
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="dasselbe Objekt: Die Pipe zeigt das alte Etikett"
+  goodNote="neues Objekt: Die Pipe läuft für genau diese Zeile"
+  bad={`sell(a: Article) {
+  a.stock--;
+}`}
+  good={`sell(a: Article) {
+  this.list.update((l) =>
+    l.map((x) => (x.id === a.id ? { ...x, stock: x.stock - 1 } : x)));
+}`}
+/>
+
+**Warum falsch:** Die reine Pipe vergleicht den Eingabewert `a` per Referenz. **Folge:** Die Zeile zeigt „da“, obwohl der Bestand auf 4 gefallen ist. **Warum die Korrektur geht:** Das neue Objekt ist ein neuer Eingabewert. Übergibst du nur `a.stock | stockLabel`, wäre die Zahl selbst der Eingabewert. Die Mutation bliebe aber für Signals und OnPush-Kinder unsichtbar.
+
+### Ein Getter statt computed()
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="sieht aus wie ein Feld, läuft aber bei jeder Prüfung"
+  goodNote="gespeichert, rechnet nur bei neuen Daten"
+  bad={`get lowStock() {
+  return this.list().filter((a) => a.stock < 5).length;
+}
+// Template: {{ lowStock }} knapp`}
+  good={`readonly lowStock = computed(
+  () => this.list().filter((a) => a.stock < 5).length);
+// Template: {{ lowStock() }} knapp`}
+/>
+
+**Warum falsch:** Ein Getter ist eine Funktion. Im Template fehlen nur die Klammern. **Folge:** Er filtert bei jedem Uhr-Tick, und man sieht es dem Template nicht an. **Warum die Korrektur geht:** `computed()` merkt sich das Ergebnis.
+
+<Stufe nr={4} />
+
+## Fortgeschritten
+
+- **Gleiche Ergebnisse, gleiche Referenz:** Laut Signals-Guide nehmen `signal()` und `computed()` eine Gleichheitsfunktion `equal` an. Meldet sie „gleich“, behält das Signal den alten Wert und benachrichtigt niemanden. So kann ein `computed()`, das nach dem Neuladen inhaltlich dieselbe Liste baut, Lesern dieselbe Referenz geben. Lohnt sich nur, wenn der Vergleich billiger ist als die Arbeit dahinter.
+- **Mehr als ein Ergebnis merken:** Eine reine Pipe merkt sich laut „Slow computations“ nur das letzte Ergebnis. Eigene Memoisierung kann mehrere speichern, kostet aber Speicher.
+- **Klassisch:** Vor v22 musstest du `changeDetection: ChangeDetectionStrategy.OnPush` in jede Komponente schreiben. In `*ngFor` übernahm `trackBy: trackById` die Rolle von `track`. Beides findest du in bestehenden Projekten, siehe [Control Flow](/angular/control-flow/).

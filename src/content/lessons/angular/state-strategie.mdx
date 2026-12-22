@@ -1,0 +1,730 @@
+---
+title: 'State-Strategie: asynchron, optimistisch und ohne Overengineering'
+navTitle: State-Strategie
+topic: angular
+group: state
+summary: 'Wie du Server-State und Client-State trennst, Laden, Fehler und leere Listen zeigst und Änderungen sofort anzeigst, ohne zu lügen. Schritt für Schritt am Support-Tool: vier Zustände statt eines Spinners, optimistisches Schließen mit update() und Rollback, Cache und Invalidierung, wann du lieber wartest und wie viel State-Management ein Feature wirklich braucht. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [State, Server-State, Optimistic Update, Rollback, Cache, httpResource]
+cheatsheet:
+  - 'Interview: **Server-State** gehört dem Server. Die App hält eine Kopie, die lädt, scheitert und veraltet. **Client-State** gehört der App und wird einfach gesetzt. Server-State zuerst mit `httpResource()`, Client-State mit `signal()`.'
+  - 'Vier Zustände zeigen: erstes Laden, Fehler mit „Erneut versuchen“, leer, Daten. `isLoading()` ist laut API-Doku auch beim Neuladen `true`. Prüf darum zuerst, ob schon Daten da sind.'
+  - 'Interview: **Optimistisch** heißt: Änderung sofort zeigen, im Hintergrund speichern, bei Fehler zurückrollen und melden. Bei einer Ressource setzt `update()` den Wert sofort, der Status wird `local`.'
+  - 'Rollback nur für die eigene Änderung. Ein Schnappschuss der ganzen Liste löscht parallele Änderungen, die längst gespeichert sind.'
+  - 'Warten (pessimistisch) bei Zahlungen, nicht umkehrbaren Aktionen und überall, wo der Server entscheidet.'
+  - 'Eine Ressource in einem Root-Service ist ein Cache für die ganze App. Invalidieren heißt `reload()` oder neue params. Gibt die Request-Funktion `undefined` zurück, etwa nach dem Logout, ist der alte Wert weg.'
+  - 'Interview: Ohne Overengineering: erst `signal()` und Ressource, dann ein Service, NgRx erst bei einem konkreten Organisationsproblem.'
+notes:
+  - point: '**Server-State** gehört dem Server, die App hält eine Kopie. **Client-State** gehört der App und wird einfach gesetzt.'
+    explain: 'Die Kopie vom Server kann laden, scheitern und veralten, etwa wenn eine Kollegin parallel ein Ticket schließt. Client-State wie eine aufgeklappte Karte oder eine Meldung setzt die App sofort mit `set()`. Darum: Server-State mit `httpResource()`, Client-State mit `signal()`.'
+    code:
+      lang: text
+      code: |
+        Server-State  die Tickets   → httpResource()
+        Client-State  Meldung, Karte → signal()
+
+        Client-State wird gesetzt.
+        Server-State wird geladen und abgeglichen.
+  - point: 'Zeig vier Zustände: erstes Laden, Fehler mit „Erneut versuchen“, leere Liste und Daten.'
+    explain: 'Leer ist ein eigener Zustand, sonst sieht eine leere Liste aus wie ein Fehler. Der Fehlerzweig braucht einen Weg hinaus, etwa einen Knopf mit `reload()`. `loaded` ist ein `computed()` über `hasValue()` der Ressource.'
+    code:
+      lang: html
+      code: |
+        @if (store.loading() && !store.loaded()) {
+          <app-ticket-skeleton />
+        } @else if (store.error()) {
+          <button (click)="store.reload()">
+            Erneut versuchen</button>
+        } @else if (store.tickets().length === 0) {
+          <p>Keine Tickets. Alles erledigt.</p>
+        } @else { <app-ticket-list … /> }
+  - point: '`isLoading()` ist laut API-Doku auch beim Neuladen `true`. Ein Skeleton nur bei `isLoading()` verdeckt die Liste bei jedem `reload()`.'
+    explain: 'Beim Neuladen ist der Status `reloading`, und `value()` liefert weiter den alten Wert. Die Liste kann also stehen bleiben, ein kleiner Hinweis reicht. Das Skeleton gehört nur in den Fall, dass es noch keine Daten gibt.'
+    code:
+      lang: html
+      code: |
+        <!-- falsch: Liste flackert bei reload() -->
+        @if (store.loading()) { <app-ticket-skeleton /> }
+
+        <!-- richtig: im Daten-Zweig -->
+        @if (store.loading()) {
+          <p class="hint">Aktualisiere …</p>
+        }
+  - point: '**Optimistisches Update**: Änderung sofort zeigen, im Hintergrund speichern, bei Fehler zurückrollen.'
+    explain: 'Pessimistisch wartet die Anzeige auf den PATCH und ein Neuladen, also auf zwei Requests. Optimistisch ändert sie sich beim Klick, nur ein Fehler macht noch Arbeit. Beide halten den Server als Quelle.'
+    code:
+      lang: ts
+      code: |
+        close(id: number) {
+          this.setStatus(id, 'erledigt'); // sofort
+          this.http
+            .patch(`/api/tickets/${id}`,
+              { status: 'erledigt' })
+            .subscribe({ error: () =>
+              this.setStatus(id, 'offen') });
+        }
+  - point: '`update()` oder `set()` auf einer Ressource setzt den Wert sofort, der Status wird `local`.'
+    explain: '`WritableResource` ist stabil seit v22.0, `set()` und `update()` sind Abkürzungen für `value.set` und `value.update`. Es geht kein Request raus. Der lokale Wert bleibt, bis neue params kommen oder du `reload()` aufrufst.'
+    code:
+      lang: ts
+      code: |
+        // vorher: status() === 'resolved'
+        this.res.update((list) =>
+          list.map((t) => t.id === 101
+            ? { ...t, status: 'erledigt' } : t));
+        // jetzt: status() === 'local'
+  - point: 'Vor `update()` immer `hasValue()` prüfen: `value()` wirft im Status `error`.'
+    explain: '`update()` liest den aktuellen Wert. Hat die Ressource gerade einen Fehler, gibt es nichts zu ändern. Die Hilfsmethode `setStatus()` ändert ein Ticket mit einem neuen Array und einem neuen Objekt.'
+    code:
+      lang: ts
+      code: |
+        private setStatus(id: number,
+            status: TicketStatus) {
+          if (!this.res.hasValue()) return;
+          this.res.update((list) =>
+            list.map((t) => t.id === id
+              ? { ...t, status } : t));
+        }
+  - point: 'Der Rollback nimmt nur die eigene Änderung zurück, nie mit einem Schnappschuss der ganzen Liste.'
+    explain: 'Jeder PATCH läuft eine Weile, Änderungen überlappen sich. Scheitert #101, nachdem #102 gespeichert wurde, setzt `set(before)` auch #102 wieder auf offen. Die Anzeige widerspricht dem Server, bis jemand neu lädt.'
+    code:
+      lang: ts
+      code: |
+        // falsch: löscht parallele Änderungen
+        const before = this.res.value();
+        // … error: () => this.res.set(before)
+
+        // richtig: nur dieses Ticket
+        // … error: () => this.setStatus(id, 'offen')
+  - point: 'Nach einem Rollback sagt die App deutlich, was schiefging. Die Meldung ist Client-State.'
+    explain: 'Ohne Meldung springt das Ticket kommentarlos zurück. `notice` existiert nur in der App, darum ist es ein einfaches Signal im Store. Die Seite zeigt es in einer Live-Region an.'
+    code:
+      lang: ts
+      code: |
+        readonly notice = signal<string | null>(null);
+
+        // im error-Zweig von close():
+        this.setStatus(id, 'offen');
+        this.notice.set(
+          `Ticket ${id} konnte nicht geschlossen werden.`);
+  - point: 'Warten (pessimistisch) bei Zahlungen, nicht umkehrbaren Aktionen und wenn der Server entscheidet.'
+    explain: 'Optimistisch passt, wenn eine Änderung fast immer gelingt und sich zurücknehmen lässt, etwa Ticket schließen oder Favorit. Pessimistisch ist einfacher: kein Rollback, keine überlappenden Änderungen. Fang damit an und wechsle dort, wo die Wartezeit wirklich stört.'
+    code:
+      lang: text
+      code: |
+        Ticket schließen, Favorit → optimistisch
+        Zahlung, endgültig löschen → warten
+        Server prüft Kapazität    → warten
+        neues Ticket, ID vom Server → meist warten
+  - point: 'Eine Ressource in einem Root-Service ist ein Cache. Invalidieren heißt `reload()` oder neue params.'
+    explain: 'Header, Liste und Detailseite lesen dieselbe Kopie, ein Request statt drei. Gibt die Request-Funktion `undefined` zurück, schickt die Ressource keinen Request, der Status ist `idle` und der alte Wert ist weg. So verschwinden die Tickets nach dem Logout.'
+    code:
+      lang: ts
+      code: |
+        private readonly session = inject(Session);
+        private readonly res =
+          httpResource<Ticket[]>(() =>
+            this.session.user()
+              ? '/api/tickets'
+              : undefined);
+  - point: 'Ohne Overengineering: erst `signal()` und Ressource, dann ein Service, NgRx erst bei einem konkreten Organisationsproblem.'
+    explain: 'Für Server-State bringt die Ressource Laden, Fehler und `reload()` mit. NgRx SignalStore passt, wenn viele Stores gleich aufgebaut sein sollen, NgRx Store, wenn viele Features denselben State ändern. Drei Actions „laden, Erfolg, Fehler“ für eine einzige Liste sind ein Anzeichen für zu viel.'
+    code:
+      lang: text
+      code: |
+        eine Ansicht        → signal()
+        Server-Daten lesen  → httpResource()
+        mehrere Komponenten → Service mit Signals
+        viele gleiche Stores → NgRx SignalStore
+        viele Features, Actions → NgRx Store
+terms:
+  - { term: 'Server-State', definition: 'Daten, die dem Server gehören, etwa die Tickets. Die App hält nur eine Kopie, die laden, fehlschlagen und veralten kann.' }
+  - { term: 'Client-State', definition: 'Daten, die nur in der App existieren: aufgeklappte Karte, Entwurf, eine Meldung. Die App setzt sie selbst, es gibt kein Laden und keinen Abgleich.' }
+  - { term: 'Optimistisches Update', definition: 'Die App zeigt das Ergebnis einer Änderung sofort und speichert im Hintergrund. Scheitert das Speichern, wird die Änderung zurückgenommen.' }
+  - { term: 'Pessimistisches Update', definition: 'Die App zeigt eine Änderung erst, wenn der Server sie bestätigt hat. Langsamer, aber die Anzeige ist nie falsch.' }
+  - { term: 'Rollback', definition: 'Das Zurücknehmen einer optimistischen Änderung, wenn der Server sie ablehnt. Betrifft nur genau diese Änderung.' }
+  - { term: 'Invalidierung', definition: 'Eine Kopie von Server-State als veraltet behandeln und neu holen, in Angular etwa mit `reload()` einer Ressource.' }
+  - { term: 'Status local', definition: 'Status einer Ressource, deren Wert mit `set()` oder `update()` überschrieben wurde. Der Wert stammt dann aus der App, nicht aus dem letzten Load.' }
+related:
+  - angular/state-grundlagen
+  - angular/resource
+  - angular/api-schicht
+  - angular/httpclient
+  - angular/signal-store
+  - angular/ngrx-store
+  - performance/gefuehlte-performance
+  - performance/http-caching
+interview:
+  - question: 'Was ist der Unterschied zwischen Server-State und Client-State?'
+    level: leicht
+    kind: Definition
+    short: |
+      Server-State gehört dem Server, zum Beispiel eine Ticketliste. Die App hält nur eine Kopie: Sie muss geladen werden, kann fehlschlagen und veraltet, wenn jemand anderes etwas ändert. Client-State gehört der App, etwa eine aufgeklappte Karte oder ein Entwurf. Den setzt die App einfach. Darum brauchen sie verschiedene Werkzeuge: für Server-State eine Ressource wie `httpResource()`, für Client-State ein `signal()`.
+    detail: |
+      Server-State bringt Fragen mit, die Client-State nie hat: Was zeige ich beim Laden? Was bei einem Fehler? Wann ist die Kopie zu alt? Was, wenn eine Änderung auf dem Server scheitert? `httpResource()` beantwortet die ersten beiden mit `isLoading()`, `error()` und `hasValue()`. Die anderen beiden sind Entscheidungen der App: wann `reload()`, und ob optimistisch oder pessimistisch geändert wird.
+    pitfalls:
+      - 'Server-Daten in ein normales `signal()` zu kopieren und Laden und Fehler von Hand nachzubauen.'
+      - 'Zu glauben, die Kopie sei immer aktuell. Eine Kollegin kann parallel ein Ticket schließen.'
+  - question: 'Was ist hier falsch? Bei jedem Klick auf „Aktualisieren“ verschwindet die Liste kurz.'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: html
+      code: |
+        @if (store.loading()) {
+          <app-ticket-skeleton />
+        } @else {
+          <app-ticket-list [tickets]="store.tickets()" />
+        }
+    short: |
+      `store.loading()` ist das `isLoading()` der Ressource. Laut API-Doku ist es auch beim Neuladen `true`, nicht nur beim ersten Laden. Darum ersetzt das Skeleton bei jedem `reload()` die Liste, obwohl die alten Tickets noch da sind. Richtig ist, das Skeleton nur zu zeigen, solange es noch keinen Wert gibt, und beim Neuladen einen kleinen Hinweis über der Liste.
+    detail: |
+      Beim Neuladen ist der Status `reloading`, und `value()` liefert weiter den alten Wert. Die Bedingung fürs Skeleton lautet darum `store.loading() && !store.loaded()`, wobei `loaded` ein `computed()` über `hasValue()` ist. Fehler und die leere Liste bekommen eigene Zweige.
+    pitfalls:
+      - '`status() === ''loading''` statt `isLoading()` zu prüfen und dabei zu vergessen, dass der Fehlerfall dann im `@else` landet und `value()` dort wirft.'
+  - question: 'Wann änderst du optimistisch, wann wartest du auf den Server?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Optimistisch, wenn die Änderung fast immer gelingt und sich zurücknehmen lässt: Ticket schließen, Favorit setzen. Dann zeige ich sie sofort und rolle bei einem Fehler zurück, mit einer klaren Meldung. Ich warte, wenn der Server entscheidet, ob es klappt, etwa bei freien Plätzen, und bei Zahlungen oder Aktionen, die sich nicht rückgängig machen lassen.
+    detail: |
+      Optimistisch spart die gefühlte Wartezeit, kostet aber Code: Rollback, Meldung und der Umgang mit parallelen Änderungen. Pessimistisch ist einfacher und die Anzeige ist nie falsch, dafür zeigt der Knopf eine Weile „speichert …“. Wie das für Nutzer wirkt, steht in der Performance-Lektion zu Optimistic UI.
+    pitfalls:
+      - 'Alles optimistisch zu machen. Ein Rollback nach einer Zahlung, die scheinbar geklappt hat, ist schlimmer als ein Spinner.'
+  - question: 'Nach einem fehlgeschlagenen Speichern ist ein anderes Ticket wieder offen, das der Server längst als erledigt kennt. Woran liegt das?'
+    level: schwer
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        close(id: number) {
+          const before = this.res.value();
+          this.res.update((list) => markDone(list, id));
+          this.http.patch(`/api/tickets/${id}`, { status: 'erledigt' })
+            .subscribe({ error: () => this.res.set(before) });
+        }
+    short: |
+      Der Rollback setzt die ganze Liste auf den Stand vor dem Klick zurück. Wurde in der Zwischenzeit ein zweites Ticket geschlossen und erfolgreich gespeichert, macht `set(before)` auch diese Änderung rückgängig. Die Anzeige widerspricht dem Server. Richtig ist, nur die eigene Änderung zurückzunehmen: bei genau diesem Ticket den Status wieder auf „offen“ setzen.
+    detail: |
+      Optimistische Änderungen können sich überlappen, weil jeder PATCH eine Weile läuft. Ein Schnappschuss stimmt nur, solange nichts anderes passiert. Ein Rollback pro Ticket wirkt dagegen nur auf den eigenen Teil. Zusätzlich wirft `value()` im Status `error`. Darum gehört vor jedes `update()` ein `hasValue()`.
+    pitfalls:
+      - 'Den Fehler mit „Knopf sperren, bis der PATCH fertig ist“ zu flicken. Das macht die App wieder langsam.'
+  - question: 'Ein Team will für jedes neue Feature NgRx Store einführen. Wie entscheidest du, wie viel State-Management ein Feature braucht?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Ich frage zuerst, welche Art State es ist. Server-State lese ich mit einer Ressource, die Laden und Fehler schon mitbringt. Client-State einer Ansicht bleibt ein Signal. Erst was mehrere Komponenten teilen, kommt in einen Service mit Signals. NgRx nehme ich, wenn ein konkretes Organisationsproblem da ist: viele Features ändern denselben State, Änderungen sollen als Actions nachvollziehbar sein, oder viele Stores sollen gleich aufgebaut sein.
+    detail: |
+      NgRx Store bringt Actions, Reducer, Selectors und Effects: mehr Code, dafür eine einheitliche Struktur und die Redux DevTools. NgRx SignalStore baut das Service-Muster mit festen Bausteinen nach. Beide lösen nicht das Problem, dass Server-State lädt, scheitert und veraltet. Das macht die Ressource. Overengineering erkennst du an Actions für „laden, Erfolg, Fehler“ einer einzigen Seite oder an globalen Stores für UI-State.
+    pitfalls:
+      - 'NgRx als Cache für Server-Daten zu sehen. Invalidierung musst du trotzdem selbst bauen.'
+      - 'Die Entscheidung einmal für die ganze App zu treffen statt pro Feature.'
+exercises:
+  - title: 'Entscheiden: optimistisch oder warten?'
+    difficulty: Grundlagen
+    task: |
+      Im Support-Tool gibt es diese Aktionen. Entscheide für jede: optimistisch ändern oder auf den Server warten? Begründe in einem Satz.
+
+      1. Ticket als erledigt markieren
+      2. Ticket als Favorit markieren
+      3. Eine Rechnung für den Kunden bezahlen
+      4. Ticket an einen Kollegen geben, der laut Server höchstens 10 offene Tickets haben darf
+      5. Ticket endgültig löschen
+    goal: 'Jede Aktion hat eine Strategie, und du kannst sie mit Umkehrbarkeit und Erfolgswahrscheinlichkeit begründen.'
+    hint: 'Frag: Gelingt es fast immer? Lässt es sich zurücknehmen? Entscheidet der Server?'
+    solution:
+      lang: text
+      code: |
+        1. optimistisch: gelingt fast immer, umkehrbar
+        2. optimistisch: gelingt fast immer, umkehrbar
+        3. warten: Zahlung, nicht umkehrbar
+        4. warten: der Server prüft die Grenze
+        5. warten: nicht umkehrbar
+    explanation: |
+      Optimistisch lohnt sich, wenn ein Rollback selten nötig ist und niemandem schadet. Bei 3 und 5 wäre ein Rollback nach „scheinbar geklappt“ ein echtes Problem. Bei 4 kennt nur der Server die Grenze: Die App würde oft etwas zeigen, das gleich wieder verschwindet.
+  - title: 'Fehler finden: der Rollback, der zu viel zurücknimmt'
+    difficulty: Fortgeschritten
+    task: |
+      Das optimistische Schließen hat drei Probleme. Finde sie und schreib `close()` neu.
+    start:
+      lang: ts
+      code: |
+        close(id: number) {
+          const before = this.res.value();
+          this.res.update((list) =>
+            list.map((t) => (t.id === id ? { ...t, status: 'erledigt' } : t)));
+          this.http.patch(`/api/tickets/${id}`, { status: 'erledigt' })
+            .subscribe({ error: () => this.res.set(before) });
+        }
+    goal: 'Ein Fehler nimmt nur dieses Ticket zurück, nichts wirft, und die Nutzerin erfährt davon.'
+    hint: 'Was passiert mit einem zweiten Ticket, das in der Zwischenzeit geschlossen wurde? Was liefert `value()` im Status `error`?'
+    solution:
+      lang: ts
+      code: |
+        readonly notice = signal<string | null>(null);
+
+        close(id: number) {
+          this.setStatus(id, 'erledigt');
+          this.http.patch(`/api/tickets/${id}`, { status: 'erledigt' })
+            .subscribe({
+              error: () => {
+                this.setStatus(id, 'offen');
+                this.notice.set(`Ticket ${id} konnte nicht geschlossen werden.`);
+              },
+            });
+        }
+
+        private setStatus(id: number, status: TicketStatus) {
+          if (!this.res.hasValue()) return;
+          this.res.update((list) =>
+            list.map((t) => (t.id === id ? { ...t, status } : t)));
+        }
+    explanation: |
+      Problem 1: `set(before)` setzt die ganze Liste zurück und löscht parallele, schon gespeicherte Änderungen. Die Lösung nimmt nur dieses Ticket zurück. Problem 2: `value()` wirft im Status `error`, darum prüft `setStatus()` vorher `hasValue()`. Problem 3: Ohne Meldung springt das Ticket kommentarlos zurück. `notice` ist Client-State, den die Seite anzeigt.
+  - title: 'Bauen: Tickets beim Logout verwerfen'
+    difficulty: Herausforderung
+    task: |
+      Der `TicketStore` ist ein Root-Service. Nach dem Logout sieht die nächste Person kurz die alten Tickets. Ändere die Ressource so, dass ohne angemeldete Nutzerin kein Request läuft und die alten Daten weg sind. Nach dem Login soll neu geladen werden. Die Nutzerin steht in `Session.user()`.
+    start:
+      lang: ts
+      code: |
+        @Service()
+        export class TicketStore {
+          private readonly res = httpResource<Ticket[]>(() => '/api/tickets');
+          readonly tickets = computed(() =>
+            this.res.hasValue() ? this.res.value() : []);
+        }
+    goal: 'Nach dem Logout ist `tickets()` leer, nach dem Login lädt die Ressource selbst.'
+    hint: 'Was passiert, wenn die Request-Funktion `undefined` zurückgibt?'
+    solution:
+      lang: ts
+      code: |
+        @Service()
+        export class TicketStore {
+          private readonly session = inject(Session);
+          private readonly res = httpResource<Ticket[]>(() =>
+            this.session.user() ? '/api/tickets' : undefined);
+          readonly tickets = computed(() =>
+            this.res.hasValue() ? this.res.value() : []);
+        }
+    explanation: |
+      Die Request-Funktion ist reaktiv: Sie liest `session.user()`. Nach dem Logout gibt sie `undefined` zurück. Dann schickt die Ressource keinen Request, ihr Status ist `idle` und `value()` liefert den `defaultValue`, hier `undefined`. `tickets()` ist leer. Beim Login liefert die Funktion wieder eine URL, und die Ressource lädt neu. Kein `effect()` und kein Aufräumcode nötig.
+quiz:
+  - question: 'Die Ticketliste ist geladen (`resolved`). Dann läuft diese Zeile. Was liefert danach `this.res.status()`?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        this.res.update((list) =>
+          list.map((t) => (t.id === 101 ? { ...t, status: 'erledigt' } : t)));
+    options:
+      - '`''resolved''`'
+      - '`''local''`'
+      - '`''reloading''`'
+      - '`''loading''`'
+    answer: 1
+    explanation: |
+      Laut API-Doku setzt das Überschreiben des Werts die Ressource in den Status `local`. Es geht kein Request raus, darum nicht `loading` oder `reloading`. `resolved` hieße „Wert vom letzten Load“, das stimmt jetzt nicht mehr.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: html
+      code: |
+        @if (store.loading()) {
+          <app-ticket-skeleton />
+        } @else {
+          <app-ticket-list [tickets]="store.tickets()" />
+        }
+    options:
+      - 'Nichts, so zeigt man Laden richtig an'
+      - 'Bei jedem Neuladen verschwindet die Liste, und Fehler und leere Liste haben keinen eigenen Zweig'
+      - '`@if` darf keine Komponenten enthalten'
+      - '`store.loading()` ist beim Neuladen immer `false`'
+    answer: 1
+    explanation: |
+      `isLoading()` ist laut API-Doku auch beim Neuladen `true`. Die alten Tickets wären noch da, werden aber vom Skeleton verdeckt. Außerdem landen Fehler und leere Liste im `@else` und sehen aus wie eine leere Liste. Das Missverständnis hinter der letzten Option: `isLoading` meine nur das erste Laden.
+  - question: 'Welche Aktionen eignen sich für ein optimistisches Update? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - 'Ticket als erledigt markieren'
+      - 'Ticket als Favorit markieren'
+      - 'Eine Rechnung bezahlen'
+      - 'Einen Platz buchen, den der Server erst prüft'
+    answer: [0, 1]
+    explanation: |
+      Erledigt und Favorit gelingen fast immer und lassen sich zurücknehmen. Eine Zahlung ist nicht umkehrbar, ein Rollback nach „bezahlt“ verwirrt. Beim Platz entscheidet der Server: Die App würde oft etwas zeigen, das gleich wieder verschwindet.
+  - question: '#101 und #102 werden schnell nacheinander optimistisch geschlossen. Der PATCH für #102 gelingt, der für #101 scheitert. Der Rollback ist `this.res.set(before)` mit dem Stand vor #101. Was zeigt die Liste danach für #102?'
+    kind: Vorhersage
+    options:
+      - 'erledigt, wie auf dem Server'
+      - 'offen, obwohl der Server erledigt kennt'
+      - 'einen Fehler, weil `set()` im Status `local` verboten ist'
+      - 'erst offen, dann automatisch erledigt'
+    answer: 1
+    explanation: |
+      `before` stammt aus der Zeit vor beiden Klicks. `set(before)` nimmt darum auch die gelungene Änderung an #102 zurück. Die Ressource lädt danach nicht von selbst neu, also bleibt der falsche Stand stehen. Richtig: nur #101 zurück auf „offen“ setzen.
+  - question: 'Eine Seite lädt eine Ticketliste und zeigt sie an. Ein Kollege schlägt NgRx Store mit `loadTickets`, `loadTicketsSuccess` und `loadTicketsFailure` vor. Was ist der einfachste passende Weg?'
+    options:
+      - 'Genau so, jede Server-Liste braucht drei Actions'
+      - '`httpResource()` in der Komponente oder einem Service: Laden, Fehler und `reload()` sind schon dabei'
+      - 'Ein `signal()` und `subscribe()`, das Laden und Fehler von Hand setzt'
+      - 'Eine globale Variable auf Modulebene'
+    answer: 1
+    explanation: |
+      Die drei Actions bauen nach, was die Ressource schon mitbringt. NgRx lohnt sich bei Organisationsproblemen, nicht für eine einzelne Liste. Von Hand gesetzte Flags vergessen gern den Fehlerfall, und Variablen auf Modulebene teilen State unkontrolliert.
+  - question: 'Die Request-Funktion einer `httpResource()` gibt `undefined` zurück, wenn niemand angemeldet ist. Was passiert nach dem Logout?'
+    options:
+      - 'Die Ressource lädt `/api/undefined`'
+      - 'Kein Request, Status `idle`, `value()` liefert den `defaultValue`'
+      - 'Die Ressource behält die alten Tickets, bis du `reload()` aufrufst'
+      - 'Die Ressource wirft einen Fehler'
+    answer: 1
+    explanation: |
+      `undefined` heißt bei Ressourcen: nichts zu laden. Der Status wird `idle`, der alte Wert ist weg. So sieht die nächste Person keine fremden Tickets. Nach dem Login liefert die Funktion wieder eine URL und die Ressource lädt neu.
+sources:
+  - { title: 'Angular: Async reactivity with resources (Status, reload)', url: 'https://angular.dev/guide/signals/resource' }
+  - { title: 'Angular: WritableResource (API, stabil seit v22.0)', url: 'https://angular.dev/api/core/WritableResource' }
+  - { title: 'Angular: httpResource (API, stabil seit v22.0)', url: 'https://angular.dev/api/common/http/httpResource' }
+  - { title: 'NgRx: Store', url: 'https://ngrx.io/guide/store' }
+  - { title: 'NgRx: SignalStore', url: 'https://ngrx.io/guide/signals/signal-store' }
+  - { title: 'TanStack Query: Angular Overview', url: 'https://tanstack.com/query/latest/docs/framework/angular/overview' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Stufe from '@/components/site/Stufe';
+import { OptimistischPlayground, RollbackPlayground } from '@/components/react/demos/angular/StateStrategiePlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Wo welcher State lebt, klärt [State-Grundlagen](/angular/state-grundlagen/). Diese Lektion geht einen Schritt weiter: Wie gehst du mit Daten um, die **asynchron** vom Server kommen? Drei Fragen: Was zeigst du, während geladen wird oder etwas schiefgeht? Wie fühlt sich eine Änderung schnell an, ohne dass die Anzeige lügt? Und wie viel State-Management braucht ein Feature wirklich?
+
+Das Beispiel ist wieder das **Support-Tool**. Der `TicketStore` lädt die Tickets mit `httpResource()`. Schließt jemand ein Ticket, schickt der Store einen PATCH und lädt danach neu. Zwei Probleme fallen im Alltag auf:
+
+- Nach dem Klick auf „Erledigt“ passiert eine spürbare Weile nichts.
+- Bei jedem Neuladen ersetzt ein Spinner die ganze Liste. Sie flackert.
+
+## Server-State und Client-State
+
+Die wichtigste Unterscheidung dieser Lektion:
+
+| Merkmal | Server-State | Client-State |
+|---|---|---|
+| Beispiel | die Tickets | aufgeklappte Karte, Fehlermeldung |
+| Besitzer | der Server, die App hält eine Kopie | die App |
+| Kann laden, scheitern, veralten | ja | nein |
+| Ändern | per Request, mit Wartezeit | sofort mit `set()` |
+| Werkzeug | `httpResource()`, `HttpClient` | `signal()`, Service |
+
+> Client-State wird **gesetzt**. Server-State wird **geladen und abgeglichen**.
+
+Fast alle Probleme dieser Lektion kommen daher, dass Server-State eine Kopie ist. Laden, Fehler, Optimismus und Cache sind nur verschiedene Fragen an diese Kopie.
+
+## Schritt 1: Vier Zustände statt eines Spinners
+
+Der Store aus State-Grundlagen bekommt ein Signal `loaded`. Vereinfacht, ohne `close()`:
+
+<div className="code-num">
+
+```ts
+@Service()
+export class TicketStore {
+  private readonly http = inject(HttpClient);
+  private readonly res = httpResource<Ticket[]>(() => '/api/tickets');
+
+  readonly tickets = computed(() => (this.res.hasValue() ? this.res.value() : []));
+  readonly loaded = computed(() => this.res.hasValue()); // neu
+  readonly loading = this.res.isLoading;
+  readonly error = this.res.error;
+  reload() { this.res.reload(); }
+}
+```
+
+</div>
+
+- **Zeile 1:** `@Service()` ist **neu in v22**, eine Kurzform für einen Service in root.
+- **Zeile 4:** `httpResource()` ist **stabil seit v22.0**. Es lädt sofort und stellt Wert, Status und Fehler als Signals bereit, siehe [Asynchrone Daten](/angular/resource/).
+- **Zeile 7:** `loaded` sagt: Es gibt schon Daten. Das ist etwas anderes als „lädt gerade nicht“.
+- **Zeile 8:** `isLoading()` ist laut API-Doku `true`, wenn die Ressource einen neuen Wert lädt **oder den vorhandenen neu lädt**.
+
+Das Template unterscheidet vier Zustände:
+
+<div className="code-num">
+
+```html
+@if (store.loading() && !store.loaded()) {
+  <app-ticket-skeleton />
+} @else if (store.error()) {
+  <p role="alert">Tickets konnten nicht geladen werden.</p>
+  <button type="button" (click)="store.reload()">Erneut versuchen</button>
+} @else if (store.tickets().length === 0) {
+  <p>Keine Tickets. Alles erledigt.</p>
+} @else {
+  @if (store.loading()) { <p class="hint">Aktualisiere …</p> }
+  <app-ticket-list [tickets]="store.tickets()" />
+}
+```
+
+</div>
+
+- **Zeile 1:** Das Skeleton nur, solange **noch nie** Daten da waren. Auch „Erneut versuchen“ nach einem Fehler landet hier, weil `hasValue()` dann `false` ist.
+- **Zeile 3–5:** Fehler mit einem Weg hinaus. Ohne Knopf bleibt nur das Neuladen der Seite.
+- **Zeile 6–7:** **Leer** ist ein eigener Zustand. Ohne diesen Zweig sieht eine leere Liste aus wie ein Fehler.
+- **Zeile 9:** Beim Neuladen bleibt die Liste stehen. Der Status ist `reloading`, `value()` liefert weiter den alten Wert. Ein kleiner Hinweis reicht.
+
+Welche Anzeige bei welcher Wartezeit passt (Spinner, Skeleton, nichts), steht in [Skeleton Screens und Optimistic UI](/performance/gefuehlte-performance/).
+
+## Schritt 2: Sofort schließen
+
+Jetzt das erste Problem: Der Klick auf „Erledigt“ wartet auf zwei Requests, PATCH und Neuladen. Die Grundidee: **Zeig das Ergebnis sofort und speichere im Hintergrund.** Das heißt **optimistisches Update**.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>warten, dann neu laden</span></p>
+
+```ts
+close(id: number) {
+  this.http
+    .patch(`/api/tickets/${id}`, { status: 'erledigt' })
+    .subscribe(() => this.res.reload());
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>sofort zeigen, bei Fehler zurück</span></p>
+
+```ts
+close(id: number) {
+  this.setStatus(id, 'erledigt'); // sofort
+  this.http
+    .patch(`/api/tickets/${id}`, { status: 'erledigt' })
+    .subscribe({ error: () => this.setStatus(id, 'offen') });
+}
+```
+
+</div>
+</div>
+
+**Gleich:** Beide schicken denselben PATCH über `HttpClient`, beide halten den Server als Quelle. **Anders:** Links ändert sich die Anzeige erst nach der Antwort und einem zweiten Request. Rechts ändert sie sich sofort, und nur ein Fehler macht noch Arbeit. Der Grund: Links vertraut die App nur dem Server, rechts geht sie davon aus, dass der PATCH fast immer gelingt. `setStatus()` baut Schritt 3.
+
+<Stufe nr={2} />
+
+## Was beim optimistischen Update passiert
+
+Die Ressource ist **beschreibbar**: `WritableResource` (**stabil seit v22.0**) hat `set()` und `update()`, laut API-Doku Abkürzungen für `value.set` und `value.update`. Wichtig für den Ablauf:
+
+1. **Vorher:** Status `resolved`, `value()` ist die Liste vom letzten Load.
+2. **Während:** `update()` setzt die neue Liste sofort. Laut API-Doku wechselt die Ressource dabei in den Status **`local`**: Der Wert stammt jetzt aus der App. Es geht kein Request raus. Alle Komponenten, die `tickets()` lesen, rendern neu. Parallel läuft der PATCH.
+3. **Nachher, Erfolg:** Server und Anzeige stimmen überein. Es gibt nichts zu tun. Der Wert bleibt `local`, bis neue params kommen oder du `reload()` aufrufst ([Resource, Schritt 7](/angular/resource/#schritt-7-einen-favoriten-speichern)).
+4. **Nachher, Fehler:** Die App nimmt die Änderung zurück (**Rollback**) und sagt deutlich, was schiefging.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 186" role="img" aria-labelledby="ngstr-tl-title">
+    <title id="ngstr-tl-title">{"Zeitachse nach einem Klick auf Erledigt. Warten: Die Anzeige bleibt offen, bis der PATCH beantwortet und die Liste neu geladen ist, erst dann erledigt. Optimistisch mit Erfolg: sofort erledigt mit Status local, die Antwort ändert nichts. Optimistisch mit Fehler: sofort erledigt, bei der Antwort zurück auf offen mit einer Meldung."}</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11" fill="#1e1226">
+      <text x="8" y="14" fontWeight="700">{"Klick"}</text>
+      <text x="232" y="14" textAnchor="middle" fontWeight="700">{"Antwort PATCH"}</text>
+      <path d="M232 20 L232 176" stroke="#4a3a55" strokeWidth="1.2" strokeDasharray="4 3" />
+
+      <text x="8" y="38">{"Warten (pessimistisch)"}</text>
+      <rect x="8" y="44" width="282" height="22" rx="4" fill="#f3eef6" stroke="#8c7799" />
+      <text x="16" y="59" fontSize="10.5">{"offen, „speichert …“"}</text>
+      <rect x="290" y="44" width="62" height="22" rx="4" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="296" y="59" fontSize="10.5">{"erledigt"}</text>
+      <text x="238" y="80" fontSize="10" fill="#4a3a55">{"+ reload()"}</text>
+
+      <text x="8" y="100">{"Optimistisch, Erfolg"}</text>
+      <rect x="8" y="106" width="344" height="22" rx="4" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="16" y="121" fontSize="10.5">{"sofort erledigt (status: local)"}</text>
+
+      <text x="8" y="148">{"Optimistisch, Fehler"}</text>
+      <rect x="8" y="154" width="224" height="22" rx="4" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="16" y="169" fontSize="10.5">{"sofort erledigt"}</text>
+      <rect x="232" y="154" width="120" height="22" rx="4" fill="#fbe9df" stroke="#a8380b" />
+      <text x="238" y="169" fontSize="10.5">{"offen + Meldung"}</text>
+    </g>
+  </svg>
+  <figcaption>Optimistisch ändert sich die Anzeige beim Klick, pessimistisch erst nach PATCH und Neuladen.</figcaption>
+</figure>
+
+**Du** entscheidest, was sofort sichtbar wird, und schreibst den Rollback. **Angular** sorgt dafür, dass jede Komponente, die die Ressource liest, den neuen Wert sofort zeigt. Probier beide Strategien aus, auch mit einem Serverfehler:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <OptimistischPlayground />
+</div>
+
+<Stufe nr={3} />
+
+## Schritt 3: Rollback und Meldung
+
+Die vollständige Fassung im `TicketStore`:
+
+<div className="code-num">
+
+```ts
+readonly notice = signal<string | null>(null);
+
+close(id: number) {
+  this.setStatus(id, 'erledigt');
+  this.http.patch(`/api/tickets/${id}`, { status: 'erledigt' }).subscribe({
+    error: () => {
+      this.setStatus(id, 'offen');
+      this.notice.set(`Ticket ${id} konnte nicht geschlossen werden.`);
+    },
+  });
+}
+
+private setStatus(id: number, status: TicketStatus) {
+  if (!this.res.hasValue()) return;
+  this.res.update((list) =>
+    list.map((t) => (t.id === id ? { ...t, status } : t)));
+}
+```
+
+</div>
+
+- **Zeile 1:** Die Meldung ist **Client-State**: Sie existiert nur in der App. Die Seite zeigt sie in einer Live-Region an.
+- **Zeile 4:** Sofort sichtbar, Status `local`.
+- **Zeile 7:** Der Rollback nimmt **nur dieses Ticket** zurück, nicht die ganze Liste. Warum das zählt, zeigt der Fehler „Rollback mit Schnappschuss“ weiter unten.
+- **Zeile 14:** `update()` liest den aktuellen Wert, und `value()` wirft im Status `error`. Ohne Daten gibt es nichts zu ändern.
+- **Zeile 15–16:** Ein neues Array mit einem neuen Objekt, wie in State-Grundlagen.
+
+Wie die Meldung für Nutzer gestaltet sein sollte, steht in [Zurückrollen mit klarer Meldung](/performance/gefuehlte-performance/#zurückrollen-mit-klarer-meldung).
+
+## Schritt 4: Cache und Invalidierung
+
+Die Ressource lebt in einem Root-Service. Damit ist sie ein **Cache**: Header, Liste und Detailseite lesen dieselbe Kopie, und es gibt einen Request statt drei. Ein Cache wirft eine Frage auf: **Wann ist die Kopie zu alt?** Eine Kopie als veraltet behandeln und neu holen heißt **Invalidierung**.
+
+| Ereignis | Reaktion im Support-Tool |
+|---|---|
+| eigene Änderung gelungen | nichts, die Anzeige stimmt schon; oder `reload()`, um fremde Änderungen mitzunehmen |
+| Kollegin ändert parallel | Knopf „Aktualisieren“ mit `reload()` |
+| Filter oder Seite ändert sich | nichts: neue params laden von selbst |
+| Logout | Daten verwerfen, siehe unten |
+
+Den Logout löst die Request-Funktion selbst:
+
+<div className="code-num">
+
+```ts
+private readonly session = inject(Session);
+private readonly res = httpResource<Ticket[]>(() =>
+  this.session.user() ? '/api/tickets' : undefined);
+```
+
+</div>
+
+- **Zeile 3:** Ohne Nutzerin gibt die Funktion `undefined` zurück. Dann schickt die Ressource keinen Request, der Status ist `idle`, und `value()` liefert den `defaultValue`. Die alten Tickets sind weg. Beim nächsten Login kommt wieder eine URL, und die Ressource lädt neu.
+
+Eine Ressource ist kein globaler Cache: Zwei Komponenten mit eigener `httpResource()` schicken zwei Requests. Teilen geht nur über einen Service, der sie einmal hält. Stammdaten, die sich selten ändern, zeigt [API-Schicht, Schritt 6](/angular/api-schicht/#schritt-6-stammdaten-einmal-laden). Was der Browser selbst cacht, steht in [HTTP-Caching](/performance/http-caching/).
+
+## Wann optimistisch, wann warten?
+
+| Aktion | Strategie | Warum |
+|---|---|---|
+| Ticket schließen, Favorit | optimistisch | gelingt fast immer, lässt sich zurücknehmen |
+| Zahlung, Löschen ohne Papierkorb | warten | ein Rollback nach „hat geklappt“ richtet Schaden an |
+| Server prüft eine Regel (Kapazität, freie Plätze) | warten | die App kann den Ausgang nicht vorhersagen |
+| neues Ticket, ID vom Server | meist warten | ohne ID kann die App den Eintrag nicht sicher zuordnen |
+
+Pessimistisch ist **einfacher**: kein Rollback, keine überlappenden Änderungen. Fang damit an und wechsle dort zu optimistisch, wo die Wartezeit wirklich stört.
+
+## Wie viel State-Management?
+
+Die Frage „Service oder NgRx?“ kommt erst nach der Frage, welche Art State es ist. Für Server-State bringt die Ressource Laden, Fehler und `reload()` schon mit. Für den Rest:
+
+| Merkmal | Service mit Signals | [NgRx SignalStore](/angular/signal-store/) | [NgRx Store](/angular/ngrx-store/) |
+|---|---|---|---|
+| Aufbau | eigene Klasse, eigene Regeln | feste Bausteine wie `withState`, `withMethods` | Actions, Reducer, Selectors, Effects |
+| Asynchron | Ressource, `HttpClient` in Methoden | Methoden, `rxMethod` für Observables | Effects |
+| Nachvollziehbar | Intent-Methoden | wie Service, einheitlicher Aufbau | jede Änderung eine Action, Redux DevTools |
+| Aufwand | gering | eine Bibliothek lernen | am meisten Code |
+| Passt, wenn | die meisten Features | viele Stores gleich aufgebaut sein sollen | viele Features denselben State ändern |
+
+**Anzeichen für Overengineering:**
+
+- Drei Actions „laden, Erfolg, Fehler“ und ein Reducer für **eine** Liste, die nur eine Seite braucht.
+- UI-State wie eine aufgeklappte Karte im globalen Store.
+- Ein Service, der nur Aufrufe an einen anderen weiterreicht.
+
+Die Regel: Fang mit `signal()` und Ressource an. Steig um, wenn ein konkretes Problem da ist, nicht weil die App „mal groß werden könnte“. Das sind Faustregeln, keine feste Grenze.
+
+## Typische Fehler
+
+### Das Skeleton verdeckt die Liste bei jedem Neuladen
+
+<CodeCompare
+  lang="html"
+  stacked
+  badNote="isLoading() ist auch beim Neuladen true: die Liste verschwindet, Fehler und leer landen im @else"
+  goodNote="Skeleton nur ohne Daten, Fehler und leer mit eigenem Zweig"
+  bad={`@if (store.loading()) {
+  <app-ticket-skeleton />
+} @else {
+  <app-ticket-list [tickets]="store.tickets()" />
+}`}
+  good={`@if (store.loading() && !store.loaded()) {
+  <app-ticket-skeleton />
+} @else if (store.error()) { … }
+@else if (store.tickets().length === 0) { … }
+@else { <app-ticket-list [tickets]="store.tickets()" /> }`}
+/>
+
+**Folge:** Die Liste flackert bei jedem `reload()`, und ein Fehler sieht aus wie „keine Tickets“. **Richtig:** die vier Zustände aus Schritt 1.
+
+### Rollback mit Schnappschuss
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="before stammt von vor dem Klick: set(before) löscht auch parallele, schon gespeicherte Änderungen"
+  goodNote="nimmt nur die eigene Änderung zurück"
+  bad={`const before = this.res.value();
+this.setStatus(id, 'erledigt');
+this.http.patch(url, body).subscribe({
+  error: () => this.res.set(before),
+});`}
+  good={`this.setStatus(id, 'erledigt');
+this.http.patch(url, body).subscribe({
+  error: () => this.setStatus(id, 'offen'),
+});`}
+/>
+
+Jeder PATCH läuft eine Weile, Änderungen überlappen sich. **Folge:** Scheitert #101, nachdem #102 gespeichert wurde, ist #102 wieder offen, obwohl der Server „erledigt“ kennt. Die Anzeige bleibt falsch, bis jemand neu lädt. Zusätzlich wirft `value()` im Status `error`. Spiel den Ablauf durch:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <RollbackPlayground />
+</div>
+
+### Ladezustand von Hand nachgebaut
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="vergisst den Fehlerfall: loading bleibt true, der Spinner dreht für immer"
+  goodNote="Status, Fehler und Neuladen bringt die Ressource mit"
+  bad={`readonly loading = signal(false);
+readonly tickets = signal<Ticket[]>([]);
+load() {
+  this.loading.set(true);
+  this.http.get<Ticket[]>('/api/tickets').subscribe((list) => {
+    this.tickets.set(list);
+    this.loading.set(false);
+  });
+}`}
+  good={`private readonly res = httpResource<Ticket[]>(() => '/api/tickets');
+readonly loading = this.res.isLoading;
+readonly error = this.res.error;`}
+/>
+
+**Folge:** Ein Fehler lässt den Spinner stehen. Ruft jemand `load()` zweimal auf, laufen zwei Requests, und die zuletzt ankommende Antwort gewinnt, egal welcher Request zuerst gestartet wurde. **Richtig:** eine Ressource. Ein zweites `reload()` während des Ladens startet laut API-Doku keinen zweiten Load.
+
+<Stufe nr={4} />
+
+## Fortgeschritten
+
+- **Neuladen, während Änderungen laufen:** Ruft der Store nach jedem gelungenen PATCH `reload()` auf, kann die Antwort ein Ticket noch als offen zeigen, dessen PATCH gerade unterwegs ist. Es springt kurz zurück. Abhilfe: nur neu laden, wenn keine Änderung mehr aussteht, etwa mit einem Zähler offener PATCHes. Umgekehrt bricht laut Quellcode ein `update()` einen laufenden Load ab ([Resource, Schritt 7](/angular/resource/#schritt-7-einen-favoriten-speichern)).
+- **Bibliotheken für Server-State:** TanStack Query hat einen Angular-Adapter (`@tanstack/angular-query`, laut Doku ab Angular v20.1). Er übernimmt Caching, das Zusammenlegen gleicher Requests und Aktualisieren im Hintergrund. Das lohnt sich, wenn viele Seiten dieselben Daten mit eigenen Regeln für „veraltet“ brauchen.
+- **Klassisch:** Ältere Apps cachen mit `shareReplay(1)` in einem Service-Feld und halten State in einem `BehaviorSubject`. Optimistische Updates gehen dort genauso: erst `next()` mit dem neuen Stand, im `catchError` nur die eigene Änderung zurück. Siehe [API-Schicht, Schritt 6](/angular/api-schicht/#schritt-6-stammdaten-einmal-laden) und [Fehlerbehandlung in RxJS](/angular/rxjs-fehler-cleanup/).

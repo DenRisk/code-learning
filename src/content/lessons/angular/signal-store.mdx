@@ -1,0 +1,807 @@
+---
+title: 'NgRx SignalStore'
+navTitle: SignalStore
+topic: angular
+group: state
+summary: 'Ein Store aus festen Bausteinen auf Basis von Signals. Schritt für Schritt am Support-Tool mit Tickets: State mit withState, Abgeleitetes mit withComputed, Änderungen mit withMethods und patchState, Laden und Suchen mit rxMethod und withHooks, bereitgestellt in root oder pro Komponente. Dazu, was patchState() technisch vergleicht, warum der State geschützt ist und wann ein Service mit Signals oder NgRx Store besser passt. Geprüft Dezember 2026, NgRx 22 und Angular 22.3.'
+level: Fortgeschritten
+tags: [NgRx, SignalStore, patchState, rxMethod, State]
+cheatsheet:
+  - '`signalStore()` baut aus Bausteinen eine injizierbare Klasse: `withState` (Slices werden Signals), `withComputed` (Abgeleitetes), `withMethods` (Änderungen), `withHooks` (`onInit`, `onDestroy`). Jeder Baustein sieht nur, was **davor** steht.'
+  - 'Interview: Ändern nur mit `patchState(store, …)`: Teilobjekt oder Updater-Funktion, immer unveränderlich. `patchState()` setzt einen Slice nur, wenn der neue Wert eine andere Referenz hat. `push()` im Updater meldet darum nichts.'
+  - 'Der State ist standardmäßig geschützt (`protectedState`): `patchState()` von außen lehnt TypeScript ab. Komponenten rufen Methoden des Stores auf. Mitglieder mit `_` vorne sind privat.'
+  - 'Bereitstellen: `{ providedIn: ''root'' }` gibt eine Instanz für die App. Ohne diese Angabe ist der Store nirgends registriert: `providers: [TicketStore]` in einer Komponente bindet ihn an deren Lebensdauer. Weder noch: NG0201.'
+  - 'Interview: `rxMethod()` macht aus einer RxJS-Kette eine Methode. Ein Wert läuft einmal hindurch, ein Signal sofort und bei jeder Änderung. Fehler mit `tapResponse` in der inneren Kette abfangen, sonst ist die Methode tot.'
+  - 'Interview: Service mit Signals für ein Feature, SignalStore, wenn viele Stores gleich aufgebaut sein sollen, NgRx Store, wenn viele Features denselben State über Actions ändern. Für reinen Server-State reicht oft `httpResource()`.'
+notes:
+  - point: '**NgRx SignalStore** (`@ngrx/signals`, stabil seit NgRx 18) ist ein Store aus festen Bausteinen auf Basis von Signals.'
+    explain: 'Er macht das Muster „Service mit Signals“ zur festen Form: `withState` für Zustand, `withComputed` für Abgeleitetes, `withMethods` für Änderungen, `withHooks` für Start und Ende. So sieht jeder Store im Team gleich aus. NgRx 22 setzt Angular 22 voraus.'
+    code:
+      lang: ts
+      code: |
+        export const TicketStore = signalStore(
+          { providedIn: 'root' },
+          withState(initialState),
+          withComputed(/* … */),
+          withMethods(/* … */),
+          withHooks(/* … */),
+        );
+  - point: '`withState()` legt für jeden Slice des State ein Signal an: `store.tickets()`, `store.query()`.'
+    explain: 'Der State ist ein einfaches Objekt, jeder Schlüssel ist ein Slice. `signalStore()` gibt eine Klasse zurück, die du wie einen Service per `inject()` holst. Verschachtelte Objekte werden zu einem `DeepSignal`: `store.filter.status()`.'
+    code:
+      lang: ts
+      code: |
+        type TicketState = {
+          tickets: Ticket[];
+          query: string;
+          loading: boolean;
+          error: string | null;
+        };
+        // store.tickets(), store.query() …
+  - point: '`withComputed()` leitet Werte ab. Die Funktion bekommt alles, was die Bausteine davor angelegt haben.'
+    explain: 'Sie läuft im Injection Context und gibt ein Objekt mit `computed()`-Signals zurück. Steht `withComputed` vor `withState`, kennt es `tickets` nicht, und TypeScript meldet einen Fehler. Wie im Service gilt: berechnen, nicht speichern.'
+    code:
+      lang: ts
+      code: |
+        withComputed(({ tickets }) => ({
+          openCount: computed(() =>
+            tickets()
+              .filter((t) => t.status === 'offen')
+              .length),
+        })),
+  - point: '`withMethods()` enthält die Intent-Methoden. Sie ändern den State mit `patchState(store, …)`.'
+    explain: '`patchState()` nimmt ein Teilobjekt oder eine Updater-Funktion, die den aktuellen State bekommt. Andere Slices bleiben, wie sie sind. Updater müssen laut NgRx-Guide unveränderlich arbeiten: neue Arrays, neue Objekte.'
+    code:
+      lang: ts
+      code: |
+        close(id: number): void {
+          patchState(store, (state) => ({
+            tickets: state.tickets.map((t) =>
+              t.id === id
+                ? { ...t, status: 'erledigt' } : t),
+          }));
+        },
+        setQuery(query: string): void {
+          patchState(store, { query });
+        },
+  - point: '`patchState()` setzt einen Slice nur, wenn der neue Wert eine andere Referenz hat. `push()` im Updater meldet nichts.'
+    explain: 'Jeder Slice ist ein eigenes Signal (Interna, Stand NgRx 22). Gibt der Updater dasselbe Array zurück, wird nichts gesetzt: `openCount()` und das Template bleiben beim alten Stand, obwohl das Ticket im Array steckt.'
+    code:
+      lang: ts
+      code: |
+        // falsch: gleiche Referenz
+        patchState(store, (s) => {
+          s.tickets.push(t);
+          return { tickets: s.tickets };
+        });
+        // richtig: neues Array
+        patchState(store, (s) => ({
+          tickets: [...s.tickets, t],
+        }));
+  - point: 'Der State ist standardmäßig geschützt (`protectedState`): `patchState()` von außen lehnt TypeScript ab.'
+    explain: 'Komponenten ändern den State nur über Methoden des Stores. `{ protectedState: false }` hebt den Schutz auf, der Guide empfiehlt ihn aber. Slices, Computeds und Methoden mit `_` vorne sind privat und von außen nicht erreichbar.'
+    code:
+      lang: ts
+      code: |
+        // in einer Komponente
+        this.store.close(101); // ok
+        patchState(this.store, { tickets: [] });
+        // Fehler: State ist geschützt
+  - point: '`{ providedIn: ''root'' }` gibt eine Instanz für die App. Ohne diese Angabe ist ein SignalStore nirgends registriert.'
+    explain: 'Dann braucht er einen Eintrag in `providers` einer Komponente oder Route. In einer Komponente lebt er so lange wie sie: `onDestroy` läuft, `rxMethod` hört auf. Fehlt beides, kommt NG0201 beim ersten `inject()`, nicht beim Build.'
+    code:
+      lang: ts
+      code: |
+        @Component({
+          // …
+          providers: [DraftStore],
+        })
+        export class TicketDetail {
+          readonly store = inject(DraftStore);
+        }
+  - point: '`rxMethod()` aus `@ngrx/signals/rxjs-interop` macht aus einer RxJS-Kette eine Methode des Stores.'
+    explain: 'Sie nimmt einen Wert, ein Signal oder ein Observable. `switchMap` bricht die alte Suche ab. `tapResponse` aus `@ngrx/operators` behandelt Erfolg, Fehler und Ende in der inneren Kette.'
+    code:
+      lang: ts
+      code: |
+        search: rxMethod<string>(pipe(
+          debounceTime(300),
+          switchMap((query) =>
+            api.search(query).pipe(tapResponse({
+              next: (tickets) =>
+                patchState(store, { tickets }),
+              error: () => patchState(store,
+                { error: 'Suche fehlgeschlagen' }),
+            }))),
+        )),
+  - point: 'Mit einem Wert läuft eine `rxMethod` einmal, mit einem Signal sofort und danach bei jeder Änderung.'
+    explain: '`store.search(store.query())` übergibt den aktuellen Wert, spätere Änderungen hört die Methode nicht. `store.search(store.query)` übergibt das Signal. Dann reicht in der Komponente `store.setQuery(text)`, die Suche läuft von selbst.'
+    code:
+      lang: ts
+      code: |
+        withHooks({
+          onInit(store) {
+            store.search(store.query); // Signal
+          },
+        }),
+  - point: 'Ein Fehler ohne `tapResponse` in der inneren Kette beendet die `rxMethod`. Danach verpufft jeder Aufruf.'
+    explain: 'Eine `rxMethod` hat genau ein Abo auf ihre Kette. Wirft ein Request in `switchMap` einen Fehler, endet dieses Abo. Nach einem 500 sucht die App nie wieder, ohne Meldung.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Fehler beendet die Kette
+        search: rxMethod<string>(pipe(
+          switchMap((q) => api.search(q)),
+          tap((tickets) =>
+            patchState(store, { tickets })),
+        )),
+  - point: 'Service mit Signals, SignalStore oder NgRx Store: Ein Store-Framework löst Organisationsprobleme, nicht das Teilen von Daten.'
+    explain: 'Ein Service mit Signals reicht für ein Feature. SignalStore passt, wenn viele Stores gleich aufgebaut sein sollen. NgRx Store passt, wenn viele Features denselben State ändern und jede Änderung als Action nachvollziehbar sein soll. Für reinen Server-State reicht oft `httpResource()`.'
+    code:
+      lang: text
+      code: |
+        ein Feature          → Service mit Signals
+        viele gleiche Stores → NgRx SignalStore
+        Actions, viele Features → NgRx Store
+        nur Serverdaten lesen → httpResource()
+terms:
+  - { term: 'SignalStore', definition: 'Ein Store aus dem Paket `@ngrx/signals`. `signalStore()` baut aus Bausteinen (Features) eine injizierbare Klasse mit State-Signals, Computeds und Methoden.' }
+  - { term: 'Slice', definition: 'Ein Schlüssel im State-Objekt, etwa `tickets` oder `query`. Für jeden Slice legt `withState` ein Signal an.' }
+  - { term: 'Feature (Baustein)', definition: 'Eine Funktion wie `withState`, `withComputed`, `withMethods` oder `withHooks`, die den Store erweitert. Die Reihenfolge zählt: Jedes Feature sieht nur, was davor steht.' }
+  - { term: 'patchState()', definition: 'Die Funktion, die den State eines SignalStore ändert. Sie nimmt Teilobjekte oder Updater-Funktionen und setzt nur Slices mit neuer Referenz.' }
+  - { term: 'Updater', definition: 'Eine Funktion, die den aktuellen State bekommt und die geänderten Slices als neues Objekt zurückgibt. Sie darf den State nicht verändern.' }
+  - { term: 'rxMethod()', definition: 'Macht aus einer RxJS-Kette eine Methode. Sie nimmt einen Wert, ein Signal oder ein Observable und räumt ihr Abo auf, wenn ihr Injector zerstört wird.' }
+  - { term: 'protectedState', definition: 'Option von `signalStore()`, standardmäßig an. Dann darf nur der Store selbst `patchState()` auf seinen State anwenden.' }
+related:
+  - angular/state-grundlagen
+  - angular/ngrx-store
+  - angular/state-strategie
+  - angular/signals-grundlagen
+  - angular/signals-und-rxjs
+  - angular/higher-order-mapping
+  - angular/injector-hierarchie
+  - angular/api-schicht
+  - angular/resource
+interview:
+  - question: 'Was ist NgRx SignalStore, und woraus besteht ein Store?'
+    level: leicht
+    kind: Definition
+    short: |
+      SignalStore ist die Signal-basierte State-Lösung von NgRx im Paket `@ngrx/signals`. `signalStore()` baut aus Bausteinen eine injizierbare Klasse: `withState` legt für jeden Slice ein Signal an, `withComputed` leitet Werte ab, `withMethods` enthält die Methoden, die mit `patchState()` ändern, und `withHooks` reagiert auf Erstellen und Zerstören. Die Komponente holt den Store per `inject()` und liest Signals.
+    detail: |
+      Die Reihenfolge der Bausteine zählt: Jeder bekommt nur, was davor steht, und erweitert den Typ des Stores. Der State ist standardmäßig geschützt. Von außen gibt es kein `patchState()`, nur die Methoden des Stores.
+
+      Bereitgestellt wird der Store mit `{ providedIn: 'root' }` oder über `providers` einer Komponente oder Route. Ohne beides ist er nirgends registriert.
+    pitfalls:
+      - 'Zu glauben, `signalStore()` gebe ein fertiges Objekt zurück. Es gibt eine Klasse zurück, die Instanz entsteht erst durch DI.'
+  - question: 'Was ist hier falsch? Nach „Ticket melden“ zeigt der Header weiter die alte Zahl.'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        withMethods((store) => ({
+          add(ticket: Ticket): void {
+            patchState(store, (state) => {
+              state.tickets.push(ticket);
+              return { tickets: state.tickets };
+            });
+          },
+        })),
+    short: |
+      Der Updater verändert das vorhandene Array und gibt dieselbe Referenz zurück. `patchState()` setzt einen Slice nur, wenn sich die Referenz ändert. Das Signal `tickets` meldet also nichts, `openCount` rechnet nicht neu, das Template bleibt alt. Richtig ist ein neues Array: `tickets: [...state.tickets, ticket]`.
+    detail: |
+      Laut NgRx-Guide müssen Updater unveränderlich arbeiten. Im Quellcode (Stand NgRx 22) vergleicht `patchState()` jeden Slice mit `!==` und ruft nur bei einer neuen Referenz `set()` auf dem Signal des Slices auf.
+
+      Gefährlich ist, dass der Fehler halb sichtbar ist: Das Ticket steckt im Array. Rendert die Komponente aus einem anderen Grund neu, taucht es plötzlich auf.
+    pitfalls:
+      - 'Zu glauben, `patchState()` erkenne Änderungen im Inneren eines Arrays.'
+  - question: 'Wann nimmst du einen Service mit Signals, wann SignalStore, wann NgRx Store?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Ein Service mit Signals reicht für ein Feature und ein Team, das die Regeln einhält: private Signals, `computed()`, Intent-Methoden. SignalStore lohnt sich, wenn viele Stores gleich aufgebaut sein sollen: Er gibt feste Bausteine, geschützten State und `rxMethod` für Asynchrones. NgRx Store nehme ich, wenn viele Features denselben State ändern und jede Änderung als Action nachvollziehbar sein soll.
+    detail: |
+      Alle drei lösen dasselbe Grundproblem: eine Quelle, nur lesbar nach außen. Der Unterschied liegt in Struktur und Preis. SignalStore braucht wenig mehr Code als ein Service, NgRx Store deutlich mehr mit Actions, Reducern, Selectors und Effects.
+
+      Für Server-State, der nur gelesen wird, reicht oft `httpResource()` ganz ohne Store.
+    pitfalls:
+      - 'Einen Store einzuführen, nur um Daten zwischen zwei Komponenten zu teilen. Das kann ein Service.'
+  - question: 'Was passiert, wenn du einer rxMethod ein Signal statt eines Werts übergibst?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Mit einem Wert läuft die Kette einmal. Mit einem Signal läuft sie sofort mit dem aktuellen Wert und danach bei jeder Änderung erneut. So kann `onInit` einmal `store.search(store.query)` aufrufen, und jede neue Suche läuft automatisch. Die Komponente ruft nur noch `store.setQuery(text)` auf.
+    detail: |
+      Intern hat eine `rxMethod` ein Abo auf ihre Kette. Ein Signal beobachtet sie mit einem `effect()` und schickt jeden neuen Wert hinein (Interna, Stand NgRx 22). Wird der Injector zerstört, endet das Abo automatisch.
+
+      Weil es nur ein Abo gibt, beendet ein Fehler die ganze Methode. Darum gehört `tapResponse` in die innere Kette, etwa in `switchMap`.
+    pitfalls:
+      - '`store.search(store.query())` zu schreiben und sich zu wundern, dass spätere Suchen nichts tun.'
+      - 'Den Fehler am Ende der äußeren Kette abzufangen. Dann ist die Kette trotzdem beendet.'
+  - question: 'Ein SignalStore soll den Entwurf im Ticket-Detail halten. Wo stellst du ihn bereit?'
+    level: mittel
+    kind: Architektur
+    short: |
+      In `providers` der Detail-Komponente. Dann hat jede Detail-Ansicht ihren eigenen Store, ihre Kinder teilen ihn, und er endet mit der Komponente: `onDestroy` läuft, `rxMethod`-Abos enden. Mit `providedIn: 'root'` würde der Entwurf das Schließen überleben und in der nächsten Ansicht wieder auftauchen.
+    detail: |
+      Laut NgRx-Guide ist ein Store auf Komponentenebene an deren Lebenszyklus gebunden und eignet sich für lokalen State. Ein Store in root ist eine Instanz für die ganze App.
+
+      Ein Root-Store, der zusätzlich in `providers` steht, ergibt zwei Instanzen. Dann liest eine Komponente einen anderen Store als die andere.
+    pitfalls:
+      - 'Alles in root zu legen, auch State, der nur einer Ansicht gehört.'
+exercises:
+  - title: 'Ergänzen: Ticket wieder öffnen'
+    difficulty: Grundlagen
+    task: |
+      Der `TicketStore` hat `close(id)`. Ergänze eine Methode `reopen(id)`, die den Status wieder auf `'offen'` setzt. `openCount` soll danach stimmen.
+    start:
+      lang: ts
+      code: |
+        withMethods((store) => ({
+          close(id: number): void {
+            patchState(store, (state) => ({
+              tickets: state.tickets.map((t) =>
+                t.id === id ? { ...t, status: 'erledigt' } : t),
+            }));
+          },
+          // reopen(id) = ?
+        })),
+    goal: 'Nach `store.reopen(103)` ist Ticket 103 offen, und `openCount()` ist um eins größer.'
+    hint: 'Wie `close()`, nur mit anderem Status. Neues Array, neues Objekt.'
+    solution:
+      lang: ts
+      code: |
+        reopen(id: number): void {
+          patchState(store, (state) => ({
+            tickets: state.tickets.map((t) =>
+              t.id === id ? { ...t, status: 'offen' } : t),
+          }));
+        },
+    explanation: |
+      `map()` erzeugt ein neues Array, der Spread ein neues Objekt für das geänderte Ticket. `patchState()` sieht eine neue Referenz und setzt den Slice `tickets`. `openCount` liest `tickets()` und rechnet beim nächsten Lesen neu. Einen Zähler musst du nicht anfassen.
+  - title: 'Fehler finden: Die Suche stirbt'
+    difficulty: Fortgeschritten
+    task: |
+      Die Suche funktioniert, bis der Server einmal mit 500 antwortet. Danach passiert bei jeder Eingabe nichts mehr, ohne Fehlermeldung. Finde die Ursache und repariere die Methode.
+    start:
+      lang: ts
+      code: |
+        search: rxMethod<string>(
+          pipe(
+            debounceTime(300),
+            switchMap((query) => api.search(query)),
+            tap((tickets) => patchState(store, { tickets })),
+          ),
+        ),
+    goal: 'Nach einem Fehler zeigt der Store eine Meldung, und die nächste Suche läuft wieder.'
+    hint: 'Eine `rxMethod` hat genau ein Abo auf ihre Kette. Wo endet es bei einem Fehler?'
+    solution:
+      lang: ts
+      code: |
+        search: rxMethod<string>(
+          pipe(
+            debounceTime(300),
+            switchMap((query) =>
+              api.search(query).pipe(
+                tapResponse({
+                  next: (tickets) => patchState(store, { tickets }),
+                  error: () =>
+                    patchState(store, { error: 'Suche fehlgeschlagen' }),
+                }),
+              ),
+            ),
+          ),
+        ),
+    explanation: |
+      Der Fehler des Requests läuft ungebremst in die äußere Kette und beendet das einzige Abo der `rxMethod`. Alle weiteren Aufrufe schicken Werte in ein Subject, das niemand mehr hört. `tapResponse` in der inneren Kette fängt den Fehler pro Request ab. Die äußere Kette läuft weiter, die nächste Suche funktioniert.
+  - title: 'Entscheiden und bauen: Entwurf im Detail-Panel'
+    difficulty: Herausforderung
+    task: |
+      Das Ticket-Detail bekommt einen Kommentar-Entwurf. Er soll verschwinden, wenn das Panel geschlossen wird, und zwei offene Panels sollen sich nicht stören. Schreib einen `DraftStore` mit dem Slice `text` und einer Methode `setText()`, und stell ihn passend bereit.
+    goal: 'Jedes Panel hat seinen eigenen Entwurf, und er endet mit dem Panel.'
+    hint: 'Welcher Ort gibt eine Instanz pro Komponente? Dann gehört `providedIn` nicht in die Definition.'
+    solution:
+      lang: ts
+      code: |
+        export const DraftStore = signalStore(
+          withState({ text: '' }),
+          withMethods((store) => ({
+            setText(text: string): void {
+              patchState(store, { text });
+            },
+          })),
+        );
+
+        @Component({
+          selector: 'app-ticket-detail',
+          providers: [DraftStore],
+          template: `<textarea [value]="draft.text()"
+            (input)="draft.setText($any($event.target).value)"></textarea>`,
+        })
+        export class TicketDetail {
+          protected readonly draft = inject(DraftStore);
+        }
+    explanation: |
+      Ohne `providedIn` ist der Store nirgends registriert. `providers: [DraftStore]` gibt jeder Detail-Komponente eine eigene Instanz, die mit ihr zerstört wird. In root würde der Entwurf das Schließen überleben und beide Panels teilten denselben Text.
+quiz:
+  - question: 'Der Updater nutzt `push()`. Was zeigt das Template danach? Vorher waren 3 Tickets offen.'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        patchState(store, (s) => {
+          s.tickets.push({ id: 105, status: 'offen' });
+          return { tickets: s.tickets };
+        });
+        // Template: {{ store.openCount() }} offen
+    options:
+      - '4 offen'
+      - '3 offen'
+      - 'Einen Fehler zur Laufzeit'
+      - 'Erst 3, nach dem nächsten Tick 4'
+    answer: 1
+    explanation: |
+      3 offen. `patchState()` vergleicht pro Slice die Referenz. Das Array ist dasselbe, also wird `tickets` nicht gesetzt, und `openCount` bleibt bei seinem gemerkten Wert. Hinter „4“ steckt die Annahme, `patchState()` schaue in das Array hinein. Hinter „nach dem nächsten Tick“: Ohne Meldung des Signals gibt es keinen Grund, neu zu rechnen.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        export const TicketStore = signalStore(
+          withState(initialState),
+        );
+
+        @Component({ selector: 'app-ticket-list', template: '…' })
+        export class TicketList {
+          readonly store = inject(TicketStore);
+        }
+    options:
+      - 'Nichts, ein SignalStore ist automatisch in root'
+      - 'Der Store ist nirgends bereitgestellt: NG0201 beim inject()'
+      - '`inject()` funktioniert nicht mit SignalStore'
+      - '`withState` braucht ein Array'
+    answer: 1
+    explanation: |
+      Laut NgRx-Guide ist ein SignalStore standardmäßig bei keinem Injector registriert. Es fehlt `{ providedIn: 'root' }` oder `providers: [TicketStore]`. Der Fehler NG0201 kommt erst zur Laufzeit beim `inject()`, nicht beim Build. `inject()` ist der normale Weg, und der State muss ein Objekt sein, kein Array.
+  - question: '`onInit` ruft `store.search(store.query)` auf. Später ändert die Nutzerin die Suche zweimal, jeweils nach ein paar Sekunden. Wie viele Werte schickt die `rxMethod` insgesamt in ihre Kette?'
+    kind: Vorhersage
+    options:
+      - 'Einen'
+      - 'Zwei'
+      - 'Drei'
+      - 'Keinen, bis jemand search() erneut aufruft'
+    answer: 2
+    explanation: |
+      Drei. Ohne Klammern bekommt `search()` das Signal: Der Startwert läuft sofort hinein, danach jede Änderung. „Einen“ wäre richtig bei `store.search(store.query())`, also mit einem Wert. Die Sekunden Abstand zählen: Ein `effect()` beobachtet das Signal, zwei Änderungen direkt hintereinander kämen nur als ein Wert an.
+  - question: 'Eine Komponente schreibt `patchState(this.store, { query: ''x'' })`. Was passiert bei einem Store mit Standard-Einstellungen?'
+    options:
+      - 'Der State wird geändert'
+      - 'TypeScript meldet einen Fehler, weil der State geschützt ist'
+      - 'Es gibt eine Warnung zur Laufzeit, der State bleibt'
+      - 'Nur `query` wird geändert, andere Slices werden gelöscht'
+    answer: 1
+    explanation: |
+      `protectedState` ist standardmäßig an. Dann hat der Store nach außen keinen schreibbaren Typ, und `patchState()` lässt sich nicht aufrufen. Änderungen gehen über Methoden wie `setQuery()`. `patchState()` löscht nie andere Slices: Es übernimmt nur die genannten.
+  - question: 'Warum meldet TypeScript hier, dass `tickets` nicht existiert?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        export const TicketStore = signalStore(
+          withComputed(({ tickets }) => ({
+            openCount: computed(() => tickets().length),
+          })),
+          withState(initialState),
+        );
+    options:
+      - 'Weil `withComputed` nur Methoden kennt'
+      - 'Weil jeder Baustein nur sieht, was davor steht'
+      - 'Weil `computed()` aus `@ngrx/signals` importiert werden muss'
+      - 'Weil Slices immer mit `_` beginnen'
+    answer: 1
+    explanation: |
+      Die Bausteine werden der Reihe nach angewendet. `withComputed` steht vor `withState`, also gibt es `tickets` noch nicht. Richtig ist `withState` zuerst. `computed()` kommt aus `@angular/core`, und `_` macht ein Mitglied privat, ist aber keine Pflicht.
+  - question: 'Was legt `withEntities<Ticket>()` an? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - 'Den State-Slice `ids`'
+      - 'Den State-Slice `entityMap`'
+      - 'Das Computed `entities`'
+      - 'Eine Methode `load()`'
+    answer: [0, 1, 2]
+    explanation: |
+      Laut NgRx-Guide sind `ids` und `entityMap` State-Slices, `entities` ist ein Computed. Methoden legt `withEntities` nicht an: Geändert wird mit Updatern wie `setAllEntities()` oder `updateEntity()` in `patchState()`.
+sources:
+  - { title: 'NgRx: SignalStore', url: 'https://ngrx.io/guide/signals/signal-store' }
+  - { title: 'NgRx: SignalState (patchState, Updater)', url: 'https://ngrx.io/guide/signals/signal-state' }
+  - { title: 'NgRx: Lifecycle Hooks (withHooks)', url: 'https://ngrx.io/guide/signals/signal-store/lifecycle-hooks' }
+  - { title: 'NgRx: RxJS Integration (rxMethod)', url: 'https://ngrx.io/guide/signals/rxjs-integration' }
+  - { title: 'NgRx: Private Store Members', url: 'https://ngrx.io/guide/signals/signal-store/private-store-members' }
+  - { title: 'NgRx: Entity Management', url: 'https://ngrx.io/guide/signals/signal-store/entity-management' }
+  - { title: 'NgRx: Custom Store Features', url: 'https://ngrx.io/guide/signals/signal-store/custom-store-features' }
+  - { title: 'NgRx: Events', url: 'https://ngrx.io/guide/signals/signal-store/events' }
+  - { title: 'NgRx-Quellcode: patchState (state-source.ts)', url: 'https://github.com/ngrx/platform/blob/main/modules/signals/src/state-source.ts' }
+  - { title: 'Angular: NG0201 No provider found', url: 'https://angular.dev/errors/NG0201' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Stufe from '@/components/site/Stufe';
+import { PatchStatePlayground, RxMethodPlayground } from '@/components/react/demos/angular/SignalStorePlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+**NgRx SignalStore** ist ein Store aus festen Bausteinen, gebaut auf Angular Signals. Er steckt im Paket `@ngrx/signals`, **stabil seit NgRx 18**. NgRx 22 setzt Angular 22 voraus. Geprüft Dezember 2026, NgRx 22 und Angular 22.3.
+
+Das Beispiel ist das **Support-Tool** aus [State-Grundlagen](/angular/state-grundlagen/). Dort hält ein Service mit Signals die Tickets: privates Signal, `asReadonly()`, `computed()`, Intent-Methoden. Das funktioniert. Aber die Regeln sind nur Absprache: Jeder Store im Team sieht etwas anders aus, und Laden, Fehler und Suche baut jeder neu.
+
+SignalStore macht aus dem Muster feste Bausteine: `withState` für den Zustand, `withComputed` für Abgeleitetes, `withMethods` für Änderungen, `withHooks` für Start und Ende.
+
+## Schritt 1: Der Store bekommt State
+
+<div className="code-num">
+
+```ts
+import { signalStore, withState } from '@ngrx/signals';
+
+type TicketState = {
+  tickets: Ticket[];
+  query: string;
+  loading: boolean;
+  error: string | null;
+};
+
+const initialState: TicketState = { tickets: [], query: '', loading: false, error: null };
+
+export const TicketStore = signalStore(
+  { providedIn: 'root' },
+  withState(initialState),
+);
+```
+
+</div>
+
+- **Zeile 3–8:** Der State ist ein einfaches Objekt. Jeder Schlüssel heißt **Slice** (Teil des State).
+- **Zeile 12:** `signalStore()` nimmt Bausteine (Features) und gibt eine **injizierbare Klasse** zurück, kein fertiges Objekt. Die Instanz entsteht wie bei jedem Service durch Dependency Injection.
+- **Zeile 13:** `providedIn: 'root'`: eine Instanz für die App. Ohne diese Angabe ist der Store nirgends registriert, mehr in Schritt 4.
+- **Zeile 14:** Für jeden Slice entsteht ein Signal: `store.tickets()`, `store.query()`, `store.loading()`, `store.error()`.
+
+Verschachtelte Objekte werden zu einem `DeepSignal`. Bei `filter: { status: 'offen' }` liest du `store.filter()` oder direkt `store.filter.status()`.
+
+## Schritt 2: Abgeleitetes mit withComputed
+
+<div className="code-num">
+
+```ts
+export const TicketStore = signalStore(
+  { providedIn: 'root' },
+  withState(initialState),
+  withComputed(({ tickets }) => ({ // neu
+    openCount: computed(() => tickets().filter((t) => t.status === 'offen').length),
+  })),
+);
+```
+
+</div>
+
+- **Zeile 4:** Die Funktion bekommt alles, was die Bausteine **davor** angelegt haben, hier das Signal `tickets`. Sie läuft im Injection Context, `inject()` ist dort erlaubt.
+- **Zeile 5:** Ein normales `computed()` aus `@angular/core`. Laut Guide darfst du auch nur die Funktion schreiben, SignalStore wickelt sie dann selbst in `computed()` ein.
+
+Die Regel aus State-Grundlagen bleibt: Abgeleitetes wird berechnet, nicht gespeichert.
+
+## Schritt 3: Ändern mit withMethods und patchState
+
+<div className="code-num">
+
+```ts
+withMethods((store) => ({ // neu, nach withComputed
+  close(id: number): void {
+    patchState(store, (state) => ({
+      tickets: state.tickets.map((t) => (t.id === id ? { ...t, status: 'erledigt' } : t)),
+    }));
+  },
+  setQuery(query: string): void {
+    patchState(store, { query });
+  },
+})),
+```
+
+</div>
+
+- **Zeile 1:** `store` enthält State, Computeds und Methoden der Bausteine davor.
+- **Zeile 3:** `patchState()` ändert den State. Hier mit einem **Updater**: Er bekommt den aktuellen State und gibt die geänderten Slices zurück.
+- **Zeile 4:** Ein neues Array, ein neues Objekt für das geschlossene Ticket. Laut Guide müssen Updater unveränderlich (immutable) arbeiten.
+- **Zeile 8:** Ein Teilobjekt reicht, wenn der neue Wert nicht vom alten abhängt. Andere Slices bleiben, wie sie sind.
+
+Vereinfacht: `close()` ändert nur den lokalen State. Wie Speichern auf dem Server dazukommt, steht in [State-Strategie](/angular/state-strategie/). Neben dem bekannten Service sieht der Store so aus:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Service mit Signals</span></p>
+
+```ts
+@Service()
+export class TicketStore {
+  private readonly _tickets = signal<Ticket[]>([]);
+  readonly tickets = this._tickets.asReadonly();
+  readonly openCount = computed(() => /* … */);
+  close(id: number) {
+    this._tickets.update((list) => /* … */);
+  }
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>SignalStore</span></p>
+
+```ts
+export const TicketStore = signalStore(
+  { providedIn: 'root' },
+  withState(initialState),
+  withComputed(({ tickets }) => ({
+    openCount: computed(() => /* … */),
+  })),
+  withMethods((store) => ({
+    close(id: number) { patchState(store, /* … */); },
+  })),
+);
+```
+
+</div>
+</div>
+
+**Gleich** ist das Muster: eine Quelle, nach außen nur lesbar, abgeleitete Werte, Intent-Methoden. **Anders** ist, wer die Regeln durchsetzt. Im Service schützen `private` und `asReadonly()`, wenn jemand daran denkt. Im SignalStore ist der State von außen standardmäßig geschützt, und jeder Store hat denselben Aufbau. Der Preis: eine Bibliothek und Funktionen statt einer Klasse.
+
+## Schritt 4: Bereitstellen und lesen
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-ticket-list',
+  template: `
+    <h2>{{ store.openCount() }} offen</h2>
+    @for (t of store.tickets(); track t.id) {
+      <app-ticket-row [ticket]="t" (closed)="store.close($event)" />
+    }
+  `,
+})
+export class TicketList {
+  protected readonly store = inject(TicketStore);
+}
+```
+
+</div>
+
+- **Zeile 11:** `inject()` wie bei jedem Service. Wegen `providedIn: 'root'` bekommen Header und Liste dieselbe Instanz.
+- **Zeile 4–5:** Slices und Computeds sind Signals, gelesen wird mit `()`. Ändert sich `tickets`, aktualisiert Angular genau die Templates, die es lesen.
+- **Zeile 6:** Methoden ruft die Komponente direkt auf. Sie sagt, was passiert ist. Wie sich der State ändert, weiß nur der Store.
+
+<Stufe nr={2} />
+
+## Was signalStore() zusammenbaut
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 300" role="img" aria-labelledby="ngss-build-title">
+    <title id="ngss-build-title">{"Aufbau des TicketStore. signalStore wendet vier Bausteine der Reihe nach an. withState legt die Slices tickets, query, loading und error als Signals an. withComputed liest tickets und legt openCount an. withMethods sieht alles davor und legt close, setQuery und search an. withHooks ruft in onInit search auf. Heraus kommt eine Klasse TicketStore, die Komponenten per inject holen."}</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#1e1226">
+      <rect x="4" y="4" width="352" height="28" rx="8" fill="#fdf0d5" stroke="#b26a00" strokeWidth="1.5" />
+      <text x="14" y="22" fontFamily="ui-monospace, monospace" fontSize="11">{"signalStore({ providedIn: 'root' },"}</text>
+
+      <rect x="4" y="44" width="352" height="42" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="61" fontFamily="ui-monospace, monospace" fontSize="11" fontWeight="700">{"1  withState(initialState)"}</text>
+      <text x="14" y="78" fontSize="10.5">{"Slices als Signals: tickets, query, loading, error"}</text>
+
+      <rect x="4" y="100" width="352" height="42" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="117" fontFamily="ui-monospace, monospace" fontSize="11" fontWeight="700">{"2  withComputed(…)"}</text>
+      <text x="14" y="134" fontSize="10.5">{"liest tickets → openCount"}</text>
+
+      <rect x="4" y="156" width="352" height="42" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="173" fontFamily="ui-monospace, monospace" fontSize="11" fontWeight="700">{"3  withMethods(…)"}</text>
+      <text x="14" y="190" fontSize="10.5">{"sieht 1 und 2 → close, setQuery, search"}</text>
+
+      <rect x="4" y="212" width="352" height="42" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="229" fontFamily="ui-monospace, monospace" fontSize="11" fontWeight="700">{"4  withHooks(…)"}</text>
+      <text x="14" y="246" fontSize="10.5">{"sieht 1 bis 3 → onInit: search(query)"}</text>
+
+      <rect x="4" y="266" width="352" height="30" rx="8" fill="#e3f4ee" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="14" y="285" fontFamily="ui-monospace, monospace" fontSize="11">{") → class TicketStore → inject()"}</text>
+
+      <g stroke="#0e5c4b" strokeWidth="1.6" fill="none">
+        <path d="M330 86 L330 98" markerEnd="url(#ngss-arr)" />
+        <path d="M330 142 L330 154" markerEnd="url(#ngss-arr)" />
+        <path d="M330 198 L330 210" markerEnd="url(#ngss-arr)" />
+        <path d="M330 254 L330 264" markerEnd="url(#ngss-arr)" />
+      </g>
+    </g>
+    <defs>
+      <marker id="ngss-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" /></marker>
+    </defs>
+  </svg>
+  <figcaption>Die Bausteine laufen der Reihe nach. Jeder bekommt nur, was davor angelegt wurde.</figcaption>
+</figure>
+
+**Vorher, beim Kompilieren:** Jeder Baustein erweitert den Typ des Stores. Darum kennt `withComputed` nur, was davor steht. Schreibst du es vor `withState`, meldet TypeScript, dass `tickets` nicht existiert.
+
+**Während, beim ersten `inject()`:** Angular erstellt die Instanz. Die Bausteine laufen der Reihe nach im Injection Context, zuletzt `onInit` aus `withHooks`.
+
+**Danach, bei jeder Änderung:** Jeder Slice ist ein eigenes Signal. `patchState()` vergleicht pro Slice alten und neuen Wert mit `!==` und setzt nur Slices mit **neuer Referenz** (Interna, Stand NgRx 22). Ein Updater, der das Array mit `push()` verändert und es zurückgibt, ändert darum nichts Sichtbares. Probier es aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <PatchStatePlayground />
+</div>
+
+## Wer darf schreiben?
+
+Standardmäßig ist der State **geschützt** (Option `protectedState`, Standard an). Von außen lehnt TypeScript `patchState()` ab, Komponenten rufen Methoden des Stores auf. `{ protectedState: false }` hebt den Schutz auf, der Guide empfiehlt ihn aber.
+
+<div className="code-num">
+
+```ts
+// in einer Komponente
+this.store.close(101);                   // erlaubt: Methode des Stores
+patchState(this.store, { tickets: [] }); // Compilerfehler: State ist geschützt
+```
+
+</div>
+
+- **Zeile 2:** Die Änderung läuft durch eine Intent-Methode, wie beim Service.
+- **Zeile 3:** Der Store hat nach außen keinen schreibbaren Typ. Der Fehler fällt beim Build auf, nicht erst zur Laufzeit.
+
+Dazu kommen **private Mitglieder**: Slices, Computeds und Methoden, deren Name mit `_` beginnt, sind von außen nicht erreichbar. So kann der Store Hilfswerte halten, ohne sie zu veröffentlichen.
+
+<Stufe nr={3} />
+
+## Schritt 5: Suchen und laden mit rxMethod
+
+Die Tickets kommen jetzt vom Server, gefiltert nach der Suche. `TicketApi` ist ein Service mit `HttpClient` wie in [API-Schicht](/angular/api-schicht/).
+
+<div className="code-num">
+
+```ts
+import { rxMethod } from '@ngrx/signals/rxjs-interop';
+import { tapResponse } from '@ngrx/operators';
+
+withMethods((store, api = inject(TicketApi)) => ({
+  // … close(), setQuery()
+  search: rxMethod<string>(
+    pipe(
+      debounceTime(300),
+      tap(() => patchState(store, { loading: true, error: null })),
+      switchMap((query) =>
+        api.search(query).pipe(
+          tapResponse({
+            next: (tickets) => patchState(store, { tickets }),
+            error: () => patchState(store, { error: 'Suche fehlgeschlagen' }),
+            finalize: () => patchState(store, { loading: false }),
+          }),
+        ),
+      ),
+    ),
+  ),
+})),
+withHooks({
+  onInit(store) {
+    store.search(store.query); // das Signal, nicht der Wert
+  },
+}),
+```
+
+</div>
+
+- **Zeile 4:** Abhängigkeiten holt man als Default-Parameter mit `inject()`. Die Funktion läuft im Injection Context.
+- **Zeile 6:** `rxMethod<string>()` macht aus einer RxJS-Kette eine Methode. Sie nimmt einen Wert, ein Signal oder ein Observable.
+- **Zeile 8–9:** Erst entprellen, dann Laden anzeigen.
+- **Zeile 10:** `switchMap` bricht die alte Suche ab, wenn eine neue kommt. Warum gerade dieser Operator, steht in [Higher-Order Mapping](/angular/higher-order-mapping/).
+- **Zeile 12–16:** `tapResponse` aus `@ngrx/operators` behandelt Erfolg, Fehler und Ende **in der inneren Kette**. Ein Fehler beendet nur diesen einen Request.
+- **Zeile 22–24:** `onInit` läuft, sobald der Store erstellt ist. Er übergibt das **Signal** `store.query`.
+
+Der Unterschied zwischen Wert und Signal ist eine Klammer:
+
+- `store.search(store.query())` übergibt einen **Wert**. Die Kette läuft einmal.
+- `store.search(store.query)` übergibt das **Signal**. Die Kette läuft sofort mit dem aktuellen Wert und danach bei jeder Änderung. Intern beobachtet ein `effect()` das Signal (Interna, Stand NgRx 22).
+
+Mit dem Signal ruft die Komponente nur noch `store.setQuery(text)` auf, die Suche läuft von selbst. Wird der Injector des Stores zerstört, endet das Abo der `rxMethod` automatisch.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <RxMethodPlayground />
+</div>
+
+Der Guide zeigt für Asynchrones auch einfache `async`-Methoden mit Promises. `rxMethod` lohnt sich, wenn Zeit eine Rolle spielt: entprellen, abbrechen, Reihenfolge.
+
+## Root oder Komponente?
+
+Laut Guide lässt sich ein SignalStore in root, an einer Route oder an einer Komponente bereitstellen:
+
+| Merkmal | `{ providedIn: 'root' }` | `providers: [DraftStore]` in einer Komponente |
+|---|---|---|
+| Instanzen | eine für die App | eine je Komponenten-Instanz, ihre Kinder teilen sie |
+| Lebensdauer | so lange wie die App | endet mit der Komponente: `onDestroy` läuft, `rxMethod` hört auf |
+| Passt für | Tickets, die Header und Liste teilen | Entwurf im Ticket-Detail, State eines Widgets |
+
+Steht ein Root-Store zusätzlich in `providers`, gibt es zwei Instanzen, und Header und Liste lesen verschiedene Stores. Mehr in [Komponenten-Scope](/angular/injector-hierarchie/#komponenten-scope-zustand-pro-widget).
+
+## Service, SignalStore oder NgRx Store?
+
+| Merkmal | Service mit Signals | NgRx SignalStore | [NgRx Store](/angular/ngrx-store/) |
+|---|---|---|---|
+| Aufbau | frei, Regeln per Absprache | feste Bausteine | Actions, Reducer, Selectors, Effects |
+| Ändern | Methoden | Methoden mit `patchState()` | Actions per `dispatch()` |
+| State geschützt | durch `private` und `asReadonly()` | standardmäßig | nur Reducer ändern ihn |
+| Asynchron | selbst bauen | `rxMethod`, `async`-Methoden | Effects |
+| Code-Menge | wenig | wenig bis mittel | viel |
+| Passt, wenn | ein Feature, ein kleines Team | viele Stores gleich aufgebaut sein sollen | viele Features denselben State ändern und Änderungen nachvollziehbar sein sollen |
+
+Ein Store-Framework löst Organisationsprobleme, nicht das Teilen von Daten: Teilen kann schon ein [Service](/angular/state-grundlagen/#wann-reicht-ein-service). Für Server-State, den du nur liest, reicht oft [`httpResource()`](/angular/resource/) ohne Store. Das sind Faustregeln, keine feste Grenze.
+
+## Typische Fehler
+
+### Store nicht bereitgestellt
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="ohne providedIn ist der Store bei keinem Injector registriert"
+  goodNote="root für geteilten State, oder providers in der Komponente"
+  bad={`export const TicketStore = signalStore(withState(initialState));
+// in TicketList, ohne providers:
+readonly store = inject(TicketStore);`}
+  good={`export const TicketStore = signalStore(
+  { providedIn: 'root' },
+  withState(initialState),
+);`}
+/>
+
+`signalStore()` registriert sich nicht von selbst. **Folge:** NG0201 (No provider found) beim ersten `inject()`, nicht beim Build. **Richtig:** `providedIn: 'root'` oder ein Eintrag in `providers`, je nachdem, wie lange der State leben soll.
+
+### State im Updater verändern
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="dasselbe Array: patchState setzt den Slice nicht"
+  goodNote="neues Array: der Slice wird gesetzt, alle Leser erfahren davon"
+  bad={`patchState(store, (s) => {
+  s.tickets.push(ticket);
+  return { tickets: s.tickets };
+});`}
+  good={`patchState(store, (s) => ({
+  tickets: [...s.tickets, ticket],
+}));`}
+/>
+
+**Folge:** Das Ticket steckt im Array, aber `openCount()` und das Template bleiben alt. Rendert die Komponente aus einem anderen Grund neu, taucht es plötzlich auf. Das macht den Fehler schwer zu finden.
+
+### Ein Fehler beendet die Suche
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="der Fehler läuft in die äußere Kette und beendet das einzige Abo"
+  goodNote="tapResponse fängt den Fehler pro Request ab, die Kette lebt weiter"
+  bad={`search: rxMethod<string>(pipe(
+  switchMap((q) => api.search(q)),
+  tap((tickets) => patchState(store, { tickets })),
+)),`}
+  good={`search: rxMethod<string>(pipe(
+  switchMap((q) => api.search(q).pipe(
+    tapResponse({
+      next: (tickets) => patchState(store, { tickets }),
+      error: () => patchState(store, { error: 'Suche fehlgeschlagen' }),
+    }),
+  )),
+)),`}
+/>
+
+Eine `rxMethod` hat genau ein Abo auf ihre Kette. **Folge:** Nach einem 500 sucht die App nie wieder, ohne Meldung. Dasselbe Muster wie bei [catchError an der äußeren Kette](/angular/ngrx-store/#catcherror-an-der-äußeren-kette) in NgRx Effects.
+
+<Stufe nr={4} />
+
+## Fortgeschritten
+
+- **Entities:** `withEntities<Ticket>()` aus `@ngrx/signals/entities` legt die Slices `ids` und `entityMap` und das Computed `entities` an. Geändert wird mit Updatern in `patchState()`, etwa `setAllEntities(tickets)` oder `updateEntity({ id: 101, changes: { status: 'erledigt' } })`. Standardmäßig braucht jede Entity ein Feld `id` vom Typ `string` oder `number`.
+- **Eigene Features:** `signalStoreFeature()` fasst Bausteine zu einem neuen zusammen. Der Guide zeigt `withRequestStatus()` mit dem Slice `requestStatus` und Computeds wie `isPending`. So bekommen alle Stores dasselbe Laden-und-Fehler-Muster. Hier zahlt sich SignalStore bei vielen Stores aus.
+- **Events-Plugin** (`@ngrx/signals/events`, stabil seit NgRx 21): Ereignisse statt Methodenaufrufen, ähnlich wie Actions in NgRx Store. Laut Guide reicht für die meisten Fälle der normale Weg. Das Plugin hilft, wenn mehrere Stores sich abstimmen müssen.

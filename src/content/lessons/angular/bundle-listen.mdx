@@ -1,0 +1,748 @@
+---
+title: 'Bundles, Budgets, Bilder und große Listen'
+navTitle: Bundles und Listen
+topic: angular
+group: performance
+summary: 'Die Angular-Werkzeuge für einen schnellen Start, Schritt für Schritt an einem Eventportal einer Stadt: die Build-Ausgabe lesen, den Admin-Bereich als Lazy Route auslagern, Budgets in angular.json festlegen, mit browser-stats.json und Source Maps nachsehen, was im Bundle steckt, das Titelbild mit NgOptimizedImage laden und 5.000 Termine seitenweise oder virtuell anzeigen. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Budgets, Lazy Loading, NgOptimizedImage, Virtual Scroll, Pagination, angular.json]
+cheatsheet:
+  - 'Interview: Initial ist alles, was `main.ts` über **statische** Imports erreicht. `loadComponent`/`loadChildren` mit `import()` schneiden einen Lazy Chunk ab. Ein einziger statischer Import aus eager geladenem Code holt das Modul zurück in den Start.'
+  - '`ng build` zeigt „Initial chunk files“, „Lazy chunk files“ und „Initial total“. Das Budget `initial` misst genau dieses „Initial total“.'
+  - 'Budgets stehen in angular.json unter `configurations.production.budgets`. Neue Projekte: `initial` Warnung ab 500kB, Fehler ab 1MB; `anyComponentStyle` 4kB/8kB. Ein Fehler-Budget lässt den Build scheitern.'
+  - '`ng build --stats-json` schreibt `browser-stats.json` für den esbuild Analyzer. Mit `--source-map` geht auch `source-map-explorer`. `--named-chunks` gibt den Dateien der Lazy Chunks lesbare Namen.'
+  - 'Interview: `NgOptimizedImage` (stabil): `ngSrc`, `width`/`height` Pflicht (außer `fill`), ohne `priority` lazy. `priority` setzt `loading="eager"`, `fetchpriority="high"`, `decoding="sync"` und beim SSR einen Preload. Gehört aufs LCP-Bild.'
+  - '`fill` braucht einen Elternblock mit `position: relative`, `fixed` oder `absolute`. `placeholder` ohne Loader nur als kleine Data-URL (Guide: unter 4 KB).'
+  - 'Große Listen: Seiten vom Server (z. B. `httpResource()` mit `seite`-Signal) oder CDK Virtual Scroll (`cdk-virtual-scroll-viewport` mit `itemSize`, nur feste Höhen produktionsreif).'
+notes:
+  - point: 'Vier Hebel für einen schnellen Start: Bundles, Budgets, Bilder und Listen.'
+    explain: 'Ohne Gegenmaßnahme lädt jeder Besucher beim Start alles, auch Bereiche, die er nie öffnet. Lazy Routes machen den Start klein, Budgets halten ihn klein. `NgOptimizedImage` bringt das wichtigste Bild früh, Pagination oder Virtual Scroll halten das DOM klein.'
+    code:
+      lang: text
+      code: |
+        Bundles   Was lädt beim Start?   Lazy Routes
+        Budgets   Bleibt es so?          angular.json
+        Bilder    Wichtigstes Bild früh? NgOptimizedImage
+        Listen    Wie viel im DOM?       Pagination,
+                                         Virtual Scroll
+  - point: 'Erst messen: `ng build` zeigt „Initial chunk files“, „Lazy chunk files“ und das „Initial total“.'
+    explain: 'Initial Chunks braucht der Browser beim Start, Lazy Chunks erst bei Bedarf. „Raw size“ ist die ungepackte Größe, „Estimated transfer size“ die geschätzte Größe nach Komprimierung. Das Budget `initial` prüft das „Initial total“.'
+    code:
+      lang: text
+      code: |
+        Initial chunk files | Names | Raw size
+        main-HK3QW2PA.js    | main  |  1.05 MB
+              | Initial total       |  1.06 MB
+  - point: 'Initial ist alles, was `main.ts` über **statische** Imports erreicht. Nur `import()` schneidet einen Lazy Chunk ab.'
+    explain: 'Der Builder folgt allen Imports ab `main.ts` und baut daraus einen Modulgraphen. Ein statischer `import` oben in der Datei verbindet Module fest. `loadChildren` oder `loadComponent` mit `import()` sind Stellen, an denen er schneiden darf. Der Router lädt den Chunk erst beim ersten Besuch der Route.'
+    code:
+      lang: ts
+      code: |
+        // kein Import oben in der Datei
+        { path: 'admin',
+          loadChildren: () =>
+            import('./admin/admin.routes') }
+  - point: 'Ein einziger statischer Import aus eager geladenem Code holt ein Modul zurück in den Start.'
+    explain: 'Die Route bleibt lazy, aber das Initial total wächst um alles, was am importierten Modul hängt, etwa eine Chart-Bibliothek. Der Builder entscheidet nach Imports, nicht nach Ordnern. Lösung: die Hilfsfunktion in ein kleines Modul ohne die schwere Bibliothek legen.'
+    code:
+      lang: ts
+      code: |
+        // event-liste.ts (eager): falsch
+        import { kurzStatistik } from '../admin/charts';
+
+        // richtig: kleines Modul ohne Chart-Lib
+        import { kurzStatistik }
+          from '../shared/statistik';
+  - point: 'Ein **Budget** in angular.json ist eine Größengrenze, die der Build prüft. Ein Fehler-Budget lässt `ng build` scheitern.'
+    explain: 'Neue Projekte bringen in `production` zwei Budgets mit: `initial` warnt ab 500kB und meldet ab 1MB einen Fehler, `anyComponentStyle` 4kB/8kB. Zur Laufzeit passiert nichts. In der CI fällt zu viel Wachstum im Pull Request sofort auf.'
+    code:
+      lang: json
+      code: |
+        "budgets": [
+          { "type": "initial",
+            "maximumWarning": "500kB",
+            "maximumError": "1MB" },
+          { "type": "anyComponentStyle",
+            "maximumWarning": "4kB",
+            "maximumError": "8kB" }
+        ]
+  - point: '`bundle` mit `name` prüft ein einzelnes Bundle, auch ein lazy geladenes. `name` ist der Name aus der Build-Ausgabe.'
+    explain: 'Laut angular.dev ist `name` nicht der Dateiname mit Hash, sondern der Name, den der Builder in der Spalte „Names“ meldet. Im Beispiel meldet der Builder für den Lazy Chunk `admin-routes`.'
+    code:
+      lang: json
+      code: |
+        { "type": "bundle",
+          "name": "admin-routes",
+          "maximumWarning": "750kB" }
+  - point: 'Bei einem Budget-Fehler nicht einfach die Grenze hochsetzen, sondern nachsehen, was gewachsen ist.'
+    explain: '`--stats-json` schreibt eine `browser-stats.json` für den esbuild Analyzer, der jedes Modul mit Größe zeigt. Mit Source Maps geht auch `source-map-explorer`. `--named-chunks` gibt den Dateien der Lazy Chunks lesbare Namen statt `chunk-[hash].js`.'
+    code:
+      lang: bash
+      code: |
+        ng build --stats-json
+        # → dist/eventportal/browser-stats.json
+
+        ng build --source-map
+        npx source-map-explorer \
+          dist/eventportal/browser/main-*.js
+
+        ng build --named-chunks
+  - point: '`NgOptimizedImage` lädt jedes Bild ohne `priority` **lazy**. Das LCP-Bild braucht deshalb `priority`.'
+    explain: '`ngSrc` statt `src` schaltet die Direktive ein. `width` und `height` sind Pflicht, damit der Browser Platz reserviert. `priority` setzt `loading="eager"`, `fetchpriority="high"`, `decoding="sync"` und beim Server-Rendering einen Preload-Link. In der Entwicklung warnt Angular, wenn das LCP-Bild kein `priority` hat. Setze es nur dort, sonst konkurrieren alle Bilder um dieselbe Leitung.'
+    code:
+      lang: html
+      code: |
+        <img ngSrc="stadtfest.jpg"
+             width="1600" height="900"
+             priority alt="Stadtfest auf dem Marktplatz">
+  - point: '`fill` ersetzt `width` und `height`. Der Elternblock braucht `position: relative`, `fixed` oder `absolute`.'
+    explain: '`fill` positioniert das Bild absolut, damit es seinen Elternblock füllt. Ohne Position richtet es sich an einem anderen Vorfahren aus und sitzt an der falschen Stelle. Den Ausschnitt steuerst du mit `object-fit`.'
+    code:
+      lang: html
+      code: |
+        <!-- CSS: position: relative;
+             aspect-ratio: 16 / 9 -->
+        <div class="karte-foto">
+          <img ngSrc="markt.jpg" fill alt="">
+        </div>
+  - point: '`placeholder` zeigt ein unscharfes Vorschaubild. Ohne Image Loader geht das nur als Data-URL.'
+    explain: 'Ein automatischer Platzhalter braucht einen Loader, der ein kleines Bild liefert. Eine Base64-Data-URL geht auch ohne. Der Guide empfiehlt, sie unter 4 KB zu halten, weil sie das Bundle vergrößert.'
+    code:
+      lang: html
+      code: |
+        <img ngSrc="markt.jpg" fill
+             placeholder="data:image/webp;base64,…"
+             alt="">
+  - point: 'Große Listen, Weg 1: Seiten vom Server. Die Seite ist ein Signal, `httpResource()` lädt bei jeder Änderung neu.'
+    explain: 'Nur 50 Einträge kommen an, nur 50 stehen im DOM. `httpResource()` ist seit v22.0 stabil und bricht einen alten Request ab, wenn sich `seite()` ändert. Eine Liste mit 100 Einträgen braucht weder Pagination noch Virtual Scroll.'
+    code:
+      lang: ts
+      code: |
+        seite = signal(1);
+        events = httpResource<EventSeite>(() => ({
+          url: '/api/events',
+          params: { seite: this.seite(), proSeite: 50 },
+        }));
+  - point: 'Große Listen, Weg 2: CDK Virtual Scroll rendert nur die sichtbaren Zeilen. Produktionsreif nur mit fester Zeilenhöhe.'
+    explain: '`itemSize` ist die feste Höhe einer Zeile in Pixeln, der Viewport braucht per CSS eine Höhe. `*cdkVirtualFor` funktioniert wie `*ngFor`, auch mit `trackBy`. Für variable Höhen gibt es eine Autosize-Strategie nur in `@angular/cdk-experimental`. Virtual Scroll ist nicht dasselbe wie Infinite Scroll.'
+    code:
+      lang: html
+      code: |
+        <cdk-virtual-scroll-viewport itemSize="72"
+            class="event-scroller">
+          <app-event-karte
+            *cdkVirtualFor="let e of alle();
+                            trackBy: nachId"
+            [event]="e" />
+        </cdk-virtual-scroll-viewport>
+terms:
+  - { term: 'Chunk', definition: 'Eine JavaScript-Datei, die der Build erzeugt. Initial Chunks lädt der Browser beim Start, Lazy Chunks erst bei Bedarf.' }
+  - { term: 'Initial total', definition: 'Die Summe aller Initial Chunks (JavaScript und CSS) in der Ausgabe von `ng build`. Das Budget `initial` prüft diesen Wert.' }
+  - { term: 'Budget', definition: 'Eine Größengrenze in angular.json. Wird sie erreicht oder überschritten, meldet der Build eine Warnung oder einen Fehler.' }
+  - { term: 'browser-stats.json', definition: 'Metadaten des esbuild-Builds mit allen Modulen und ihren Größen. Entsteht mit `--stats-json` (bis CLI 22.1 hieß die Datei stats.json) und lässt sich im esbuild Analyzer öffnen.' }
+  - { term: 'NgOptimizedImage', definition: 'Direktive aus `@angular/common` für `<img>`. Aktiv über `ngSrc`. Setzt Lazy Loading, Prioritäten und prüft in der Entwicklung typische Bildfehler.' }
+  - { term: 'Virtual Scroll', definition: 'Nur die sichtbaren Einträge einer Liste stehen im DOM. Im CDK über `cdk-virtual-scroll-viewport` aus `@angular/cdk/scrolling`.' }
+related:
+  - angular/router-grundlagen
+  - angular/compiler-build
+  - angular/defer-views
+  - angular/angular-performance
+  - angular/profiling
+  - angular/resource
+  - performance/bundle-groesse
+  - performance/code-splitting
+  - performance/lcp-bild-layout-shifts
+  - performance/grosse-datenmengen
+  - performance/bildformate
+interview:
+  - question: 'Was misst das Budget `initial`, und was passiert, wenn es überschritten wird?'
+    level: leicht
+    kind: Definition
+    short: |
+      `initial` misst laut angular.dev das JavaScript und CSS, das zum Starten der App nötig ist, also das „Initial total“ aus der Ausgabe von `ng build`. Erreicht oder überschreitet die Größe `maximumWarning`, gibt es eine Warnung, bei `maximumError` einen Fehler, und der Build scheitert. Neue Projekte haben 500kB und 1MB eingestellt.
+    detail: |
+      Budgets stehen in angular.json, meist unter `configurations.production`. Weitere Typen sind `bundle` (ein benanntes, auch lazy Bundle), `anyComponentStyle`, `any`, `anyScript`, `allScript` und `all`. Mit `baseline` und Prozentwerten lässt sich auch eine erlaubte Abweichung von einer bekannten Größe ausdrücken.
+    pitfalls:
+      - 'Bei einem Budget-Fehler einfach den Grenzwert hochsetzen, statt nachzusehen, was gewachsen ist.'
+      - 'Zu glauben, `initial` messe auch Lazy Chunks.'
+  - question: 'Was ist hier falsch? Die Admin-Route ist lazy, aber das Start-Bundle ist kaum kleiner geworden.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        // app.routes.ts
+        { path: 'admin', loadChildren: () => import('./admin/admin.routes') },
+
+        // event-liste.ts (eager geladen)
+        import { kurzStatistik } from '../admin/charts';
+    short: |
+      Die Eventliste importiert `charts.ts` statisch. Damit erreicht `main.ts` das Modul und die Chart-Bibliothek, an der es hängt, über statische Imports, und beides landet im Initial Chunk. Die Route bleibt lazy, aber das Schwere wandert zurück in den Start. Lösung: die Funktion in eine kleine Datei ohne Chart-Bibliothek legen oder nur im Admin-Bereich verwenden.
+    detail: |
+      Der Builder schneidet nur an `import()`. Alles, was von einer Initial-Datei statisch erreichbar ist, gehört zum Start. Finden lässt sich so etwas mit `ng build --stats-json` und dem esbuild Analyzer oder mit `source-map-explorer`.
+    pitfalls:
+      - 'Den Fehler im Router suchen. Die Route ist korrekt, der Import an anderer Stelle ist das Problem.'
+  - question: 'Was ändert `priority` an einem Bild mit `NgOptimizedImage`, und warum gehört es nicht an jedes Bild?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Ohne `priority` setzt die Direktive `loading="lazy"`. Mit `priority` lädt das Bild sofort (`loading="eager"`), mit `fetchpriority="high"`, `decoding="sync"` und beim Server-Rendering mit einem Preload-Link. Das ist für das LCP-Bild gedacht. An jedem Bild würden alle um dieselbe Bandbreite konkurrieren, und Bilder weit unten laden unnötig früh.
+    detail: |
+      In der Entwicklung warnt Angular laut Guide, wenn das LCP-Element ein Bild ohne `priority` ist. Außerdem verlangt die Direktive `width` und `height` (außer mit `fill`), damit der Browser Platz reserviert und nichts springt.
+    pitfalls:
+      - 'Das Hero-Bild ohne `priority` lassen: Es lädt dann lazy und verzögert den LCP.'
+  - question: 'Wie findest du heraus, was das Start-Bundle einer Angular-App groß macht?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Erst die Ausgabe von `ng build` lesen: Welche Initial Chunks gibt es, wie groß ist „Initial total“? Dann `ng build --stats-json` und die `browser-stats.json` im esbuild Analyzer öffnen, der zeigt jedes Modul mit Größe. Alternativ mit Source Maps bauen und `source-map-explorer` nehmen. Danach prüfen, warum ein großes Modul initial ist, meist ein statischer Import.
+    detail: |
+      `--named-chunks` gibt den Dateien der Lazy Chunks lesbare Namen statt `chunk-[hash].js`. Allgemeines zu Treemaps, Coverage und Tree Shaking steht in [Bundle-Größe](/performance/bundle-groesse/).
+    pitfalls:
+      - 'Nur die Gesamtgröße von `dist/` anzuschauen. Lazy Chunks laden beim Start nicht.'
+  - question: 'Eine Liste soll 5.000 Termine anzeigen. Welche Wege gibt es in Angular, und wie entscheidest du?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Erste Wahl ist oft Pagination: Der Server liefert 50 Einträge pro Seite, die Seite steht als Signal fest, `httpResource()` lädt bei jeder Änderung neu. Wenn alle Daten schon im Browser sind und man flüssig scrollen soll, nehme ich CDK Virtual Scroll: Nur die sichtbaren Zeilen stehen im DOM. Dafür brauchen die Zeilen eine feste Höhe, und Strg+F findet nur, was gerendert ist.
+    detail: |
+      Für variable Höhen gibt es laut CDK-Doku eine Autosize-Strategie nur in `@angular/cdk-experimental`, nicht produktionsreif. `@defer` hilft bei teuren Teilen unterhalb der Falz, nicht bei 5.000 gleichen Zeilen. Die Abwägung für Suche, Tastatur und Screenreader steht in [Große Datenmengen](/performance/grosse-datenmengen/).
+    pitfalls:
+      - 'Virtual Scroll mit Infinite Scroll gleichsetzen. Die CDK-Doku grenzt beides ausdrücklich ab.'
+exercises:
+  - title: 'Vorhersage: Was ist initial?'
+    task: |
+      Welche Dateien landen im Initial Chunk, welche in einem Lazy Chunk?
+    start:
+      lang: ts
+      code: |
+        // app.routes.ts
+        import { Start } from './start/start';
+        import { EventListe } from './events/event-liste';
+
+        export const routes: Routes = [
+          { path: '', component: Start },
+          { path: 'events', component: EventListe },
+          { path: 'impressum', loadComponent: () => import('./impressum/impressum') },
+          { path: 'admin', loadChildren: () => import('./admin/admin.routes') },
+        ];
+    goal: 'Du ordnest jede Datei zu und begründest es mit statisch oder `import()`.'
+    hint: 'Der Builder schneidet nur dort, wo `import()` steht.'
+    solution:
+      lang: text
+      code: |
+        initial: app.routes.ts, start.ts, event-liste.ts
+        lazy:    impressum.ts (eigener Chunk)
+                 admin.routes.ts und alles, was nur es importiert
+    explanation: |
+      `Start` und `EventListe` sind oben statisch importiert, also erreicht `main.ts` sie über `app.routes.ts`. `impressum` und `admin.routes` stehen nur in `import()`. Daraus macht der Builder eigene Chunks, die der Router beim ersten Besuch der Route lädt.
+  - title: 'Fehler finden: Titelbild und Eventkarte'
+    task: |
+      Das Titelbild ist das LCP-Element, lädt aber spät. Die Fotos der Eventkarten sitzen oben links auf der Seite statt in ihrer Karte. Korrigiere beide Stellen.
+    start:
+      lang: html
+      code: |
+        <img ngSrc="stadtfest.jpg" width="1600" height="900" alt="Stadtfest am Markt">
+
+        <div class="karte-foto">
+          <img ngSrc="markt.jpg" fill alt="">
+        </div>
+        <!-- CSS: .karte-foto { aspect-ratio: 16 / 9; } -->
+    goal: 'Das Titelbild lädt sofort mit hoher Priorität, die Fotos füllen ihre Karte.'
+    hint: 'Was macht die Direktive ohne `priority`? Woran richtet sich ein absolut positioniertes Element aus?'
+    solution:
+      lang: html
+      code: |
+        <img ngSrc="stadtfest.jpg" width="1600" height="900" priority alt="Stadtfest am Markt">
+
+        <div class="karte-foto">
+          <img ngSrc="markt.jpg" fill alt="">
+        </div>
+        <!-- CSS: .karte-foto { position: relative; aspect-ratio: 16 / 9; } -->
+    explanation: |
+      Ohne `priority` setzt `NgOptimizedImage` `loading="lazy"`, das Titelbild wartet also auf Layout. Mit `priority` lädt es eager mit `fetchpriority="high"`. `fill` positioniert das Bild absolut. Ohne positionierten Elternblock richtet es sich am nächsten positionierten Vorfahren aus, notfalls an der Seite. Laut Guide muss der Elternblock `position: relative`, `fixed` oder `absolute` haben.
+  - title: 'Budgets festlegen'
+    task: |
+      Ergänze die `production`-Configuration: Der Start soll ab 450kB warnen und ab 600kB den Build abbrechen. Der Lazy Chunk des Admin-Bereichs (in der Build-Ausgabe unter dem Namen `admin-routes`) darf höchstens 800kB groß werden. Jede Komponenten-Styledatei soll ab 4kB warnen.
+    start:
+      lang: json
+      code: |
+        "production": {
+          "budgets": [
+          ]
+        }
+    goal: 'Drei Budgets mit passendem `type` und passenden Grenzwerten.'
+    hint: 'Für ein bestimmtes Lazy Bundle brauchst du `type: "bundle"` und `name`.'
+    solution:
+      lang: json
+      code: |
+        "production": {
+          "budgets": [
+            { "type": "initial", "maximumWarning": "450kB", "maximumError": "600kB" },
+            { "type": "bundle", "name": "admin-routes", "maximumError": "800kB" },
+            { "type": "anyComponentStyle", "maximumWarning": "4kB" }
+          ]
+        }
+    explanation: |
+      `initial` prüft das „Initial total“. `bundle` mit `name` prüft ein einzelnes Bundle, auch ein lazy geladenes. Laut angular.dev ist `name` der Name, den der Builder in der Spalte „Names“ meldet, nicht der Dateiname mit Hash. `anyComponentStyle` gilt für jede einzelne Styledatei einer Komponente.
+quiz:
+  - question: 'Die Route `admin` nutzt `loadChildren`. Die eager geladene Eventliste importiert `charts.ts` aus dem Admin-Ordner statisch. Wo landet `charts.ts`?'
+    kind: Vorhersage
+    options:
+      - 'Im Lazy Chunk des Admin-Bereichs, weil der Ordner lazy ist.'
+      - 'Im Initial Chunk, weil `main.ts` es statisch erreicht.'
+      - 'In beiden Chunks doppelt.'
+      - 'Der Build bricht mit einem Fehler ab.'
+    answer: 1
+    explanation: |
+      Der Builder entscheidet nach Imports, nicht nach Ordnern. Was von `main.ts` statisch erreichbar ist, gehört zum Start. Antwort 1 verwechselt die Ordnerstruktur mit dem Modulgraphen.
+  - question: 'Welche Attribute setzt `NgOptimizedImage` bei `priority`? (mehrere richtig)'
+    options:
+      - '`loading="eager"`'
+      - '`fetchpriority="high"`'
+      - '`decoding="sync"`'
+      - '`loading="lazy"`'
+    answer: [0, 1, 2]
+    explanation: |
+      `priority` lädt sofort, mit hoher Priorität und synchronem Dekodieren. Beim Server-Rendering kommt ein Preload-Link dazu. `loading="lazy"` ist der Standard **ohne** `priority`.
+  - question: 'Du willst ein Budget für den Lazy Chunk des Admin-Bereichs. Was gehört in `name`?'
+    options:
+      - 'Der Dateiname mit Hash, z. B. `chunk-AB12CD.js`'
+      - 'Der Name, den der Builder für das Bundle meldet, z. B. `admin-routes`'
+      - 'Ein Muster wie `admin-*`'
+      - 'Der Pfad der Route, z. B. `/admin`'
+    answer: 1
+    explanation: |
+      Laut angular.dev ist `name` der Bundle-Name aus der Build-Ausgabe, nicht der erzeugte Dateiname. Platzhalter oder reguläre Ausdrücke werden nicht unterstützt.
+  - question: 'Warum sitzen die Fotos oben links statt in der Karte?'
+    kind: Fehlersuche
+    code:
+      lang: html
+      code: |
+        <div class="karte-foto"> <!-- CSS: aspect-ratio: 16 / 9 -->
+          <img ngSrc="markt.jpg" fill alt="">
+        </div>
+    options:
+      - '`fill` braucht zusätzlich `width` und `height`.'
+      - 'Der Elternblock hat keine `position`, das absolut positionierte Bild richtet sich an einem anderen Vorfahren aus.'
+      - '`ngSrc` funktioniert nicht mit `fill`.'
+      - '`aspect-ratio` ist im `fill`-Modus verboten.'
+    answer: 1
+    explanation: |
+      `fill` setzt `position: absolute` am Bild. Der Elternblock braucht laut Guide `position: relative`, `fixed` oder `absolute`. `width` und `height` sind im `fill`-Modus gerade nicht nötig.
+  - question: 'Ein `placeholder` funktioniert in `NgOptimizedImage` auch ohne Image Loader.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig, aber nur als Data-URL'
+      - 'Richtig, die Direktive verkleinert das Bild selbst'
+      - 'Falsch, ohne Loader gibt es nie einen Platzhalter'
+    answer: 0
+    explanation: |
+      Ein automatischer Platzhalter (`placeholder` ohne Wert) braucht einen Loader, der ein kleines Bild liefert. Ohne Loader wirft die Direktive einen Fehler. Eine Base64-Data-URL geht ohne Loader. Der Guide empfiehlt, sie unter 4 KB zu halten, weil sie das Bundle vergrößert.
+  - question: 'CDK Virtual Scroll ist dasselbe wie Infinite Scroll.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Virtual Scroll gibt dem Container die Höhe der ganzen Liste und rendert nur den sichtbaren Teil. Infinite Scroll hängt neue Einträge unten an, alte bleiben im DOM. Die CDK-Doku grenzt beides ausdrücklich ab.
+sources:
+  - { title: 'Angular: Building Angular apps (Budgets, CommonJS)', url: 'https://angular.dev/tools/cli/build' }
+  - { title: 'Angular CLI 22.0.x: Optionen des Application-Builders (schema.json)', url: 'https://github.com/angular/angular-cli/blob/22.0.x/packages/angular/build/src/builders/application/schema.json' }
+  - { title: 'Angular CLI 22.0.x: Budgets in neuen Projekten (Schematic application)', url: 'https://github.com/angular/angular-cli/blob/22.0.x/packages/schematics/angular/application/index.ts' }
+  - { title: 'Angular CLI 22.3.x: Stats-Dateien (execute-build.ts)', url: 'https://github.com/angular/angular-cli/blob/22.3.x/packages/angular/build/src/builders/application/execute-build.ts' }
+  - { title: 'Angular CLI 22.0.x: Build-Ausgabe (stats-table.ts)', url: 'https://github.com/angular/angular-cli/blob/22.0.x/packages/angular/build/src/utils/stats-table.ts' }
+  - { title: 'Angular: Lazy-loaded routes', url: 'https://angular.dev/guide/routing/define-routes' }
+  - { title: 'Angular: Getting started with NgOptimizedImage', url: 'https://angular.dev/guide/image-optimization' }
+  - { title: 'Angular: NgOptimizedImage (API)', url: 'https://angular.dev/api/common/NgOptimizedImage' }
+  - { title: 'Angular-Quelltext 22.3.x: ng_optimized_image.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/common/src/directives/ng_optimized_image/ng_optimized_image.ts' }
+  - { title: 'Angular CDK: Scrolling (Virtual Scroll)', url: 'https://material.angular.dev/cdk/scrolling/overview' }
+  - { title: 'esbuild: Bundle Size Analyzer', url: 'https://esbuild.github.io/analyze/' }
+  - { title: 'source-map-explorer (README)', url: 'https://github.com/danvk/source-map-explorer' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { StartPaketPlayground, NgImagePlayground } from '@/components/react/demos/angular/BundleListenPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Eine Angular-App wird mit jedem Feature größer. Ohne Gegenmaßnahme lädt jeder Besucher beim Start alles, auch Bereiche, die er nie öffnet. Bilder kommen zu spät, und lange Listen bremsen die Seite.
+
+Das Beispiel dieser Lektion ist das **Eventportal einer Stadt**: eine Startseite mit großem Titelbild vom Stadtfest, eine Liste mit 5.000 Terminen und ein Admin-Bereich mit Statistiken, der eine schwere Chart-Bibliothek nutzt. Am Anfang ist alles eager geladen.
+
+**Wie ginge es ohne?** So sieht der naive Weg aus:
+
+```ts
+// app.routes.ts: alles statisch importiert
+import { Start } from './start/start';
+import { EventListe } from './events/event-liste';
+import { Admin } from './admin/admin';   // zieht die Chart-Bibliothek mit
+
+export const routes: Routes = [
+  { path: '', component: Start },
+  { path: 'events', component: EventListe },
+  { path: 'admin', component: Admin },
+];
+```
+
+Jeder Besucher lädt den Admin-Bereich mit. Das Titelbild ist ein normales `<img>`, und die Eventliste rendert alle 5.000 Termine mit `@for`. Dagegen gibt es vier Hebel, die diese Lektion der Reihe nach zieht:
+
+| Hebel | Frage | Angular-Werkzeug |
+|---|---|---|
+| Bundles | Was lädt beim Start? | Lazy Routes mit `import()` |
+| Budgets | Bleibt es so? | `budgets` in angular.json |
+| Bilder | Kommt das wichtigste Bild früh? | `NgOptimizedImage` |
+| Listen | Wie viel steht im DOM? | Pagination, CDK Virtual Scroll |
+
+Wie Bundles allgemein entstehen und was Tree Shaking ist, steht in [Bundle-Größe](/performance/bundle-groesse/). Hier geht es um die Angular-Seite.
+
+## Schritt 1: Die Build-Ausgabe lesen
+
+Bevor du optimierst, misst du. `ng build` gibt am Ende eine Tabelle aus (Werte hier als Beispiel):
+
+```text
+Initial chunk files | Names    |  Raw size | Estimated transfer size
+main-HK3QW2PA.js    | main     |   1.05 MB |               268.10 kB
+styles-5INURTSO.css | styles   |  12.40 kB |                 2.90 kB
+                    | Initial total | 1.06 MB |             271.00 kB
+
+✘ [ERROR] bundle initial exceeded maximum budget. Budget 1.00 MB was not met by …
+```
+
+- **Initial chunk files:** Dateien, die der Browser beim Start braucht. Hier steckt alles in `main`.
+- **Lazy chunk files:** Dateien, die erst bei Bedarf laden. Die Liste fehlt hier, weil es noch keine gibt.
+- **Raw size:** Größe der Datei, ungepackt. **Estimated transfer size:** geschätzte Größe nach Komprimierung, also das, was über die Leitung geht.
+- **Initial total:** die Summe. Gegen diesen Wert prüft das Budget `initial`, dazu gleich mehr.
+
+## Schritt 2: Den Admin-Bereich auslagern
+
+Der Admin-Bereich wird nur von wenigen Leuten geöffnet. Er kommt mit `loadChildren` in einen eigenen Chunk. Wie Lazy Routes im Detail funktionieren, steht in [Router-Grundlagen, Schritt 7](/angular/router-grundlagen/#schritt-7-lazy-loading).
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>statisch, im Start</span></p>
+
+```ts
+import { Admin } from './admin/admin';
+
+{ path: 'admin', component: Admin }
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>lazy, eigener Chunk</span></p>
+
+```ts
+// kein Import oben in der Datei
+{ path: 'admin',
+  loadChildren: () => import('./admin/admin.routes') }
+```
+
+</div>
+</div>
+
+Beide Varianten zeigen dieselbe Seite. Der Unterschied liegt im **Build**: Ein statischer `import` oben in der Datei verbindet die Module fest, der Builder muss sie zusammen ausliefern. `import()` ist eine Stelle, an der er schneiden darf. Die neue Ausgabe:
+
+```text
+Initial chunk files | Names         |  Raw size | Estimated transfer size
+main-RT6YB1KD.js    | main          | 402.30 kB |               108.40 kB
+                    | Initial total | 414.70 kB |               111.30 kB
+
+Lazy chunk files    | Names         |  Raw size | Estimated transfer size
+chunk-ZP4M7QXE.js   | admin-routes  | 708.90 kB |               171.20 kB
+```
+
+Der Router lädt `chunk-…js` erst, wenn jemand `/admin` öffnet. Teile **innerhalb** einer Seite, etwa einen Kommentarbereich ganz unten, lagerst du mit `@defer` aus, siehe [Deferrable Views](/angular/defer-views/).
+
+## Schritt 3: Ein Budget festlegen
+
+Jetzt ist der Start klein. Damit er es bleibt, setzt du ein **Budget**: eine Größengrenze, die der Build prüft. Sie steht in angular.json:
+
+<div className="code-num">
+
+```json
+"configurations": {
+  "production": {
+    "budgets": [
+      { "type": "initial", "maximumWarning": "500kB", "maximumError": "1MB" },
+      { "type": "anyComponentStyle", "maximumWarning": "4kB", "maximumError": "8kB" },
+      { "type": "bundle", "name": "admin-routes", "maximumWarning": "750kB" }
+    ]
+  }
+}
+```
+
+</div>
+
+- **Zeile 4 und 5:** Diese beiden Budgets legt `ng new` in neuen Projekten an (mit dem Standard `--strict`). Erreicht das Initial total 500kB, gibt es eine Warnung, ab 1MB einen Fehler.
+- **Zeile 6:** neu. `bundle` mit `name` prüft ein einzelnes Bundle, auch ein lazy geladenes. `name` ist laut angular.dev der Name aus der Build-Ausgabe, nicht der Dateiname mit Hash.
+- **Zur Laufzeit:** nichts. Budgets prüft nur der Build. Ein Fehler lässt `ng build` scheitern, in der CI fällt ein Pull Request mit zu viel Wachstum also sofort auf.
+
+Ohne Budget wächst das Bundle unbemerkt: Jede neue Bibliothek kostet ein paar Kilobyte, keiner schaut auf die Gesamtsumme.
+
+<Stufe nr={2} />
+
+## Was im Start-Paket landet
+
+Der Builder (esbuild im Application-Builder, siehe [Compiler und Build](/angular/compiler-build/)) folgt beim Build allen Imports ab `main.ts`. Daraus entsteht ein **Modulgraph**. Die Regel ist einfach:
+
+1. Alles, was `main.ts` über **statische** Imports erreicht, ist initial.
+2. An jedem `import()` darf der Builder schneiden. Was nur hinter einem `import()` erreichbar ist, kommt in einen Lazy Chunk.
+3. Ein einziger statischer Weg von initialem Code zu einem Modul reicht, und es ist wieder initial.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 256" role="img" aria-labelledby="ngbl-graph-title">
+    <title id="ngbl-graph-title">{"Modulgraph des Eventportals. Links der Initial-Bereich: main.ts importiert app.routes.ts, diese importiert start.ts und event-liste.ts statisch. Rechts ein Lazy Chunk: app.routes.ts erreicht admin.routes.ts nur über import(), von dort admin.ts und charts.ts mit der Chart-Bibliothek. Ein roter Pfeil zeigt die Falle: event-liste.ts importiert charts.ts statisch, damit wandert die Chart-Bibliothek in den Initial-Bereich."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <text x="8" y="16" fontSize="11.5" fontWeight="700">{"initial (beim Start)"}</text>
+      <text x="190" y="16" fontSize="11.5" fontWeight="700">{"lazy chunk (bei Bedarf)"}</text>
+      <rect x="2" y="24" width="176" height="200" rx="10" fill="#efeaf1" stroke="#8c7799" />
+      <rect x="184" y="24" width="174" height="200" rx="10" fill="#ffffff" stroke="#8c7799" strokeDasharray="5 4" />
+
+      <rect x="16" y="36" width="146" height="30" rx="7" fill="#ffffff" stroke="#1e1226" />
+      <text x="26" y="55" fontSize="11">{"main.ts"}</text>
+      <rect x="16" y="86" width="146" height="30" rx="7" fill="#ffffff" stroke="#1e1226" />
+      <text x="26" y="105" fontSize="11">{"app.routes.ts"}</text>
+      <rect x="8" y="136" width="76" height="30" rx="7" fill="#ffffff" stroke="#1e1226" />
+      <text x="15" y="155" fontSize="11">{"start.ts"}</text>
+      <rect x="90" y="136" width="84" height="30" rx="7" fill="#ffffff" stroke="#1e1226" />
+      <text x="95" y="155" fontSize="10.5">{"event-liste.ts"}</text>
+
+      <path d="M89 66 L89 84" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngbl-a)" />
+      <path d="M50 116 L50 134" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngbl-a)" />
+      <path d="M130 116 L130 134" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngbl-a)" />
+
+      <rect x="198" y="86" width="146" height="30" rx="7" fill="#ffffff" stroke="#1e1226" />
+      <text x="208" y="105" fontSize="11">{"admin.routes.ts"}</text>
+      <rect x="198" y="136" width="146" height="30" rx="7" fill="#ffffff" stroke="#1e1226" />
+      <text x="208" y="155" fontSize="11">{"admin.ts"}</text>
+      <rect x="198" y="186" width="146" height="30" rx="7" fill="#fbe3ee" stroke="#a8380b" />
+      <text x="208" y="205" fontSize="11">{"charts.ts + Chart-Lib"}</text>
+
+      <path d="M162 101 L196 101" stroke="#c21366" strokeWidth="1.6" strokeDasharray="4 3" markerEnd="url(#ngbl-a)" />
+      <text x="200" y="78" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#c21366" fontWeight="700">{"import()"}</text>
+      <path d="M271 116 L271 134" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngbl-a)" />
+      <path d="M271 166 L271 184" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngbl-a)" />
+
+      <path d="M150 166 C 158 196, 176 204, 196 204" fill="none" stroke="#a8380b" strokeWidth="1.6" markerEnd="url(#ngbl-a)" />
+      <text x="8" y="244" fontSize="10.5" fill="#a8380b" fontWeight="700">{"Falle: statischer Import aus event-liste.ts holt die Chart-Lib in den Start"}</text>
+    </g>
+    <defs>
+      <marker id="ngbl-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Nur `import()` schneidet. Ein statischer Pfeil aus dem linken Bereich zieht das Ziel nach links.</figcaption>
+</figure>
+
+Probiere die drei Fälle im Modell aus. Achte auf „Initial total“ und das Budget:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <StartPaketPlayground />
+</div>
+
+| Wer macht was? | Wann |
+|---|---|
+| Du: `import()` in `loadComponent`, `loadChildren` oder `@defer` setzen | beim Schreiben |
+| Builder: Modulgraph bauen, Chunks schneiden, Budgets prüfen | beim Build |
+| Router: Lazy Chunk beim ersten Besuch der Route laden | zur Laufzeit |
+
+## Wie der Build Budgets prüft
+
+Jedes Budget hat einen `type`, der festlegt, **was** gemessen wird:
+
+| Typ | Misst |
+|---|---|
+| `initial` | JavaScript und CSS zum Starten, das „Initial total“ |
+| `bundle` | ein benanntes Bundle (mit `name`), auch lazy |
+| `anyComponentStyle` | jede einzelne Styledatei einer Komponente |
+| `anyScript` / `any` | jedes einzelne Script / jede einzelne Datei |
+| `allScript` / `all` | alle Scripts zusammen / die ganze App |
+
+Die Grenzen schreibst du als Bytes (`123` oder `123b`), `kb` oder `mb`. Laut angular.dev meldet der Build eine Warnung oder einen Fehler, sobald ein Teil die Grenze **erreicht oder überschreitet**. Welcher von beiden, hängt davon ab, welche Grenze gerissen ist: `maximumWarning` oder `maximumError`.
+
+<Deeper title="baseline und Prozentwerte">
+Mit `baseline` gibst du eine bekannte Größe vor, die Grenzen gelten dann relativ dazu. Laut angular.dev warnt `{ "baseline": "200kb", "maximumWarning": "10%", "maximumError": "20%" }` über 220kb und meldet über 240kb einen Fehler. `minimumWarning` und `minimumError` melden, wenn etwas unerwartet **schrumpft**, etwa weil ein Feature aus Versehen fehlt.
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 4: Nachsehen, was drin ist
+
+Das Budget sagt, **dass** der Start zu groß ist, nicht **warum**. Dafür lässt du dir den Inhalt zeigen:
+
+<div className="code-num">
+
+```bash
+ng build --stats-json
+# → dist/eventportal/browser-stats.json, im esbuild Analyzer öffnen
+
+ng build --source-map
+npx source-map-explorer dist/eventportal/browser/main-*.js
+
+ng build --named-chunks
+```
+
+</div>
+
+- **Zeile 1:** `--stats-json` (Option `statsJson`) schreibt eine `browser-stats.json` (seit CLI 22.2, vorher hieß sie `stats.json`) für den [esbuild Analyzer](https://esbuild.github.io/analyze/). Dort lädst du die Datei hoch und siehst jedes Modul mit seiner Größe und den Weg, über den es ins Bundle kam.
+- **Zeile 4 und 5:** Mit Source Maps zeigt `source-map-explorer` eine Treemap pro Datei. Ohne Source Map meldet das Werkzeug einen Fehler.
+- **Zeile 7:** `--named-chunks` (Option `namedChunks`) benennt die Dateien der Lazy Chunks nach ihrer Quelle statt `chunk-[hash].js`. So erkennst du auch im Netzwerk-Tab, welcher Chunk zu welcher Route gehört.
+
+Typische Funde im Eventportal: eine Chart-Bibliothek, die über einen statischen Import im Start landet, oder ein großes Paket, von dem nur eine Funktion gebraucht wird. Allgemeine Gegenmittel wie Tree Shaking und gezielte Imports stehen in [Bundle-Größe](/performance/bundle-groesse/#analysewerkzeuge).
+
+## Schritt 5: Das Titelbild mit NgOptimizedImage
+
+Das Titelbild ist das größte Element beim Laden, also das LCP-Element (Largest Contentful Paint). Es soll so früh wie möglich kommen. `NgOptimizedImage` aus `@angular/common` (Status: **stabil**) setzt dafür die richtigen Attribute:
+
+<div className="code-num">
+
+```ts
+import { NgOptimizedImage } from '@angular/common';
+
+@Component({
+  selector: 'app-start',
+  imports: [NgOptimizedImage],
+  template: `
+    <img ngSrc="stadtfest.jpg" width="1600" height="900"
+         priority alt="Stadtfest auf dem Marktplatz">
+  `,
+})
+export class Start {}
+```
+
+</div>
+
+- **Zeile 5:** Die Direktive wird wie jede andere importiert.
+- **Zeile 7:** `ngSrc` statt `src` schaltet sie ein. Laut Guide lädt der Browser so nicht schon vorher, bevor die Direktive `loading` gesetzt hat. `width` und `height` sind Pflicht: Der Browser reserviert damit Platz, nichts springt. Bei responsiven Bildern sind es die echten Maße der Datei.
+- **Zeile 8:** `priority` heißt: sofort laden, `fetchpriority="high"`, beim Server-Rendering zusätzlich ein Preload-Link. Ohne `priority` lädt die Direktive jedes Bild **lazy**. In der Entwicklung warnt Angular, wenn das LCP-Bild kein `priority` hat.
+
+Die Fotos der Eventkarten haben unbekannte Seitenverhältnisse und sollen die Karte füllen. Dafür gibt es `fill`:
+
+```html
+<div class="karte-foto">  <!-- CSS: position: relative; aspect-ratio: 16 / 9 -->
+  <img ngSrc="markt.jpg" fill placeholder="data:image/webp;base64,…" alt="">
+</div>
+```
+
+`fill` ersetzt `width` und `height` und positioniert das Bild absolut. Darum braucht der Elternblock `position: relative`, `fixed` oder `absolute`. Den Ausschnitt steuerst du mit `object-fit`. `placeholder` zeigt bis zum Laden ein unscharfes Vorschaubild. Ohne Image Loader geht das nur als Data-URL, der Guide empfiehlt unter 4 KB.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <NgImagePlayground />
+</div>
+
+Was die Direktive mit einem Bild-CDN und `sizes` an `srcset` erzeugt, erklären [Responsive Bilder](/html/responsive-bilder/) und [Bildformate](/performance/bildformate/). Wie du das LCP-Bild findest und misst, steht in [LCP-Bild und Layout Shifts](/performance/lcp-bild-layout-shifts/).
+
+## Schritt 6: 5.000 Termine anzeigen
+
+Rendert `@for` alle 5.000 Termine, entstehen viele tausend DOM-Knoten. Der erste Aufbau dauert, jedes Update muss mehr prüfen. Warum viele Knoten bremsen, steht in [Große Datenmengen](/performance/grosse-datenmengen/). In Angular hast du zwei typische Wege.
+
+**Weg 1: Seiten vom Server.** Der Server liefert 50 Termine pro Seite, die Seite ist ein Signal:
+
+<div className="code-num">
+
+```ts
+export class EventListe {
+  seite = signal(1);
+  events = httpResource<EventSeite>(() => ({
+    url: '/api/events',
+    params: { seite: this.seite(), proSeite: 50 },
+  }));
+}
+```
+
+</div>
+
+- **Zeile 3:** `httpResource()` (stabil seit v22.0) lädt neu, sobald sich `seite()` ändert, und bricht einen alten Request ab. Details in [Resource und httpResource](/angular/resource/).
+- **Zeile 5:** Nur 50 Einträge kommen an, nur 50 stehen im DOM.
+
+Im Template brauchst du dann nur `@for (e of events.value()?.eintraege ?? []; track e.id)` und Knöpfe, die `seite` ändern. Warum `track` mit einer stabilen ID wichtig ist, steht in [Gezielte Updates](/angular/angular-performance/).
+
+**Weg 2: CDK Virtual Scroll.** Sind die Daten schon im Browser und soll man durchscrollen, rendert das CDK nur die sichtbaren Zeilen:
+
+<div className="code-num">
+
+```html
+<cdk-virtual-scroll-viewport itemSize="72" class="event-scroller">
+  <app-event-karte *cdkVirtualFor="let e of alle(); trackBy: nachId" [event]="e" />
+</cdk-virtual-scroll-viewport>
+```
+
+</div>
+
+- **Zeile 1:** `itemSize` ist die feste Höhe einer Zeile in Pixeln. Daraus berechnet der Viewport, welche Zeilen sichtbar sind. Der Viewport braucht per CSS eine Höhe. Import: `ScrollingModule` aus `@angular/cdk/scrolling`.
+- **Zeile 2:** `*cdkVirtualFor` funktioniert wie `*ngFor`, auch `trackBy`. Der Index bezieht sich auf die ganze Liste, nicht auf den sichtbaren Teil.
+
+Für unterschiedlich hohe Zeilen gibt es laut CDK-Doku eine Autosize-Strategie nur in `@angular/cdk-experimental`, nicht produktionsreif. Mehr zu Virtual Scroll, Drag and Drop und Layout folgt in der Lektion „Virtual Scroll, Drag and Drop und Layout“.
+
+## Welches Werkzeug wann?
+
+| Werkzeug | Gut für | Reicht nicht, wenn |
+|---|---|---|
+| Lazy Route | selten besuchte Bereiche | eine Seite selbst schwer ist |
+| `@defer` | schwere Teile unter der Falz | der Teil sofort sichtbar ist |
+| Budget | jedes Projekt, Aufwand minimal | niemand auf Warnungen reagiert |
+| `NgOptimizedImage` | jedes `<img>` mit Inhalt | Bilder aus CSS kommen |
+| Pagination | große Datenmengen, API liefert Seiten | man frei durchscrollen will |
+| Virtual Scroll | lange Listen, Daten im Browser | Zeilen verschieden hoch sind |
+
+**Kein Overengineering:** Eine Liste mit 100 Terminen braucht weder Pagination noch Virtual Scroll. Ein Budget und `priority` auf dem LCP-Bild lohnen sich dagegen fast immer.
+
+## Typische Fehler
+
+### Statischer Import hebelt die Lazy Route aus
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="eager geladene Datei importiert aus dem Admin-Bereich: Chart-Lib im Start"
+  goodNote="kleine Hilfsfunktion ohne Chart-Lib in einem eigenen Modul"
+  bad={`// event-liste.ts
+import { kurzStatistik } from '../admin/charts';`}
+  good={`// event-liste.ts
+import { kurzStatistik } from '../shared/statistik';`}
+/>
+
+**Warum falsch:** `charts.ts` hängt an der Chart-Bibliothek. Der statische Import macht beides von `main.ts` aus erreichbar. **Folge:** Die Route bleibt lazy, das Initial total wächst trotzdem um die ganze Bibliothek. **Warum die Korrektur geht:** `shared/statistik.ts` enthält nur die Rechnung, die Chart-Bibliothek bleibt hinter `import()`.
+
+### Das Titelbild ohne priority
+
+<CodeCompare
+  lang="html"
+  stacked
+  badNote="ohne priority setzt die Direktive loading=lazy"
+  goodNote="priority: eager, fetchpriority=high, Preload beim SSR"
+  bad={`<img ngSrc="stadtfest.jpg" width="1600" height="900" alt="…">`}
+  good={`<img ngSrc="stadtfest.jpg" width="1600" height="900" priority alt="…">`}
+/>
+
+**Warum falsch:** `NgOptimizedImage` lädt jedes Bild ohne `priority` lazy. **Folge:** Der Browser wartet mit dem wichtigsten Bild auf das Layout, der LCP kommt später. **Warum die Korrektur geht:** `priority` lädt sofort und mit hoher Priorität. Aber nur auf dem LCP-Bild, sonst konkurrieren alle Bilder um dieselbe Leitung.
+
+### Budget hochsetzen statt nachsehen
+
+<CodeCompare
+  lang="json"
+  stacked
+  badNote="Fehler weg, Ursache bleibt"
+  goodNote="Grenze bleibt, erst mit --stats-json die Ursache suchen"
+  bad={`{ "type": "initial", "maximumWarning": "2mb", "maximumError": "5mb" }`}
+  good={`{ "type": "initial", "maximumWarning": "500kB", "maximumError": "1MB" }`}
+/>
+
+**Warum falsch:** Das Budget ist das Warnsystem. **Folge:** Das Bundle wächst weiter, bis Nutzer mit langsamem Netz es merken. **Warum die Korrektur geht:** Die Grenze zwingt dazu, mit `--stats-json` die Ursache zu finden. Ist das Wachstum gewollt, hebst du die Grenze bewusst und begründet an.
+
+<Stufe nr={4} />
+
+## Fortgeschritten
+
+<Deeper title="Source Maps, CommonJS und Bild-Konfiguration">
+- **Source Maps für Fehler-Tools:** `"sourceMap": { "scripts": true, "hidden": true }` erzeugt Maps, ohne dass das Bundle auf sie verweist. Für `source-map-explorer` brauchst du dagegen Maps, die das Werkzeug findet. Mehr in [Compiler und Build](/angular/compiler-build/#der-build-mit-ng-build).
+- **CommonJS:** Die CLI warnt laut angular.dev, wenn die App von CommonJS-Modulen abhängt, weil die Bundles größer werden können. Bewusst behaltene Pakete trägst du in `allowedCommonJsDependencies` ein.
+- **`IMAGE_CONFIG`:** stellt global `breakpoints` für erzeugte `srcset`-Breiten und `placeholderResolution` (Standard 30px) ein. Interna, Stand Angular 22.3: Data-URL-Platzhalter über 4.000 Zeichen erzeugen eine Warnung, über 10.000 einen Fehler.
+</Deeper>

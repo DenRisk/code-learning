@@ -1,0 +1,669 @@
+---
+title: 'Profiling mit Angular DevTools und Performance-Antipatterns'
+navTitle: Profiling
+topic: angular
+group: performance
+summary: 'Messen statt raten: Schritt für Schritt an einer Bestandsliste mit 400 Artikeln, deren Suche ruckelt. Angular DevTools mit Components, Profiler und Injector Tree, Zyklen und Komponentenzeiten lesen, graue Komponenten verstehen, die Angular-Spur im Performance-Panel von Chrome mit enableProfiling(), und vier typische Antipatterns mit ihrem Bild im Profil: Methode im Template, track mit neuen Objekten, eine Subscription pro Zeile, State aus Effects. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Angular DevTools, Profiler, Performance-Panel, enableProfiling, Antipatterns]
+cheatsheet:
+  - 'Erst messen, dann ändern, dann gleich nachmessen. Angular DevTools sagt dir, **welche Komponente** Zeit kostet, das Performance-Panel von Chrome, **welche Funktion**.'
+  - 'Angular DevTools ist eine Browser-Erweiterung (Chrome, Firefox) mit den Tabs Components, Profiler, Injector Tree und Router Tree. Sie braucht einen Build ohne Optimierungen, also `ng serve`.'
+  - 'Interview: Im Profiler ist jeder Balken ein Zyklus der Change Detection. Ein Klick zeigt die Zeit je Komponente, aufgeteilt in Template und Lifecycle Hooks. Graue Komponenten wurden nicht geprüft, oft OnPush ohne Markierung.'
+  - '`enableProfiling()` (stabil seit v21.0) vor `bootstrapApplication()` schreibt eine Angular-Spur ins Performance-Panel: blau dein TypeScript, lila Templates, grün Einstiegspunkte. Im Production-Modus wirkt es nicht.'
+  - 'Interview: Mehr als ein Durchlauf pro Zyklus in der Angular-Spur heißt: State ändert sich während der Change Detection, etwa wenn Effects in Kindern ein Signal setzen, das die schon geprüfte Eltern-Komponente anzeigt.'
+  - 'Typische Antipatterns und ihr Bild: Balken bei jedem Uhr-Tick (Methode im Template), hoher Balken nach jedem Polling plus NG0956 (`track` mit neuen Objekten), wachsender Speicher (Subscription pro Zeile), mehrere Durchläufe (State aus Effects).'
+  - 'Interview: Zeiten aus dem Dev-Modus sind nicht die Zeiten der Nutzer. Vergleiche vorher und nachher im selben Modus, die Wirkung bestätigst du im Production-Build.'
+notes:
+  - point: '**Messen statt raten:** Angular DevTools zeigt, welche Komponente Zeit kostet, das Performance-Panel von Chrome, welche Funktion.'
+    explain: 'Erst die langsame Aktion aufnehmen, dann ändern, dann dieselbe Aktion noch einmal messen. Wer rät („Machen wir `@defer`“), trifft oft das Falsche. Die Messung kann die Frage ändern: Nicht „Warum ruckelt die Suche?“, sondern „Warum rechnet die Tabelle bei jedem Uhr-Tick?“.'
+    code:
+      lang: text
+      code: |
+        1. Aktion im Profiler aufnehmen
+        2. höchsten Balken anklicken
+        3. Komponente finden, Code ändern
+        4. dieselbe Aktion erneut messen
+  - point: 'Angular DevTools ist eine Browser-Erweiterung für Chrome und Firefox und braucht einen Build **ohne Optimierungen**.'
+    explain: '`ng serve` baut so. Bei einem Production-Build meldet der Angular-Tab „We detected an application built with production configuration“. Eine ausgelieferte App untersuchst du mit `optimization: false` in der Build-Konfiguration.'
+    code:
+      lang: text
+      code: |
+        Components     Baum, Inputs, Werte ändern
+        Profiler       Zyklen, Zeit je Komponente
+        Injector Tree  Injectoren (ab Angular 17)
+        Router Tree    Baum der Routen
+  - point: 'Im Profiler ist **jeder Balken ein Zyklus** der Change Detection. Je höher, desto länger hat er gedauert.'
+    explain: 'Ein Klick auf einen Balken zeigt die Komponenten dieses Zyklus mit ihrer Zeit. Ein Klick auf eine Komponente teilt die Zeit in Template und Lifecycle Hooks. Liegt die geschätzte Bildrate unter 60 fps, zeigt der Profiler sie mit an.'
+    code:
+      lang: text
+      code: |
+        Zyklus 3 (gewählt)
+          StockTable     ██████████  Template
+          StockRow ×400  ██
+          LastUpdated    grau
+  - point: '**Grau** im Flame Graph heißt: in diesem Zyklus nicht geprüft, etwa eine OnPush-Komponente ohne Markierung.'
+    explain: 'Der Flame Graph zeigt den Zyklus als Baum: x-Achse die Zeit, y-Achse die Verschachtelung. Die Farbe einer Kachel zeigt ihre Zeit im Verhältnis zur teuersten. Das Häkchen **Change detection** blendet alles aus, was nicht geprüft wurde. Grau ist meist ein gutes Zeichen.'
+  - point: 'Eine **Methode im Template** läuft bei jeder Prüfung. Tickt eine Uhr in derselben Komponente, rechnet sie jede Sekunde.'
+    explain: 'Das Template von `StockTable` liest `now()`, jeder Tick markiert die Tabelle. Dabei läuft `visible()` erneut und filtert 400 Artikel. Erste Lösung: `visible` als `computed()`, es rechnet nur bei neuer Suche oder neuen Artikeln.'
+    code:
+      lang: ts
+      code: |
+        // vorher: läuft bei jeder Prüfung
+        visible() {
+          return this.articles()
+            .filter((a) => matches(a, this.query()))
+            .sort(byStock);
+        }
+        // nachher: gemerkt
+        readonly visible = computed(() => this.articles()
+          .filter((a) => matches(a, this.query()))
+          .sort(byStock));
+  - point: 'Die Uhr in eine eigene Komponente ziehen: Ein Signal markiert nur die View, deren Template es liest.'
+    explain: 'Liest nur `LastUpdated` das Signal `now`, wird beim Tick nur die Uhr geprüft. `StockTable` bleibt im Profiler grau. Nur mit `computed()` würde die Tabelle weiter jede Sekunde geprüft, nur billiger.'
+    code:
+      lang: html
+      code: |
+        <!-- Template von StockTable -->
+        <app-last-updated />
+        @for (a of visible(); track a.id) {
+          <app-stock-row [article]="a" />
+        }
+  - point: '`enableProfiling()` (stabil seit v21.0) schreibt eine **Angular-Spur** ins Performance-Panel von Chrome.'
+    explain: 'Vor `bootstrapApplication()` aufrufen, damit der Start mit drin ist. Es wirkt nur im Dev-Modus, im Production-Modus ist der Aufruf wirkungslos. Ohne Code-Änderung geht es in der Konsole mit `ng.enableProfiling()`.'
+    code:
+      lang: ts
+      code: |
+        import { enableProfiling } from '@angular/core';
+
+        enableProfiling(); // vor dem Bootstrap
+        bootstrapApplication(App, appConfig);
+  - point: 'Farben der Angular-Spur: **blau** dein TypeScript, **lila** Templates, **grün** Einstiegspunkte und Gründe.'
+    explain: 'Blau sind Services, Konstruktoren und Lifecycle Hooks. Lila ist Template-Code, wie der Compiler ihn umgewandelt hat. Grün zeigt, warum Code lief, etwa das Erstellen von Direktiven. Die Spur liegt auf derselben Zeitachse wie die Einträge des Browsers.'
+  - point: '**Mehr als ein Durchlauf pro Zyklus** in der Angular-Spur heißt: State ändert sich während der Change Detection.'
+    explain: 'Typisch: Effects in Zeilen schreiben einen Zähler, den die schon geprüfte Tabelle anzeigt. Angular prüft von oben nach unten und muss die Tabelle noch einmal prüfen. Lösung: `computed()` dort, wo der Wert angezeigt wird.'
+    code:
+      lang: ts
+      code: |
+        // falsch: StockRow meldet per Effect
+        effect(() => this.low.report(
+          this.article().id, this.article().stock < 10));
+
+        // richtig: StockTable leitet ab
+        readonly lowCount = computed(() => this.articles()
+          .filter((a) => a.stock < 10).length);
+  - point: '`track a` mit neuen Objekten nach jedem Laden baut alle Zeilen neu. Im Profil: hoher Balken plus Warnung NG0956.'
+    explain: '`track a` vergleicht per Identität, und jedes Polling liefert neue Objekte. Angular zerstört und erstellt 400 Komponenten, Fokus und Zustand gehen verloren. Mit `track a.id` bleiben die Zeilen, Angular setzt nur neue Inputs.'
+    code:
+      lang: html
+      code: |
+        <!-- falsch -->
+        @for (a of visible(); track a) { … }
+        <!-- richtig -->
+        @for (a of visible(); track a.id) { … }
+  - point: 'Eine Subscription pro Zeile kostet bei jeder Änderung 400 Callbacks und hält zerstörte Zeilen im Speicher.'
+    explain: 'Das zeigt nicht der Profiler, sondern das Memory-Panel. Besser liest der Service den Stream einmal mit `toSignal()`, und die Tabelle gibt den Wert als Input an die Zeile.'
+    code:
+      lang: ts
+      code: |
+        // SelectionService
+        readonly selectedId = toSignal(
+          this.selectedId$, { initialValue: null });
+        // StockTable-Template:
+        // <app-stock-row [article]="a"
+        //   [selected]="a.id === selection.selectedId()" />
+  - point: 'Zeiten aus dem Dev-Modus sind keine Nutzerzeiten. Vergleiche vorher und nachher im selben Modus.'
+    explain: 'Der Dev-Modus macht Zusatzarbeit, etwa die zweite Prüfrunde für NG0100 oder die Prüfung der `track`-Ausdrücke. Die Wirkung bestätigst du im Production-Build im Performance-Panel, mehrmals und mit gedrosselter CPU.'
+terms:
+  - { term: 'Angular DevTools', definition: 'Browser-Erweiterung für Chrome und Firefox zum Debuggen und Profilen von Angular-Apps. Funktioniert nur mit Builds ohne Optimierungen.' }
+  - { term: 'Profiler', definition: 'Tab der Angular DevTools. Zeichnet Zyklen der Change Detection auf und zeigt pro Zyklus, wie lange jede Komponente für Template und Lifecycle Hooks gebraucht hat.' }
+  - { term: 'Zyklus (Change-Detection-Zyklus)', definition: 'Ein Lauf der Change Detection von der Wurzel aus. Im Profiler ein Balken, je höher, desto länger.' }
+  - { term: 'Flame Graph', definition: 'Ansicht eines Zyklus als Baum: x-Achse die Zeit, y-Achse die Verschachtelung der Elemente. Die Farbe zeigt die Zeit im Verhältnis zur teuersten Kachel.' }
+  - { term: 'Angular-Spur (Custom Track)', definition: 'Eigene Spur im Performance-Panel von Chrome, die `enableProfiling()` einschaltet. Zeigt Bootstrap, Change Detection, Komponenten und Hooks neben den normalen Einträgen des Browsers.' }
+  - { term: 'Antipattern', definition: 'Ein verbreitetes Muster, das funktioniert, aber messbar schadet, etwa eine teure Methode im Template.' }
+related:
+  - angular/angular-performance
+  - angular/change-detection
+  - angular/control-flow
+  - angular/effects-linked-signal
+  - angular/render-hooks-cleanup
+  - angular/injector-hierarchie
+  - angular/defer-views
+  - angular/bundle-listen
+  - performance/devtools-performance
+  - performance/performance-antipatterns
+  - performance/hauptthread-long-tasks
+interview:
+  - question: 'Wie gehst du vor, wenn jemand sagt: Die Angular-App ruckelt?'
+    level: leicht
+    kind: Zusammenhang
+    short: |
+      Ich messe zuerst. Im Profiler der Angular DevTools nehme ich genau die langsame Aktion auf und suche den höchsten Balken. Darin sehe ich, welche Komponente die Zeit kostet und ob im Template oder in Hooks. Wenn ich wissen muss, welche Funktion es ist, nehme ich im Performance-Panel von Chrome mit der Angular-Spur auf. Nach der Änderung messe ich dieselbe Aktion noch einmal.
+    detail: |
+      Angular DevTools braucht einen Build ohne Optimierungen, also `ng serve`. Der Profiler zeigt pro Zyklus der Change Detection die Zeit je Komponente, nicht geprüfte Komponenten grau. Die Angular-Spur schaltet `enableProfiling()` ein. Sie zeigt Angular-Einträge neben den Aufrufen des Browsers und hilft zu unterscheiden, ob Zeit in der App oder in einem fremden Skript steckt.
+    pitfalls:
+      - 'Ohne Messung „auf Verdacht“ OnPush, Pipes oder `@defer` einbauen. Oft liegt die Zeit ganz woanders.'
+      - 'Dev-Zeiten als Nutzerzeiten berichten.'
+  - question: 'Was ist hier falsch? Im Profiler gibt es jede Sekunde einen hohen Balken, auch wenn niemand etwas tut.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-stock-table',
+          template: `
+            <p>Stand: {{ now() | date: 'HH:mm:ss' }}</p>
+            @for (a of visible(); track a.id) { <app-stock-row [article]="a" /> }
+          `,
+        })
+        export class StockTable {
+          readonly now = signal(new Date()); // tickt jede Sekunde
+          visible() {
+            return this.articles().filter(matches).sort(byStock);
+          }
+        }
+    short: |
+      Die Uhr ist ein Signal im Template der Tabelle. Jeder Tick markiert `StockTable`, und bei jeder Prüfung läuft die Methode `visible()` erneut: Filtern und Sortieren über alle Artikel, nur für eine neue Uhrzeit. Besser: `visible` als `computed()` und die Uhr in eine eigene kleine Komponente. Dann wird bei einem Tick nur die Uhr geprüft.
+    detail: |
+      Eine Methode im Template läuft bei jeder Prüfung der Komponente. `computed()` merkt sich sein Ergebnis und rechnet nur nach einer Änderung seiner Signals. Ein Signal, das ein Template liest, markiert nur diese View. Steht die Uhr in `LastUpdated`, bleibt `StockTable` beim Tick ungeprüft und erscheint im Flame Graph grau.
+    pitfalls:
+      - 'Nur auf `computed()` umstellen und die Uhr lassen. Dann wird die Tabelle weiter jede Sekunde geprüft, nur billiger.'
+  - question: 'Angular DevTools Profiler oder Performance-Panel von Chrome: Was zeigt welches Werkzeug?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Der Profiler denkt in Angular: Zyklen der Change Detection und die Zeit je Komponente, aufgeteilt in Template und Hooks. Das Performance-Panel denkt im Browser: Tasks, Funktionen, Layout, Paint, auch fremde Skripte. Mit `enableProfiling()` bekommt das Panel eine Angular-Spur, die beides verbindet. Ich starte im Profiler und wechsle ins Panel, wenn ich die Funktion oder Browser-Arbeit sehen muss.
+    detail: |
+      Beide brauchen den Dev-Modus für die Angular-Daten: Angular DevTools unterstützt nur Builds ohne Optimierungen, `enableProfiling()` wirkt laut API-Doku im Production-Modus nicht. Für Zeiten, die Nutzer erleben, misst du den Production-Build im Panel ohne Angular-Spur.
+    pitfalls:
+      - 'Zu glauben, der Profiler zeige Netzwerk oder Layout. Er zeigt nur, was Angular in der Change Detection tut.'
+  - question: 'In der Angular-Spur siehst du pro Zyklus zwei Durchläufe der Change Detection. Was bedeutet das, und wo suchst du?'
+    level: schwer
+    kind: Debugging
+    short: |
+      Laut angular.dev deutet mehr als ein Durchlauf darauf hin, dass sich State während der Change Detection ändert. Das macht Updates langsamer und kann im schlimmsten Fall zu Endlosschleifen führen. Ich suche Effects, die State schreiben, besonders in Kind-Komponenten, deren Werte eine Eltern-Komponente anzeigt. Die Lösung ist meist ein `computed()` dort, wo der Wert angezeigt wird.
+    detail: |
+      Angular prüft von oben nach unten. Ändert sich während eines Laufs ein Signal, das eine schon geprüfte View liest, muss Angular diese View noch einmal prüfen. Der Effects-Guide warnt genau davor: State über Effects weiterzugeben führt zu unnötigen Durchläufen. Der Signal-Graph in den Angular DevTools zeigt, welcher Effect welches Signal liest.
+    pitfalls:
+      - 'Den zweiten Durchlauf für normal halten, weil die App „ja funktioniert“.'
+  - question: 'Ein Kollege misst im Dev-Build 40 ms für einen Klick und meldet: Nutzer warten 40 ms. Was sagst du?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Der Dev-Build macht Zusatzarbeit, zum Beispiel die zweite Prüfrunde für NG0100 und die Prüfung der `track`-Ausdrücke. Die 40 ms sind gut, um vorher und nachher zu vergleichen, aber keine Nutzerzeit. Die bestätige ich im Production-Build im Performance-Panel, am besten mit gedrosselter CPU.
+    detail: |
+      Angular DevTools und die Angular-Spur gibt es nur im Dev-Modus. Sie zeigen, **wo** Zeit hingeht. Wie lange es bei Nutzern dauert, zeigt der Production-Build, im Labor mit CPU-Drosselung und im Feld mit echten Messwerten.
+    pitfalls:
+      - 'Einmal am schnellen Rechner messen und daraus eine Regel machen.'
+exercises:
+  - title: 'Profil lesen: Was ist die Ursache?'
+    difficulty: Grundlagen
+    task: |
+      Du nimmst die Bestandsliste 30 Sekunden auf, ohne etwas anzuklicken. Der Profiler zeigt:
+
+      - jede Sekunde einen niedrigen Balken, darin nur `LastUpdated`
+      - alle 10 Sekunden einen hohen Balken, darin 400-mal `StockRow` mit Zeit in `ngOnInit`
+      - in der Konsole die Warnung NG0956
+
+      Welcher der beiden Balken ist ein Problem, und welche Zeile im Code suchst du?
+    goal: 'Du ordnest jedem Balken einen Auslöser zu und nennst die verdächtige Code-Stelle.'
+    hint: 'Was passiert alle 10 Sekunden? Und wann ruft Angular `ngOnInit` auf?'
+    solution:
+      lang: text
+      code: |
+        Jede Sekunde: die Uhr. Nur LastUpdated wird geprüft,
+        das ist gewollt und billig.
+
+        Alle 10 Sekunden: das Polling. ngOnInit bei 400 Zeilen
+        heißt: Alle Zeilen werden neu erstellt.
+        NG0956 bestätigt es. Gesucht ist:
+          @for (a of visible(); track a)
+        Lösung: track a.id
+    explanation: |
+      `ngOnInit` läuft einmal pro neuer Komponente. Taucht es bei allen Zeilen auf, hat Angular die ganze Liste neu gebaut. Das passiert bei `track a`, wenn das Polling neue Objekte liefert: Angular findet kein Objekt wieder. NG0956 meldet genau diesen Fall im Dev-Modus. Mit `track a.id` bleiben die Zeilen erhalten, Angular setzt nur neue Inputs.
+  - title: 'Fehler beheben: 400 Subscriptions'
+    difficulty: Fortgeschritten
+    task: |
+      Jede Zeile merkt sich selbst, ob sie ausgewählt ist. Nach einigen Minuten wird die Liste langsamer, und der Speicher wächst. Finde die zwei Probleme und baue es so um, dass es nur eine Stelle gibt, die die Auswahl liest.
+    start:
+      lang: ts
+      code: |
+        export class StockRow {
+          readonly article = input.required<Article>();
+          readonly selected = signal(false);
+
+          constructor() {
+            inject(SelectionService).selectedId$.subscribe((id) =>
+              this.selected.set(id === this.article().id));
+          }
+        }
+    goal: 'Eine Auswahl-Änderung ruft keinen Callback pro Zeile mehr auf, und zerstörte Zeilen bleiben nicht angemeldet.'
+    hint: 'Wer kennt alle Zeilen und kann die Auswahl einmal lesen?'
+    solution:
+      lang: ts
+      code: |
+        // SelectionService
+        readonly selectedId = toSignal(this.selectedId$, {
+          initialValue: null,
+        });
+
+        // StockRow
+        readonly article = input.required<Article>();
+        readonly selected = input(false);
+
+        // StockTable-Template
+        // <app-stock-row [article]="a"
+        //   [selected]="a.id === selection.selectedId()" />
+    explanation: |
+      Problem 1: 400 Zeilen, 400 Subscriptions. Jede Auswahl ruft 400 Callbacks auf. Problem 2: Niemand meldet ab. Wird eine Zeile zerstört, bleibt ihr Callback am Stream und hält sie im Speicher. Werden die Zeilen bei jedem Polling neu gebaut, wächst die Zahl ständig. In der Lösung liest der Service den Stream einmal mit `toSignal()`. Die Tabelle gibt `selected` als Input weiter. Nur Zeilen, deren Input sich ändert, werden geprüft.
+  - title: 'Entscheiden: zwei Durchläufe pro Zyklus'
+    difficulty: Herausforderung
+    task: |
+      Die Angular-Spur zeigt bei jedem Polling zwei Durchläufe der Change Detection. Verdächtig ist dieser Code. Erkläre, warum er einen zweiten Durchlauf auslöst, und schreib ihn ohne Effect.
+    start:
+      lang: ts
+      code: |
+        // StockRow
+        constructor() {
+          effect(() => this.low.report(
+            this.article().id, this.article().stock < 10));
+        }
+
+        // StockTable-Template
+        // {{ low.count() }} Artikel knapp
+    goal: 'Die Zahl stimmt sofort, und während der Change Detection schreibt niemand mehr State.'
+    hint: 'Wer kennt alle Artikel und kann die Zahl selbst berechnen?'
+    solution:
+      lang: ts
+      code: |
+        // StockTable
+        readonly lowCount = computed(
+          () => this.articles().filter((a) => a.stock < 10).length);
+        // Template: {{ lowCount() }} Artikel knapp
+
+        // StockRow: kein Effect mehr
+    explanation: |
+      Angular prüft von oben nach unten. Die Effects der Zeilen laufen, wenn die Tabelle schon geprüft ist, und ändern `count`. Weil eine schon geprüfte View dieses Signal liest, muss Angular sie in einem zweiten Durchlauf prüfen. Laut Effects-Guide führt State über Effects genau zu solchen unnötigen Durchläufen. `computed()` in der Tabelle ist abgeleiteter State: Es rechnet beim Lesen und schreibt nichts.
+quiz:
+  - question: 'Wie oft läuft `visible()` ungefähr, wenn die Bestandsliste 10 Sekunden offen ist und niemand etwas tut?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // Template von StockTable:
+        // Stand: {{ now() }}   ← tickt jede Sekunde
+        // @for (a of visible(); track a.id) { … }
+        visible() {
+          return this.articles().filter(matches).sort(byStock);
+        }
+    options:
+      - 'Einmal beim ersten Rendern'
+      - 'Etwa 10-mal, einmal pro Tick'
+      - 'Etwa 4000-mal, einmal pro Artikel und Tick'
+      - 'Gar nicht, OnPush verhindert das'
+    answer: 1
+    explanation: |
+      Jeder Tick setzt `now`, das liest das Template von `StockTable`. Angular prüft die Tabelle, und dabei läuft jede Methode im Template erneut. Also etwa 10-mal plus das erste Rendern. OnPush verhindert das nicht, denn ein gelesenes Signal markiert die Komponente. Die Methode läuft pro Prüfung einmal, nicht pro Artikel.
+  - question: 'Was bedeutet eine graue Komponente im Flame Graph des Profilers?'
+    options:
+      - 'Sie hat einen Fehler geworfen'
+      - 'Sie wurde in diesem Zyklus nicht geprüft'
+      - 'Sie wurde gerade neu erstellt'
+      - 'Sie ist besonders langsam'
+    answer: 1
+    explanation: |
+      Laut angular.dev erscheinen Komponenten grau, die in diesem Zyklus nicht durch die Change Detection gegangen sind, etwa OnPush-Komponenten ohne Markierung. Grau ist also meist ein gutes Zeichen. Langsam zeigt die Farbe der Kacheln, nicht Grau.
+  - question: 'Was ist hier falsch? Alle 10 Sekunden lädt die Seite die Artikel neu.'
+    kind: Fehlersuche
+    code:
+      lang: html
+      code: |
+        @for (a of articles(); track a) {
+          <app-stock-row [article]="a" />
+        }
+    options:
+      - 'Nichts, `track a` ist die schnellste Variante'
+      - 'Neue Objekte nach jedem Laden: Angular baut alle Zeilen neu'
+      - '`@for` braucht kein `track`'
+      - 'Inputs dürfen keine Objekte sein'
+    answer: 1
+    explanation: |
+      `track a` nimmt das Objekt selbst als Schlüssel. Jedes Laden liefert neue Objekte, Angular findet keines wieder, zerstört alle Zeilen und baut sie neu. Im Profiler ein hoher Balken mit `ngOnInit` in jeder Zeile, in der Konsole NG0956. `track a.id` behält die Zeilen. `track` ist Pflicht, ohne bricht der Build ab.
+  - question: 'Du rufst `enableProfiling()` in `main.ts` auf und baust für Produktion. Was passiert?'
+    options:
+      - 'Die Angular-Spur erscheint auch bei Nutzern'
+      - 'Der Build bricht ab'
+      - 'Nichts: Im Production-Modus wirkt der Aufruf nicht'
+      - 'Angular DevTools funktioniert dadurch in Produktion'
+    answer: 2
+    explanation: |
+      Laut API-Doku ist `enableProfiling()` im Production-Modus wirkungslos (no-op). Profiling gibt es nur im Dev-Modus, genau wie Angular DevTools, die nur Builds ohne Optimierungen unterstützt.
+  - question: 'Welche Hinweise deuten auf State-Änderungen während der Change Detection? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - 'Mehr als ein Durchlauf pro Zyklus in der Angular-Spur'
+      - 'Ein `effect()` in jeder Zeile, der einen Zähler setzt, den die Tabelle anzeigt'
+      - 'Graue Komponenten im Flame Graph'
+      - 'Ein `computed()` über einen Input'
+    answer: [0, 1]
+    explanation: |
+      Mehrere Durchläufe pro Zyklus deuten laut angular.dev auf State-Änderungen während der Change Detection. Effects in Kindern, die State für die schon geprüfte Eltern-Komponente schreiben, sind ein typischer Auslöser. Grau heißt nur „nicht geprüft“. `computed()` schreibt nichts, es rechnet beim Lesen.
+  - question: 'Die Seite zeigt im Angular-Tab: „We detected an application built with production configuration“. Was tust du?'
+    options:
+      - 'Die Erweiterung neu installieren'
+      - 'Mit `ng serve` oder ohne Optimierungen bauen'
+      - '`enableProfiling()` aufrufen'
+      - 'Zone.js einschalten'
+    answer: 1
+    explanation: |
+      Angular DevTools unterstützt nur Builds ohne Optimierungen. Ein Production-Build entfernt die Debug-Funktionen, die die Erweiterung braucht. `ng serve` baut so. Für eine ausgelieferte App setzt du in der Build-Konfiguration `optimization: false`.
+sources:
+  - { title: 'Angular: DevTools Overview', url: 'https://angular.dev/tools/devtools' }
+  - { title: 'Angular: DevTools Profiler', url: 'https://angular.dev/tools/devtools/profiler' }
+  - { title: 'Angular: DevTools Components', url: 'https://angular.dev/tools/devtools/component' }
+  - { title: 'Angular: DevTools Injector Tree', url: 'https://angular.dev/tools/devtools/injectors' }
+  - { title: 'Angular: Debug the signal graph', url: 'https://angular.dev/tools/devtools/signals' }
+  - { title: 'Angular: Profiling with the Chrome DevTools', url: 'https://angular.dev/best-practices/profiling-with-chrome-devtools' }
+  - { title: 'Angular: enableProfiling (API, stabil seit v21.0)', url: 'https://angular.dev/api/core/enableProfiling' }
+  - { title: 'Angular: Slow computations', url: 'https://angular.dev/best-practices/slow-computations' }
+  - { title: 'Angular: Effects', url: 'https://angular.dev/guide/signals/effect' }
+  - { title: 'Angular: Control flow (@for und track)', url: 'https://angular.dev/guide/templates/control-flow' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { ProfilerModellPlayground } from '@/components/react/demos/angular/ProfilingPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+**Profiling** heißt: messen, wo Rechenzeit hingeht, bevor du etwas änderst. In Angular gibt es dafür zwei Werkzeuge. Angular DevTools zeigt, **welche Komponente** Zeit kostet. Das Performance-Panel von Chrome zeigt, **welche Funktion** und welche Browser-Arbeit.
+
+Das Beispiel ist eine **Bestandsliste** eines Lagers: 400 Artikel, ein Suchfeld, oben eine Uhr „Stand: 14:03:12“, die jede Sekunde tickt. Alle 10 Sekunden lädt die Seite die Artikel neu. Die Beschwerde: Die Suche ruckelt, und der Lüfter läuft, auch wenn niemand etwas tut.
+
+Der naive Weg wäre raten: „Die Liste ist zu lang“, „Machen wir `@defer`“. Das kostet Zeit und trifft oft das Falsche. Die allgemeinen Messregeln stehen in [Performance messen mit DevTools](/performance/devtools-performance/). Hier geht es um das, was Angular dazu liefert.
+
+## Schritt 1: Angular DevTools öffnen
+
+Angular DevTools ist eine Browser-Erweiterung für Chrome und Firefox. Laut angular.dev braucht sie einen Build **ohne Optimierungen**. `ng serve` baut so. Bei einem Production-Build meldet der Tab „We detected an application built with production configuration“.
+
+Du öffnest die Entwicklertools des Browsers (F12) und wählst den Tab **Angular**. Er hat vier Bereiche:
+
+| Tab | Zeigt | Hilft bei |
+|---|---|---|
+| **Components** | Baum der Komponenten und Direktiven, Inputs, Outputs und Felder der gewählten Instanz | „Welchen Wert hat die Komponente gerade?“ |
+| **Profiler** | Zyklen der Change Detection, Zeit je Komponente | „Wer kostet die Zeit?“ |
+| **Injector Tree** | Environment- und Element-Injectoren (ab Angular 17) | „Warum gibt es zwei Instanzen?“, siehe [Injector-Hierarchie](/angular/injector-hierarchie/#angular-devtools-injector-tree) |
+| **Router Tree** | den Baum der Routen | „Welche Route ist aktiv?“ |
+
+Im Tab **Components** suchst du `StockTable` und siehst ihre 400 Artikel. Werte kannst du per Rechtsklick ändern, und in der Konsole steht die gewählte Instanz als `$ng0` bereit. Für die Frage „Warum ruckelt es?“ brauchst du aber den Profiler.
+
+## Schritt 2: Eine Aufnahme im Profiler
+
+Du startest die Aufnahme mit dem Kreis oben links im Tab **Profiler**, tippst „sch“ in die Suche, wartest drei Sekunden und stoppst. Das Ergebnis ist eine Reihe von Balken:
+
+- **Jeder Balken ist ein Zyklus** der Change Detection. Je höher, desto länger hat er gedauert.
+- **Ein Klick auf einen Balken** zeigt die Komponenten dieses Zyklus mit ihrer Zeit und die Gesamtzeit. Liegt die geschätzte Bildrate unter 60 fps, zeigt der Profiler sie mit an.
+- **Ein Klick auf eine Komponente** zeigt, wie viel davon auf das Template und wie viel auf Lifecycle Hooks entfällt.
+
+In der Bestandsliste fällt sofort etwas auf: Auch in den drei Sekunden ohne Tippen gibt es jede Sekunde einen hohen Balken. Fast die ganze Zeit liegt im Template von `StockTable`. Probier es im Modell:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ProfilerModellPlayground />
+</div>
+
+Die Messung hat die Frage geändert. Nicht „Warum ruckelt die Suche?“, sondern „Warum rechnet die Tabelle bei jedem Uhr-Tick?“.
+
+<Stufe nr={2} />
+
+## Was ein Balken bedeutet
+
+Ein Zyklus beginnt an der Wurzel und geht den Baum hinab. Jede Komponente wird **geprüft** (Template auswerten, Hooks aufrufen), nur **durchlaufen** oder **übersprungen**. Wann was passiert, erklärt [Wer markiert wen?](/angular/change-detection/#wer-markiert-wen). Der Profiler macht es sichtbar:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 214" role="img" aria-labelledby="ngprof-anat-title">
+    <title id="ngprof-anat-title">{"Aufbau des Profilers. Oben eine Reihe von Balken, einer pro Zyklus der Change Detection. Der höchste ist ausgewählt. Darunter die Komponenten dieses Zyklus: StockTable mit dem längsten Balken, StockRow mal 400 kurz, LastUpdated grau, also nicht geprüft. Ein Klick auf StockTable teilt die Zeit in Template und Lifecycle Hooks."}</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#1e1226">
+      <text x="6" y="16" fontWeight="700">{"1 · Zyklen: ein Balken pro Lauf"}</text>
+      <line x1="6" y1="78" x2="354" y2="78" stroke="#8c7799" />
+      <rect x="20" y="62" width="26" height="16" fill="#0e5c4b" opacity="0.6" />
+      <rect x="56" y="34" width="26" height="44" fill="#a8380b" opacity="0.6" />
+      <rect x="92" y="30" width="26" height="48" fill="#a8380b" stroke="#1e1226" strokeWidth="2" />
+      <rect x="128" y="64" width="26" height="14" fill="#0e5c4b" opacity="0.6" />
+      <rect x="164" y="36" width="26" height="42" fill="#a8380b" opacity="0.6" />
+      <text x="206" y="44" fontSize="10.5">{"höher = länger"}</text>
+      <text x="206" y="60" fontSize="10.5">{"Klick wählt einen Zyklus"}</text>
+      <path d="M105 82 L105 100" stroke="#1e1226" strokeWidth="1.4" markerEnd="url(#ngprof-arr)" />
+
+      <text x="6" y="118" fontWeight="700">{"2 · Komponenten im gewählten Zyklus"}</text>
+      <text x="6" y="140" fontFamily="ui-monospace, monospace" fontSize="10.5">{"StockTable"}</text>
+      <rect x="110" y="130" width="200" height="13" rx="2" fill="#a8380b" />
+      <text x="6" y="160" fontFamily="ui-monospace, monospace" fontSize="10.5">{"StockRow ×400"}</text>
+      <rect x="110" y="150" width="34" height="13" rx="2" fill="#0e5c4b" />
+      <text x="6" y="180" fontFamily="ui-monospace, monospace" fontSize="10.5" fill="#6b5a75">{"LastUpdated"}</text>
+      <rect x="110" y="170" width="200" height="13" rx="2" fill="#d9d2de" />
+      <text x="116" y="180" fontSize="10" fill="#4a3a55">{"grau: nicht geprüft"}</text>
+      <text x="6" y="206" fontSize="10.5">{"3 · Klick auf StockTable: Zeit für Template und Hooks"}</text>
+    </g>
+    <defs>
+      <marker id="ngprof-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#1e1226" /></marker>
+    </defs>
+  </svg>
+  <figcaption>Schema des Profilers mit der Bestandsliste. Farben vereinfacht.</figcaption>
+</figure>
+
+Statt der Balkenliste kannst du einen **Flame Graph** wählen: x-Achse die Zeit des Zyklus, y-Achse die Verschachtelung. Die Farbe einer Kachel zeigt ihre Zeit im Verhältnis zur teuersten. Mit dem Häkchen **Change detection** blendest du alles aus, was in diesem Zyklus nicht geprüft wurde. Laut angular.dev erscheinen solche Komponenten grau, etwa OnPush-Komponenten ohne Markierung. Grau ist also meist ein gutes Zeichen.
+
+## Schritt 3: Die Ursache im Code
+
+So sieht `StockTable` aus (vereinfacht, das Intervall der Uhr ist weggelassen):
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-stock-table',
+  template: `
+    <p>Stand: {{ now() | date: 'HH:mm:ss' }}</p>
+    <input (input)="query.set(search.value)" #search />
+    @for (a of visible(); track a.id) { <app-stock-row [article]="a" /> }
+  `,
+})
+export class StockTable {
+  readonly articles = input.required<Article[]>();
+  readonly query = signal('');
+  readonly now = signal(new Date()); // tickt jede Sekunde
+  visible() {
+    return this.articles().filter((a) => matches(a, this.query())).sort(byStock);
+  }
+}
+```
+
+</div>
+
+- **Zeile 4:** Das Template liest `now()`. Jeder Tick markiert damit `StockTable` zur Prüfung.
+- **Zeile 6:** Bei jeder Prüfung ruft Angular `visible()` auf, denn das Ergebnis einer Methode merkt sich niemand.
+- **Zeile 14–16:** Filtern und Sortieren über 400 Artikel, einmal pro Sekunde, für eine neue Uhrzeit.
+
+Zwei kleine Änderungen lösen das. Erstens wird `visible` ein `computed()`. Es merkt sich sein Ergebnis und rechnet nur neu, wenn sich `articles()` oder `query()` ändern. Zweitens zieht die Uhr in eine eigene Komponente `LastUpdated`. Ein Signal markiert nur die View, deren Template es liest: Beim Tick wird nur noch die Uhr geprüft.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="läuft bei jeder Prüfung, und die Uhr löst jede Sekunde eine Prüfung aus"
+  goodNote="rechnet nur bei neuer Suche oder neuen Artikeln; die Uhr prüft nur sich selbst"
+  bad={`// Template von StockTable: Stand: {{ now() }} …
+visible() {
+  return this.articles().filter((a) => matches(a, this.query())).sort(byStock);
+}`}
+  good={`// Template von StockTable: <app-last-updated /> …
+readonly visible = computed(() =>
+  this.articles().filter((a) => matches(a, this.query())).sort(byStock),
+);`}
+/>
+
+Danach misst du dieselbe Aktion noch einmal. Im Modell oben zeigt „Uhr extra“ das Ergebnis: Die Tick-Balken sind fast weg, `StockTable` ist beim Tick grau. Warum Methoden, reine Pipes und `computed()` unterschiedlich oft laufen, steht in [Gezielte Updates](/angular/angular-performance/) und [Teure Methoden im Template](/angular/change-detection/#teure-methoden-im-template). Laut angular.dev ist ein schnellerer Algorithmus trotzdem der erste Hebel: Er macht jeden Lauf schneller.
+
+## Schritt 4: Die Angular-Spur im Performance-Panel
+
+Der Profiler sagt dir, **welche** Komponente. Steckt die Zeit tief in einer Funktion, in Layout oder in einem fremden Skript, brauchst du das Performance-Panel von Chrome. Das kennst du schon, Angular ergänzt es um eine eigene Spur:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Performance-Panel</span></p>
+
+```text
+Main: Task → Funktion → Funktion
+Layout, Paint, fremde Skripte
+Zeit pro Funktion
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>mit Angular-Spur</span></p>
+
+```text
+Angular: Change Detection → Komponente
+Templates, Hooks, DI
+neben denselben Browser-Einträgen
+```
+
+</div>
+</div>
+
+Gemeinsam ist die Zeitachse: Beide Spuren liegen untereinander, du siehst also, welche Funktion zu welcher Komponente gehört. Der Unterschied ist die Sprache. Das Panel kennt Funktionen, die Angular-Spur kennt Komponenten und Zyklen. Eingeschaltet wird sie so:
+
+<div className="code-num">
+
+```ts
+import { enableProfiling } from '@angular/core';
+import { bootstrapApplication } from '@angular/platform-browser';
+
+enableProfiling(); // vor dem Bootstrap, damit der Start mit drin ist
+bootstrapApplication(App, appConfig);
+```
+
+</div>
+
+- **Zeile 1:** `enableProfiling()` ist **stabil seit v21.0** (geprüft Dezember 2026, Angular 22.3). Es gibt eine Funktion zurück, die das Profiling wieder stoppt.
+- **Zeile 4:** Laut angular.dev wirkt es nur im Dev-Modus. Im Production-Modus ist der Aufruf wirkungslos. Ohne Code-Änderung geht es in der Konsole mit `ng.enableProfiling()`.
+
+Dann nimmst du im Performance-Panel wie gewohnt auf. Die Einträge der Angular-Spur sind laut angular.dev farbig:
+
+| Farbe | Bedeutet |
+|---|---|
+| blau | dein TypeScript-Code: Services, Konstruktoren, Lifecycle Hooks |
+| lila | Template-Code, so wie der Compiler ihn umgewandelt hat |
+| grün | Einstiegspunkte und der Grund, warum Code lief, etwa das Erstellen von Direktiven |
+
+Ein Zyklus besteht aus **Durchläufen** (synchronization passes), jeder geht über einen Teil der Komponenten. Übersprungene Komponenten, meist OnPush ohne Markierung, sind gut zu erkennen. **Mehr als ein Durchlauf pro Zyklus** deutet laut angular.dev darauf hin, dass sich State während der Change Detection ändert. Das macht Updates langsamer und kann im schlimmsten Fall zu Endlosschleifen führen. Schritt 7 zeigt einen typischen Auslöser.
+
+<Stufe nr={3} />
+
+## Antipatterns und ihr Bild im Profil
+
+Die Uhr war das erste Antipattern. Die Bestandsliste hat drei weitere. Jedes hinterlässt eine eigene Spur in der Messung.
+
+### Schritt 5: track mit neuen Objekten
+
+Alle 10 Sekunden liefert das Polling ein neues Array mit **neuen Objekten**. Im Profiler steht dann alle 10 Sekunden ein hoher Balken mit allen 400 Zeilen. Hat `StockRow` ein `ngOnInit`, taucht es bei jeder Zeile auf: Sie sind alle neu. In der Angular-Spur siehst du massenhaft grüne Einträge für neu erstellte Direktiven, in der Konsole die Warnung NG0956.
+
+<CodeCompare
+  lang="html"
+  stacked
+  badNote="Schlüssel ist das Objekt: nach jedem Laden kein Treffer, alle 400 Zeilen werden neu gebaut"
+  goodNote="gleiche ID, gleiche Zeile: Angular setzt nur den neuen Input"
+  bad={`@for (a of visible(); track a) {
+  <app-stock-row [article]="a" />
+}`}
+  good={`@for (a of visible(); track a.id) {
+  <app-stock-row [article]="a" />
+}`}
+/>
+
+**Warum falsch:** `track a` vergleicht Objekte per Identität, und jedes Laden erzeugt neue. **Folge:** Angular zerstört und erstellt 400 Komponenten samt DOM. Fokus und Zustand in den Zeilen gehen verloren. **Warum die Korrektur geht:** Die ID bleibt gleich, die Zeile bleibt erhalten. Details in [@for und track](/angular/control-flow/#warnungen-ng0955-und-ng0956).
+
+### Schritt 6: Eine Subscription pro Zeile
+
+Jede Zeile soll wissen, ob sie ausgewählt ist. Naheliegend: Jede abonniert den Stream der Auswahl selbst.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="400 Subscriptions, keine wird abgemeldet"
+  goodNote="ein Signal im Service, die Tabelle gibt den Wert als Input weiter"
+  bad={`// StockRow
+constructor() {
+  inject(SelectionService).selectedId$.subscribe((id) =>
+    this.selected.set(id === this.article().id));
+}`}
+  good={`// SelectionService
+readonly selectedId = toSignal(this.selectedId$, { initialValue: null });
+// StockTable-Template
+// <app-stock-row [article]="a" [selected]="a.id === selection.selectedId()" />`}
+/>
+
+**Warum falsch:** 400 Zeilen, 400 Callbacks bei jeder Auswahl. Niemand meldet ab, eine zerstörte Zeile bleibt am Stream hängen. **Folge:** Zusammen mit Schritt 5 kommen bei jedem Polling 400 Subscriptions dazu. Die Liste wird mit der Zeit langsamer, der Speicher wächst. Das findest du nicht im Profiler, sondern im Memory-Panel, siehe [Lecks finden](/angular/render-hooks-cleanup/#lecks-finden). **Warum die Korrektur geht:** Eine Subscription im Service, die so lange lebt wie er. Die Zeile bekommt einen Input, nur Zeilen mit neuem Wert werden geprüft.
+
+### Schritt 7: State aus einem Effect
+
+Die Tabelle zeigt oben „3 Artikel knapp“. Jede Zeile meldet per Effect an einen Service, ob ihr Bestand knapp ist:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Kinder schreiben während der Change Detection, was die schon geprüfte Tabelle anzeigt"
+  goodNote="die Tabelle leitet die Zahl selbst ab, niemand schreibt"
+  bad={`// StockRow
+constructor() {
+  effect(() => this.low.report(this.article().id, this.article().stock < 10));
+}
+// StockTable-Template: {{ low.count() }} Artikel knapp`}
+  good={`// StockTable
+readonly lowCount = computed(
+  () => this.articles().filter((a) => a.stock < 10).length);
+// Template: {{ lowCount() }} Artikel knapp`}
+/>
+
+**Warum falsch:** Angular prüft von oben nach unten. Wenn die Effects der Zeilen laufen, ist die Tabelle schon geprüft. Ändert sich jetzt `count`, muss Angular sie noch einmal prüfen. **Folge:** In der Angular-Spur zwei Durchläufe pro Zyklus. Laut Effects-Guide führt State über Effects zu genau solchen unnötigen Durchläufen. **Warum die Korrektur geht:** `computed()` rechnet beim Lesen und schreibt nichts. Mehr in [Ein Effect kopiert einen Wert](/angular/effects-linked-signal/#ein-effect-kopiert-einen-wert).
+
+Verwandt: Schwere Arbeit in Hooks. Laut angular.dev gehören Layout-Lesen und Neuzeichnen nicht in Lifecycle Hooks, die bei jedem Lauf feuern. Im Profiler steht die Zeit dann bei den Hooks, nicht beim Template. Wie man Messen und Schreiben richtig trennt, steht in [Phasen: erst schreiben, dann lesen](/angular/render-hooks-cleanup/#phasen-erst-schreiben-dann-lesen).
+
+### Symptom, Ursache, Lösung
+
+| Symptom | Wahrscheinliche Ursache | Lösung |
+|---|---|---|
+| Hoher Balken bei jedem Timer-Tick, eine Komponente dominiert | teure Methode im Template, Timer-Signal in derselben Komponente | `computed()`, Timer in eigene Komponente |
+| Hoher Balken nach jedem Laden, `ngOnInit` in allen Zeilen, NG0956 | `track` mit Objekt-Identität und neuen Objekten | `track a.id` |
+| Liste wird über Minuten langsamer, Speicher wächst | Subscriptions pro Zeile ohne Abmelden | eine Quelle im Service, Werte als Input |
+| Mehrere Durchläufe pro Zyklus in der Angular-Spur | Effect schreibt State, den eine schon geprüfte Komponente liest | `computed()` dort, wo der Wert angezeigt wird |
+| Zeit der Komponente liegt in Hooks | Layout-Lesen oder schwere Arbeit in Hooks | Arbeit aus dem Hook holen, Render-Phasen nutzen |
+
+## Welches Werkzeug wann?
+
+| Frage | Werkzeug |
+|---|---|
+| Welche Komponente kostet Zeit, wie oft wird sie geprüft? | Angular DevTools, Profiler |
+| Welchen Wert hat eine Komponente, welcher Effect liest welches Signal? | Angular DevTools, Components und Signal-Graph |
+| Welche Funktion, welches Layout, welches fremde Skript? | Performance-Panel mit Angular-Spur |
+| Wie lange warten Nutzer wirklich? | Performance-Panel im Production-Build, CPU gedrosselt |
+| Wächst der Speicher? | Memory-Panel, Heap Snapshots vergleichen |
+
+Lange Tasks im Panel zu finden und zu lesen erklären [Long Tasks finden](/performance/devtools-performance/#long-tasks-finden) und [Hauptthread und Long Tasks](/performance/hauptthread-long-tasks/).
+
+## Typische Fehler beim Messen
+
+- **Dev-Zeiten als Nutzerzeiten.** Der Dev-Modus macht Zusatzarbeit, etwa [die zweite Prüfrunde](/angular/cdref-fehler/#die-zweite-runde-im-dev-modus) für NG0100 oder die Prüfung der `track`-Ausdrücke. **Richtig:** Im Dev-Modus vorher und nachher vergleichen, die Wirkung im Production-Build bestätigen.
+- **Optimieren ohne Vorher-Messung.** Ohne Ausgangswert weißt du nicht, ob die Änderung etwas gebracht hat. **Richtig:** dieselbe Aktion vorher und nachher aufnehmen und die Profile speichern.
+- **Einmal am schnellen Rechner messen.** Ein Zyklus von 8 ms am Laptop kann auf einem Mittelklasse-Handy ein Vielfaches dauern. **Richtig:** mehrmals messen, CPU drosseln, siehe [Am schnellen Rechner messen](/performance/performance-antipatterns/#am-schnellen-rechner-messen-und-nur-einmal).
+
+<Stufe nr={4} />
+
+## Fortgeschritten
+
+- **Profile teilen:** Mit **Save Profile** speichert der Profiler eine Aufnahme als JSON-Datei. Über **Choose file** in der Startansicht lädst du sie wieder, etwa für ein Code-Review.
+- **Signal-Graph:** Im Tab Components öffnet **Show Signal Graph** die Abhängigkeiten der gewählten Komponente: Signals, `computed()`, Effects, `linkedSignal()`, Template und Ressourcen. Laut angular.dev ab Angular 19 im Dev-Modus. Mit `debugName` bekommen Effects dort lesbare Namen.
+- **Ausgelieferte Apps und Zone.js:** Eine deployte App untersuchst du mit `optimization: false` in der Build-Konfiguration. In Apps mit Zone.js sieht man oft viele Zyklen ohne Änderung, etwa durch Timer fremder Bibliotheken, siehe [Was Zone.js kostet](/angular/zone-zoneless/#was-zonejs-kostet).
