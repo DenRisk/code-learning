@@ -5,7 +5,7 @@ import { Icon } from '@/components/react/Icon';
 import { NoteCodeBlock, NotePreviewBlock } from '@/components/site/NoteBlocks';
 import { getTopic } from '@/data/topics';
 import { getLesson, getLessons, lessonHref } from '@/lib/content';
-import { lessonNotes, type NoteExample } from '@/lib/notes';
+import { lessonNotes, notesHref, type NoteExample } from '@/lib/notes';
 
 interface Params {
   topic: string;
@@ -46,14 +46,38 @@ export default async function LessonNotesPage({ params }: { params: Promise<Para
   if (!lesson || !topic) notFound();
   const notes = await lessonNotes(lesson);
 
+  // Blättern wie im Kurs: gleiche Reihenfolge wie die Lektionen des Themas.
+  const siblings = getLessons(topicId);
+  const index = siblings.findIndex((l) => l.id === lesson.id);
+  const prev = siblings[index - 1];
+  const next = siblings[index + 1];
+  const titleOf = (l: (typeof siblings)[number]) => l.data.navTitle ?? l.data.title;
+
   return (
     <main id="inhalt" tabIndex={-1} className="mx-auto max-w-[760px] px-[var(--gutter)] pt-6 pb-16 outline-none lg:pt-10">
-      <Link href="/karteikarten/" className="inline-flex items-center gap-1.5 text-[14px] text-fg-soft hover:text-accent">
-        <Icon name="arrowLeft" size={16} /> Alle Karteikarten
-      </Link>
-      <h1 className="mt-3 text-[clamp(26px,3.4vw,40px)] leading-[1.1] tracking-[-0.02em]">{lesson.data.title}</h1>
+      <nav aria-label="Karteikarten blättern (oben)" className="fc-topnav" data-pagefind-ignore>
+        <Link href="/karteikarten/" className="fc-topnav-link">
+          <Icon name="layers" size={16} /> Alle Karteikarten
+        </Link>
+        <span className="fc-topnav-steps">
+          {prev ? (
+            <Link href={notesHref(prev)} className="fc-topnav-link" aria-label={`Zurück: ${titleOf(prev)}`}>
+              <Icon name="arrowLeft" size={16} /> Zurück
+            </Link>
+          ) : null}
+          {next ? (
+            <Link href={notesHref(next)} className="fc-topnav-link fc-topnav-next" aria-label={`Weiter: ${titleOf(next)}`}>
+              Weiter <Icon name="arrowRight" size={16} />
+            </Link>
+          ) : null}
+        </span>
+      </nav>
+      <p className="mt-4 text-[13px] font-semibold text-fg-soft">
+        {topic.title} · Lektion {index + 1} von {siblings.length}
+      </p>
+      <h1 className="mt-1 text-[clamp(26px,3.4vw,40px)] leading-[1.1] tracking-[-0.02em]">{lesson.data.title}</h1>
       <p className="mt-2 text-[14px] text-fg-soft">
-        {topic.title} · {notes.points.length} Merksätze · <Link href={lessonHref(lesson)}>ganze Lektion lesen</Link>
+        {notes.points.length} Merksätze · <Link href={lessonHref(lesson)}>ganze Lektion lesen</Link>
       </p>
 
       <section aria-labelledby="wichtig" className="mt-8">
@@ -119,6 +143,34 @@ export default async function LessonNotesPage({ params }: { params: Promise<Para
             </div>
           </section>
         ))}
+
+      <nav aria-label="Karteikarten blättern" className="pager mt-12 grid gap-4 border-t border-line pt-8 sm:grid-cols-2" data-pagefind-ignore>
+        {prev ? (
+          <Link href={notesHref(prev)} className="pager-link">
+            <span className="pager-label">
+              <Icon name="arrowLeft" size={16} /> Zurück · Lektion {index}
+            </span>
+            <span className="pager-title">{titleOf(prev)}</span>
+          </Link>
+        ) : (
+          <span className="hidden sm:block" />
+        )}
+        {next ? (
+          <Link href={notesHref(next)} className="pager-link sm:text-right">
+            <span className="pager-label sm:justify-end">
+              Weiter · Lektion {index + 2} <Icon name="arrowRight" size={16} />
+            </span>
+            <span className="pager-title">{titleOf(next)}</span>
+          </Link>
+        ) : (
+          <Link href="/karteikarten/" className="pager-link sm:text-right">
+            <span className="pager-label sm:justify-end">
+              Geschafft: letzte Lektion <Icon name="check" size={16} />
+            </span>
+            <span className="pager-title">Zur Übersicht</span>
+          </Link>
+        )}
+      </nav>
     </main>
   );
 }

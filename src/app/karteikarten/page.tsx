@@ -38,10 +38,18 @@ export default function NotesOverviewPage() {
                 <span className="fc-topic-count">{lessons.length} Lektionen</span>
                 <Icon name="chevronDown" size={18} className="fc-chev" />
               </summary>
-              <ul className="fc-lessons">
-                {lessons.map((l) => (
+              <div className="px-[18px] pb-2">
+                <Link href={notesHref(lessons[0])} className="fc-topnav-link fc-topnav-next">
+                  Bei Lektion 1 starten <Icon name="arrowRight" size={16} />
+                </Link>
+              </div>
+              <ol className="fc-lessons">
+                {lessons.map((l, i) => (
                   <li key={l.id}>
                     <Link href={notesHref(l)} className="fc-lesson" data-lesson-id={l.id}>
+                      <span className="fc-lesson-num" aria-hidden="true">
+                        {i + 1}
+                      </span>
                       <span className="min-w-0 flex-1">{l.data.navTitle ?? l.data.title}</span>
                       <span className="fc-read" aria-hidden="true">
                         <Icon name="check" size={16} strokeWidth={2.5} />
@@ -55,7 +63,7 @@ export default function NotesOverviewPage() {
                     </Link>
                   </li>
                 ))}
-              </ul>
+              </ol>
             </details>
           );
         })}
