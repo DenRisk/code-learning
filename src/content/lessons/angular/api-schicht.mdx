@@ -1,0 +1,860 @@
+---
+title: API-Services, DTOs und Request-Muster
+navTitle: API-Schicht
+topic: angular
+group: http
+summary: 'Komponenten sollen nicht wissen, wie das Backend seine Felder nennt. Schritt für Schritt an einer Ladestationen-Übersicht einer Smart-City-App: vom HttpClient in der Komponente zum API-Service mit typisierten Endpunkten, DTO, Domain Model und Mapper. Danach was beim Aufruf wirklich passiert (kalte Observables, das Generic prüft nichts), die Request-Muster Suche, parallel laden und Stammdaten-Cache, wo Fehler behandelt werden und die typischen Fehler. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [API-Service, DTO, Domain Model, Mapper, shareReplay, forkJoin]
+cheatsheet:
+  - 'Eine API-Schicht kapselt Endpunkte, Mapping und das Übersetzen von Fehlern in Services. Komponenten rufen Methoden wie `getAll()` auf und kennen weder URL noch DTO. Der Angular-Guide empfiehlt Services für den Datenzugriff.'
+  - 'Interview: Das DTO ist die Form der Daten im Netz (Feldnamen des Servers, Datum als String). Das Domain Model ist die Form, mit der die App rechnet (`Date`, `boolean`). Ein Mapper im Service übersetzt an genau einer Stelle. Ändert sich die API, änderst du nur ihn.'
+  - 'Interview: `http.get<T>()` ist laut Guide nur eine Typ-Behauptung. HttpClient prüft die Antwort nicht. Beschreibe darum ehrlich das DTO. Echte Prüfung zur Laufzeit gibt es nur mit einem Schema, etwa Zod, oder mit `parse` bei `httpResource()`.'
+  - 'Service-Methoden geben Observables zurück und abonnieren nicht selbst. HttpClient-Observables sind kalt: Erst `subscribe` sendet, jedes Abo sendet erneut, Abmelden bricht den Request ab.'
+  - 'Request-Muster: abhängig von einem Signal → `rxResource()` oder `httpResource()` (bricht den alten Request ab). Entprellen und Ereignisse → `switchMap` und Co. Parallel → `forkJoin`. Stammdaten → `shareReplay(1)` oder `httpResource()` als Feld im Service.'
+  - 'Interview: Fehler je Schicht. Interceptor für alles Gemeinsame (Auth, Logging), Service übersetzt fachlich (404 → `null`), Komponente zeigt an. Nie pauschal `catchError(() => of([]))`: Dann sieht „Netz weg“ aus wie „keine Daten“.'
+  - '`@Service()` ist neu in v22 und stabil. Es ist die Kurzform für `@Injectable({ providedIn: ''root'' })` und unterstützt nur `inject()`, keine Konstruktor-Injection.'
+notes:
+  - point: 'Eine **API-Schicht** kapselt Endpunkte, Mapping und Fehlerübersetzung in Services. Komponenten rufen nur Methoden auf.'
+    explain: 'Ruft die Komponente `HttpClient` direkt auf, kennt sie URL und Feldnamen des Servers. Ändert das Backend etwas, suchst du es in jeder Komponente. Der Angular-Guide empfiehlt wiederverwendbare Services, die den Datenzugriff kapseln.'
+    code:
+      lang: ts
+      code: |
+        export class StationList {
+          private api = inject(StationApi);
+          stations = toSignal(this.api.getAll(),
+            { initialValue: [] });
+        }
+  - point: 'Eine Methode pro Endpunkt mit Rückgabetyp: ein **typisierter Endpunkt**. Die Methode gibt das Observable zurück und abonniert nicht.'
+    explain: '`@Service()` ist neu in v22 und stabil, die Kurzform für `@Injectable({ providedIn: ''root'' })`. Es unterstützt nur `inject()`. Die Basis-URL steht an genau einer Stelle, und wann geladen wird, entscheidet der Aufrufer.'
+    code:
+      lang: ts
+      code: |
+        @Service()
+        export class StationApi {
+          private http = inject(HttpClient);
+          private base = '/api/v1/stations';
+
+          getAll(): Observable<StationDto[]> {
+            return this.http.get<StationDto[]>(this.base);
+          }
+        }
+  - point: 'Das **DTO** ist die Form der Daten im Netz, das **Domain Model** die Form, mit der die App rechnet.'
+    explain: 'Das DTO hat die Feldnamen des Servers und das Datum als String. Das Domain Model nutzt die Sprache der App, ein echtes `Date` und ein `boolean` statt Status-Text. Das DTO gehört dem Backend, das Domain Model dir.'
+    code:
+      lang: ts
+      code: |
+        interface StationDto {
+          station_id: string; free_points: number;
+          last_update: string; // ISO
+          state: 'ACTIVE' | 'OUT_OF_ORDER';
+        }
+        interface Station {
+          id: string; free: number;
+          updatedAt: Date; available: boolean;
+        }
+  - point: 'Ein **Mapper** im Service übersetzt das DTO. Komponenten sehen nur noch `Observable<Station[]>`.'
+    explain: 'Der Mapper ist eine reine Funktion und ohne Angular testbar. Das `map` von RxJS wandelt jede Antwort um, das Array-`map` jede Station darin. Für Requests baut ein zweiter Mapper in Gegenrichtung den Body für POST oder PUT.'
+    code:
+      lang: ts
+      code: |
+        const toStation = (dto: StationDto): Station => ({
+          id: dto.station_id,
+          free: dto.free_points,
+          updatedAt: new Date(dto.last_update),
+          available: dto.state === 'ACTIVE',
+        });
+        // im Service
+        return this.http.get<StationDto[]>(this.base)
+          .pipe(map((dtos) => dtos.map(toStation)));
+  - point: 'Benennt das Backend ein Feld um, ändert sich mit Mapper nur der Mapper, nicht jede Komponente.'
+    explain: 'TypeScript merkt eine Änderung am Server nie, denn der Compiler kennt nur dein Interface. Auch mit Mapper ist die Seite erst einmal kaputt. Der Unterschied ist, wie viele Stellen du reparieren musst. Sind DTO und Domain Model gleich, reicht ein Typ.'
+    code:
+      lang: text
+      code: |
+        API v2: free_points → available_points
+        ohne Mapper: 3 Komponenten anpassen
+        mit Mapper:  nur toStation() anpassen
+  - point: '`http.get<T>()` ist nur eine Typ-Behauptung: HttpClient prüft die Antwort nicht.'
+    explain: 'Das Generic existiert nur für den Compiler, das JSON kommt unverändert durch. `get<Station[]>` für einen Endpunkt, der DTOs liefert, ist ein Cast: `s.updatedAt.getTime()` wirft dann einen `TypeError`. Echte Prüfung zur Laufzeit nur mit einem Schema, etwa Zod, oder `parse` bei `httpResource()`.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Cast, updatedAt gibt es nicht
+        this.http.get<Station[]>(this.base);
+        // richtig: ehrliches DTO, echter Umbau
+        this.http.get<StationDto[]>(this.base)
+          .pipe(map((d) => d.map(toStation)));
+  - point: 'HttpClient-Observables sind kalt: Erst `subscribe` sendet, jedes Abo sendet erneut, Abmelden bricht ab.'
+    explain: '`api.getAll()` baut nur eine Kette. Zwei Komponenten mit `toSignal(this.api.getAll())` schicken zwei GETs. Nach der Antwort ist das Observable meist fertig. `toSignal()` meldet beim Zerstören der Komponente ab, und das bricht einen laufenden Request ab.'
+    code:
+      lang: ts
+      code: |
+        const obs = this.api.getAll(); // kein Request
+        a = toSignal(this.api.getAll()); // Request 1
+        b = toSignal(this.api.getAll()); // Request 2
+  - point: 'Subscribe nicht im Service: `return` läuft vor der Antwort, die Liste bleibt leer.'
+    explain: 'Der Request ist asynchron, der Callback kommt später. Der Aufrufer kann außerdem weder abbrechen noch Fehler behandeln. Gib das Observable zurück und lass den Aufrufer abonnieren.'
+    code:
+      lang: ts
+      code: |
+        // falsch
+        getAll(): Station[] {
+          let result: Station[] = [];
+          this.http.get<StationDto[]>(this.base)
+            .subscribe((d) => (result = d.map(toStation)));
+          return result; // immer []
+        }
+  - point: 'Suche: `rxResource()` mit `params` ruft den Service bei jeder Eingabe neu auf und bricht den alten Request ab.'
+    explain: 'Liefert `params` `undefined`, lädt die Ressource nicht. `rxResource()` ist stabil seit v22.0. Entprellen gehört zum Aufrufer (`debounceTime` und `switchMap`), der Service bleibt gleich.'
+    code:
+      lang: ts
+      code: |
+        query = signal('');
+        results = rxResource({
+          params: () => this.query() || undefined,
+          stream: ({ params }) => this.api.search(params),
+        });
+  - point: 'Parallel laden mit `forkJoin`: ein Ergebnis, wenn alle fertig sind. Scheitert einer, scheitert das Ganze.'
+    explain: 'Die Requests hängen nicht voneinander ab, also starten beide sofort. `forkJoin` sendet einmal ein Objekt mit beiden Ergebnissen. Das passt zu HttpClient, weil dessen Observables nach der Antwort enden.'
+    code:
+      lang: ts
+      code: |
+        stream: ({ params }) =>
+          forkJoin({
+            station: this.stations.getById(params),
+            tariffs: this.tariffs.forStation(params),
+          }),
+  - point: 'Stammdaten einmal laden: `shareReplay(1)` oder `httpResource()` als **Feld** im Root-Service.'
+    explain: 'Steht `shareReplay` in einer Methode, baut jeder Aufruf eine neue Kette, und nichts wird geteilt. Nach einem Fehler startet das nächste Abo neu (RxJS 7.8, `resetOnError`). Daten eines Nutzers so nicht cachen, sie blieben nach dem Logout im Speicher.'
+    code:
+      lang: ts
+      code: |
+        readonly tariffs$ = this.http
+          .get<TariffDto[]>('/api/v1/tariffs')
+          .pipe(
+            map((d) => d.map(toTariff)),
+            shareReplay(1),
+          );
+  - point: 'Fehler je Schicht: Interceptor für alles Gemeinsame, Service übersetzt fachlich, Komponente zeigt an.'
+    explain: 'Netz- und Timeout-Fehler kommen als `HttpErrorResponse` mit Status 0, Backend-Fehler mit ihrem Statuscode. Pauschal `catchError(() => of([]))` lässt „Netz weg“ wie „keine Daten“ aussehen. Übersetze nur, was du fachlich verstehst.'
+    code:
+      lang: ts
+      code: |
+        catchError((err: HttpErrorResponse) =>
+          err.status === 404
+            ? of(null)
+            : throwError(() => err),
+        ),
+terms:
+  - { term: 'API-Schicht', definition: 'Die Services, die mit dem Backend sprechen: Sie kennen die Endpunkte, übersetzen Antworten in eigene Typen und ordnen Fehler ein. Komponenten nutzen nur ihre Methoden.' }
+  - { term: 'DTO (Data Transfer Object)', definition: 'Die Form der Daten, wie sie übers Netz kommen: JSON mit den Feldnamen des Servers, Datum als String.' }
+  - { term: 'Domain Model', definition: 'Die Form der Daten, mit der deine App arbeitet: eigene Namen, `Date` statt String, `boolean` statt Status-Text.' }
+  - { term: 'Mapper', definition: 'Eine reine Funktion, die ein DTO in ein Domain Model übersetzt (oder umgekehrt), zum Beispiel `toStation(dto)`.' }
+  - { term: 'Typisierter Endpunkt', definition: 'Eine Service-Methode pro Endpunkt mit festem Rückgabetyp, zum Beispiel `getById(id): Observable<Station | null>`.' }
+  - { term: 'Kaltes Observable (cold)', definition: 'Ein Observable, das erst beim Abonnieren arbeitet. Bei HttpClient heißt das: Jedes `subscribe` schickt einen eigenen Request.' }
+  - { term: 'Stammdaten', definition: 'Daten, die sich selten ändern und von vielen Stellen gebraucht werden, zum Beispiel eine Liste der Tarife.' }
+related:
+  - angular/httpclient
+  - angular/interceptors
+  - angular/resource
+  - angular/higher-order-mapping
+  - angular/rxjs-kombinieren
+  - angular/subjects
+  - angular/rxjs-fehler-cleanup
+  - angular/state-grundlagen
+  - angular/di-grundlagen
+  - angular/http-router-tests
+  - typescript/formulare-datenmodelle
+  - typescript/api-kommunikation
+  - performance/requests-planen
+interview:
+  - question: 'Warum rufst du HttpClient nicht direkt in der Komponente auf?'
+    level: leicht
+    kind: Definition
+    short: |
+      Weil die Komponente dann URL, Feldnamen und Fehlercodes des Backends kennt. Ich lege dafür einen API-Service an: eine Methode pro Endpunkt, mit Rückgabetyp, der das DTO in mein Domain Model übersetzt. Die Komponente ruft nur `getAll()` auf. Das empfiehlt auch der Angular-Guide.
+    detail: |
+      Der Service bündelt alles, was sich mit dem Backend ändern kann: Basis-URL, Query-Parameter, Feldnamen, Fehlerbedeutungen. Ändert sich etwas davon, passe ich eine Datei an.
+
+      Nebeneffekte: Komponenten werden kleiner, der Mapper ist ohne Angular testbar, und für Komponententests kann ich den Service durch eine Fälschung ersetzen.
+    pitfalls:
+      - 'Den Service selbst abonnieren zu lassen und ein Array zurückzugeben. Dann kommt die Antwort zu spät.'
+      - 'Zu glauben, der Service mache Requests schneller. Er ordnet nur Code.'
+  - question: 'DTO und Domain Model: Was ist der Unterschied, und brauchst du immer beide?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Das DTO beschreibt die Antwort des Servers: `free_points`, `last_update` als String. Das Domain Model beschreibt, womit meine App rechnet: `free`, `updatedAt` als `Date`. Ein Mapper im Service übersetzt. Sind beide fast gleich, reicht ein Typ. Getrennt lohnt es sich, sobald Namen, Datumswerte oder Status-Codes abweichen.
+    detail: |
+      Das DTO gehört dem Backend, das Domain Model mir. Mit Mapper trifft eine API-Änderung nur den Mapper, nicht jede Komponente, die ein Feld liest.
+
+      Wichtig: TypeScript merkt eine Änderung am Server nicht. Der Compiler kennt nur mein Interface. Der Mapper macht den Fehler aber an einer Stelle sichtbar und reparierbar.
+    pitfalls:
+      - 'Das DTO per Generic als Domain Model auszugeben (`get<Station[]>`). Das ist ein Cast, kein Mapping.'
+      - 'Für jede kleine API drei Modelle anzulegen, obwohl alle gleich sind.'
+  - question: 'Was ist hier falsch?'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        // Server sendet { station_id, title, last_update: '2026-12-22T08:15:00Z' }
+        getAll(): Observable<Station[]> {
+          return this.http.get<Station[]>('/api/v1/stations');
+        }
+        // Komponente:
+        // minutes = (Date.now() - s.updatedAt.getTime()) / 60000;
+    short: |
+      `get<Station[]>` ist nur eine Typ-Behauptung. Zur Laufzeit kommt das JSON unverändert an: `updatedAt` gibt es nicht, nur `last_update` als String. `s.updatedAt.getTime()` wirft darum einen `TypeError`. Richtig: `get<StationDto[]>` und `map((dtos) => dtos.map(toStation))`.
+    detail: |
+      Laut Guide prüft HttpClient nicht, ob die Antwort zum Typ passt. Das Generic existiert nur für den Compiler. Ein Mapper baut das Objekt wirklich um, auch das `Date`.
+
+      Soll auch die Form der Antwort geprüft werden, gehört ein Schema (etwa Zod) vor den Mapper.
+    pitfalls:
+      - 'Zu glauben, HttpClient wandle ISO-Strings automatisch in `Date` um.'
+  - question: 'Wie viele GET-Requests gehen raus?'
+    level: mittel
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // StationApi
+        getAll() {
+          return this.http.get<StationDto[]>(this.base)
+            .pipe(map((d) => d.map(toStation)), shareReplay(1));
+        }
+        // Komponente
+        a = toSignal(this.api.getAll());
+        b = toSignal(this.api.getAll());
+    short: |
+      Zwei. Jeder Aufruf von `getAll()` baut eine neue Kette mit einem eigenen `shareReplay`. Jede Kette hat genau einen Abonnenten, es wird also nichts geteilt. Damit `shareReplay(1)` teilt, muss das Observable einmal als Feld im Service stehen und von allen Stellen abonniert werden.
+    detail: |
+      HttpClient-Observables sind kalt: Jedes Abo schickt einen eigenen Request. `shareReplay` teilt nur zwischen Abonnenten **desselben** Observables. Steht es als Feld (`readonly stations$ = …`) im Root-Service, gibt es einen Request, und spätere Abonnenten bekommen den gespeicherten Wert.
+    pitfalls:
+      - 'Zu glauben, `shareReplay` speichere global pro URL.'
+  - question: 'Ein Detail-Request kann mit 401, 404 oder ohne Netz scheitern. Wo behandelst du was?'
+    level: schwer
+    kind: Architektur
+    short: |
+      401 im Interceptor, weil das für jeden Request gleich ist: zum Login. 404 im Service, weil es eine fachliche Bedeutung hat: Die Station gibt es nicht, also `null`. Status 0 lasse ich bis zur Komponente durch, die „Keine Verbindung“ und Wiederholen anzeigt. Der Service zeigt selbst nie etwas an.
+    detail: |
+      Laut Guide kommen Netz- und Timeout-Fehler als `HttpErrorResponse` mit Status 0, Fehler des Backends mit dessen Statuscode. Der Service übersetzt nur Fälle, die er fachlich versteht, und reicht den Rest mit `throwError(() => err)` weiter.
+
+      Würde er alles zu `null` machen, könnte die Komponente „gibt es nicht“ und „Netz weg“ nicht mehr unterscheiden und kein Wiederholen anbieten.
+    pitfalls:
+      - 'Fehlermeldungen (Toasts) im API-Service anzuzeigen. Dann kann der Aufrufer nicht entscheiden, was passt.'
+      - '`retry()` für jeden Fehler, auch für 404.'
+exercises:
+  - title: 'Mapper vervollständigen'
+    task: |
+      Ergänze `toStation()`, sodass alle Felder des Domain Models gefüllt sind. `state` ist `'ACTIVE'` oder `'OUT_OF_ORDER'`.
+    start:
+      lang: ts
+      code: |
+        interface StationDto {
+          station_id: string; title: string;
+          free_points: number; last_update: string;
+          state: 'ACTIVE' | 'OUT_OF_ORDER';
+        }
+        interface Station {
+          id: string; name: string; free: number;
+          updatedAt: Date; available: boolean;
+        }
+        function toStation(dto: StationDto): Station {
+          return { id: dto.station_id /* … */ };
+        }
+    goal: 'Der Compiler meldet keinen Fehler, `updatedAt` ist ein echtes `Date`, `available` ein `boolean`.'
+    hint: 'Ein ISO-String wird mit `new Date(...)` zum Datum. Für `available` vergleichst du `state`.'
+    solution:
+      lang: ts
+      code: |
+        function toStation(dto: StationDto): Station {
+          return {
+            id: dto.station_id,
+            name: dto.title,
+            free: dto.free_points,
+            updatedAt: new Date(dto.last_update),
+            available: dto.state === 'ACTIVE',
+          };
+        }
+    explanation: |
+      Der Mapper baut ein neues Objekt mit den Namen der App. `new Date()` macht aus dem String ein Datum, der Vergleich aus dem Status-Text einen Wahrheitswert. Weil der Rückgabetyp `Station` ist, meldet der Compiler jedes fehlende Feld.
+  - title: 'Fehler finden: Die Liste bleibt leer'
+    task: |
+      Die Liste zeigt nie eine Station, obwohl der Server antwortet. Finde den Fehler und baue Service und Komponente um.
+    start:
+      lang: ts
+      code: |
+        // StationApi
+        getAll(): Station[] {
+          let result: Station[] = [];
+          this.http.get<StationDto[]>(this.base)
+            .subscribe((d) => (result = d.map(toStation)));
+          return result;
+        }
+        // StationList
+        stations = this.api.getAll();
+    goal: 'Die Liste zeigt die Stationen, sobald die Antwort da ist, und meldet ihr Abo beim Zerstören ab.'
+    hint: 'Wann läuft `return result`, wann der Callback von `subscribe`?'
+    solution:
+      lang: ts
+      code: |
+        // StationApi
+        getAll(): Observable<Station[]> {
+          return this.http.get<StationDto[]>(this.base)
+            .pipe(map((d) => d.map(toStation)));
+        }
+        // StationList
+        stations = toSignal(this.api.getAll(), { initialValue: [] });
+    explanation: |
+      Der Request ist asynchron. `return result` läuft sofort und gibt das leere Array zurück, der Callback kommt später und ändert nur die lokale Variable. Gibt der Service das Observable zurück, entscheidet der Aufrufer, wann er abonniert. `toSignal()` abonniert, liefert bis zur Antwort `[]` und meldet beim Zerstören der Komponente ab.
+  - title: 'Fehler finden: „Gibt es nicht“ ohne Netz'
+    task: |
+      Ohne Netz zeigt die Detailseite „Diese Station gibt es nicht mehr.“ und keinen Button zum Wiederholen. Repariere `getById()`, sodass nur 404 zu `null` wird.
+    start:
+      lang: ts
+      code: |
+        getById(id: string): Observable<Station | null> {
+          return this.http
+            .get<StationDto>(`${this.base}/${id}`)
+            .pipe(
+              map(toStation),
+              catchError(() => of(null)),
+            );
+        }
+    goal: '404 ergibt `null`, jeder andere Fehler kommt als Fehler bei der Komponente an.'
+    hint: 'Im `catchError` bekommst du eine `HttpErrorResponse` mit `status`. Weiterreichen geht mit `throwError(() => err)`.'
+    solution:
+      lang: ts
+      code: |
+        getById(id: string): Observable<Station | null> {
+          return this.http
+            .get<StationDto>(`${this.base}/${id}`)
+            .pipe(
+              map(toStation),
+              catchError((err: HttpErrorResponse) =>
+                err.status === 404 ? of(null) : throwError(() => err),
+              ),
+            );
+        }
+    explanation: |
+      `catchError(() => of(null))` macht aus jedem Fehler „keine Station“, auch aus Status 0 (Netz oder Timeout). Jetzt übersetzt der Service nur den Fall, den er fachlich versteht. Alles andere erreicht die Komponente als Fehler, sie kann „Keine Verbindung“ zeigen und Wiederholen anbieten.
+quiz:
+  - question: 'Die Komponente ruft im Konstruktor nur `const obs = this.api.getAll();` auf, sonst nichts. Wie viele Requests gehen raus?'
+    kind: Vorhersage
+    options:
+      - 'Keiner'
+      - 'Einer'
+      - 'Einer pro Change Detection'
+    answer: 0
+    explanation: |
+      Keiner. HttpClient liefert ein kaltes Observable: Laut Guide geht erst beim Abonnieren ein Request raus. `getAll()` baut nur die Kette. Das Missverständnis hinter „Einer“: Ein Observable sei wie ein Promise, das sofort startet.
+  - question: '`http.get<Station[]>(url)` prüft zur Laufzeit, ob die Antwort zum Interface `Station` passt.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Laut Guide ist das Generic eine Typ-Behauptung, HttpClient prüft die Daten nicht. Interfaces gibt es zur Laufzeit nicht mehr. Prüfen kannst du nur mit Code, der zur Laufzeit läuft, etwa einem Schema vor dem Mapper.
+  - question: 'Der Server ist nicht erreichbar. Was zeigt die Liste?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        getAll(): Observable<Station[]> {
+          return this.http.get<StationDto[]>(this.base).pipe(
+            map((d) => d.map(toStation)),
+            catchError(() => of([])),
+          );
+        }
+        // Template: @if (stations().length === 0) { Keine Stationen gefunden. }
+    options:
+      - '„Keine Stationen gefunden.“'
+      - 'Eine Fehlermeldung mit Wiederholen-Button'
+      - 'Nichts, die App stürzt ab'
+    answer: 0
+    explanation: |
+      `catchError(() => of([]))` macht aus dem Netzfehler eine leere Liste. Für die Komponente sieht das aus wie „es gibt keine Stationen“. Sie kann weder den Fehler zeigen noch Wiederholen anbieten. Der Fehler wird nicht geworfen, also stürzt auch nichts ab.
+  - question: 'Was gehört in einen API-Service? (mehrere richtig)'
+    options:
+      - 'Die URLs der Endpunkte'
+      - 'Das Mapping vom DTO ins Domain Model'
+      - 'Einen 404 fachlich übersetzen, zum Beispiel in `null`'
+      - 'Einen Toast mit der Fehlermeldung anzeigen'
+      - 'Den Auth-Header für alle Requests setzen'
+    answer: [0, 1, 2]
+    explanation: |
+      URLs, Mapping und fachliche Fehlerbedeutung gehören in den Service. Anzeigen ist Sache der Komponente, denn nur sie weiß, wie der Fehler auf dieser Seite aussehen soll. Was für alle Requests gleich ist, etwa der Auth-Header, gehört in einen Interceptor.
+  - question: '`readonly tariffs$ = this.http.get(url).pipe(shareReplay(1))` steht im Root-Service. Komponente A abonniert, der Request scheitert mit Status 0. Danach abonniert B (Erfolg), danach C. Wie viele Requests sind es insgesamt?'
+    kind: Vorhersage
+    options:
+      - '1'
+      - '2'
+      - '3'
+    answer: 1
+    explanation: |
+      Zwei. Nach einem Fehler setzt sich `shareReplay` zurück (im Quelltext von RxJS 7.8: `resetOnError: true`), der Fehler wird also nicht gespeichert. B startet einen neuen Request, der gelingt. Dessen Antwort bleibt gespeichert, C bekommt sie ohne Request.
+  - question: '`forkJoin({ station: …, tariffs: … })` lädt zwei Requests. Der Tarif-Request scheitert. Was kommt an?'
+    options:
+      - 'Ein Objekt mit `station` und `tariffs: undefined`'
+      - 'Nur ein Fehler, kein Ergebnis'
+      - 'Erst `station`, dann der Fehler'
+    answer: 1
+    explanation: |
+      `forkJoin` sendet erst, wenn alle Quellen fertig sind, und zwar einmal. Scheitert eine Quelle, scheitert das Ganze. Teilergebnisse gibt es nicht. Brauchst du die Station auch ohne Tarife, fängst du den Fehler im Tarif-Request ab.
+sources:
+  - { title: 'Angular: Making HTTP requests (Typ-Behauptung, kalte Observables, Fehler, Best practices)', url: 'https://angular.dev/guide/http/making-requests' }
+  - { title: 'Angular: Creating and using services (@Service)', url: 'https://angular.dev/guide/di/creating-and-using-services' }
+  - { title: 'Angular API: Service', url: 'https://angular.dev/api/core/Service' }
+  - { title: 'Angular API: rxResource (stabil seit v22.0)', url: 'https://angular.dev/api/core/rxjs-interop/rxResource' }
+  - { title: 'Angular API: httpResource', url: 'https://angular.dev/api/common/http/httpResource' }
+  - { title: 'Angular API: HttpErrorResponse', url: 'https://angular.dev/api/common/http/HttpErrorResponse' }
+  - { title: 'Angular: Testing HTTP requests', url: 'https://angular.dev/guide/http/testing' }
+  - { title: 'RxJS: forkJoin', url: 'https://rxjs.dev/api/index/function/forkJoin' }
+  - { title: 'RxJS: shareReplay', url: 'https://rxjs.dev/api/operators/shareReplay' }
+  - { title: 'RxJS-Quelltext 7.x: shareReplay.ts (resetOnError)', url: 'https://github.com/ReactiveX/rxjs/blob/7.x/src/internal/operators/shareReplay.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Stufe from '@/components/site/Stufe';
+import { MapperPlayground, SchichtenPlayground } from '@/components/react/demos/angular/ApiSchichtPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Eine **API-Schicht** ist der Teil deiner App, der mit dem Backend spricht: Services, die Endpunkte kennen, Antworten in eigene Typen übersetzen und Fehler einordnen. Komponenten sagen nur noch: „Gib mir die Stationen.“
+
+Das Beispiel dieser Lektion ist die **Ladestationen-Übersicht** einer Smart-City-App. Erst lädt eine Komponente selbst, am Ende gibt es einen Service mit Mapping, Suche, parallelem Laden, Cache und klarer Fehlerbehandlung. Wie `HttpClient` selbst arbeitet (Header, Params, `HttpErrorResponse`), steht in [HttpClient](/angular/httpclient/).
+
+**Der naive Weg:** Die Komponente ruft `HttpClient` direkt auf.
+
+<div className="code-num">
+
+```ts
+export class StationList {
+  private http = inject(HttpClient);
+  stations = toSignal(
+    this.http.get<any[]>('/api/v1/stations'),
+    { initialValue: [] },
+  );
+}
+// Template: {{ s.free_points }} von {{ s.total_points }} frei,
+//           Stand {{ s.last_update | date: 'HH:mm' }}
+```
+
+</div>
+
+- **Zeile 4:** Die URL steht in der Komponente. Brauchen Karte und Detailseite dieselben Daten, steht sie dort noch einmal.
+- **Zeile 4:** `any[]` schaltet die Prüfung ab. Ein Tippfehler wie `s.free_point` fällt erst im Browser auf, als leere Stelle.
+- **Zeile 8–9:** Das Template kennt die Feldnamen des Servers. Benennt das Backend ein Feld um, suchst du es in jeder Komponente.
+
+Der Angular-Guide sagt dazu: Man kann `HttpClient` direkt in Komponenten nutzen, empfohlen sind aber wiederverwendbare Services, die den Datenzugriff kapseln. So sieht das Ziel aus:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 262" role="img" aria-labelledby="ngapi-layers-title">
+    <title id="ngapi-layers-title">{"Schichten von oben nach unten: Komponente StationList, API-Service StationApi, HttpClient mit Interceptors, Server. Der Aufruf api.getAll() geht nach unten bis zum Request GET /api/v1/stations. Die Antwort kommt als StationDto, also JSON mit den Feldnamen des Servers, zum Service. Der Service übersetzt mit toStation() und gibt der Komponente nur Station-Objekte, das Domain Model."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="40" y="6" width="280" height="40" rx="8" fill="#ffffff" stroke="#1e1226" strokeWidth="1.4" />
+      <text x="52" y="24" fontSize="12" fontWeight="700">{"Komponente StationList"}</text>
+      <text x="52" y="39" fontSize="10.5" fill="#4a3a55">{"zeigt an, kennt keine URL"}</text>
+
+      <path d="M110 48 L110 80" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngapi-a)" />
+      <text x="116" y="68" fontSize="10.5" fontFamily="ui-monospace, monospace">{"api.getAll()"}</text>
+      <path d="M250 80 L250 48" stroke="#0e5c4b" strokeWidth="1.6" markerEnd="url(#ngapi-a2)" />
+      <rect x="192" y="56" width="52" height="16" rx="4" fill="#dff3e4" />
+      <text x="196" y="68" fontSize="10.5" fontWeight="700" fill="#0e5c4b">{"Station"}</text>
+
+      <rect x="40" y="82" width="280" height="54" rx="8" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="52" y="100" fontSize="12" fontWeight="700">{"API-Service StationApi"}</text>
+      <text x="52" y="115" fontSize="10.5">{"Endpunkte, Mapper toStation(),"}</text>
+      <text x="52" y="129" fontSize="10.5">{"Fehler fachlich übersetzen"}</text>
+
+      <path d="M110 138 L110 170" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngapi-a)" />
+      <text x="116" y="158" fontSize="10.5" fontFamily="ui-monospace, monospace">{"get<StationDto[]>"}</text>
+      <path d="M250 170 L250 138" stroke="#a8380b" strokeWidth="1.6" markerEnd="url(#ngapi-a3)" />
+      <rect x="180" y="146" width="66" height="16" rx="4" fill="#fdecd9" />
+      <text x="184" y="158" fontSize="10.5" fontWeight="700" fill="#a8380b">{"StationDto"}</text>
+
+      <rect x="40" y="172" width="280" height="40" rx="8" fill="#ffffff" stroke="#4a3a55" />
+      <text x="52" y="190" fontSize="12" fontWeight="700">{"HttpClient + Interceptors"}</text>
+      <text x="52" y="205" fontSize="10.5" fill="#4a3a55">{"für alle gleich: Auth, Logging"}</text>
+
+      <path d="M180 214 L180 226" stroke="#4a3a55" strokeWidth="1.4" />
+      <rect x="40" y="228" width="280" height="30" rx="8" fill="#efeaf1" stroke="#4a3a55" strokeDasharray="4 3" />
+      <text x="52" y="247" fontSize="11" fontFamily="ui-monospace, monospace">{"Server: GET /api/v1/stations (JSON)"}</text>
+    </g>
+    <defs>
+      <marker id="ngapi-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+      <marker id="ngapi-a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" />
+      </marker>
+      <marker id="ngapi-a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#a8380b" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Unter dem Service fließt das DTO, über ihm nur das Domain Model.</figcaption>
+</figure>
+
+## Schritt 1: Ein Service für die Stationen
+
+<div className="code-num">
+
+```ts
+// station-api.ts
+import { HttpClient } from '@angular/common/http';
+import { Service, inject } from '@angular/core';
+import { Observable } from 'rxjs';
+
+@Service()
+export class StationApi {
+  private http = inject(HttpClient);
+  private base = '/api/v1/stations';
+
+  getAll(): Observable<StationDto[]> {
+    return this.http.get<StationDto[]>(this.base);
+  }
+}
+```
+
+</div>
+
+- **Zeile 6:** `@Service()` macht die Klasse app-weit als ein einziges Exemplar verfügbar. Laut Guide ist es die Kurzform für `@Injectable({ providedIn: 'root' })`. Status: **neu in v22, stabil**. Mehr in [Dependency Injection](/angular/di-grundlagen/).
+- **Zeile 9:** Die Basis-URL steht an genau einer Stelle.
+- **Zeile 11:** Eine Methode pro Endpunkt, mit Rückgabetyp. Das ist ein **typisierter Endpunkt**: Wer `getAll()` aufruft, sieht ohne Doku, was zurückkommt.
+- **Zeile 12:** Die Methode gibt das Observable zurück und abonniert **nicht** selbst. Wann geladen wird, entscheidet der Aufrufer.
+
+## Schritt 2: DTO und Domain Model trennen
+
+Ein **DTO** (Data Transfer Object) beschreibt Daten so, wie sie übers Netz kommen. Ein **Domain Model** beschreibt sie so, wie deine App damit arbeitet. Die TypeScript-Seite (JSON kennt kein `Date`, Create- und Update-Modelle) steht in [Formulare und Datenmodelle](/typescript/formulare-datenmodelle/#drei-modelle-für-einen-datensatz). Hier geht es darum, **wo** Angular-Code übersetzt.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Antwort des Servers</span></p>
+
+```ts
+interface StationDto {
+  station_id: string;
+  title: string;
+  free_points: number;
+  total_points: number;
+  last_update: string; // ISO
+  state: 'ACTIVE' | 'OUT_OF_ORDER';
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>womit die App rechnet</span></p>
+
+```ts
+interface Station {
+  id: string;
+  name: string;
+  free: number;
+  total: number;
+  updatedAt: Date;
+  available: boolean;
+}
+```
+
+</div>
+</div>
+
+Beide tragen dieselben Informationen. Das Domain Model nutzt aber die Sprache der App, ein echtes `Date` und ein `boolean` statt Status-Text. Der Grund für die Trennung: Das DTO gehört dem Backend, das Domain Model dir. Der Service übersetzt (neu ist der Mapper und das `pipe`):
+
+<div className="code-num">
+
+```ts
+export function toStation(dto: StationDto): Station {
+  return {
+    id: dto.station_id,
+    name: dto.title,
+    free: dto.free_points,
+    total: dto.total_points,
+    updatedAt: new Date(dto.last_update),
+    available: dto.state === 'ACTIVE',
+  };
+}
+
+// in StationApi
+getAll(): Observable<Station[]> {
+  return this.http
+    .get<StationDto[]>(this.base)
+    .pipe(map((dtos) => dtos.map(toStation)));
+}
+```
+
+</div>
+
+- **Zeile 1:** Der Mapper ist eine reine Funktion: DTO rein, Station raus. Du testest sie ohne Angular.
+- **Zeile 7:** Aus dem String wird ein `Date`, genau einmal und nicht in jedem Template.
+- **Zeile 15:** Das Generic beschreibt die Antwort ehrlich als DTO.
+- **Zeile 16:** Der RxJS-Operator `map` wandelt jede Antwort um, das Array-`map` jede Station darin. Der Rückgabetyp ist jetzt `Observable<Station[]>`: Komponenten sehen das DTO nie.
+
+Für Requests gilt dasselbe in Gegenrichtung: Ein zweiter Mapper baut aus dem Domain Model den Body für POST oder PUT.
+
+Was bringt das, wenn das Backend ein Feld umbenennt? Probier es aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <MapperPlayground />
+</div>
+
+Achte darauf: Auch mit Mapper ist die Seite erst einmal kaputt. TypeScript merkt eine Änderung am Server nie, denn der Compiler kennt nur dein Interface. Der Unterschied ist, **wie viele Stellen** du reparieren musst.
+
+## Schritt 3: Die Komponente fragt den Service
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-station-list',
+  imports: [DatePipe],
+  template: `
+    @for (s of stations(); track s.id) {
+      <li>{{ s.name }}: {{ s.free }} von {{ s.total }} frei,
+          Stand {{ s.updatedAt | date: 'HH:mm' }}</li>
+    }
+  `,
+})
+export class StationList {
+  private api = inject(StationApi);
+  stations = toSignal(this.api.getAll(), { initialValue: [] });
+}
+```
+
+</div>
+
+- **Zeile 12:** Statt `HttpClient` injiziert die Komponente den Service.
+- **Zeile 13:** `toSignal()` abonniert, liefert bis zur Antwort `[]` und meldet sich beim Zerstören der Komponente ab. Details in [Signals und RxJS](/angular/signals-und-rxjs/).
+- **Zeile 6:** Keine URL, kein DTO, kein `any`. Ein Tippfehler wie `s.fre` ist jetzt ein Compilerfehler im Template.
+
+<Stufe nr={2} />
+
+## Was beim Aufruf passiert
+
+Der Guide beschreibt das Verhalten der Observables von `HttpClient` so:
+
+1. **`api.getAll()` sendet nichts.** Es baut nur eine Kette. Die Observables sind kalt: Der Request geht erst beim Abonnieren raus, hier durch `toSignal()`.
+2. **Jedes Abo ist ein eigener Request.** Zwei Komponenten mit `toSignal(this.api.getAll())` schicken zwei GETs.
+3. **Die Antwort kommt.** Das Observable sendet den Body und ist danach meist fertig (complete). Erst jetzt läuft `map(toStation)`.
+4. **Abmelden bricht ab.** Wird die Komponente vor der Antwort zerstört, meldet `toSignal()` ab, und laut Guide bricht das den laufenden Request ab.
+
+**Das Generic prüft nichts.** `get<StationDto[]>` ist laut Guide eine Typ-Behauptung: HttpClient prüft nicht, ob die Antwort passt. Was zu welcher Zeit wirkt:
+
+| Merkmal | Beim Kompilieren | Zur Laufzeit |
+|---|---|---|
+| `get<StationDto[]>` | Typ für den Compiler | existiert nicht, das JSON kommt unverändert durch |
+| `toStation(dto)` | prüft Feldnamen gegen `StationDto` | baut jedes Objekt wirklich um |
+| Schema, z.B. Zod (optional) | liefert den Typ | prüft die echte Antwort, wirft bei Abweichung |
+
+Sendet der Server `free_points` als String, bleibt das ohne Schema unbemerkt. Wie du Antworten prüfst, zeigen [API-Kommunikation in TypeScript](/typescript/api-kommunikation/) und für `httpResource()` die Option `parse` in [Resource](/angular/resource/#schritt-6-antworten-prüfen-mit-parse).
+
+<Stufe nr={3} />
+
+## Schritt 4: Suchen
+
+Der Service bekommt einen zweiten Endpunkt. Er weiß nichts über Tippgeschwindigkeit oder Abbrüche:
+
+```ts
+search(term: string): Observable<Station[]> {
+  return this.http
+    .get<StationDto[]>(this.base, { params: { q: term } })
+    .pipe(map((dtos) => dtos.map(toStation)));
+}
+```
+
+Die Komponente verbindet ihn mit einem Signal:
+
+<div className="code-num">
+
+```ts
+query = signal('');
+results = rxResource({
+  params: () => this.query() || undefined,
+  stream: ({ params }) => this.api.search(params),
+});
+```
+
+</div>
+
+- **Zeile 3:** Ist das Feld leer, liefert `params` `undefined`. Dann lädt die Ressource nicht.
+- **Zeile 4:** Bei jeder neuen Eingabe ruft `rxResource()` den Service neu auf und meldet das alte Observable ab. Der alte Request wird abgebrochen. Status: **stabil seit v22.0**.
+
+Brauchst du Entprellen (debounce), gehört das zum Aufrufer, als RxJS-Kette mit `debounceTime` und `switchMap`, siehe [Higher-Order Mapping](/angular/higher-order-mapping/#schritt-4-die-suche-fertig-bauen). Der Service bleibt in beiden Fällen gleich.
+
+## Schritt 5: Parallel laden
+
+Die Detailseite braucht die Station und ihre Tarife aus einem zweiten Service. Die Requests hängen nicht voneinander ab, also starten beide sofort:
+
+<div className="code-num">
+
+```ts
+id = input.required<string>(); // vom Router
+detail = rxResource({
+  params: () => this.id(),
+  stream: ({ params }) =>
+    forkJoin({
+      station: this.stations.getById(params),
+      tariffs: this.tariffs.forStation(params),
+    }),
+});
+```
+
+</div>
+
+- **Zeile 5:** `forkJoin` abonniert beide gleichzeitig und sendet **einmal** ein Objekt `{ station, tariffs }`, wenn beide fertig sind. Das passt zu HttpClient, weil dessen Observables nach der Antwort enden.
+- **Zeile 5:** Scheitert einer, scheitert das Ganze. Mehr in [RxJS kombinieren](/angular/rxjs-kombinieren/#schritt-5-forkjoin-stammdaten-einmal-laden).
+- **Zeile 1:** Woher die ID kommt, steht in [Route-Daten](/angular/route-daten/).
+
+## Schritt 6: Stammdaten einmal laden
+
+Die Liste der Tarife ändert sich selten. Filter, Liste und Detailseite brauchen sie. Ohne Cache lädt jede Stelle sie neu. Zwei Wege, beide als **Feld** im Root-Service:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>RxJS</span></p>
+
+```ts
+readonly tariffs$ = this.http
+  .get<TariffDto[]>('/api/v1/tariffs')
+  .pipe(
+    map((d) => d.map(toTariff)),
+    shareReplay(1),
+  );
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Signal</span></p>
+
+```ts
+readonly tariffs = httpResource(
+  () => '/api/v1/tariffs',
+  {
+    parse: (raw) =>
+      (raw as TariffDto[]).map(toTariff),
+    defaultValue: [],
+  },
+);
+```
+
+</div>
+</div>
+
+**Gleich:** Ein Request für alle, das Ergebnis lebt so lange wie der Service, also so lange wie die App. **Anders:** `shareReplay(1)` lädt beim ersten Abo, nach einem Fehler startet das nächste Abo neu (RxJS 7.8, `resetOnError`). `httpResource()` lädt, sobald der Service entsteht, liefert Signals mit Status und hat `reload()`. Es ist seit v22.0 **stabil**. Teilen und Neuladen im Detail: [Subjects](/angular/subjects/#schritt-6-sharereplay-teilen-und-merken).
+
+Wichtig ist das Wort **Feld**: Steht `shareReplay` in einer Methode, baut jeder Aufruf eine neue Kette, und nichts wird geteilt. Und: Daten eines Nutzers so nicht cachen, sie blieben nach dem Logout im Speicher.
+
+## Wo Fehler behandelt werden
+
+Jede Schicht übernimmt den Teil, den sie versteht. Diese Aufteilung ist verbreitet, aber keine Angular-Regel:
+
+| Schicht | Aufgabe | Beispiel |
+|---|---|---|
+| Interceptor | alles, was für jeden Request gleich ist | Token anhängen, bei 401 zum Login, loggen ([Interceptors](/angular/interceptors/)) |
+| API-Service | HTTP-Fehler fachlich übersetzen, nie anzeigen | 404 bei einer Station → `null` |
+| Komponente | dem Nutzer zeigen, Wiederholen anbieten | „Keine Verbindung“ und Button |
+
+<div className="code-num">
+
+```ts
+getById(id: string): Observable<Station | null> {
+  return this.http.get<StationDto>(`${this.base}/${id}`).pipe(
+    map(toStation),
+    catchError((err: HttpErrorResponse) =>
+      err.status === 404 ? of(null) : throwError(() => err),
+    ),
+  );
+}
+```
+
+</div>
+
+- **Zeile 1:** Der Rückgabetyp sagt dem Aufrufer: „Die Station kann fehlen.“
+- **Zeile 4:** Laut Guide kommen alle Fehler als `HttpErrorResponse`: Fehler des Backends mit dessen Statuscode, Netz- und Timeout-Fehler mit Status 0.
+- **Zeile 5:** Nur 404 wird zu `null`. Alles andere reicht `throwError()` weiter, die Ressource in der Komponente landet im Status `error` und kann `reload()` anbieten ([Resource](/angular/resource/)).
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <SchichtenPlayground />
+</div>
+
+## Welches Muster wann?
+
+| Aufgabe | Muster | Warum |
+|---|---|---|
+| einmal lesen | `toSignal(api.getAll())` | einfach, meldet selbst ab |
+| lesen abhängig von einem Signal | `rxResource()` oder `httpResource()` | bricht alte Requests ab, Status inklusive |
+| Entprellen, Klicks, Zeitlogik | `switchMap`, `exhaustMap` und Co. | Operatoren steuern, was mit laufenden Requests passiert |
+| mehrere unabhängige Requests | `forkJoin` | parallel, ein Ergebnis |
+| Stammdaten | `shareReplay(1)` oder `httpResource()` als Feld | ein Request für alle |
+| schreiben (POST, PUT) | Service-Methode, abonniert beim Klick | Ressourcen sind fürs Lesen gedacht |
+
+**Wann reicht weniger?** Ein Service lohnt sich fast immer. Einen eigenen Mapper brauchst du erst, wenn DTO und Domain Model wirklich abweichen. Sind sie gleich, reicht ein Typ. Und Zustand, den mehrere Seiten teilen (Favoriten, Filter), gehört nicht in den API-Service, sondern in einen State-Service darüber: [State-Grundlagen](/angular/state-grundlagen/).
+
+## Typische Fehler
+
+### subscribe im Service
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="return läuft vor der Antwort: immer []"
+  goodNote="der Aufrufer abonniert"
+  bad={`getAll(): Station[] {
+  let result: Station[] = [];
+  this.http.get<StationDto[]>(this.base)
+    .subscribe((d) => (result = d.map(toStation)));
+  return result;
+}`}
+  good={`getAll(): Observable<Station[]> {
+  return this.http.get<StationDto[]>(this.base)
+    .pipe(map((d) => d.map(toStation)));
+}`}
+/>
+
+**Warum falsch:** Der Request ist asynchron. `return result` läuft sofort, der Callback später. **Folge:** Die Liste bleibt leer, ohne Fehlermeldung. Der Aufrufer kann außerdem weder abbrechen noch Fehler behandeln. **Warum die Korrektur geht:** Das Observable beschreibt den Request nur. Wer es abonniert, bekommt die Antwort, wenn sie da ist.
+
+### Cast statt Mapping
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="kompiliert, aber updatedAt gibt es nicht"
+  goodNote="ehrliches DTO, echter Umbau"
+  bad={`getAll(): Observable<Station[]> {
+  return this.http.get<Station[]>(this.base);
+}`}
+  good={`getAll(): Observable<Station[]> {
+  return this.http.get<StationDto[]>(this.base)
+    .pipe(map((d) => d.map(toStation)));
+}`}
+/>
+
+**Warum falsch:** Das Generic behauptet nur. Zur Laufzeit kommt das JSON mit `last_update` als String. **Folge:** `s.updatedAt.getTime()` wirft einen `TypeError`, `s.free` ist `undefined`. **Warum die Korrektur geht:** Der Mapper baut wirklich ein `Station`-Objekt, und der Compiler prüft ihn gegen beide Interfaces.
+
+### Fehler im Service verschlucken
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Netz weg sieht aus wie keine Stationen"
+  goodNote="nur bekannte Fälle übersetzen"
+  bad={`catchError(() => of([]))`}
+  good={`catchError((err: HttpErrorResponse) =>
+  err.status === 404 ? of(null) : throwError(() => err))`}
+/>
+
+**Warum falsch:** Jeder Fehler wird zu „leer“. **Folge:** Die Seite zeigt „Keine Stationen gefunden“, die Ressource meldet Erfolg, Wiederholen gibt es nicht. **Warum die Korrektur geht:** Der Service übersetzt nur, was er fachlich versteht. Alles andere erreicht die Komponente als Fehler.
+
+<Stufe nr={4} />
+
+## Klassisch und im Test
+
+- **Klassisch:** In älteren Projekten steht `@Injectable({ providedIn: 'root' })` mit Konstruktor-Injection, etwa `constructor(private http: HttpClient) {}`. Das wirkt gleich. `@Service()` unterstützt laut Guide nur `inject()`. Für andere Scopes als root bleibt `@Injectable`.
+- **Testen:** Den Mapper testest du als reine Funktion. Den Service testest du gegen ein gefälschtes Backend mit `provideHttpClient()` und `provideHttpClientTesting()`, siehe [HTTP, Router, Forms und Mocks testen](/angular/http-router-tests/).

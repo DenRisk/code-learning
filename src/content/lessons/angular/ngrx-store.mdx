@@ -1,0 +1,886 @@
+---
+title: 'NgRx Store: Actions, Reducer, Selectors und Effects'
+navTitle: NgRx Store
+topic: angular
+group: state
+summary: 'Ein zentraler Zustand, der sich nur über benannte Ereignisse ändert: Actions melden, was passiert ist, Reducer berechnen den neuen Zustand, Selektoren lesen ihn, Effects erledigen das Laden. Schritt für Schritt an den Störungsmeldungen einer Smart-City-App, mit createActionGroup, createFeature, selectSignal, funktionalen Effects und den Redux DevTools. Dazu, wann sich NgRx lohnt und wann ein Service reicht. Geprüft Dezember 2026, NgRx 22 und Angular 22.3.'
+level: Fortgeschritten
+tags: [NgRx, Actions, Reducer, Selectors, Effects]
+cheatsheet:
+  - 'Datenfluss: Die Komponente schickt eine **Action** (`dispatch`), der **Reducer** berechnet daraus den neuen State, **Selektoren** lesen ihn, **Effects** erledigen Seiteneffekte wie HTTP und schicken neue Actions. Komponenten ändern den State nie direkt.'
+  - 'Interview: Jede Action läuft zuerst durch die Reducer, erst danach bekommen die Effects sie. Der State ist also schon aktualisiert, wenn ein Effect reagiert.'
+  - 'Actions beschreiben **Ereignisse**, keine Befehle: `[Disruptions Page] Opened` statt `Load Data`. `createActionGroup` baut sie mit gemeinsamer Quelle, doppelte Namen in einer Gruppe meldet der Compiler.'
+  - 'Interview: Reducer sind pure Funktionen und geben bei einer Änderung ein **neues** Objekt zurück. Selektoren merken sich ihre letzten Argumente und vergleichen mit `===`. Wer mutiert, bekommt im Dev-Modus einen Fehler der Runtime Checks und in Produktion veraltete Anzeigen.'
+  - '`createFeature` erzeugt aus Name und Reducer Selektoren wie `selectItems`, `extraSelectors` ergänzt abgeleitete. `store.selectSignal(selector)` liefert ein Signal.'
+  - 'Funktionale Effects: `createEffect((actions$ = inject(Actions)) => …, { functional: true })`, registriert mit `provideEffects()`. `catchError` gehört in die innere Kette, sonst endet das Effect beim ersten Fehler.'
+  - 'Interview: NgRx Store lohnt sich bei geteiltem, von vielen Stellen geändertem Zustand und wenn du Nachvollziehbarkeit brauchst (SHARI). Für Zustand einer Seite reicht ein Signal oder ein Service.'
+notes:
+  - point: 'Komponenten ändern den State nie selbst: Sie schicken eine **Action**, der **Reducer** rechnet, **Selektoren** lesen.'
+    explain: 'Der Fluss geht in eine Richtung, und nur der Reducer ändert den State. **Effects** erledigen Seiteneffekte wie HTTP und schicken das Ergebnis als neue Action. Laut NgRx-Doku verarbeiten immer zuerst die Reducer eine Action, erst danach bekommen die Effects sie.'
+    code:
+      lang: text
+      code: |
+        Komponente --dispatch--> Action
+        Action   --> Reducer  --> neuer State
+        State    --> Selektor --> Signal
+        Action   --> Effect   --> API --> neue Action
+  - point: 'Actions beschreiben Ereignisse. `createActionGroup` baut sie mit gemeinsamer Quelle, der `type` heißt `[Quelle] Ereignis`.'
+    explain: 'Der Action Creator heißt wie das Ereignis in camelCase, also `lineSelected()`. `emptyProps()` heißt: keine Daten, `props<…>()` legt die Payload fest. Zwei gleiche Ereignisnamen in einer Gruppe meldet der Compiler.'
+    code:
+      lang: ts
+      code: |
+        export const DisruptionsPageActions =
+          createActionGroup({
+            source: 'Disruptions Page',
+            events: {
+              Opened: emptyProps(),
+              'Line Selected':
+                props<{ line: string | null }>(),
+            },
+          });
+        // type: '[Disruptions Page] Line Selected'
+  - point: 'Ein Reducer ist pur: Er bekommt alten State und Action und gibt bei einer Änderung ein **neues** Objekt zurück.'
+    explain: '`on()` verbindet eine Action mit dieser Funktion. Der Spread `...state` kopiert die übrigen Felder. Im Reducer gibt es kein HTTP, kein `Date.now()` und keine Mutation, er arbeitet synchron.'
+    code:
+      lang: ts
+      code: |
+        on(DisruptionsPageActions.lineSelected,
+          (state, { line }) => ({ ...state, line }),
+        ),
+  - point: '`createFeature` bündelt Name und Reducer und erzeugt Selektoren für das Feature und jede Eigenschaft.'
+    explain: 'Der Feature-Selektor bekommt das Suffix `State`, jede Eigenschaft einen Selektor mit Präfix `select`. Optionale Felder (`?`) sind mit `createFeature` nicht erlaubt, darum `| null` und ein Wert im Startzustand.'
+    code:
+      lang: ts
+      code: |
+        export const disruptionsFeature = createFeature({
+          name: 'disruptions',
+          reducer: createReducer(initialState, …),
+        });
+        // erzeugt: selectDisruptionsState,
+        // selectItems, selectLoading,
+        // selectError, selectLine
+  - point: '`provideStore()` und `provideState()` richten den Store ein, `selectSignal()` liest als Signal, `dispatch()` meldet.'
+    explain: '`provideState()` darf auch in den `providers` einer Route stehen, dann kommt das Feature mit dem lazy geladenen Bereich. `selectSignal()` ist im Quelltext ein `computed()` über dem State und meldet nur neue Werte. Klassisch liefert `store.select()` ein Observable.'
+    code:
+      lang: ts
+      code: |
+        // app.config.ts
+        providers: [provideStore(),
+          provideState(disruptionsFeature)],
+
+        // Komponente
+        private store = inject(Store);
+        items = this.store.selectSignal(
+          disruptionsFeature.selectItems);
+        // im Konstruktor:
+        this.store.dispatch(
+          DisruptionsPageActions.opened());
+  - point: 'Selektoren merken sich ihre letzten Argumente und vergleichen mit `===`. Gleiche Eingaben liefern das alte Ergebnis.'
+    explain: 'Das heißt Memoisierung. Ändert sich nur `loading`, läuft die Filterfunktion von `selectVisible` nicht, denn `items` und `line` sind dieselben. Ohne Memoisierung entstünde durch `filter` bei jeder Action ein neues Array.'
+    code:
+      lang: ts
+      code: |
+        extraSelectors: ({ selectItems, selectLine }) => ({
+          selectVisible: createSelector(
+            selectItems, selectLine,
+            (items, line) => line
+              ? items.filter((d) => d.line === line)
+              : items,
+          ),
+        }),
+  - point: 'Mutiert ein Reducer den State, sehen die Selektoren keine Änderung: Die Anzeige bleibt alt.'
+    explain: 'Im Dev-Modus sind `strictStateImmutability` und `strictActionImmutability` standardmäßig an und melden die Mutation mit einem Fehler. In Produktions-Builds sind alle Runtime Checks aus. `{ ...state }` kopiert nur eine Ebene.'
+    code:
+      lang: ts
+      code: |
+        // falsch: dasselbe Objekt
+        state.items.push(...items);
+        return state;
+
+        // richtig: neue Referenzen
+        return { ...state,
+          items: [...state.items, ...items] };
+  - point: 'Ein funktionales Effect hört mit `ofType` auf Actions, lädt und gibt eine neue Action zurück. Registriert wird es mit `provideEffects()`.'
+    explain: 'Funktionale Effects gibt es seit NgRx 15.2 und sie brauchen `{ functional: true }`. Abhängigkeiten holst du als Standardwerte der Parameter mit `inject()`, im Test übergibst du andere. `exhaustMap` ignoriert weitere `opened`, solange ein Request läuft.'
+    code:
+      lang: ts
+      code: |
+        export const loadDisruptions = createEffect(
+          (actions$ = inject(Actions),
+           api = inject(DisruptionsApi)) =>
+            actions$.pipe(
+              ofType(DisruptionsPageActions.opened),
+              exhaustMap(() => api.getAll().pipe(
+                map(/* → loadSucceeded */),
+                catchError(/* → of(loadFailed) */)))),
+          { functional: true },
+        );
+  - point: '`catchError` gehört in die innere Kette. An der äußeren Kette beendet der erste Fehler das ganze Effect.'
+    explain: 'Außen ersetzt `catchError` den Strom aller Actions durch `of(loadFailed)`, das einmal sendet und endet. Danach verpufft jedes `opened()`. Innen endet nur der eine Request, `exhaustMap` bleibt abonniert.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Effect endet beim ersten Fehler
+        exhaustMap(() => api.getAll()),
+        map(/* … */),
+        catchError(/* … */),
+
+        // richtig: nur der Request endet
+        exhaustMap(() => api.getAll().pipe(
+          map(/* … */),
+          catchError(/* … */))),
+  - point: 'Actions sind Ereignisse pro Quelle, keine Befehle. Eine `load`-Action für alle Stellen verwischt, wer was ausgelöst hat.'
+    explain: 'Die NgRx-Doku rät, Actions nach Quelle aufzuteilen und Ereignisse statt Befehle zu beschreiben. Actions sind billig. Sollen zwei Quellen dasselbe auslösen, nimmt `ofType` mehrere Actions.'
+    code:
+      lang: ts
+      code: |
+        // Seite: DisruptionsPageActions.opened()
+        // Kopfzeile: AppHeaderActions.refreshClicked()
+        ofType(
+          DisruptionsPageActions.opened,
+          AppHeaderActions.refreshClicked,
+        )
+  - point: 'Die Redux DevTools zeigen jede Action mit Payload und den State davor und danach. `provideStoreDevtools()` verbindet sie.'
+    explain: 'Du kannst zu früheren Zuständen springen und Actions überspringen. Ohne Angabe ist `maxAge` unbegrenzt und `logOnly` aus. Das geht, weil jede Änderung eine benannte Action ist.'
+    code:
+      lang: ts
+      code: |
+        provideStoreDevtools({
+          maxAge: 25,            // letzte 25 Zustände
+          logOnly: !isDevMode(), // Produktion: nur loggen
+        }),
+  - point: 'NgRx Store lohnt sich bei geteiltem Zustand, den viele Stellen ändern. Für Zustand einer Seite reicht ein Signal oder Service.'
+    explain: 'Die NgRx-Doku nennt **SHARI**: Shared, Hydrated, Available, Retrieved, Impacted. Der Preis sind mehr Code und viele Dateien. Dazwischen liegt NgRx SignalStore (`@ngrx/signals`, stabil seit NgRx 18).'
+    code:
+      lang: text
+      code: |
+        offenes Dropdown        Signal in der Komponente
+        Filter einer Seite      Signal oder Service
+        geteilt, viele Änderer  NgRx Store
+terms:
+  - { term: 'Store', definition: 'Der injizierbare Service von NgRx. Er hält den ganzen Zustand der App, nimmt Actions mit `dispatch()` an und liefert Ausschnitte mit `select()` (Observable) oder `selectSignal()` (Signal).' }
+  - { term: 'Action', definition: 'Ein einfaches Objekt mit `type` und optionalen Daten (Payload), das ein Ereignis beschreibt. Der `type` hat die Form `[Quelle] Ereignis`.' }
+  - { term: 'Reducer', definition: 'Eine pure Funktion `(state, action) => neuer State`. Sie ändert nichts, ruft nichts auf und arbeitet synchron.' }
+  - { term: 'Selektor (Selector)', definition: 'Eine pure Funktion, die einen Teil des States liest oder daraus etwas ableitet. Mit `createSelector` gebaut, merkt sie sich das letzte Ergebnis (Memoisierung).' }
+  - { term: 'Effect', definition: 'Ein langlebiger Strom, der auf Actions hört, Seiteneffekte wie HTTP ausführt und das Ergebnis als neue Action zurückgibt.' }
+  - { term: 'Feature', definition: 'Ein Teil des States mit eigenem Namen und Reducer, zum Beispiel `disruptions`. `createFeature` bündelt Name, Reducer und Selektoren.' }
+  - { term: 'Memoisierung', definition: 'Ein Selektor speichert die letzten Argumente und das Ergebnis. Sind die Argumente gleich (`===`), gibt er das alte Ergebnis zurück, ohne neu zu rechnen.' }
+related:
+  - angular/state-grundlagen
+  - angular/signal-store
+  - angular/state-strategie
+  - angular/higher-order-mapping
+  - angular/signals-grundlagen
+  - angular/kommunikation-strategien
+  - angular/httpclient
+  - typescript/state-management
+interview:
+  - question: 'Erkläre den Datenfluss in NgRx Store.'
+    level: leicht
+    kind: Definition
+    short: |
+      Eine Komponente meldet ein Ereignis mit `store.dispatch(action)`. Der Reducer nimmt den aktuellen State und die Action und gibt einen neuen State zurück. Selektoren lesen daraus, was die Komponente zeigt. Muss etwas geladen werden, hört ein Effect auf die Action, ruft die API auf und schickt das Ergebnis als neue Action, die wieder durch den Reducer läuft.
+    detail: |
+      Der Fluss geht immer in eine Richtung, und es gibt genau eine Stelle, an der sich der State ändert: den Reducer. Jede Änderung hat einen Namen (den `type` der Action) und lässt sich in den Redux DevTools nachverfolgen.
+
+      Laut NgRx-Doku verarbeiten immer zuerst die Reducer eine Action, erst danach bekommen die Effects sie.
+    pitfalls:
+      - 'Zu glauben, Effects würden vor dem Reducer laufen und könnten den State noch beeinflussen.'
+      - 'HTTP-Aufrufe in den Reducer zu legen. Reducer sind pur und synchron.'
+  - question: 'Wann nimmst du NgRx Store, wann reicht ein Service mit Signals?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Ein Service mit Signals reicht, solange wenige Stellen den Zustand ändern und man den Weg einer Änderung noch im Kopf behält. NgRx Store lohnt sich, wenn viele Features denselben Zustand teilen und ändern, Ereignisse mehrere Teile betreffen und ich jede Änderung nachvollziehen will. Die NgRx-Doku nennt dafür SHARI: Shared, Hydrated, Available, Retrieved, Impacted.
+    detail: |
+      Der Preis von NgRx ist mehr Code und mehr Dateien: Actions, Reducer, Selektoren, Effects. Dafür sind Änderungen benannt, Reducer und Selektoren als pure Funktionen leicht zu testen, und die DevTools zeigen jede Action mit dem State davor und danach.
+
+      Für Zustand einer einzelnen Seite, etwa ein offenes Dropdown oder ein Formular, ist ein globaler Store zu viel. Dazwischen liegt NgRx SignalStore.
+    pitfalls:
+      - 'Jeden Zustand in den Store zu legen, auch flüchtigen UI-Zustand.'
+      - 'NgRx nur wegen der Performance einzuführen. Ein Service mit Signals ist nicht langsamer.'
+  - question: 'Was ist hier falsch? Nach dem ersten Serverfehler lädt die Seite nie wieder.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        export const loadDisruptions = createEffect(
+          (actions$ = inject(Actions), api = inject(DisruptionsApi)) =>
+            actions$.pipe(
+              ofType(DisruptionsPageActions.opened),
+              exhaustMap(() => api.getAll()),
+              map((items) => DisruptionsApiActions.loadSucceeded({ items })),
+              catchError((e: Error) =>
+                of(DisruptionsApiActions.loadFailed({ error: e.message }))),
+            ),
+          { functional: true },
+        );
+    short: |
+      `catchError` hängt an der äußeren Kette. Beim Fehler ersetzt es den ganzen Actions-Strom durch `of(loadFailed)`. Das sendet einmal und ist dann fertig, damit endet das Effect. Spätere `opened`-Actions erreicht nichts mehr. Richtig ist `map` und `catchError` in die innere Kette von `api.getAll()` zu legen, dann endet nur der eine Request.
+    detail: |
+      Ein Effect ist ein Abo auf den Strom aller Actions. Ein Fehler oder ein Ende dieses Stroms beendet das Abo. Innerhalb eines abflachenden Operators (`exhaustMap`, `switchMap` …) endet bei einem Fehler nur der innere Strom, der äußere läuft weiter.
+
+      Fehlt `catchError` ganz, greift das Sicherheitsnetz von NgRx: Der Fehler geht an Angulars `ErrorHandler`, und das Effect wird neu abonniert, standardmäßig bis zu 10 Fehler lang. Eine `loadFailed`-Action gibt es dann aber nicht, `loading` bleibt `true`.
+    pitfalls:
+      - 'Zu glauben, `catchError` am Ende fange alles sicher ab.'
+  - question: 'Warum müssen Reducer pur sein und neue Objekte zurückgeben?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Selektoren merken sich ihre letzten Argumente und vergleichen mit `===`. Mutiert ein Reducer das Array und gibt dasselbe Objekt zurück, hält der Selektor die Eingabe für unverändert und liefert das alte Ergebnis. Die Anzeige bleibt stehen. Dazu kommt: Nur pure Reducer lassen sich aus Actions jederzeit gleich nachrechnen, darauf beruhen Tests und die DevTools.
+    detail: |
+      Im Dev-Modus sind die Runtime Checks `strictStateImmutability` und `strictActionImmutability` standardmäßig an. Sie melden eine Mutation mit einem Fehler. In Produktions-Builds sind alle Runtime Checks aus, dort fällt die Mutation nur durch veraltete Anzeigen auf.
+
+      Der Spread-Operator kopiert nur eine Ebene. Verschachtelte Objekte musst du auf jeder Ebene kopieren, die sich ändert.
+    pitfalls:
+      - 'Zu glauben, `{ ...state }` kopiere tief.'
+      - 'Zu glauben, die Runtime Checks schützten auch in Produktion.'
+  - question: 'Warum soll eine Action ein Ereignis beschreiben und kein Befehl sein?'
+    level: mittel
+    kind: Architektur
+    short: |
+      Ein Ereignis wie `[Disruptions Page] Opened` sagt, was passiert ist und wo. Was daraus folgt, entscheiden Reducer und Effects. Eine Befehls-Action wie `[Disruptions] Load` wird von vielen Stellen geschickt. Dann sieht man in den DevTools nicht mehr, wer sie ausgelöst hat, und jede neue Reaktion muss an allen Stellen passen.
+    detail: |
+      Die NgRx-Doku empfiehlt: Actions nach Quelle aufteilen, ruhig viele schreiben, Ereignisse statt Befehle, beschreibend benennen. Zwei Quellen dürfen dasselbe auslösen: Ein Effect hört dann mit `ofType(a, b)` auf beide Actions.
+    pitfalls:
+      - 'Eine Action an mehreren Stellen wiederzuverwenden, um Code zu sparen.'
+exercises:
+  - title: 'Code vervollständigen: Ladefehler im Reducer'
+    task: |
+      Ergänze im Reducer die Reaktion auf `DisruptionsApiActions.loadFailed`. Der Fehlertext soll in `error` landen, und `loading` soll wieder `false` sein.
+    start:
+      lang: ts
+      code: |
+        reducer: createReducer(
+          initialState,
+          on(DisruptionsPageActions.opened, (state) => ({ ...state, loading: true, error: null })),
+          // hier ergänzen
+        ),
+    goal: 'Nach einem Fehler zeigt die Seite die Meldung und keinen Ladehinweis mehr.'
+    hint: '`on()` bekommt die Action als zweites Argument. Ihre Payload heißt `error`.'
+    solution:
+      lang: ts
+      code: |
+        reducer: createReducer(
+          initialState,
+          on(DisruptionsPageActions.opened, (state) => ({ ...state, loading: true, error: null })),
+          on(DisruptionsApiActions.loadFailed, (state, { error }) => ({
+            ...state,
+            error,
+            loading: false,
+          })),
+        ),
+    explanation: |
+      `on()` verbindet eine Action mit einer Funktion, die aus altem State und Action den neuen berechnet. Der Spread kopiert alle Felder, danach überschreiben `error` und `loading`. So entsteht ein neues Objekt, Selektoren auf `error` und `loading` rechnen neu, `items` bleibt dieselbe Referenz.
+  - title: 'Vorhersage: Wie oft rechnet der Selektor?'
+    task: |
+      `selectVisible` ist `createSelector(selectItems, selectLine, (items, line) => …)`. Der State startet mit drei Störungen und `line: null`. Danach kommen nacheinander: 1) `opened()`, 2) `lineSelected({ line: 'U3' })`, 3) `lineSelected({ line: 'U3' })`, 4) `loadSucceeded({ items })` mit einem neuen Array. Bei welchen Actions läuft die Filterfunktion erneut?
+    goal: 'Du kannst für jede der vier Actions begründen, ob gerechnet wird.'
+    hint: 'Der Selektor vergleicht `items` und `line` mit `===` mit dem letzten Aufruf.'
+    solution:
+      lang: text
+      code: |
+        1) opened          nein: nur loading ändert sich
+        2) line 'U3'       ja:   line ist neu
+        3) line 'U3'       nein: 'U3' === 'U3', items gleich
+        4) loadSucceeded   ja:   items ist ein neues Array
+    explanation: |
+      Der Reducer gibt bei jeder dieser Actions ein neues State-Objekt zurück. Die Eingabe-Selektoren holen daraus aber `items` und `line`. Nur wenn einer dieser Werte laut `===` anders ist, läuft die Filterfunktion. Bei 3) baut der Reducer zwar ein neues Objekt, `line` ist aber derselbe String und `items` dieselbe Referenz.
+  - title: 'Fehler finden: Das Effect lädt nur einmal'
+    task: |
+      Nach einem Serverfehler zeigt die Seite die Fehlermeldung. Öffnet man sie später wieder, passiert nichts mehr. Finde den Fehler und korrigiere das Effect.
+    start:
+      lang: ts
+      code: |
+        export const loadDisruptions = createEffect(
+          (actions$ = inject(Actions), api = inject(DisruptionsApi)) =>
+            actions$.pipe(
+              ofType(DisruptionsPageActions.opened),
+              exhaustMap(() => api.getAll()),
+              map((items) => DisruptionsApiActions.loadSucceeded({ items })),
+              catchError((e: Error) =>
+                of(DisruptionsApiActions.loadFailed({ error: e.message }))),
+            ),
+          { functional: true },
+        );
+    goal: 'Auch nach einem Fehler startet jedes `opened()` einen neuen Request.'
+    hint: 'Welcher Strom endet, wenn `catchError` an der äußeren Kette hängt?'
+    solution:
+      lang: ts
+      code: |
+        export const loadDisruptions = createEffect(
+          (actions$ = inject(Actions), api = inject(DisruptionsApi)) =>
+            actions$.pipe(
+              ofType(DisruptionsPageActions.opened),
+              exhaustMap(() =>
+                api.getAll().pipe(
+                  map((items) => DisruptionsApiActions.loadSucceeded({ items })),
+                  catchError((e: Error) =>
+                    of(DisruptionsApiActions.loadFailed({ error: e.message }))),
+                ),
+              ),
+            ),
+          { functional: true },
+        );
+    explanation: |
+      An der äußeren Kette ersetzt `catchError` beim ersten Fehler den Strom aller Actions durch `of(loadFailed)`. Der sendet einmal und endet, damit endet das Effect. In der inneren Kette endet nur der Strom dieses einen Requests. `exhaustMap` bleibt abonniert und reagiert auf das nächste `opened()`.
+quiz:
+  - question: 'Eine Komponente ruft `store.dispatch(DisruptionsPageActions.opened())` auf. In welcher Reihenfolge arbeiten Reducer und Effect?'
+    kind: Reihenfolge
+    options:
+      - 'Erst der Reducer, dann das Effect'
+      - 'Erst das Effect, dann der Reducer'
+      - 'Beide gleichzeitig, die Reihenfolge ist zufällig'
+      - 'Das Effect ersetzt den Reducer für diese Action'
+    answer: 0
+    explanation: |
+      Laut NgRx-Doku verarbeiten immer zuerst die Reducer eine Action, erst danach bekommt der `Actions`-Strom der Effects sie. Wenn das Effect reagiert, steht `loading: true` also schon im State. Ein Effect ändert den State nie selbst, es schickt höchstens eine neue Action.
+  - question: 'Was liefert `createFeature({ name: ''disruptions'', reducer })` bei einem State mit `items` und `loading` unter anderem?'
+    options:
+      - '`selectDisruptionsState`, `selectItems` und `selectLoading`'
+      - '`getItems` und `getLoading`'
+      - 'Nur `selectDisruptions`'
+      - 'Keine Selektoren, die schreibt man immer selbst'
+    answer: 0
+    explanation: |
+      `createFeature` erzeugt einen Feature-Selektor mit dem Suffix `State` und für jede Eigenschaft des States einen Selektor mit dem Präfix `select`. Eigene, abgeleitete Selektoren kommen über `extraSelectors` dazu.
+  - question: 'Die App läuft im Produktions-Build. Nach dem Nachladen bleibt die Liste gleich, obwohl die Antwort neue Störungen enthält. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        on(DisruptionsApiActions.loadSucceeded, (state, { items }) => {
+          state.items.push(...items);
+          return state;
+        }),
+    options:
+      - 'Der Reducer verändert das alte Array und gibt dasselbe Objekt zurück. Die Selektoren sehen mit `===` keine Änderung.'
+      - '`push` ist in Reducern verboten, der Compiler hätte warnen müssen.'
+      - 'Der Reducer müsste die Action an ein Effect weitergeben.'
+      - 'Im Produktions-Build laufen keine Reducer.'
+    answer: 0
+    explanation: |
+      Selektoren merken sich ihre Argumente und vergleichen mit `===`. Das Array ist dieselbe Referenz wie vorher, also liefern sie ihr altes Ergebnis. Im Dev-Modus hätte der Runtime Check `strictStateImmutability` einen Fehler geworfen, in Produktion sind die Checks aus. Der Compiler prüft das nicht.
+  - question: 'Ein funktionales Effect hat kein `catchError`. Der Request schlägt fehl. Was passiert standardmäßig?'
+    options:
+      - 'Der Fehler geht an den `ErrorHandler`, und NgRx abonniert das Effect neu, standardmäßig bis zu 10 Fehler lang.'
+      - 'Die App stürzt ab und lädt neu.'
+      - 'NgRx schickt automatisch eine Fehler-Action.'
+      - 'Der Reducer bekommt den Fehler als Action.'
+    answer: 0
+    explanation: |
+      Seit NgRx 8 meldet NgRx Fehler im Strom eines Effects an Angulars `ErrorHandler` und abonniert das Effect neu, standardmäßig bis zu 10 Fehler. Eine Fehler-Action entsteht dabei nicht, `loading` bleibt also `true`. Fehler behandelst du darum selbst mit `catchError` in der inneren Kette.
+  - question: 'Nur `loading` ändert sich im State. Rechnet `createSelector(selectItems, selectLine, filterFn)` die Filterfunktion neu?'
+    kind: Vorhersage
+    options:
+      - 'Nein, `items` und `line` sind dieselben Werte wie beim letzten Aufruf.'
+      - 'Ja, bei jedem neuen State-Objekt.'
+      - 'Ja, aber nur, wenn eine Komponente den Selektor liest.'
+      - 'Nein, Selektoren rechnen nur einmal beim Start.'
+    answer: 0
+    explanation: |
+      Der Selektor vergleicht seine Eingaben `items` und `line` mit `===`. Beide sind unverändert, also gibt er das gespeicherte Ergebnis zurück. Das neue State-Objekt allein reicht nicht. Ändert sich `items` oder `line`, rechnet er sofort neu.
+  - question: 'Welche Aussagen über `createActionGroup` stimmen? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - 'Aus `source: ''Disruptions Page''` und dem Ereignis `''Line Selected''` wird der type `[Disruptions Page] Line Selected`.'
+      - 'Der Action Creator heißt `lineSelected`.'
+      - 'Zwei gleiche Ereignisnamen in einer Gruppe meldet der Compiler.'
+      - 'Jedes Ereignis braucht eine Payload.'
+    answer: [0, 1, 2]
+    explanation: |
+      Der type folgt dem Muster `[Quelle] Ereignisname`, der Creator heißt wie das Ereignis in camelCase. Gleiche Namen in einer Gruppe ergeben einen Compilerfehler, anders als bei kopierten `createAction`-Aufrufen. Ereignisse ohne Daten bekommen `emptyProps()`.
+sources:
+  - { title: 'NgRx: @ngrx/store (Key concepts, Reducer vor Effects)', url: 'https://ngrx.io/guide/store' }
+  - { title: 'NgRx: Why use NgRx Store (SHARI)', url: 'https://ngrx.io/guide/store/why' }
+  - { title: 'NgRx: Actions', url: 'https://ngrx.io/guide/store/actions' }
+  - { title: 'NgRx: Action Groups', url: 'https://ngrx.io/guide/store/action-groups' }
+  - { title: 'NgRx: Reducers', url: 'https://ngrx.io/guide/store/reducers' }
+  - { title: 'NgRx: Selectors (Memoisierung, selectSignal)', url: 'https://ngrx.io/guide/store/selectors' }
+  - { title: 'NgRx: Feature Creators', url: 'https://ngrx.io/guide/store/feature-creators' }
+  - { title: 'NgRx: Runtime checks', url: 'https://ngrx.io/guide/store/configuration/runtime-checks' }
+  - { title: 'NgRx: @ngrx/effects (funktionale Effects, Fehler, Registrieren)', url: 'https://ngrx.io/guide/effects' }
+  - { title: 'NgRx: Effects Lifecycle (Resubscribe on Error)', url: 'https://ngrx.io/guide/effects/lifecycle' }
+  - { title: 'NgRx: Operators (concatLatestFrom)', url: 'https://ngrx.io/guide/operators/operators' }
+  - { title: 'NgRx: Store Devtools', url: 'https://ngrx.io/guide/store-devtools' }
+  - { title: 'NgRx: Store Devtools, Instrumentation options', url: 'https://ngrx.io/guide/store-devtools/config' }
+  - { title: 'NgRx-Quelltext: store.ts (selectSignal, dispatch)', url: 'https://github.com/ngrx/platform/blob/main/modules/store/src/store.ts' }
+  - { title: 'NgRx-Quelltext: selector.ts (defaultMemoize, isEqualCheck)', url: 'https://github.com/ngrx/platform/blob/main/modules/store/src/selector.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { ActionWegPlayground } from '@/components/react/demos/angular/NgrxStorePlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+**NgRx Store** ist ein zentraler Zustand (State) für die ganze App. Er ändert sich nur auf einem Weg: Jemand meldet ein Ereignis, und eine pure Funktion berechnet daraus den neuen Zustand. Das Prinzip stammt aus Redux.
+
+Das Beispiel dieser Lektion: die **Störungsmeldungen einer Smart-City-App**. Die Seite „Störungen“ zeigt eine Liste mit Linienfilter, die Kopfzeile zählt die Störungen. Beide lesen dieselben Daten.
+
+**Wie ginge es ohne?** Mit einem Service, der die Störungen in einem Signal hält. Das ist für viele Apps genau richtig, siehe [State-Grundlagen](/angular/state-grundlagen/). Es wird mühsam, wenn viele Stellen dieselben Daten ändern: die Seite, ein Push-Dienst, das Abmelden. Zeigt die Kopfzeile eine falsche Zahl, suchst du in allen Methoden, die irgendwo `set()` aufrufen.
+
+NgRx dreht das um: Komponenten ändern den State **nie** selbst. Sie melden nur, was passiert ist.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 252" role="img" aria-labelledby="ngst-flow-title">
+    <title id="ngst-flow-title">{"Datenfluss in NgRx Store. 1: Die Komponente schickt mit dispatch eine Action, zum Beispiel [Disruptions Page] Opened. 2: Der Reducer berechnet aus altem State und Action den neuen State. 3: Der Store hält den neuen State. 4: Ein Selektor liest daraus einen Ausschnitt und gibt ihn als Signal an die Komponente. 5: Erst danach bekommt das Effect die Action, ruft die API auf und schickt das Ergebnis als neue Action, die wieder beim Reducer ankommt."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="14" width="150" height="50" rx="8" fill="#ffffff" stroke="#1e1226" strokeWidth="1.4" />
+      <text x="12" y="34" fontSize="12" fontWeight="700">Komponente</text>
+      <text x="12" y="52" fontSize="10.5">zeigt an, meldet Ereignisse</text>
+
+      <path d="M154 39 L202 39" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#ngst-a)" />
+      <text x="158" y="32" fontSize="10" fill="#c21366" fontWeight="700">1 dispatch</text>
+
+      <rect x="206" y="14" width="150" height="50" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="214" y="34" fontSize="12" fontWeight="700">Action</text>
+      <text x="214" y="52" fontSize="10" fontFamily="ui-monospace, monospace">{"[Disruptions Page] Opened"}</text>
+
+      <path d="M296 64 L296 96" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngst-a)" />
+      <text x="302" y="84" fontSize="10" fill="#4a3a55" fontWeight="700">2</text>
+
+      <rect x="206" y="98" width="150" height="50" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="214" y="118" fontSize="12" fontWeight="700">Reducer</text>
+      <text x="214" y="136" fontSize="10" fontFamily="ui-monospace, monospace">{"(state, action) → neu"}</text>
+
+      <path d="M281 148 L281 180" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngst-a)" />
+      <text x="287" y="168" fontSize="10" fill="#4a3a55" fontWeight="700">3</text>
+
+      <rect x="206" y="182" width="150" height="50" rx="8" fill="#ffffff" stroke="#0e5c4b" strokeWidth="1.4" />
+      <text x="214" y="202" fontSize="12" fontWeight="700">State im Store</text>
+      <text x="214" y="220" fontSize="10" fontFamily="ui-monospace, monospace">{"{ items, loading, … }"}</text>
+
+      <path d="M206 207 L158 207" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngst-a)" />
+      <rect x="4" y="182" width="150" height="50" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="12" y="202" fontSize="12" fontWeight="700">Selektor</text>
+      <text x="12" y="220" fontSize="10.5">Ausschnitt als Signal</text>
+
+      <path d="M40 182 L40 68" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngst-a)" />
+      <text x="20" y="128" fontSize="10" fill="#4a3a55" fontWeight="700">4</text>
+
+      <path d="M206 123 L158 123" stroke="#8c7799" strokeWidth="1.4" strokeDasharray="4 3" markerEnd="url(#ngst-a)" />
+      <text x="164" y="117" fontSize="10" fill="#4a3a55" fontWeight="700">5 danach</text>
+      <rect x="56" y="98" width="98" height="50" rx="8" fill="#ffffff" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="64" y="118" fontSize="12" fontWeight="700">Effect</text>
+      <text x="64" y="136" fontSize="10.5">ruft die API</text>
+
+      <path d="M130 98 L130 80 L232 80 L232 68" fill="none" stroke="#8c7799" strokeWidth="1.4" strokeDasharray="4 3" markerEnd="url(#ngst-a)" />
+      <text x="136" y="93" fontSize="10" fill="#4a3a55">neue Action</text>
+
+      <text x="4" y="248" fontSize="10.5" fill="#4a3a55">Den State ändert nur der Reducer.</text>
+    </g>
+    <defs>
+      <marker id="ngst-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Ein Weg in eine Richtung: melden, berechnen, lesen. Effects hängen sich hinten an.</figcaption>
+</figure>
+
+| Baustein | Was es ist | Darf |
+|---|---|---|
+| Action | Objekt mit `type` wie `[Disruptions Page] Opened`, optional Daten | nur beschreiben, was passiert ist |
+| Reducer | pure Funktion `(state, action) => neuer State` | nur rechnen: kein HTTP, kein Zufall, nichts verändern |
+| Selektor | pure Funktion, die liest und ableitet | nur lesen |
+| Effect | Strom, der auf Actions hört | HTTP, Timer, Speicher; Ergebnis als neue Action |
+| Store | Service, der alles verbindet | `dispatch()`, `select()`, `selectSignal()` |
+
+Stand der Lektion: NgRx 22 (braucht Angular 22), geprüft Dezember 2026, Angular 22.3. Installieren mit `ng add @ngrx/store@latest`, dasselbe für `@ngrx/effects` und `@ngrx/store-devtools`.
+
+## Schritt 1: Actions beschreiben Ereignisse
+
+Zuerst legst du fest, was passieren kann. Die Seite wird geöffnet, der Nutzer wählt eine Linie, der Server antwortet:
+
+<div className="code-num">
+
+```ts
+// disruptions.actions.ts
+import { createActionGroup, emptyProps, props } from '@ngrx/store';
+
+export const DisruptionsPageActions = createActionGroup({
+  source: 'Disruptions Page',
+  events: {
+    Opened: emptyProps(),
+    'Line Selected': props<{ line: string | null }>(),
+  },
+});
+
+export const DisruptionsApiActions = createActionGroup({
+  source: 'Disruptions API',
+  events: {
+    'Load Succeeded': props<{ items: Disruption[] }>(),
+    'Load Failed': props<{ error: string }>(),
+  },
+});
+```
+
+</div>
+
+- **Zeile 4 und 5:** `createActionGroup` baut mehrere Action Creators mit derselben Quelle. Der `type` folgt dem Muster `[Quelle] Ereignis`, hier `[Disruptions Page] Opened`.
+- **Zeile 7:** `emptyProps()` heißt: keine Daten. Der Creator heißt wie das Ereignis in camelCase, also `opened()`.
+- **Zeile 8:** `props<…>()` legt die Daten (Payload) fest. Aufruf: `lineSelected({ line: 'U3' })`.
+- **Zeile 12 bis 16:** Eine zweite Gruppe für die Antworten des Servers. Die Quelle zeigt später in den DevTools, **wer** etwas ausgelöst hat.
+- **Was der Compiler prüft:** Zwei gleiche Ereignisnamen in einer Gruppe sind ein Compilerfehler. Mit einzeln kopierten `createAction`-Aufrufen fiele ein doppelter `type` nicht auf.
+
+## Schritt 2: Der Reducer berechnet den neuen State
+
+Der Reducer sagt, wie jede Action den State verändert. `createFeature` bündelt ihn mit einem Namen:
+
+<div className="code-num">
+
+```ts
+// disruptions.feature.ts
+import { createFeature, createReducer, on } from '@ngrx/store';
+
+interface DisruptionsState {
+  items: Disruption[];
+  loading: boolean;
+  error: string | null;
+  line: string | null;
+}
+
+const initialState: DisruptionsState = { items: [], loading: false, error: null, line: null };
+
+export const disruptionsFeature = createFeature({
+  name: 'disruptions',
+  reducer: createReducer(
+    initialState,
+    on(DisruptionsPageActions.opened, (state) => ({ ...state, loading: true, error: null })),
+    on(DisruptionsPageActions.lineSelected, (state, { line }) => ({ ...state, line })),
+    on(DisruptionsApiActions.loadSucceeded, (state, { items }) => ({ ...state, items, loading: false })),
+    on(DisruptionsApiActions.loadFailed, (state, { error }) => ({ ...state, error, loading: false })),
+  ),
+});
+```
+
+</div>
+
+- **Zeile 4 bis 9:** Der State dieses Features. Optionale Felder (`?`) sind mit `createFeature` nicht erlaubt, darum `| null` und ein Wert im Startzustand.
+- **Zeile 17:** `on()` verbindet eine Action mit einer Funktion. Sie bekommt den alten State und gibt ein **neues** Objekt zurück. Der Spread `...state` kopiert die übrigen Felder.
+- **Zeile 18:** Das zweite Argument ist die Action, hier gleich zerlegt in ihre Payload `line`.
+- **Zeile 13 und 14:** Aus dem Namen erzeugt `createFeature` Selektoren: `selectDisruptionsState` für das ganze Feature, dazu `selectItems`, `selectLoading`, `selectError` und `selectLine`.
+- **Was fehlt, mit Absicht:** Kein HTTP, kein `Date.now()`, keine Mutation. Ein Reducer ist pur: gleiche Eingabe, gleiches Ergebnis, synchron.
+
+## Schritt 3: Einrichten, lesen und melden
+
+Der Store wird beim Start bereitgestellt, das Feature registriert sich darin:
+
+```ts
+// app.config.ts
+export const appConfig: ApplicationConfig = {
+  providers: [provideStore(), provideState(disruptionsFeature)],
+};
+```
+
+`provideState()` darf auch in den `providers` einer Route stehen. Dann kommt das Feature erst mit dem lazy geladenen Bereich dazu. Die Komponente liest und meldet:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-disruptions-page',
+  template: `
+    @for (d of items(); track d.id) {
+      <p>{{ d.line }}: {{ d.text }}</p>
+    }
+    <button (click)="choose('U3')">Nur U3</button>
+  `,
+})
+export class DisruptionsPage {
+  private store = inject(Store);
+  items = this.store.selectSignal(disruptionsFeature.selectItems);
+
+  constructor() {
+    this.store.dispatch(DisruptionsPageActions.opened());
+  }
+  choose(line: string | null) {
+    this.store.dispatch(DisruptionsPageActions.lineSelected({ line }));
+  }
+}
+```
+
+</div>
+
+- **Zeile 11:** `Store` ist ein normaler Service, `provideStore()` stellt ihn bereit.
+- **Zeile 12:** `selectSignal()` macht aus einem Selektor ein Signal. Im Quelltext ist das ein `computed()` über dem State: Es rechnet bei jedem neuen State und meldet nur einen neuen Wert. Klassisch heißt das Gegenstück `store.select()` und liefert ein Observable.
+- **Zeile 15:** Die Komponente meldet nur: „Seite geöffnet“. Was daraus folgt, weiß sie nicht.
+- **Zeile 18:** Auch die Linienwahl ist ein Ereignis mit Payload. Den State setzt sie nicht.
+
+Bis Schritt 4 bleibt die Liste leer: `opened` setzt nur `loading: true`, geladen hat noch niemand.
+
+Neu ist nicht das Lesen per Signal, neu ist der Weg der Änderung:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Service ändert direkt</span></p>
+
+```ts
+// DisruptionsService
+line = signal<string | null>(null);
+choose(line: string | null) {
+  this.line.set(line);
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Komponente meldet, Reducer ändert</span></p>
+
+```ts
+// Komponente
+this.store.dispatch(
+  DisruptionsPageActions.lineSelected({ line }));
+// Reducer
+on(lineSelected, (s, { line }) => ({ ...s, line }))
+```
+
+</div>
+</div>
+
+Beide Wege enden bei einem neuen Wert, den Signals weitergeben. Im Service steckt die Änderung in einer Methode, die jeder aufrufen kann. Im Store ist jede Änderung ein Objekt mit Namen, das du protokollieren kannst, und mehrere Reducer können auf dieselbe Action reagieren. Der Preis: mehr Dateien und ein Umweg.
+
+<Stufe nr={2} />
+
+## Was bei dispatch() passiert
+
+1. **Reducer:** Der Store gibt die Action an den Reducer jedes registrierten Features. Ein Reducer ohne passendes `on()` gibt seinen State unverändert zurück.
+2. **Neuer State:** Der Store hält das Ergebnis. Unveränderte Teile behalten ihre Referenz.
+3. **Selektoren:** Jeder Selektor merkt sich seine letzten Argumente. Sind sie gleich (`===`), gibt er das alte Ergebnis zurück, ohne zu rechnen. Das heißt **Memoisierung**.
+4. **Signals:** `selectSignal()` meldet der Komponente nur einen neuen Wert. Gleiches Ergebnis, keine Arbeit im Template.
+5. **Effects:** Erst jetzt bekommt der `Actions`-Strom die Action. Laut Doku verarbeiten immer zuerst die Reducer eine Action, danach die Effects.
+
+Probier es im Modell aus. Effects kommen in Schritt 4, hier läuft schon das Lade-Effect mit:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ActionWegPlayground />
+</div>
+
+Achte darauf: „Seite öffnen“ ändert nur `loading`, der Filter-Selektor rechnet nicht. Erst neue `items` oder eine andere Linie lösen eine Berechnung aus.
+
+## Warum der State unveränderlich sein muss
+
+Die Memoisierung beruht auf `===`. Verändert ein Reducer das alte Array und gibt dasselbe Objekt zurück, sieht jeder Selektor „gleiche Eingabe“ und liefert sein altes Ergebnis. Die Anzeige bleibt stehen, ohne Fehlermeldung.
+
+Gegen diesen Fehler hat NgRx **Runtime Checks**. Standardmäßig an sind `strictStateImmutability` und `strictActionImmutability`: Wer State oder Action verändert, bekommt im Dev-Modus einen Fehler. Aus sind `strictStateSerializability` und `strictActionSerializability`. In Produktions-Builds sind alle Checks automatisch aus.
+
+Wichtig: `{ ...state }` kopiert nur eine Ebene. Liegt das Geänderte tiefer, kopierst du jede Ebene auf dem Weg dorthin. Mehr zu Referenzen steht in [State Management in TypeScript](/typescript/state-management/).
+
+<Stufe nr={3} />
+
+## Schritt 4: Laden mit einem Effect
+
+Jetzt holt ein Effect die Daten, sobald die Seite geöffnet wird:
+
+<div className="code-num">
+
+```ts
+// disruptions.effects.ts
+export const loadDisruptions = createEffect(
+  (actions$ = inject(Actions), api = inject(DisruptionsApi)) => {
+    return actions$.pipe(
+      ofType(DisruptionsPageActions.opened),
+      exhaustMap(() =>
+        api.getAll().pipe(
+          map((items) => DisruptionsApiActions.loadSucceeded({ items })),
+          catchError((e: Error) =>
+            of(DisruptionsApiActions.loadFailed({ error: e.message })),
+          ),
+        ),
+      ),
+    );
+  },
+  { functional: true },
+);
+```
+
+</div>
+
+- **Zeile 3:** Ein **funktionales Effect**, ohne Klasse, möglich seit NgRx 15.2. Die Doku empfiehlt, Abhängigkeiten als Standardwerte der Parameter mit `inject()` zu holen. Im Test übergibst du dann einfach andere.
+- **Zeile 4:** `Actions` ist der Strom aller Actions, jeweils nachdem der State berechnet ist.
+- **Zeile 5:** `ofType` lässt nur `opened` durch.
+- **Zeile 6:** `exhaustMap` ignoriert weitere `opened`, solange ein Request läuft. Für eine Suche, bei der die neueste Eingabe gewinnt, wäre es `switchMap`. Die Unterschiede stehen in [Higher-Order Mapping](/angular/higher-order-mapping/).
+- **Zeile 8:** Die zurückgegebene Action schickt NgRx an den Store. Der Reducer aus Schritt 2 setzt `items` und `loading: false`.
+- **Zeile 9 und 10:** Ein Fehler wird zur Action `loadFailed`. `catchError` steht **innen**, so endet nur dieser eine Request.
+- **Zeile 16:** `functional: true` ist Pflicht für Effects außerhalb einer Klasse. Ein Effect, das keine Action zurückgibt, bekommt zusätzlich `dispatch: false`.
+
+Registriert wird das Effect neben dem Feature:
+
+```ts
+import * as disruptionsEffects from './disruptions.effects';
+
+providers: [provideStore(), provideState(disruptionsFeature), provideEffects(disruptionsEffects)]
+```
+
+Effects starten sofort nach dem Erstellen, damit sie keine Action verpassen. Wie beim Feature geht `provideEffects()` auch in die `providers` einer Route.
+
+## Schritt 5: Abgeleitete Daten mit Selektoren
+
+Die Liste soll nach Linie filtern, die Kopfzeile soll zählen. Beides wird aus dem State **abgeleitet**, nicht gespeichert:
+
+<div className="code-num">
+
+```ts
+export const disruptionsFeature = createFeature({
+  name: 'disruptions',
+  reducer, // createReducer(…) aus Schritt 2
+  extraSelectors: ({ selectItems, selectLine }) => ({
+    selectVisible: createSelector(selectItems, selectLine, (items, line) =>
+      line ? items.filter((d) => d.line === line) : items,
+    ),
+    selectCount: createSelector(selectItems, (items) => items.length),
+  }),
+});
+```
+
+</div>
+
+- **Zeile 4:** `extraSelectors` bekommt die erzeugten Selektoren und gibt eigene zurück.
+- **Zeile 5:** `createSelector` kombiniert Eingabe-Selektoren. Die letzte Funktion (Projector) läuft nur, wenn sich `items` oder `line` geändert hat.
+- **Zeile 6:** `filter` baut ein neues Array. Ohne Memoisierung entstünde bei jeder Action ein neues, und jedes Signal würde „neuer Wert“ melden.
+- **Zeile 8:** Die Zahl für die Kopfzeile.
+
+Die Seite liest jetzt `selectVisible` statt `selectItems`, die Kopfzeile nur die Zahl:
+
+```ts
+export class AppHeader {
+  count = inject(Store).selectSignal(disruptionsFeature.selectCount);
+}
+```
+
+Seite und Kopfzeile reichen nichts aneinander weiter. Beide lesen denselben State.
+
+## Redux DevTools
+
+Weil jede Änderung eine benannte Action ist, kann man sie aufzeichnen. `@ngrx/store-devtools` verbindet den Store mit der Browser-Erweiterung **Redux DevTools**:
+
+```ts
+provideStoreDevtools({
+  maxAge: 25,            // nur die letzten 25 Zustände behalten
+  logOnly: !isDevMode(), // in Produktion nur mitschreiben
+}),
+```
+
+Die Erweiterung zeigt jede Action mit Payload und den State davor und danach. Du kannst zu einem früheren Zustand springen und Actions überspringen. Ohne Angabe ist `maxAge` unbegrenzt und `logOnly` aus.
+
+## Wann lohnt sich NgRx Store?
+
+| Merkmal | Service mit Signals | NgRx Store |
+|---|---|---|
+| Code | wenig: ein Service | viel: Actions, Reducer, Selektoren, Effects |
+| Wer ändert den State? | jede Methode des Services | nur Reducer, ausgelöst durch Actions |
+| Nachvollziehen | Haltepunkte, Logs | jede Action in den DevTools |
+| Testen | Service mit Abhängigkeiten | Reducer und Selektoren als pure Funktionen |
+| Gut für | Zustand einer Seite oder weniger Features | geteilter Zustand, den viele Stellen ändern |
+
+Die NgRx-Doku nennt als Faustregel **SHARI**: State, der **S**hared (von vielen genutzt), **H**ydrated (gespeichert und wiederhergestellt), **A**vailable (beim Zurückkehren auf eine Route noch da), **R**etrieved (per Seiteneffekt geladen) oder **I**mpacted (von Actions anderer Quellen beeinflusst) ist. Sie sagt auch offen: NgRx ist nicht der kürzeste Weg und bringt viele Dateien.
+
+Ein offenes Dropdown, ein Formular oder ein Filter, den nur eine Seite kennt, gehören nicht in den Store. Dazwischen liegt **NgRx SignalStore** (`@ngrx/signals`, stabil seit NgRx 18): ein Store auf Basis von Signals mit weniger Zeremonie, Thema von [NgRx SignalStore](/angular/signal-store/).
+
+## Typische Fehler
+
+### State im Reducer verändern
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="dasselbe Objekt: Selektoren sehen keine Änderung"
+  goodNote="neues State-Objekt und neues Array"
+  bad={`on(DisruptionsApiActions.loadSucceeded, (state, { items }) => {
+  state.items.push(...items);
+  return state;
+}),`}
+  good={`on(DisruptionsApiActions.loadSucceeded, (state, { items }) => ({
+  ...state,
+  items: [...state.items, ...items],
+})),`}
+/>
+
+**Warum falsch:** Der Reducer verändert das alte Array und gibt dasselbe Objekt zurück. **Folge:** Im Dev-Modus wirft der Runtime Check einen Fehler. In Produktion sehen die Selektoren mit `===` keine Änderung, die Liste bleibt alt. **Warum die Korrektur geht:** Neue Referenzen für State und Array, also rechnen alle Selektoren auf `items` neu.
+
+### catchError an der äußeren Kette
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="erster Fehler beendet das Effect"
+  goodNote="nur der eine Request endet"
+  bad={`actions$.pipe(
+  ofType(DisruptionsPageActions.opened),
+  exhaustMap(() => api.getAll()),
+  map((items) => DisruptionsApiActions.loadSucceeded({ items })),
+  catchError((e: Error) => of(DisruptionsApiActions.loadFailed({ error: e.message }))),
+)`}
+  good={`actions$.pipe(
+  ofType(DisruptionsPageActions.opened),
+  exhaustMap(() =>
+    api.getAll().pipe(
+      map((items) => DisruptionsApiActions.loadSucceeded({ items })),
+      catchError((e: Error) => of(DisruptionsApiActions.loadFailed({ error: e.message }))),
+    ),
+  ),
+)`}
+/>
+
+**Warum falsch:** Beim Fehler ersetzt `catchError` den ganzen Strom aller Actions durch `of(loadFailed)`. Das sendet einmal und endet. **Folge:** Die Fehlermeldung erscheint, aber jedes spätere `opened()` verpufft. **Warum die Korrektur geht:** Innen endet nur der Request, `exhaustMap` bleibt abonniert. Dasselbe Muster ohne NgRx erklärt [Higher-Order Mapping](/angular/higher-order-mapping/#catcherror-am-ende-der-äußeren-kette).
+
+### Eine Befehls-Action für alle
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="drei Stellen, eine Action: wer hat geladen?"
+  goodNote="ein Ereignis pro Quelle, das Effect hört auf beide"
+  bad={`// Seite, Kopfzeile und Push-Dienst rufen alle:
+this.store.dispatch(DisruptionsActions.load());`}
+  good={`// Seite: DisruptionsPageActions.opened()
+// Kopfzeile: AppHeaderActions.refreshClicked()
+ofType(DisruptionsPageActions.opened, AppHeaderActions.refreshClicked)`}
+/>
+
+**Warum falsch:** `load` ist ein Befehl, kein Ereignis. **Folge:** In den DevTools steht dreimal dasselbe, die Ursache bleibt unklar. Soll eine Quelle später anders reagieren, musst du die Action doch aufteilen. **Warum die Korrektur geht:** Die NgRx-Doku rät, Actions nach Quelle zu teilen und Ereignisse statt Befehle zu beschreiben. Actions sind billig, `ofType` nimmt mehrere.
+
+<Stufe nr={4} />
+
+## State im Effect lesen: concatLatestFrom
+
+Manchmal braucht ein Effect neben der Action einen Wert aus dem State. Bei einem Ladefehler soll eine Meldung die gewählte Linie nennen:
+
+<div className="code-num">
+
+```ts
+import { concatLatestFrom } from '@ngrx/operators';
+
+export const reportFailure = createEffect(
+  (actions$ = inject(Actions), store = inject(Store), notifier = inject(Notifier)) =>
+    actions$.pipe(
+      ofType(DisruptionsApiActions.loadFailed),
+      concatLatestFrom(() => store.select(disruptionsFeature.selectLine)),
+      tap(([{ error }, line]) => notifier.show(`${line ?? 'Alle Linien'}: ${error}`)),
+    ),
+  { functional: true, dispatch: false },
+);
+```
+
+</div>
+
+- **Zeile 7:** `concatLatestFrom` hängt den aktuellen Wert eines Observables an die Action. Anders als `withLatestFrom` ruft es die Funktion erst auf, wenn eine passende Action kommt. Der Selektor läuft also nicht vorher umsonst. Seit NgRx 18 liegt der Operator in `@ngrx/operators`.
+- **Zeile 10:** `dispatch: false`, denn das Effect zeigt nur eine Meldung und gibt keine Action zurück. `Notifier` steht für einen eigenen Meldungs-Service der App.
+
+<Deeper title="Fehler ohne catchError: das Sicherheitsnetz">
+Fehlt `catchError` ganz, meldet NgRx den Fehler seit Version 8 an Angulars `ErrorHandler` und abonniert das Effect neu, standardmäßig bis zu 10 Fehler lang. Das ist ein Notnetz: Eine Fehler-Action entsteht nicht, `loading` bleibt `true`. Wer Fehler selbst vollständig behandelt, kann das mit `{ useEffectsErrorHandler: false }` abschalten. Laut Doku kann das Neuabonnieren mit Operatoren wie `startWith` überraschen, weil sie dann erneut senden.
+</Deeper>
+
+## Klassisch: Module, createAction und Effect-Klassen
+
+In älteren Projekten sieht derselbe Store anders aus:
+
+- **`StoreModule.forRoot()` und `StoreModule.forFeature(disruptionsFeature)`** statt `provideStore()` und `provideState()`, dazu `EffectsModule` für Effects. So wird es in NgModule-Apps registriert.
+- **`createAction('[Disruptions Page] Opened')`** mit `props<…>()` legt jede Action einzeln an. Funktioniert weiter, `createActionGroup` erspart nur Tipparbeit und prüft doppelte Namen.
+- **Effect-Klassen:** `@Injectable()` mit Feldern wie `loadDisruptions$ = createEffect(() => this.actions$.pipe(…))`, registriert mit `provideEffects(DisruptionsEffects)`.
+- **`store.select(selector)` mit `async`-Pipe** statt `selectSignal()`. Das Observable ist nach wie vor da, etwa für RxJS-Ketten in Effects.

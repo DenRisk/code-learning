@@ -48,12 +48,18 @@ export function MobileNav({ tree }: { tree: NavTopic[] }) {
           </button>
         </div>
         <div className="px-5 pb-10">
-          <nav aria-label="Hauptnavigation mobil" className="mb-6 flex gap-2 border-b border-line pb-5">
+          <nav aria-label="Hauptnavigation mobil" className="mb-6 flex flex-wrap gap-2 border-b border-line pb-5">
             <Link href="/" className="btn btn-ghost">
               Start
             </Link>
             <Link href="/themen/" className="btn btn-ghost">
               Alle Themen
+            </Link>
+            <Link href="/wissenstest/" className="btn btn-ghost">
+              Daily Quiz
+            </Link>
+            <Link href="/karteikarten/" className="btn btn-ghost">
+              Karteikarten
             </Link>
           </nav>
           <Sidebar tree={tree} idPrefix="drawer" />

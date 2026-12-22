@@ -1,0 +1,831 @@
+---
+title: Guards, Resolver, UrlTree und Lazy Loading
+navTitle: Guards und Resolver
+topic: angular
+group: routing
+summary: 'Wer darf auf eine Route, wer darf sie verlassen, welche Daten braucht sie vorher und wann wird ihr Code geladen? Schritt für Schritt an einem Online-Shop: funktionale Guards mit inject(), Umleiten mit UrlTree und RedirectCommand, Resolver mit Fehlerbehandlung, canDeactivate für ungespeicherte Eingaben und ein lazy Admin-Bereich mit canMatch. Dazu die Reihenfolge in der Navigation, die Grenzen von Guards und die klassischen Guard-Klassen. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [CanActivateFn, CanMatchFn, CanDeactivateFn, ResolveFn, UrlTree, RedirectCommand, loadChildren]
+cheatsheet:
+  - 'Guards beantworten zwei Fragen: Darf der Nutzer auf die Route (`canActivate`, `canActivateChild`, `canMatch`)? Darf er sie verlassen (`canDeactivate`)? Resolver laden Daten, bevor die Route aktiv wird. Modern sind beides Funktionen, die mit `inject()` Services holen.'
+  - 'Interview: Ein Guard gibt `true`, `false`, einen `UrlTree` oder ein `RedirectCommand` zurück, auch als Observable oder Promise. Der Router nimmt den ersten Wert. Zum Umleiten gibst du den `UrlTree` zurück, statt `false` plus `router.navigate()`.'
+  - 'Interview: Reihenfolge einer Navigation: Abgleich mit `canMatch` und `loadChildren`, dann `canDeactivate`, dann `canActivateChild` und `canActivate` von Eltern zu Kind, dann die Resolver, dann Aktivieren.'
+  - 'Interview: `canMatch` läuft beim Abgleich, also vor `loadChildren`. Sagt er `false`, lädt der Router den Chunk nicht und prüft die nächste Route. `canActivate` läuft erst danach. `canLoad` ist seit v15.1 deprecated, Ersatz ist `canMatch`.'
+  - 'Resolver halten die Navigation an, bis sie einen Wert liefern. Fehler fängst du mit einem `RedirectCommand` ab. Liefert ein Resolver gar keinen Wert, bricht die Navigation still ab. Für die meisten Detailseiten reicht `httpResource()` in der Komponente.'
+  - 'Interview: Guards sind keine Sicherheit. Sie steuern nur, was die Oberfläche zeigt. Jeder Request muss auf dem Server geprüft werden.'
+notes:
+  - point: 'Guards fragen während der Navigation: weiter, abbrechen oder umleiten? **Resolver** laden Daten, bevor die Route erscheint.'
+    explain: '`canActivate`: Darf der Nutzer auf die Route? `canActivateChild`: auf ihre Kinder? `canDeactivate`: Darf er die Seite verlassen? `canMatch`: Passt die Route überhaupt? Ein Resolver liefert Daten, die die Seite schon beim Erscheinen braucht.'
+    code:
+      lang: ts
+      code: |
+        {
+          path: 'konto/bestellungen/:id',
+          component: BestellungDetail,
+          canActivate: [authGuard],
+          resolve: { bestellung: bestellungResolver },
+        }
+  - point: 'Ein moderner Guard ist eine Funktion wie `CanActivateFn`, die sich Services mit `inject()` holt.'
+    explain: 'Der Router ruft den Guard in einem Injection Context auf, darum funktioniert `inject()`. Die Argumente sind Zielroute und Zielzustand, du brauchst sie nicht immer. Mehrere Guards im Array müssen alle zustimmen.'
+    code:
+      lang: ts
+      code: |
+        export const authGuard: CanActivateFn = () => {
+          const auth = inject(AuthService);
+          return auth.isLoggedIn();
+        };
+        // Route: canActivate: [authGuard]
+  - point: 'Zum Umleiten gibt der Guard einen `UrlTree` zurück, nicht `false` plus `router.navigate()`.'
+    explain: 'Mit `false` bleibt der Nutzer stehen und sieht keinen Hinweis. Bei einem `UrlTree` bricht der Router ab und startet selbst eine neue Navigation zum Ziel. `state.url` ist die Adresse, zu der der Nutzer wollte.'
+    code:
+      lang: ts
+      code: |
+        export const authGuard: CanActivateFn =
+          (route, state) => {
+            const auth = inject(AuthService);
+            const router = inject(Router);
+            if (auth.isLoggedIn()) return true;
+            return router.createUrlTree(['/login'], {
+              queryParams: { returnUrl: state.url },
+            });
+          };
+  - point: 'Erlaubt sind `boolean`, `UrlTree` und `RedirectCommand`, direkt oder als Observable oder Promise.'
+    explain: 'Der Typ heißt `MaybeAsync<GuardResult>`. Bei Observables nimmt der Router den ersten Wert und meldet sich ab. Sendet ein Observable gar keinen Wert (`EMPTY`), gibt es `EmptyError` und `NavigationError`. `RedirectCommand` (stabil, neu in v18.0) ist ein `UrlTree` plus Optionen.'
+    code:
+      lang: ts
+      code: |
+        return new RedirectCommand(
+          router.parseUrl('/login'),
+          { skipLocationChange: true },
+        );
+  - point: 'Reihenfolge: Abgleich mit `canMatch`, dann `canDeactivate`, dann `canActivateChild`/`canActivate`, dann Resolver, dann Aktivieren.'
+    explain: 'Beim Abgleich fragt der Router `canMatch` und lädt erst danach `loadChildren`. Resolver laufen erst, wenn alle Guards zugestimmt haben. Den Code aus `loadComponent` lädt der Router erst beim Aktivieren.'
+    code:
+      lang: text
+      code: |
+        1 Abgleich: canMatch, dann loadChildren
+        2 canDeactivate (alte Seite)
+        3 canActivateChild, canActivate (Eltern → Kind)
+        4 Resolver (Eltern → Kind)
+        5 Aktivieren: loadComponent, Komponenten
+  - point: 'Guards in einem Array starten zusammen und warten nicht aufeinander.'
+    explain: 'Es gilt das Ergebnis des **ersten Guards im Array**, der nicht `true` liefert, auch wenn ein späterer schneller war. Ein Guard darf sich darum nicht darauf verlassen, dass ein anderer vorher etwa den Nutzer geladen hat. Besser: ein Guard, der selbst auf den Service wartet.'
+    code:
+      lang: ts
+      code: |
+        // falsch: adminGuard liest isAdmin() evtl. zu früh
+        canMatch: [ladeNutzerGuard, adminGuard],
+        // richtig: ein Guard wartet auf auth.ladeNutzer()
+        canMatch: [adminGuard],
+  - point: 'Ein Resolver (`ResolveFn<T>`) lädt Daten vorher, die Navigation **wartet**, bis jeder Resolver einen Wert hat.'
+    explain: 'Das Ergebnis steht unter seinem Schlüssel in `route.data` und mit `withComponentInputBinding()` als Input. Mehrere Resolver einer Route laufen parallel, verschachtelte Routen nacheinander von Eltern zu Kind. Auch der Seitentitel kann ein Resolver sein.'
+    code:
+      lang: ts
+      code: |
+        export const bestellungResolver:
+          ResolveFn<Bestellung> = (route) =>
+            inject(BestellungService)
+              .getById(route.paramMap.get('id')!);
+
+        // Komponente:
+        bestellung = input.required<Bestellung>();
+  - point: 'Fehler im Resolver fängst du mit einem `RedirectCommand` ab. Ohne Wert (`EMPTY`) bricht die Navigation still ab.'
+    explain: 'Ein Resolver ohne Wert endet als `NavigationCancel` mit dem Code `NoDataFromResolver`: Der Nutzer klickt, und nichts passiert. `inject(Router)` gehört vor das `pipe`, im `catchError` gibt es keinen Injection Context mehr.'
+    code:
+      lang: ts
+      code: |
+        const router = inject(Router);
+        return service.getById(id).pipe(
+          catchError(() => of(new RedirectCommand(
+            router.parseUrl('/konto/bestellungen'),
+          ))),
+        );
+  - point: '`CanDeactivateFn<T>` bekommt die Instanz der Komponente und schützt so ungespeicherte Eingaben.'
+    explain: 'Statt `confirm()` geht auch ein eigener Dialog, der ein `Promise<boolean>` oder Observable liefert. Der Guard läuft nur bei Navigationen des Routers. Neuladen oder Tab schließen braucht `beforeunload`.'
+    code:
+      lang: ts
+      code: |
+        export const ungespeichertGuard:
+          CanDeactivateFn<Kasse> = (kasse) =>
+            kasse.hatAenderungen()
+              ? confirm('Eingaben verwerfen?')
+              : true;
+  - point: '`canMatch` läuft vor `loadChildren`: Sagt er nein, lädt der Router den lazy Chunk nicht. `canActivate` läuft erst danach.'
+    explain: 'Bei `false` überspringt der Router die Route und prüft die nächste, etwa die Wildcard. Ein `UrlTree` leitet um. Mit `withPreloading(PreloadAllModules)` lädt der Router den Chunk trotzdem vorab, `canMatch` hält das laut Quelltext nicht auf.'
+    code:
+      lang: ts
+      code: |
+        {
+          path: 'admin',
+          canMatch: [adminGuard],
+          loadChildren: () =>
+            import('./admin/admin.routes'),
+        }
+  - point: 'Für die meisten Detailseiten reicht `httpResource()` in der Komponente statt eines Resolvers.'
+    explain: 'Ein Resolver lässt die Navigation warten, bei langsamer API wirkt die App träge, verschachtelt entsteht ein Wasserfall. Mit `httpResource()` erscheint die Seite sofort und zeigt einen Ladezustand. Route Resources (`resources` an der Route) sind Developer Preview.'
+  - point: 'Guards sind keine Sicherheit. Klassische Guard-Klassen gibt es noch, `canLoad` ist seit v15.1 deprecated.'
+    explain: 'Guards steuern nur die Oberfläche, jeder Request muss auf dem Server geprüft werden. Das Interface `CanActivate` ist stabil, `mapToCanActivate` macht aus der Klasse eine Guard-Funktion. Ersatz für `canLoad` ist `canMatch`.'
+    code:
+      lang: ts
+      code: |
+        canActivate: mapToCanActivate([AdminGuard]),
+terms:
+  - { term: 'Guard', definition: 'Eine Funktion an einer Route, die der Router während der Navigation fragt: weiter, abbrechen oder umleiten?' }
+  - { term: 'canMatch', definition: 'Guard, der beim Abgleich der URL mit den Routen läuft. Bei `false` gilt die Route als nicht passend, der Router prüft die nächste. Lazy Kind-Routen lädt er erst nach einem Ja.' }
+  - { term: 'canDeactivate', definition: 'Guard, der fragt, ob die aktuelle Komponente verlassen werden darf. Er bekommt die Komponenteninstanz als erstes Argument.' }
+  - { term: 'Resolver', definition: 'Eine Funktion (`ResolveFn`), die Daten lädt, bevor die Route aktiv wird. Das Ergebnis steht in `route.data` und mit Input Binding als Input bereit.' }
+  - { term: 'UrlTree', definition: 'Eine geparste URL als Objekt. Gibt ein Guard einen zurück, bricht der Router ab und navigiert dorthin.' }
+  - { term: 'RedirectCommand', definition: 'Ein `UrlTree` plus Optionen für die neue Navigation, etwa `skipLocationChange`. Guards und Resolver können es zurückgeben. Stabil, neu in v18.0.' }
+  - { term: 'Injection Context', definition: 'Ein Moment, in dem `inject()` erlaubt ist. Der Router ruft Guards, Resolver und Lade-Funktionen in so einem Kontext auf.' }
+related:
+  - angular/router-grundlagen
+  - angular/route-daten
+  - angular/navigation-ablauf
+  - angular/auth
+  - angular/resource
+  - angular/di-grundlagen
+  - angular/http-router-tests
+  - performance/code-splitting
+interview:
+  - question: 'Welche Guard-Arten gibt es, und wofür nimmst du welche?'
+    level: leicht
+    kind: Definition
+    short: |
+      `canActivate` fragt, ob eine Route betreten werden darf, etwa nur mit Login. `canActivateChild` macht das für alle Kinder einer Eltern-Route. `canDeactivate` fragt, ob man eine Seite verlassen darf, typisch bei ungespeicherten Eingaben. `canMatch` entscheidet schon beim Abgleich, ob eine Route überhaupt passt, und verhindert so auch das Laden von lazy Code.
+    detail: |
+      Alle vier sind heute Funktionen (`CanActivateFn`, `CanActivateChildFn`, `CanDeactivateFn`, `CanMatchFn`) und laufen in einem Injection Context, holen sich Services also mit `inject()`. Sie geben `MaybeAsync<GuardResult>` zurück: `boolean`, `UrlTree` oder `RedirectCommand`, direkt oder als Observable oder Promise.
+
+      Besonders ist `canMatch`: Bei `false` bricht der Router nicht ab, sondern prüft die nächste Route. So können zwei Routen mit gleichem Pfad je nach Rolle verschiedene Komponenten zeigen.
+    pitfalls:
+      - 'Guards für Sicherheit zu halten. Sie steuern nur die Oberfläche, der Server muss jeden Request prüfen.'
+      - '`canLoad` für neuen Code zu nehmen. Es ist seit v15.1 deprecated, Ersatz ist `canMatch`.'
+  - question: 'Was ist hier falsch?'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        export const authGuard: CanActivateFn = () => {
+          const auth = inject(AuthService);
+          const router = inject(Router);
+          if (!auth.isLoggedIn()) {
+            router.navigate(['/login']);
+            return false;
+          }
+          return true;
+        };
+    short: |
+      Der Guard bricht die Navigation ab und startet selbst eine zweite. Das funktioniert meistens, ist aber der falsche Weg. Richtig ist `return router.createUrlTree(['/login'])`. Dann bricht der Router die Navigation mit dem Grund „Redirect“ ab und startet die Umleitung selbst.
+    detail: |
+      Mit `false` endet die erste Navigation als `NavigationCancel` mit dem Code `GuardRejected`, ihr Promise liefert `false`. Die zweite Navigation läuft unabhängig davon. Optionen der ersten, etwa `replaceUrl`, gehen verloren. Bei einem `UrlTree` übernimmt der Router die Umleitung: Seit v18 nutzt sie `replaceUrl`, wenn die erste Navigation es auch tat, und das Promise der ersten Navigation wartet auf das Ergebnis der Umleitung. Der Guide rät ausdrücklich davon ab, `false` zurückzugeben und selbst zu navigieren.
+    pitfalls:
+      - 'Zu glauben, ein Guard dürfe nur `boolean` zurückgeben.'
+      - 'Die Umleitung per `setTimeout` zu verzögern, damit sie „durchkommt“.'
+  - question: 'canActivate oder canMatch am lazy geladenen Admin-Bereich: Was ist der Unterschied?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `canMatch` läuft beim Abgleich der URL, bevor der Router `loadChildren` aufruft. Sagt er nein, lädt der Browser den Admin-Code gar nicht. `canActivate` läuft erst nach dem Abgleich, dann ist der Chunk schon geladen. Beide verhindern, dass die Seite erscheint. Nur `canMatch` spart den Download und lässt andere Routen zum Zug kommen.
+    detail: |
+      Im Quelltext (Angular 22.3, `recognize.ts`) prüft der Router erst die `canMatch`-Guards einer Route und lädt danach ihre Kind-Routen. `canActivate` läuft später in `checkGuards`.
+
+      Bei `false` gilt die Route mit `canMatch` als nicht passend, der Router prüft die nächste, zum Beispiel eine Wildcard. Ein `UrlTree` leitet wie bei den anderen Guards um. Mit `withPreloading(PreloadAllModules)` lädt der Router lazy Kind-Routen allerdings im Hintergrund vorab, und `canMatch` hält das laut Quelltext nicht auf.
+    pitfalls:
+      - 'Zu glauben, `canActivate` verhindere den Download.'
+      - 'Den versteckten Chunk für geheim zu halten. Jeder kann JavaScript-Dateien abrufen.'
+  - question: 'Was passiert technisch, wenn ein Guard einen UrlTree zurückgibt?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Der Router bricht die laufende Navigation ab, das Event ist `NavigationCancel` mit dem Code `Redirect`. Danach startet er eine neue Navigation zum `UrlTree`, mit allen Guards und Resolvern der Zielroute. Die URL in der Adresszeile ändert sich erst am Ende der neuen Navigation.
+    detail: |
+      Laut Quelltext (Angular 22.3) wirft der Router bei einem `UrlTree` oder `RedirectCommand` einen Redirect-Fehler, noch bevor `GuardsCheckEnd` kommt. Das Promise von `router.navigate()` der ersten Navigation wird an die Umleitung weitergereicht. Es liefert also das Ergebnis der Navigation zum Login.
+
+      Ein `RedirectCommand` macht dasselbe, trägt aber `NavigationBehaviorOptions` mit, etwa `skipLocationChange: true` oder `replaceUrl: true`. Die URL schreibt der Router standardmäßig erst nach Erfolg (`urlUpdateStrategy: 'deferred'`).
+    pitfalls:
+      - 'Zu erwarten, dass zwischendurch `/konto` in der Adresszeile steht.'
+      - 'Zu glauben, die Zielroute der Umleitung überspringe ihre Guards.'
+  - question: 'Die Detailseite einer Bestellung braucht Daten vom Server. Resolver oder Laden in der Komponente?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Meist lade ich in der Komponente mit `httpResource()`. Die Navigation ist dann sofort fertig, die Seite zeigt einen Ladezustand. Einen Resolver nehme ich, wenn die Seite ohne die Daten nichts Sinnvolles zeigen kann oder der Titel davon abhängt, und nur für kleine, schnelle Anfragen.
+    detail: |
+      Ein Resolver hält die Navigation an. Bei langsamer API klickt der Nutzer und nichts passiert, bis die Daten da sind. Verschachtelte Resolver laufen von Eltern zu Kind nacheinander, das ergibt einen Wasserfall. Ohne Fehlerbehandlung endet ein Fehler als `NavigationError`.
+
+      Seit v22.2 gibt es Route Resources (`resources` an der Route, laut Guide Developer Preview). Sie laufen über alle Ebenen parallel und können auch nicht blockierend sein.
+    pitfalls:
+      - 'Jede Seite mit Resolvern zu versehen, weil es „sauberer“ wirkt.'
+      - 'Fehler im Resolver nicht abzufangen.'
+exercises:
+  - title: 'Code vervollständigen: Umleiten mit Rücksprung'
+    task: |
+      Ergänze den Guard. Nicht angemeldete Nutzer sollen auf `/login` landen, mit der ursprünglich gewünschten Adresse als Query-Parameter `returnUrl`.
+    start:
+      lang: ts
+      code: |
+        export const authGuard: CanActivateFn = (route, state) => {
+          const auth = inject(AuthService);
+          const router = inject(Router);
+          if (auth.isLoggedIn()) return true;
+          return ___;
+        };
+    goal: 'Ein Aufruf von `/konto` ohne Login endet auf `/login?returnUrl=%2Fkonto`.'
+    hint: '`state` ist der Zielzustand der Navigation. Welche Router-Methode baut einen `UrlTree` mit Query-Parametern?'
+    solution:
+      lang: ts
+      code: |
+        return router.createUrlTree(['/login'], {
+          queryParams: { returnUrl: state.url },
+        });
+    explanation: |
+      `state.url` ist die Adresse, zu der der Nutzer wollte, hier `/konto`. `createUrlTree` baut daraus ein URL-Objekt, der Router bricht ab und navigiert dorthin. Beim Schreiben der URL kodiert er den Schrägstrich im Wert als `%2F`. Die Login-Seite liest `returnUrl` und navigiert nach dem Anmelden mit `navigateByUrl` zurück.
+  - title: 'Fehler finden: Der Klick tut nichts'
+    task: |
+      Ist eine Bestellung gelöscht, passiert beim Klick auf den Link gar nichts: keine Fehlermeldung, keine neue Seite. Finde den Grund und leite stattdessen auf die Liste `/konto/bestellungen` um.
+    start:
+      lang: ts
+      code: |
+        export const bestellungResolver: ResolveFn<Bestellung> = (route) => {
+          const id = route.paramMap.get('id')!;
+          return inject(BestellungService).getById(id).pipe(
+            catchError(() => EMPTY),
+          );
+        };
+    goal: 'Bei einem Fehler landet der Nutzer auf der Bestellliste.'
+    hint: 'Was macht der Router, wenn ein Resolver fertig ist, ohne einen Wert zu senden? Was darf ein `ResolveFn` außer den Daten noch zurückgeben?'
+    solution:
+      lang: ts
+      code: |
+        export const bestellungResolver: ResolveFn<Bestellung | RedirectCommand> = (route) => {
+          const router = inject(Router);
+          const id = route.paramMap.get('id')!;
+          return inject(BestellungService).getById(id).pipe(
+            catchError(() =>
+              of(new RedirectCommand(router.parseUrl('/konto/bestellungen'))),
+            ),
+          );
+        };
+    explanation: |
+      `EMPTY` sendet keinen Wert und ist sofort fertig. Ein Resolver ohne Wert bricht die Navigation ab, als `NavigationCancel` mit dem Code `NoDataFromResolver`. Der Nutzer bleibt auf der alten Seite und sieht nichts. Ein `RedirectCommand` ist ein gültiger Rückgabewert eines Resolvers: Der Router bricht ab und navigiert zur Liste. `inject(Router)` steht vor dem `pipe`, denn im `catchError` ist kein Injection Context mehr.
+  - title: 'Architektur korrigieren: Admin-Bereich'
+    task: |
+      Der Admin-Bereich soll nur für Admins erscheinen, und Nicht-Admins sollen seinen Code nicht laden. `ladeNutzerGuard` lädt den Nutzer vom Server, `adminGuard` liest danach `auth.isAdmin()`. Manchmal werden echte Admins umgeleitet. Nenne beide Fehler und korrigiere die Route.
+    start:
+      lang: ts
+      code: |
+        {
+          path: 'admin',
+          canActivate: [ladeNutzerGuard, adminGuard],
+          loadChildren: () => import('./admin/admin.routes'),
+        }
+    goal: 'Ein Guard, der richtige Guard-Typ, und Admins werden nie fälschlich umgeleitet.'
+    hint: 'Laufen die Guards eines Arrays nacheinander? Und welcher Guard läuft vor `loadChildren`?'
+    solution:
+      lang: ts
+      code: |
+        // admin.guard.ts
+        export const adminGuard: CanMatchFn = async () => {
+          const auth = inject(AuthService);
+          const router = inject(Router);
+          await auth.ladeNutzer(); // lädt nur, falls nötig
+          return auth.isAdmin() || router.parseUrl('/start');
+        };
+
+        // app.routes.ts
+        {
+          path: 'admin',
+          canMatch: [adminGuard],
+          loadChildren: () => import('./admin/admin.routes'),
+        }
+    explanation: |
+      Erstens: Guards eines Arrays starten zusammen und warten nicht aufeinander. `adminGuard` kann `isAdmin()` lesen, bevor der Nutzer geladen ist, und sagt dann nein. Darum kommt das Laden in einen Service, und ein einziger Guard wartet darauf. Beide `inject()` stehen vor dem `await`, denn danach ist kein Injection Context mehr. Zweitens: `canActivate` läuft erst nach `loadChildren`, der Chunk wird also für alle geladen. `canMatch` läuft beim Abgleich, vorher.
+quiz:
+  - question: 'Ein `canActivate`-Guard gibt `false` zurück. Der Nutzer war auf /start und hat auf „Mein Konto“ geklickt. Was sieht er?'
+    kind: Vorhersage
+    options:
+      - 'Er bleibt auf /start, ohne Hinweis.'
+      - 'Eine leere Seite unter /konto.'
+      - 'Die Startseite wird neu geladen.'
+      - 'Eine Fehlermeldung, weil eine NavigationError entsteht.'
+    answer: 0
+    explanation: |
+      `false` bricht die Navigation ab (`NavigationCancel`, Code `GuardRejected`). Die URL schreibt der Router erst nach Erfolg, also bleibt alles, wie es war. Das ist kein Fehler, darum gibt es keinen `NavigationError`. Genau deshalb ist ein `UrlTree` meist besser: Der Nutzer landet dort, wo er weitermachen kann.
+  - question: 'Welche Rückgabewerte sind in einem `CanActivateFn` erlaubt? (mehrere richtig)'
+    options:
+      - '`true`'
+      - '`router.createUrlTree([''/login''])`'
+      - '`new RedirectCommand(router.parseUrl(''/login''))`'
+      - '`of(false)`'
+      - '`''/login''` als String'
+    answer: [0, 1, 2, 3]
+    explanation: |
+      Der Typ ist `MaybeAsync<GuardResult>`, also `boolean`, `UrlTree` oder `RedirectCommand`, direkt oder als Observable oder Promise. Einen String als Ziel kennt nur `redirectTo` in der Route-Konfiguration, nicht der Guard.
+  - question: 'Du verlässt die Kasse (mit `canDeactivate`) und gehst zu einer Bestellung (mit `canActivate` und Resolver). In welcher Reihenfolge läuft das?'
+    kind: Reihenfolge
+    options:
+      - 'canDeactivate, canActivate, Resolver'
+      - 'canActivate, Resolver, canDeactivate'
+      - 'Resolver, canDeactivate, canActivate'
+      - 'canActivate, canDeactivate, Resolver'
+    answer: 0
+    explanation: |
+      Der Router fragt zuerst alle Routen, die verlassen werden. Nur wenn alle `canDeactivate` zustimmen, folgen `canActivateChild` und `canActivate`. Resolver laufen erst, wenn alle Guards erfolgreich waren. So lädt niemand Daten für eine Seite, die gar nicht erscheinen darf.
+  - question: 'Ein `canActivate`-Guard an einer Route mit `loadChildren` verhindert, dass Nicht-Admins den Code des Bereichs herunterladen.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. `loadChildren` lädt der Router schon beim Abgleich, denn ohne die Kind-Routen kann er nicht weiter abgleichen. `canActivate` läuft danach. Vor dem Laden läuft nur `canMatch`.
+  - question: '`canActivate: [ladeNutzerGuard, adminGuard]`. `adminGuard` gibt sofort `false` zurück, `ladeNutzerGuard` nach 200 ms einen UrlTree zu /login. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Umleitung zu /login'
+      - 'Abbruch mit false, weil adminGuard zuerst fertig ist'
+      - 'Der Router nimmt das letzte Ergebnis'
+      - 'Navigation erfolgreich'
+    answer: 0
+    explanation: |
+      Die Guards laufen gleichzeitig. Entscheidend ist laut Guide das Ergebnis des **ersten Guards im Array**, der nicht `true` liefert, auch wenn ein späterer schneller fertig ist. Der Router wartet also auf `ladeNutzerGuard` und leitet um. Das Missverständnis: „Wer zuerst antwortet, gewinnt.“
+  - question: 'Der Server antwortet mit 404. Was passiert mit diesem Resolver?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        export const bestellungResolver: ResolveFn<Bestellung> = (route) =>
+          inject(BestellungService)
+            .getById(route.paramMap.get('id')!)
+            .pipe(catchError(() => EMPTY));
+    options:
+      - 'Die Navigation bricht still ab, der Nutzer bleibt auf der alten Seite.'
+      - 'Die Komponente erscheint mit `undefined` als Bestellung.'
+      - 'Der Router zeigt automatisch die Wildcard-Route.'
+      - 'Der Resolver wird wiederholt, bis er einen Wert liefert.'
+    answer: 0
+    explanation: |
+      `EMPTY` ist fertig, ohne zu senden. Ein Resolver ohne Wert bricht die Navigation ab (`NavigationCancel`, Code `NoDataFromResolver`). Es gibt weder `undefined` als Daten noch einen automatischen Ausweg. Besser: einen `RedirectCommand` oder einen Ersatzwert zurückgeben.
+sources:
+  - { title: 'Angular: Control route access with guards', url: 'https://angular.dev/guide/routing/route-guards' }
+  - { title: 'Angular: Route data resolvers', url: 'https://angular.dev/guide/routing/data-resolvers' }
+  - { title: 'Angular: Route loading strategies', url: 'https://angular.dev/guide/routing/loading-strategies' }
+  - { title: 'Angular: Data fetching with resources (Route Resources)', url: 'https://angular.dev/guide/routing/data-fetching-with-resources' }
+  - { title: 'Angular: CanActivateFn (API)', url: 'https://angular.dev/api/router/CanActivateFn' }
+  - { title: 'Angular: CanMatchFn (API)', url: 'https://angular.dev/api/router/CanMatchFn' }
+  - { title: 'Angular: ResolveFn (API)', url: 'https://angular.dev/api/router/ResolveFn' }
+  - { title: 'Angular: RedirectCommand (API)', url: 'https://angular.dev/api/router/RedirectCommand' }
+  - { title: 'Angular: CanLoadFn (API, deprecated)', url: 'https://angular.dev/api/router/CanLoadFn' }
+  - { title: 'Angular: CanActivate und mapToCanActivate (API)', url: 'https://angular.dev/api/router/mapToCanActivate' }
+  - { title: 'Angular: withPreloading (API)', url: 'https://angular.dev/api/router/withPreloading' }
+  - { title: 'Angular: Route (API, runGuardsAndResolvers, title)', url: 'https://angular.dev/api/router/Route' }
+  - { title: 'Angular CHANGELOG (v14.1 canMatch, v15.1 canLoad deprecated, v18.0 RedirectCommand, v22.2 Route Resources)', url: 'https://github.com/angular/angular/blob/main/CHANGELOG.md' }
+  - { title: 'Angular-Quelltext 22.3.x: check_guards.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/router/src/operators/check_guards.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: recognize.ts (canMatch vor loadChildren)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/router/src/recognize.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: resolve_data.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/router/src/operators/resolve_data.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: router_preloader.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/router/src/router_preloader.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { GuardErgebnisPlayground, LazyGuardPlayground } from '@/components/react/demos/angular/GuardsResolverPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Der Router zeigt bisher jede Route jedem Nutzer. In einem echten Online-Shop reicht das nicht: Das Kundenkonto braucht einen Login, die Kasse soll halb ausgefüllte Eingaben nicht einfach verwerfen, und den Admin-Bereich sollen nur Admins sehen. **Guards** sind Funktionen an einer Route, die der Router während der Navigation fragt: weiter, abbrechen oder umleiten? **Resolver** laden Daten, bevor die Route erscheint.
+
+Diese Lektion baut den Shop Schritt für Schritt auf. Routen, Outlets und `loadChildren` kennst du aus [Router-Grundlagen](/angular/router-grundlagen/), Parameter und Input Binding aus [Route-Daten](/angular/route-daten/).
+
+| Werkzeug | Frage | Im Shop |
+|---|---|---|
+| `canActivate` | Darf der Nutzer auf diese Route? | `/konto` nur mit Login |
+| `canActivateChild` | Darf er auf die Kinder dieser Route? | alle Seiten unter `/konto` |
+| `canDeactivate` | Darf er die Seite verlassen? | Kasse mit ungespeicherten Eingaben |
+| `canMatch` | Passt diese Route überhaupt? | `/admin` nur für Admins, Code wird sonst nicht geladen |
+| Resolver | Welche Daten braucht die Seite vorher? | Bestellung zur ID |
+
+**Wichtig von Anfang an:** Guards steuern nur, was die Oberfläche zeigt. Der Code läuft im Browser des Nutzers, und jeder kann ihn ändern oder die API direkt aufrufen. Schützen muss der Server, mehr dazu in [Authentifizierung und die Grenzen von Guards](/angular/auth/).
+
+## Wie ginge es ohne Guard?
+
+Die Kontoseite könnte selbst prüfen und wegschicken:
+
+```ts
+export class Konto {
+  constructor() {
+    if (!inject(AuthService).isLoggedIn()) {
+      inject(Router).navigate(['/login']); // zu spät
+    }
+  }
+}
+```
+
+Das tut an drei Stellen weh. Die Navigation zu `/konto` ist schon fertig: Die Komponente entsteht, ihre Requests starten, und die Seite kann kurz aufblitzen. Jede geschützte Seite muss die Prüfung wiederholen. Und der Router weiß nichts davon, er hält `/konto` für ein erfolgreiches Ziel. Ein Guard entscheidet **vor** dem Aktivieren, an einer Stelle in der Route-Konfiguration.
+
+## Schritt 1: Ein funktionaler Guard
+
+<div className="code-num">
+
+```ts
+// auth.guard.ts
+import { inject } from '@angular/core';
+import { CanActivateFn } from '@angular/router';
+import { AuthService } from './auth.service';
+
+export const authGuard: CanActivateFn = () => {
+  const auth = inject(AuthService);
+  return auth.isLoggedIn();
+};
+```
+
+</div>
+
+- **Zeile 6:** Ein Guard ist eine Funktion vom Typ `CanActivateFn`. Der Router ruft sie mit zwei Argumenten auf, der Zielroute und dem Zielzustand. Hier brauchen wir keins davon. Status: **stabil**.
+- **Zeile 7:** `inject()` funktioniert, weil der Router den Guard in einem [Injection Context](/angular/di-grundlagen/#der-injection-context) aufruft, dem der Route.
+- **Zeile 8:** `isLoggedIn` ist ein Signal im `AuthService`. Der Guard liest es einmal und gibt `true` oder `false` zurück.
+
+Der Guard hängt an der Route:
+
+<div className="code-num">
+
+```ts
+// app.routes.ts
+export const routes: Routes = [
+  { path: 'start', component: Start },
+  { path: 'login', component: Login },
+  { path: 'konto', component: Konto, canActivate: [authGuard] },
+];
+```
+
+</div>
+
+- **Zeile 5:** `canActivate` ist ein Array. Mehrere Guards müssen alle zustimmen. Die Komponente `Konto` braucht keine eigene Prüfung mehr.
+
+Ist der Nutzer nicht angemeldet, gibt der Guard `false` zurück. Der Router bricht ab, und der Nutzer bleibt auf `/start`. Er klickt, und nichts passiert, ohne Hinweis.
+
+## Schritt 2: Umleiten statt blockieren
+
+Besser schickt der Guard den Nutzer zum Login und merkt sich, wohin er wollte:
+
+<div className="code-num">
+
+```ts
+export const authGuard: CanActivateFn = (route, state) => {
+  const auth = inject(AuthService);
+  const router = inject(Router); // neu
+  if (auth.isLoggedIn()) return true;
+  return router.createUrlTree(['/login'], {
+    queryParams: { returnUrl: state.url }, // neu
+  });
+};
+```
+
+</div>
+
+- **Zeile 1:** `state` ist der Zustand, zu dem die Navigation führen soll. `state.url` ist hier `'/konto'`.
+- **Zeile 5:** `createUrlTree` baut einen `UrlTree`, eine geparste URL als Objekt. Gibt ein Guard ihn zurück, bricht der Router die Navigation ab und startet selbst eine neue zum Ziel: `/login?returnUrl=%2Fkonto`.
+- **Nach dem Login** liest die Login-Seite `returnUrl` und navigiert mit `navigateByUrl` zurück.
+
+Eine Weiterleitung kennst du schon aus der Route-Konfiguration. Neu ist, dass sie an einer Bedingung hängt:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>immer weiterleiten</span></p>
+
+```ts
+{ path: '', redirectTo: 'start',
+  pathMatch: 'full' }
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>nur wenn nötig</span></p>
+
+```ts
+return auth.isLoggedIn()
+  || router.createUrlTree(['/login']);
+```
+
+</div>
+</div>
+
+Beide führen zu einer anderen URL. `redirectTo` gilt für jeden, der den Pfad aufruft. Der Guard entscheidet erst während der Navigation und kann dafür Services fragen.
+
+Probier die vier möglichen Antworten des Guards aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <GuardErgebnisPlayground />
+</div>
+
+<Stufe nr={2} />
+
+## Wo Guards und Resolver in der Navigation laufen
+
+Eine Navigation hat feste Phasen. Guards und Resolver haben darin ihren Platz, und an jeder Stelle kann die Navigation enden:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 316" role="img" aria-labelledby="nggr-ablauf-title">
+    <title id="nggr-ablauf-title">Ablauf einer Navigation in fünf Phasen. 1 Routen abgleichen: canMatch, dann loadChildren. Bei false prüft der Router die nächste Route. 2 canDeactivate: Darf die alte Seite weg? Bei false Abbruch, bei UrlTree Umleitung. 3 canActivateChild und canActivate, Eltern vor Kind. Bei false Abbruch, bei UrlTree Umleitung. 4 Resolver laden Daten, Eltern vor Kind. Ohne Wert Abbruch, bei Fehler NavigationError. 5 Aktivieren: loadComponent, Komponenten erstellen, dann NavigationEnd.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="222" height="50" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="14" y="24" fontSize="12" fontWeight="700">1 Routen abgleichen</text>
+      <text x="14" y="42" fontSize="10.5" fontFamily="ui-monospace, monospace">canMatch, dann loadChildren</text>
+
+      <rect x="4" y="68" width="222" height="50" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="14" y="88" fontSize="12" fontWeight="700">2 canDeactivate</text>
+      <text x="14" y="106" fontSize="10.5">Darf die alte Seite weg?</text>
+
+      <rect x="4" y="132" width="222" height="50" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="14" y="152" fontSize="12" fontWeight="700">3 canActivateChild, canActivate</text>
+      <text x="14" y="170" fontSize="10.5">Eltern vor Kind</text>
+
+      <rect x="4" y="196" width="222" height="50" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="14" y="216" fontSize="12" fontWeight="700">4 Resolver</text>
+      <text x="14" y="234" fontSize="10.5">Daten laden, Eltern vor Kind</text>
+
+      <rect x="4" y="260" width="222" height="50" rx="8" fill="#ffffff" stroke="#1e1226" strokeWidth="1.4" />
+      <text x="14" y="280" fontSize="12" fontWeight="700">5 Aktivieren</text>
+      <text x="14" y="298" fontSize="10.5">loadComponent, Komponenten</text>
+
+      <g stroke="#4a3a55" strokeWidth="1.4">
+        <path d="M115 54 L115 66" markerEnd="url(#nggr-a1)" />
+        <path d="M115 118 L115 130" markerEnd="url(#nggr-a1)" />
+        <path d="M115 182 L115 194" markerEnd="url(#nggr-a1)" />
+        <path d="M115 246 L115 258" markerEnd="url(#nggr-a1)" />
+      </g>
+
+      <g fontSize="10" fill="#4a3a55">
+        <text x="236" y="24">false: nächste</text>
+        <text x="236" y="38">Route prüfen</text>
+        <text x="236" y="88" fill="#a8380b" fontWeight="700">false: Abbruch</text>
+        <text x="236" y="102">UrlTree: umleiten</text>
+        <text x="236" y="152" fill="#a8380b" fontWeight="700">false: Abbruch</text>
+        <text x="236" y="166">UrlTree: umleiten</text>
+        <text x="236" y="214" fill="#a8380b" fontWeight="700">kein Wert: Abbruch</text>
+        <text x="236" y="228">Fehler:</text>
+        <text x="236" y="241">NavigationError</text>
+        <text x="236" y="280" fill="#0e5c4b" fontWeight="700">Erfolg:</text>
+        <text x="236" y="294">NavigationEnd</text>
+      </g>
+    </g>
+    <defs>
+      <marker id="nggr-a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Guards vor Resolvern, Resolver vor dem Aktivieren. Jede Phase kann die Navigation beenden.</figcaption>
+</figure>
+
+1. **Abgleich:** Der Router sucht die passenden Routen. Hat eine Route `canMatch`, fragt er ihn zuerst, und erst bei einem Ja lädt er ihre `loadChildren` (laut Quelltext `recognize.ts`, Stand 22.3).
+2. **Verlassen:** Alle `canDeactivate`-Guards der Routen, die wegfallen. Erst wenn alle zustimmen, geht es weiter.
+3. **Betreten:** Pro Route zuerst `canActivateChild` der Eltern, dann `canActivate`, von oben nach unten.
+4. **Resolver:** Sie laufen erst, wenn alle Guards zugestimmt haben (API-Doku `ResolveFn`). So lädt niemand Daten für eine Seite, die gar nicht erscheinen darf.
+5. **Aktivieren:** Den Code aus `loadComponent` lädt der Router erst hier, dann erstellt er die Komponenten.
+
+Die Router-Events zu diesen Phasen (`GuardsCheckStart`, `ResolveEnd` …) erklärt [Navigationsablauf](/angular/navigation-ablauf/).
+
+## Was ein Guard zurückgeben darf
+
+Der Rückgabetyp ist `MaybeAsync<GuardResult>`: `boolean`, `UrlTree` oder `RedirectCommand`, direkt oder als Observable oder Promise.
+
+| Rückgabe | Wirkung | Event |
+|---|---|---|
+| `true` | weiter zur nächsten Phase | – |
+| `false` | Abbruch, der Nutzer bleibt. Bei `canMatch`: nächste Route prüfen | `NavigationCancel` (`GuardRejected`) |
+| `UrlTree` | Abbruch, dann neue Navigation zum Ziel | `NavigationCancel` (`Redirect`) |
+| `RedirectCommand` | wie `UrlTree`, plus Optionen wie `skipLocationChange` oder `replaceUrl` | wie `UrlTree` |
+| Observable, Promise | Der Router nimmt den **ersten** Wert und meldet sich dann ab | je nach Wert |
+| Observable ohne Wert (`EMPTY`) | RxJS wirft `EmptyError` | `NavigationError` |
+
+`RedirectCommand` ist **stabil**, **neu in v18.0**: `new RedirectCommand(router.parseUrl('/login'), { skipLocationChange: true })`.
+
+**Mehrere Guards in einem Array** starten zusammen und warten nicht aufeinander. Erfolgreich ist die Navigation nur, wenn alle `true` liefern. Sonst gilt laut Guide das Ergebnis des **ersten Guards im Array**, der nicht `true` liefert, auch wenn ein späterer schneller war. Ein Guard darf sich darum nicht auf die Arbeit eines anderen verlassen.
+
+**Wann Guards erneut laufen:** Beim Betreten und Verlassen einer Route immer. Bleibt die Route aktiv, steuert `runGuardsAndResolvers`. Standard ist `'paramsChange'`: erneut bei geänderten Pfad-Parametern (`/bestellungen/7` → `/8`), nicht bei reinen Änderungen der Query-Parameter.
+
+<Stufe nr={3} />
+
+## Schritt 3: Daten vorher laden mit einem Resolver
+
+Das Konto bekommt eine Detailseite pro Bestellung. Die Seite soll erst erscheinen, wenn die Bestellung da ist:
+
+<div className="code-num">
+
+```ts
+// bestellung.resolver.ts
+export const bestellungResolver: ResolveFn<Bestellung> = (route) => {
+  const id = route.paramMap.get('id')!;
+  return inject(BestellungService).getById(id);
+};
+
+// app.routes.ts
+{
+  path: 'konto/bestellungen/:id',
+  component: BestellungDetail,
+  canActivate: [authGuard],
+  resolve: { bestellung: bestellungResolver },
+},
+```
+
+</div>
+
+- **Zeile 2:** Ein `ResolveFn<T>` bekommt dieselben Argumente wie ein Guard und gibt die Daten zurück, auch als Observable oder Promise. Status: **stabil**.
+- **Zeile 4:** `getById` gibt ein Observable zurück. Der Router nimmt dessen ersten Wert (laut Quelltext `first()`).
+- **Zeile 12:** Der Schlüssel `bestellung` ist der Name, unter dem das Ergebnis in `route.data` steht. Mehrere Resolver einer Route laufen parallel, verschachtelte Routen nacheinander von Eltern zu Kind.
+- **Zur Laufzeit:** Die Navigation **wartet**, bis jeder Resolver einen Wert hat. Bei langsamer API passiert nach dem Klick erst einmal nichts.
+
+Mit `withComponentInputBinding()` kommt das Ergebnis als Input an, wie in [Route-Daten](/angular/route-daten/):
+
+```ts
+export class BestellungDetail {
+  bestellung = input.required<Bestellung>(); // aus dem Resolver
+}
+```
+
+Auch der Seitentitel kann ein Resolver sein. Der Router löst ihn zusammen mit den anderen auf:
+
+```ts
+export const bestellungTitel: ResolveFn<string> = (route) =>
+  `Bestellung ${route.paramMap.get('id')}`;
+// an der Route: title: bestellungTitel
+```
+
+## Schritt 4: Fehler im Resolver abfangen
+
+Ist die Bestellung gelöscht, antwortet der Server mit 404. Ohne Fehlerbehandlung endet die Navigation als `NavigationError`. Besser leitet der Resolver auf die Liste um:
+
+<div className="code-num">
+
+```ts
+export const bestellungResolver: ResolveFn<Bestellung | RedirectCommand> =
+  (route) => {
+    const router = inject(Router);
+    const id = route.paramMap.get('id')!;
+    return inject(BestellungService).getById(id).pipe(
+      catchError(() =>
+        of(new RedirectCommand(router.parseUrl('/konto/bestellungen'))),
+      ),
+    );
+  };
+```
+
+</div>
+
+- **Zeile 1:** Der Typ erlaubt jetzt beides. Die Komponente sieht trotzdem nur `Bestellung`, denn bei einem `RedirectCommand` wird sie gar nicht aktiv.
+- **Zeile 3:** `inject(Router)` steht oben. Im `catchError` läuft der Code später, dort ist kein Injection Context mehr.
+- **Zeile 7:** Ein `RedirectCommand` aus einem Resolver bricht die Navigation ab und startet eine neue zur Liste.
+
+Wer Fehler zentral behandeln will, statt in jedem Resolver, findet `withNavigationErrorHandler` in [Navigationsablauf](/angular/navigation-ablauf/).
+
+## Schritt 5: Ungespeicherte Eingaben schützen
+
+In der Kasse tippt der Nutzer seine Adresse ein. Ein Klick auf „Startseite“ soll die Eingaben nicht wortlos verwerfen:
+
+<div className="code-num">
+
+```ts
+// kasse.ts
+export class Kasse {
+  readonly hatAenderungen = signal(false); // true nach der ersten Eingabe
+}
+
+// ungespeichert.guard.ts
+export const ungespeichertGuard: CanDeactivateFn<Kasse> = (kasse) =>
+  kasse.hatAenderungen() ? confirm('Eingaben verwerfen?') : true;
+
+// app.routes.ts
+{ path: 'kasse', component: Kasse, canDeactivate: [ungespeichertGuard] },
+```
+
+</div>
+
+- **Zeile 7:** `CanDeactivateFn<Kasse>` bekommt als erstes Argument die **Instanz** der Komponente, die verlassen wird. Danach folgen aktuelle Route, aktueller und nächster Zustand.
+- **Zeile 8:** `confirm()` hält alles an, bis der Nutzer antwortet. Ein eigener Dialog geht auch: Er gibt ein `Promise<boolean>` oder ein Observable zurück.
+- **Grenze:** Der Guard läuft nur bei Navigationen des Routers. Neuladen, Tab schließen oder eine fremde Adresse sind keine, dafür braucht es das Browser-Ereignis `beforeunload`.
+
+## Schritt 6: Der Admin-Bereich, lazy und mit canMatch
+
+Der Admin-Bereich ist groß und betrifft wenige Nutzer. Er liegt in einem eigenen Chunk (siehe [Lazy Loading](/angular/router-grundlagen/#schritt-7-lazy-loading)), und Nicht-Admins sollen ihn gar nicht erst laden:
+
+<div className="code-num">
+
+```ts
+// admin.guard.ts
+export const adminGuard: CanMatchFn = () => {
+  const auth = inject(AuthService);
+  const router = inject(Router);
+  return auth.isAdmin() || router.parseUrl('/start');
+};
+
+// app.routes.ts
+{
+  path: 'admin',
+  canMatch: [adminGuard],
+  loadChildren: () => import('./admin/admin.routes'),
+},
+```
+
+</div>
+
+- **Zeile 2:** Ein `CanMatchFn` läuft schon beim Abgleich der URL mit den Routen. Status: **stabil**, neu in v14.1.
+- **Zeile 5:** `parseUrl` macht aus einem String einen `UrlTree`. Wie bei `canActivate` leitet er um. Bei `false` würde der Router die Route überspringen und die nächste prüfen, etwa die Wildcard `**`.
+- **Zeile 12:** `loadChildren` ruft der Router erst auf, wenn `canMatch` zugestimmt hat. Mit `canActivate` an derselben Stelle wäre der Chunk dann schon geladen.
+
+Vergleiche beide Guards im Modell:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <LazyGuardPlayground />
+</div>
+
+<Deeper title="Preloading und canMatch">
+
+Mit `provideRouter(routes, withPreloading(PreloadAllModules))` lädt der Router lazy Routen im Hintergrund vorab (`withPreloading` ist **stabil**). Laut Quelltext (`router_preloader.ts`, Angular 22.3) hält `canMatch` das nicht auf, nur das veraltete `canLoad`. Der Chunk ist also nie ein Geheimnis: Jeder kann JavaScript-Dateien abrufen.
+
+</Deeper>
+
+## Guard, Resolver oder Laden in der Komponente?
+
+| Weg | Navigation wartet? | Passt für | Achtung |
+|---|---|---|---|
+| Guard | ja, kurz | Zugang, Umleitung, ungespeicherte Eingaben | keine Sicherheit, nicht zum Datenladen |
+| Resolver | ja, bis die Daten da sind | kleine Daten, ohne die die Seite nichts zeigen kann, Titel | träge bei langsamer API, Wasserfall bei verschachtelten Routen |
+| `httpResource()` in der Komponente | nein | die meisten Detailseiten | Lade- und Fehlerzustand selbst zeigen |
+| Route Resources (`resources` an der Route) | wählbar, Standard ja | wie Resolver, aber parallel über alle Ebenen | **Developer Preview**, öffentlich seit v22.2 |
+
+Für die Bestellung reicht oft eine `httpResource()` in der Komponente (siehe [Resource](/angular/resource/)): Die Seite erscheint sofort und zeigt einen Ladezustand. Ein Resolver lohnt sich, wenn ein halber Zustand verwirrender wäre als ein kurzes Warten.
+
+## Typische Fehler
+
+### false zurückgeben und selbst navigieren
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="zwei getrennte Navigationen, die erste endet als GuardRejected"
+  goodNote="der Router leitet selbst um"
+  bad={`if (!auth.isLoggedIn()) {
+  router.navigate(['/login']);
+  return false;
+}
+return true;`}
+  good={`return auth.isLoggedIn() || router.createUrlTree(['/login']);`}
+/>
+
+**Warum falsch:** Der Guard bricht ab und startet nebenbei eine zweite Navigation, von der der Router nichts weiß. **Folge:** Das Promise der ersten Navigation liefert `false`, Optionen wie `replaceUrl` gehen verloren. Der Guide rät ausdrücklich davon ab. **Warum die Korrektur geht:** Beim `UrlTree` behandelt der Router die Umleitung als Teil derselben Navigation.
+
+### Ein Resolver, der keinen Wert liefert
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Fehler: EMPTY, die Navigation bricht still ab"
+  goodNote="Fehler: Umleitung zur Liste"
+  bad={`return service.getById(id).pipe(catchError(() => EMPTY));`}
+  good={`return service.getById(id).pipe(
+  catchError(() => of(new RedirectCommand(router.parseUrl('/konto/bestellungen')))),
+);`}
+/>
+
+**Warum falsch:** `EMPTY` ist fertig, ohne zu senden. **Folge:** Der Router bricht ab (`NavigationCancel`, Code `NoDataFromResolver`). Der Nutzer klickt, und nichts passiert, ohne Meldung. **Warum die Korrektur geht:** Ein `RedirectCommand` ist ein gültiger Wert, der Router navigiert zur Liste. Bei einem Guard führt `EMPTY` übrigens zu `EmptyError`, der Guide empfiehlt dort `defaultIfEmpty(false)`.
+
+### Ein Guard verlässt sich auf einen anderen
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="beide starten gleichzeitig: adminGuard liest isAdmin() vielleicht zu früh"
+  goodNote="ein Guard, der auf das Laden wartet"
+  bad={`canMatch: [ladeNutzerGuard, adminGuard],`}
+  good={`canMatch: [adminGuard], // adminGuard wartet selbst auf auth.ladeNutzer()`}
+/>
+
+**Warum falsch:** Guards eines Arrays starten zusammen. **Folge:** Ist der Nutzer noch nicht geladen, sagt `adminGuard` nein, und echte Admins landen manchmal auf der Startseite. **Warum die Korrektur geht:** Ein einziger Guard holt vorher `inject()`, wartet dann auf eine Service-Methode, die den Nutzer lädt, und entscheidet erst danach.
+
+<Stufe nr={4} />
+
+## Klassisch: Guard-Klassen und canLoad
+
+Ältere Projekte schreiben Guards als Klassen. Das Interface `CanActivate` ist **stabil** und nicht deprecated, mit `mapToCanActivate` (stabil) passt die Klasse in die Route:
+
+```ts
+@Injectable({ providedIn: 'root' })
+export class AdminGuard implements CanActivate {
+  private auth = inject(AuthService);
+  canActivate() {
+    return this.auth.isAdmin();
+  }
+}
+// an der Route: canActivate: mapToCanActivate([AdminGuard])
+```
+
+Funktionen sind kürzer und brauchen keine Klasse, die nur eine Methode hat. **`canLoad`** ist seit v15.1 **deprecated**, Ersatz ist `canMatch`. `canLoad` verhinderte nur das Laden von `loadChildren`, `canMatch` lässt zusätzlich andere Routen zum Zug kommen.
+
+<Deeper title="canMatch mit drittem Argument">
+
+Seit v21.2 bekommt ein `CanMatchFn` als drittes Argument `currentSnapshot` (Typ `PartialMatchRouteSnapshot`) mit einem Teil der Snapshot-Infos der Route (Changelog 21.2.0). Seit v22.0 ist der Parameter im Typ Pflicht. Klassen, die `CanMatch` implementieren, brauchen das dritte Argument, eine Migration ergänzt es (Changelog 22.0.0).
+
+</Deeper>

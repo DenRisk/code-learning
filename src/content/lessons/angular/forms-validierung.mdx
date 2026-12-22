@@ -1,0 +1,827 @@
+---
+title: 'Validatoren: eigene, asynchrone und feldübergreifende'
+navTitle: Validierung
+topic: angular
+group: forms
+summary: 'Ein Validator ist eine Funktion: Control rein, null oder ein Fehlerobjekt raus. Schritt für Schritt an einem Formular „Konto anlegen“ im Shop: eingebaute Validatoren, ein eigener Validator, Fehler zugänglich anzeigen, die Prüfreihenfolge mit PENDING, ein Async-Validator mit Debounce und ein feldübergreifender Validator an der FormGroup. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Validators, ValidatorFn, AsyncValidatorFn, PENDING, FormGroup, updateOn]
+cheatsheet:
+  - 'Ein Validator ist eine Funktion `(control) => ValidationErrors | null`. `null` heißt gültig, ein Objekt wie `{ required: true }` heißt ungültig. Eigene Validatoren mit Parameter schreibst du als Factory, die eine `ValidatorFn` zurückgibt.'
+  - 'Alle Sync-Validatoren laufen, ihre Fehler landen zusammen in `errors`. `minLength`, `pattern`, `email` lassen leere Werte durch. Für Pflichtfelder brauchst du zusätzlich `Validators.required`.'
+  - 'Interview: Async-Validatoren laufen nur, wenn alle Sync-Validatoren bestanden sind. Während sie laufen, ist der Status `PENDING`: `valid` und `invalid` sind dann beide `false`. Prüfe vor dem Absenden darum `form.valid`, nicht `!form.invalid`.'
+  - 'Interview: Bei jedem neuen Wert bricht Angular eine laufende Async-Prüfung ab. Darum reicht `timer(400).pipe(switchMap(() => api…))` als Debounce. Alternativ `updateOn: ''blur''`. Das Observable muss abschließen, sonst bleibt `PENDING` hängen.'
+  - 'Interview: Regeln über mehrere Felder gehören an die `FormGroup` (`{ validators: [...] }`). Der Fehler steht dann in `form.errors`, nicht am einzelnen Control. Die Gruppe prüft bei jeder Änderung eines Kindes neu.'
+  - 'Fehler zugänglich zeigen: erst nach `touched` oder Absende-Versuch, als Text am Feld, verknüpft per `aria-describedby`, dazu `aria-invalid`. Beim Absenden `markAllAsTouched()`.'
+  - 'Client-Validierung dient der Bedienung, nicht der Sicherheit. Der Server prüft immer noch einmal.'
+notes:
+  - point: 'Ein Validator ist eine Funktion: Control rein, `null` (gültig) oder ein Fehlerobjekt (ungültig) raus.'
+    explain: 'Der Typ heißt `ValidatorFn`. Der Schlüssel im Fehlerobjekt ist der Name des Fehlers, zum Beispiel `required` oder `minlength`. Validatoren mit Parameter wie `Validators.minLength(3)` sind Factories, die eine `ValidatorFn` zurückgeben.'
+    code:
+      lang: ts
+      code: |
+        benutzername: new FormControl('', {
+          nonNullable: true,
+          validators: [
+            Validators.required,
+            Validators.minLength(3),
+            Validators.pattern('[a-z0-9_]+'),
+          ],
+        }),
+  - point: '`minLength`, `pattern` und `email` lassen leere Werte durch. Pflicht macht ein Feld nur `Validators.required`.'
+    explain: 'So bleiben optionale Felder gültig, solange sie leer sind. Beim leeren Benutzernamen meldet darum nur `required`. Bei `A!` melden `minlength` und `pattern` gleichzeitig: Angular führt alle Sync-Fehler in einem Objekt zusammen.'
+    code:
+      lang: ts
+      code: |
+        // Validatoren: required, minLength(3), pattern
+        // ''   → { required: true }
+        // 'A!' → { minlength: { requiredLength: 3,
+        //                       actualLength: 2 },
+        //          pattern: { … } }
+        // 'anna_k' → null
+  - point: 'Einen eigenen Validator mit Parameter schreibst du wie die eingebauten: als Factory, die eine `ValidatorFn` zurückgibt.'
+    explain: 'Die Factory bekommt die Konfiguration, hier die Liste reservierter Namen. Die innere Funktion bekommt das Control und liefert `null` oder ein Fehlerobjekt mit einem eigenen Schlüssel. Du hängst sie wie `Validators.minLength(3)` in das Array.'
+    code:
+      lang: ts
+      code: |
+        export function reservierterName(
+          liste: string[],
+        ): ValidatorFn {
+          return (control) => {
+            const name = String(control.value ?? '');
+            return liste.includes(name.toLowerCase())
+              ? { reserviert: { name } } : null;
+          };
+        }
+  - point: 'Fehler zeigst du erst nach `touched` oder einem Absende-Versuch, als Text am Feld, verknüpft mit `aria-describedby`.'
+    explain: '`aria-invalid` setzt du nur, wenn der Fehler auch sichtbar ist, `null` entfernt das Attribut. Zeig einen Fehler auf einmal, den wichtigsten zuerst. Beim Absenden markiert `markAllAsTouched()` alle Felder, damit alle Fehler sichtbar werden.'
+    code:
+      lang: html
+      code: |
+        <input id="name" formControlName="benutzername"
+          [attr.aria-invalid]="name.touched &&
+            name.invalid ? 'true' : null"
+          aria-describedby="name-hilfe name-fehler" />
+        <p id="name-fehler">
+          @if (name.touched && name.errors; as e) {
+            @if (e['required']) { Bitte Namen eingeben. }
+          }
+        </p>
+  - point: 'Async-Validatoren laufen nur, wenn alle Sync-Validatoren bestanden sind. Solange sie laufen, ist der Status `PENDING`.'
+    explain: 'So geht kein Request an den Server, solange der Name ohnehin zu kurz ist. Mögliche Status sind `VALID`, `INVALID`, `PENDING` und `DISABLED`. Die Eltern-Gruppe ist `PENDING`, solange ein Kind prüft, außer sie hat selbst Fehler.'
+    code:
+      lang: text
+      code: |
+        Wert ändert sich
+          → laufende Async-Prüfung abbrechen
+          → alle Sync-Validatoren
+             Fehler?  → INVALID (async startet nicht)
+             keine    → PENDING → VALID oder INVALID
+          → Eltern-Gruppe rechnet neu
+  - point: 'Während `PENDING` sind `valid` und `invalid` beide `false`. Prüfe vor dem Absenden `form.valid`, nicht `!form.invalid`.'
+    explain: 'Mit `if (this.form.invalid) return;` geht das Formular durch, während der Server noch prüft. Ein vergebener Name kann dann im Absenden landen. `!this.form.valid` hält auch bei `PENDING` an.'
+    code:
+      lang: ts
+      code: |
+        absenden() {
+          if (!this.form.valid) {
+            this.form.markAllAsTouched();
+            return;
+          }
+          // … registrieren
+        }
+  - point: 'Ein Async-Validator gibt ein Observable (oder Promise) zurück, das **abschließt**, mit `null` oder einem Fehlerobjekt.'
+    explain: 'HttpClient-Observables schließen nach der Antwort ab. `catchError(() => of(null))` entscheidet, dass ein Netzfehler das Formular nicht sperrt: Der Server prüft beim Absenden ohnehin. Ein Observable, das nie abschließt, etwa aus `valueChanges`, lässt das Control in `PENDING` hängen: Angular kombiniert die Async-Validatoren mit `forkJoin`.'
+    code:
+      lang: ts
+      code: |
+        export function nameFrei(
+          api: KontoApi,
+        ): AsyncValidatorFn {
+          return (control) =>
+            api.istVergeben(control.value).pipe(
+              map((v) => v ? { nameVergeben: true } : null),
+              catchError(() => of(null)),
+            );
+        }
+  - point: 'Debounce im Async-Validator: `timer(400)` plus `switchMap`. Das reicht, weil Angular bei jedem neuen Wert die alte Prüfung abbricht.'
+    explain: 'Tippt jemand schneller als 400 ms, wird der Timer abgebrochen, bevor ein Request startet. Nur der letzte Wert erreicht den Server. `debounceTime` hilft hier nicht, denn jede Prüfung bekommt ein neues Observable mit nur einem Wert.'
+    code:
+      lang: ts
+      code: |
+        return (control) =>
+          timer(400).pipe(
+            switchMap(() =>
+              api.istVergeben(control.value)),
+            map((v) => (v ? { nameVergeben: true } : null)),
+            catchError(() => of(null)),
+          );
+  - point: 'Mit `updateOn: ''blur''` aktualisiert Angular Wert und Prüfung erst beim Verlassen des Feldes.'
+    explain: 'Standard ist `change`, also jeder Tastendruck. `blur` spart Requests, zeigt Fehler aber erst spät. Die dritte Option `submit` aktualisiert erst beim Absenden.'
+    code:
+      lang: ts
+      code: |
+        benutzername: new FormControl('', {
+          nonNullable: true,
+          validators: [Validators.required],
+          asyncValidators: [nameFrei(this.api)],
+          updateOn: 'blur',
+        }),
+  - point: 'Regeln über mehrere Felder gehören an die `FormGroup`. Der Fehler steht dann in `form.errors`, nicht am einzelnen Feld.'
+    explain: 'Die Gruppe prüft bei jeder Änderung eines Kindes neu. Ein Validator am Feld „Passwort wiederholen“ würde nicht neu prüfen, wenn sich später das erste Passwort ändert. Im Template fragst du darum `form.hasError(...)`, nicht das Feld.'
+    code:
+      lang: ts
+      code: |
+        const passwoerterGleich: ValidatorFn = (g) => {
+          const pw = g.get('passwort')?.value;
+          const wdh = g.get('passwortWdh')?.value;
+          return pw && wdh && pw !== wdh
+            ? { passwoerterVerschieden: true }
+            : null;
+        };
+        form = new FormGroup({ /* … */ },
+          { validators: [passwoerterGleich] });
+  - point: 'Validatoren zur Laufzeit ändern: `addValidators` oder `removeValidators`, danach `updateValueAndValidity()`.'
+    explain: 'Laut Doku gilt die neue Regel erst nach diesem Aufruf. `removeValidators` und `hasValidator` vergleichen per Funktionsreferenz. Halte die Validator-Funktion darum in einer Konstante.'
+    code:
+      lang: ts
+      code: |
+        const pflicht = Validators.required;
+
+        if (firma) ustId.addValidators(pflicht);
+        else ustId.removeValidators(pflicht);
+        ustId.updateValueAndValidity();
+terms:
+  - { term: 'Validator (ValidatorFn)', definition: 'Eine Funktion, die ein Control bekommt und `null` (gültig) oder ein Fehlerobjekt (ungültig) zurückgibt. Sie läuft synchron bei jeder Prüfung.' }
+  - { term: 'AsyncValidatorFn', definition: 'Ein Validator, der ein Observable oder Promise mit `null` oder einem Fehlerobjekt zurückgibt, etwa für eine Server-Abfrage. Das Observable muss abschließen.' }
+  - { term: 'ValidationErrors', definition: 'Das Fehlerobjekt: Schlüssel ist der Name des Fehlers (`required`, `minlength`, `nameVergeben`), Wert sind Details oder `true`.' }
+  - { term: 'PENDING', definition: 'Status eines Controls, solange ein Async-Validator läuft. `valid` und `invalid` sind dann beide `false`.' }
+  - { term: 'Feldübergreifender Validator (Cross-Field)', definition: 'Ein Validator an einer `FormGroup`, der mehrere Kinder vergleicht. Sein Fehler steht in den `errors` der Gruppe.' }
+  - { term: 'updateOn', definition: 'Option eines Controls oder einer Gruppe: wann Wert und Prüfung aktualisiert werden, `''change''` (Standard), `''blur''` oder `''submit''`.' }
+  - { term: 'NG_VALIDATORS', definition: 'InjectionToken, über den eine Direktive einen Validator für Template-driven Forms anmeldet (mit `multi: true`). Für asynchrone: `NG_ASYNC_VALIDATORS`.' }
+related:
+  - angular/reactive-forms
+  - angular/template-driven-forms
+  - angular/control-value-accessor
+  - angular/signal-forms
+  - angular/higher-order-mapping
+  - angular/rxjs-fehler-cleanup
+  - angular/httpclient
+  - html/validierung
+  - accessibility/formulare-vertiefung
+interview:
+  - question: 'Was ist ein Validator in Angular, und was unterscheidet einen synchronen von einem asynchronen?'
+    level: leicht
+    kind: Definition
+    short: |
+      Ein Validator ist eine Funktion, die ein Control bekommt und `null` für gültig oder ein Fehlerobjekt wie `{ required: true }` zurückgibt. Ein synchroner liefert das Ergebnis sofort. Ein asynchroner liefert ein Observable oder Promise, typisch für eine Server-Abfrage, und das Control ist so lange `PENDING`.
+    detail: |
+      Sync-Validatoren laufen bei jeder Prüfung alle, ihre Fehler werden zu einem Objekt zusammengeführt. Async-Validatoren laufen nur, wenn danach kein Sync-Fehler übrig ist. So geht kein Request an den Server, solange die Eingabe ohnehin ungültig ist.
+
+      Eingebaute Validatoren stehen als statische Methoden in `Validators` (stabil). Eigene schreibst du als Funktion oder als Factory, die eine `ValidatorFn` zurückgibt.
+    pitfalls:
+      - 'Zu glauben, ein Validator gebe `true` oder `false` zurück.'
+      - 'Zu erwarten, dass Async-Validatoren auch bei Sync-Fehlern laufen.'
+  - question: 'Was ist hier falsch? Ab und zu wird ein Konto mit einem schon vergebenen Namen abgeschickt.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        // benutzername hat den Async-Validator nameFrei(api)
+        absenden() {
+          if (this.form.invalid) return;
+          this.api.registrieren(this.form.getRawValue());
+        }
+    short: |
+      Während der Async-Validator läuft, ist der Status `PENDING`. Dann ist `invalid` `false`, und die Abfrage lässt das Formular durch. Richtig ist `if (!this.form.valid)`: `valid` ist nur bei `VALID` wahr.
+    detail: |
+      Ein Control hat genau einen Status: `VALID`, `INVALID`, `PENDING` oder `DISABLED`. `valid`, `invalid` und `pending` sind nur Abkürzungen dafür. Wer schnell tippt und sofort Enter drückt, trifft genau den Moment, in dem der Server noch prüft.
+
+      Der Server muss den Namen beim Registrieren trotzdem selbst prüfen: Zwei Nutzer können denselben freien Namen gleichzeitig wählen.
+    pitfalls:
+      - '`invalid` für das Gegenteil von `valid` zu halten.'
+  - question: 'Warum hängst du die Regel „Passwörter müssen gleich sein“ an die FormGroup und nicht an das Feld „Passwort wiederholen“?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Ein Validator am Feld läuft nur, wenn sich dieses Feld ändert. Ändert jemand danach das erste Passwort, bleibt das Ergebnis veraltet. Die Gruppe prüft bei jeder Änderung eines Kindes neu und sieht beide Werte.
+    detail: |
+      Der Gruppen-Validator bekommt die `FormGroup` als Control und liest die Kinder mit `get()`. Sein Fehler steht in `form.errors`. Im Template fragst du darum `form.hasError('passwoerterVerschieden')` und zeigst den Text am zweiten Feld, mit `aria-invalid` und `aria-describedby` dort.
+
+      Hat die Gruppe eigene Fehler, ist ihr Status `INVALID`, auch wenn ein Kind noch `PENDING` ist.
+    pitfalls:
+      - 'Den Gruppenfehler am Feld abzufragen (`wdh.hasError(...)`). Das ist immer `false`.'
+  - question: 'Wie baust du einen Debounce in einen Async-Validator, und warum funktioniert das ohne debounceTime?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Der Validator gibt `timer(400).pipe(switchMap(() => api.istVergeben(name)))` zurück. Angular ruft den Validator bei jedem neuen Wert auf und bricht vorher die laufende Prüfung ab. Kommt der nächste Tastendruck innerhalb von 400 ms, stirbt der Timer, bevor ein Request startet.
+    detail: |
+      Laut Quelltext (Angular 22.3, `updateValueAndValidity`) kündigt Angular das Abo der alten Async-Prüfung, bevor es neu prüft. Jede Prüfung bekommt ein neues Observable mit genau einem Wert. `debounceTime` würde darin nichts entprellen, denn es gibt keinen Strom von Werten.
+
+      Das Observable muss abschließen. Die Validatoren aus `asyncValidators: [...]` kombiniert Angular mit `forkJoin`, das erst beim Abschluss aller sendet. Die Alternative ohne RxJS ist `updateOn: 'blur'`.
+    pitfalls:
+      - 'Im Validator `control.valueChanges` zu abonnieren. Das schließt nie ab, das Control bleibt `PENDING`.'
+      - 'Zu glauben, ein abgebrochener Request habe den Server nie erreicht.'
+  - question: 'Der Server für „Name frei?“ antwortet mit einem Fehler. Soll das Feld dann gültig oder ungültig sein?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Meist gültig: `catchError(() => of(null))`. Sonst sperrt ein Netzproblem das ganze Formular, obwohl der Name vielleicht frei ist. Der Server prüft beim Registrieren ohnehin noch einmal und meldet einen vergebenen Namen dann als Fehler.
+    detail: |
+      Die Angular-Doku zeigt genau dieses Muster: Ein fehlgeschlagener Request zählt als gültig. Die Client-Prüfung ist eine Hilfe beim Ausfüllen, keine Garantie. Wo ein Fehler teuer ist, etwa bei einer Gutschein-Prüfung, kann ein eigener Fehler wie `{ pruefungFehlgeschlagen: true }` mit Hinweis „später erneut versuchen“ sinnvoller sein.
+    pitfalls:
+      - 'Den Fehler nicht abzufangen. Dann bricht das Observable mit einem Fehler ab, statt `null` oder ein Fehlerobjekt zu liefern.'
+exercises:
+  - title: 'Fehler finden: Die Passwort-Meldung erscheint nie'
+    task: |
+      Der Validator `passwoerterGleich` hängt an der FormGroup. Trotzdem erscheint die Meldung nie, auch wenn die Passwörter verschieden sind. Finde den Fehler.
+    start:
+      lang: html
+      code: |
+        <input id="wdh" type="password" formControlName="passwortWdh"
+               aria-describedby="wdh-fehler" />
+        <p id="wdh-fehler">
+          @if (wdh.touched && wdh.hasError('passwoerterVerschieden')) {
+            Die Passwörter stimmen nicht überein.
+          }
+        </p>
+    goal: 'Die Meldung erscheint, sobald das Feld berührt ist und die Passwörter verschieden sind.'
+    hint: 'Wo steht der Fehler eines Validators, der an der Gruppe hängt?'
+    solution:
+      lang: html
+      code: |
+        <input id="wdh" type="password" formControlName="passwortWdh"
+               [attr.aria-invalid]="wdhFalsch() ? 'true' : null"
+               aria-describedby="wdh-fehler" />
+        <p id="wdh-fehler">
+          @if (wdhFalsch()) {
+            Die Passwörter stimmen nicht überein.
+          }
+        </p>
+        <!-- in der Klasse:
+          wdhFalsch() {
+            return this.wdh.touched &&
+              this.form.hasError('passwoerterVerschieden');
+          } -->
+    explanation: |
+      Ein Validator an der Gruppe schreibt seinen Fehler in `form.errors`. Das Feld `passwortWdh` selbst bleibt gültig, `wdh.hasError(...)` ist darum immer `false`. Die Bedingung fragt jetzt die Gruppe. Angezeigt wird der Text trotzdem am zweiten Feld, dort setzt du auch `aria-invalid`.
+  - title: 'Vorhersage: Was steht in errors?'
+    task: |
+      `benutzername` hat `[Validators.required, Validators.minLength(3), Validators.pattern('[a-z0-9_]+')]` und den Async-Validator `nameFrei`. Was sind `errors` und `status` bei a) `''`, b) `'A!'`, c) `'anna'`, direkt nach der Eingabe?
+    goal: 'Du kannst alle drei Ergebnisse begründen.'
+    hint: 'Welche Validatoren lassen leere Werte durch? Wann startet der Async-Validator?'
+    solution:
+      lang: text
+      code: |
+        a) ''     errors: { required: true }        status: INVALID
+        b) 'A!'   errors: { minlength: {…}, pattern: {…} }  status: INVALID
+        c) 'anna' errors: null                      status: PENDING
+    explanation: |
+      `minLength` und `pattern` geben für leere Werte `null` zurück, darum meldet bei a) nur `required`. Bei b) laufen alle Sync-Validatoren, ihre Fehler landen zusammen in einem Objekt. In beiden Fällen startet der Async-Validator nicht. Bei c) bestehen alle Sync-Regeln, also läuft `nameFrei`: Status `PENDING`, `errors` ist bis zur Antwort `null`.
+  - title: 'Code vervollständigen: Async-Validator mit Debounce'
+    task: |
+      Ergänze `nameFrei`. Die Abfrage soll erst 400 ms nach dem letzten Tastendruck starten. Ein Netzfehler soll das Feld nicht sperren.
+    start:
+      lang: ts
+      code: |
+        export function nameFrei(api: KontoApi): AsyncValidatorFn {
+          return (control) =>
+            ___.pipe(
+              ___(() => api.istVergeben(control.value)),
+              map((vergeben) => ___),
+              ___,
+            );
+        }
+    goal: 'Schnelles Tippen startet nur einen Request. Bei vergebenem Namen ist der Fehler `nameVergeben`.'
+    hint: 'Angular bricht die alte Prüfung bei jedem neuen Wert ab. Was passiert dann mit einem laufenden Timer?'
+    solution:
+      lang: ts
+      code: |
+        export function nameFrei(api: KontoApi): AsyncValidatorFn {
+          return (control) =>
+            timer(400).pipe(
+              switchMap(() => api.istVergeben(control.value)),
+              map((vergeben) => (vergeben ? { nameVergeben: true } : null)),
+              catchError(() => of(null)),
+            );
+        }
+    explanation: |
+      Bei jedem neuen Wert kündigt Angular das Abo der alten Prüfung. Ein Timer, der noch läuft, wird damit abgebrochen, bevor `switchMap` den Request startet. Nur der Wert, nach dem 400 ms Ruhe ist, erreicht den Server. Der HttpClient-Request schließt nach der Antwort ab, also schließt auch das ganze Observable ab, und der Status wechselt von `PENDING` zu `VALID` oder `INVALID`. `catchError` macht aus einem Netzfehler `null`.
+quiz:
+  - question: '`Validators.minLength(3)` ist der einzige Validator. Was ist `errors` bei einem leeren Feld?'
+    kind: Vorhersage
+    options:
+      - '`null`'
+      - '`{ minlength: { requiredLength: 3, actualLength: 0 } }`'
+      - '`{ required: true }`'
+    answer: 0
+    explanation: |
+      `minLength` prüft leere Werte nicht, damit optionale Felder gültig bleiben. Das Feld ist also gültig. Wer „mindestens 3 Zeichen und Pflicht“ will, braucht zusätzlich `Validators.required`. `{ required: true }` kommt nur von `required`.
+  - question: 'Ein Control hat Sync-Fehler und einen Async-Validator. Der Async-Validator läuft trotzdem, damit alle Fehler auf einmal sichtbar sind.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Laut Doku läuft die asynchrone Prüfung nur, wenn die synchrone erfolgreich war. So geht kein Request an den Server, solange die Eingabe ohnehin ungültig ist.
+  - question: 'Der Async-Validator läuft gerade. Was gilt? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - '`form.valid` ist `false`'
+      - '`form.invalid` ist `true`'
+      - '`form.pending` ist `true`'
+      - '`control.errors` enthält `pending`'
+    answer: [0, 2]
+    explanation: |
+      Der Status ist `PENDING`. Damit ist `valid` `false`, aber auch `invalid` ist `false`. `pending` ist kein Fehler, `errors` bleibt bis zur Antwort `null`. Wer `!form.invalid` als „gültig“ liest, lässt das Formular während der Prüfung durch.
+  - question: 'Ab drei Zeichen bleibt das Feld für immer PENDING. Der Validator steht in `asyncValidators: [nameFrei(api)]`. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        export function nameFrei(api: KontoApi): AsyncValidatorFn {
+          return (control) =>
+            control.valueChanges.pipe(
+              debounceTime(400),
+              switchMap((name) => api.istVergeben(name)),
+              map((v) => (v ? { nameVergeben: true } : null)),
+            );
+        }
+    options:
+      - '`valueChanges` schließt nie ab, darum liefert die Prüfung nie ein Ergebnis'
+      - '`debounceTime` ist in Validatoren verboten'
+      - 'Async-Validatoren dürfen kein `switchMap` nutzen'
+      - 'Es fehlt `updateOn: ''blur''`'
+    answer: 0
+    explanation: |
+      Das Observable eines Async-Validators muss laut Doku abschließen. Die Validatoren aus dem Array kombiniert Angular mit `forkJoin`, und `forkJoin` sendet erst, wenn alle abgeschlossen sind. `valueChanges` schließt nie ab, also bleibt der Status `PENDING`. `debounceTime` und `switchMap` sind nicht verboten, sie helfen hier nur nicht. Richtig ist `timer(400).pipe(switchMap(...))` mit `control.value`.
+  - question: 'Welcher Ausdruck zeigt den Fehler des Validators `passwoerterGleich`, der an der FormGroup `form` hängt?'
+    kind: Fehlersuche
+    options:
+      - '`form.controls.passwortWdh.hasError(''passwoerterVerschieden'')`'
+      - '`form.hasError(''passwoerterVerschieden'')`'
+      - '`form.controls.passwort.errors?.passwoerterVerschieden`'
+    answer: 1
+    explanation: |
+      Ein Validator an der Gruppe schreibt in die `errors` der Gruppe. Die Kinder bleiben unberührt, darum sind die anderen beiden Ausdrücke nie wahr.
+  - question: 'Der Name wird schnell getippt: `ann`, `anna`, `anna_`, `anna_k`, je 160 ms Abstand. Der Async-Validator ist `timer(400).pipe(switchMap(() => api.istVergeben(control.value)))`. Wie viele Requests starten?'
+    kind: Vorhersage
+    options:
+      - '1'
+      - '4'
+      - '0, `timer` verhindert Requests'
+    answer: 0
+    explanation: |
+      Jeder neue Wert lässt Angular die alte Prüfung abbrechen. Die ersten drei Timer sterben vor Ablauf der 400 ms, also startet ihr Request nie. Nur der Timer für `anna_k` läuft ab. Ohne `timer` wären es vier Requests, drei davon abgebrochen.
+sources:
+  - { title: 'Angular: Validating form input', url: 'https://angular.dev/guide/forms/form-validation' }
+  - { title: 'Angular: Validators (API)', url: 'https://angular.dev/api/forms/Validators' }
+  - { title: 'Angular: AbstractControl (API)', url: 'https://angular.dev/api/forms/AbstractControl' }
+  - { title: 'Angular: AsyncValidatorFn (API)', url: 'https://angular.dev/api/forms/AsyncValidatorFn' }
+  - { title: 'Angular: NG_VALIDATORS (API)', url: 'https://angular.dev/api/forms/NG_VALIDATORS' }
+  - { title: 'Angular-Quelltext 22.3.x: validators.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/forms/src/validators.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: abstract_model.ts (updateValueAndValidity, Status)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/forms/src/model/abstract_model.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { PruefKettePlayground, DebouncePlayground } from '@/components/react/demos/angular/FormsValidierungPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Ein Formular soll falsche Eingaben melden, bevor sie zum Server gehen: Pflichtfeld leer, Name zu kurz, Name schon vergeben, Passwörter verschieden. In Angular übernehmen das **Validatoren**. Ein Validator ist nur eine Funktion: Sie bekommt ein Control und gibt `null` zurück, wenn alles stimmt, sonst ein **Fehlerobjekt** wie `{ required: true }`.
+
+**Wie ginge es ohne?** Du prüfst alles im Klick-Handler mit `if`-Ketten. Dann weiß das Formular nichts von seinen Fehlern: Kein Status für den Button, keine Meldung pro Feld, und jede Regel steht doppelt, einmal im Handler und einmal im Template.
+
+Das Beispiel dieser Lektion ist das Formular **„Konto anlegen“** in einem Shop: Benutzername, Passwort, Passwort wiederholen. Es wächst in sechs Schritten. Wie Reactive Forms grundsätzlich funktionieren, steht in [Reactive Forms](/angular/reactive-forms/). Die HTML-Grundlagen der Validierung in [Validierung (HTML)](/html/validierung/).
+
+## Schritt 1: Eingebaute Validatoren
+
+<div className="code-num">
+
+```ts
+import { Component } from '@angular/core';
+import {
+  FormControl, FormGroup, ReactiveFormsModule, Validators,
+} from '@angular/forms';
+
+@Component({
+  selector: 'app-konto-anlegen',
+  imports: [ReactiveFormsModule],
+  templateUrl: './konto-anlegen.html',
+})
+export class KontoAnlegen {
+  form = new FormGroup({
+    benutzername: new FormControl('', {
+      nonNullable: true,
+      validators: [
+        Validators.required,
+        Validators.minLength(3),
+        Validators.pattern('[a-z0-9_]+'),
+      ],
+    }),
+    passwort: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.required, Validators.minLength(10)],
+    }),
+  });
+}
+```
+
+</div>
+
+- **Zeile 15–19:** `validators` ist ein Array von Funktionen. `Validators.required` ist selbst ein Validator. `minLength(3)` und `pattern(...)` sind **Factories**: Sie bekommen eine Einstellung und geben einen Validator zurück.
+- **Zur Laufzeit:** Bei jeder Änderung des Werts ruft Angular alle Validatoren auf und führt ihre Fehler zu **einem** Objekt in `control.errors` zusammen. Ist es leer, ist `errors` `null`.
+
+**Status, geprüft Dezember 2026, Angular 22.3:** `Validators` und `AbstractControl` (Basis von `FormControl` und `FormGroup`) sind **stabil** (angular.dev, API-Referenz).
+
+| Validator | Fehlerschlüssel | Leerer Wert |
+|---|---|---|
+| `required` | `required` | Fehler |
+| `requiredTrue` (Checkbox) | `required` | Fehler, wenn nicht `true` |
+| `minLength(n)`, `maxLength(n)` | `minlength`, `maxlength` | durchgelassen |
+| `min(n)`, `max(n)` | `min`, `max` | durchgelassen |
+| `pattern(re)` | `pattern` | durchgelassen |
+| `email` | `email` | durchgelassen |
+
+Die letzte Spalte ist die häufigste Falle: Ohne `required` ist ein leerer Benutzername gültig. Die Schlüssel sind kleingeschrieben (`minlength`), die Methoden nicht. Ein String-Muster ergänzt Angular um `^` und `$`, es muss also den ganzen Wert treffen.
+
+## Schritt 2: Ein eigener Validator
+
+Namen wie `admin` sollen nicht erlaubt sein. Dafür gibt es keinen eingebauten Validator, also schreibst du einen. Er sieht aus wie die eingebauten:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>eingebaute Factory</span></p>
+
+```ts
+Validators.minLength(3)
+// → ValidatorFn
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>eigene Factory</span></p>
+
+```ts
+reservierterName(['admin', 'root'])
+// → ValidatorFn
+```
+
+</div>
+</div>
+
+<div className="code-num">
+
+```ts
+import { ValidatorFn } from '@angular/forms';
+
+export function reservierterName(liste: string[]): ValidatorFn {
+  return (control) => {
+    const name = String(control.value ?? '');
+    return liste.includes(name.toLowerCase()) ? { reserviert: { name } } : null;
+  };
+}
+```
+
+</div>
+
+- **Zeile 3:** Die äußere Funktion bekommt die Einstellung, die Liste. Sie läuft einmal, wenn du das Formular baust.
+- **Zeile 4:** Die innere Funktion ist der eigentliche Validator. Angular ruft sie bei jeder Prüfung mit dem Control auf.
+- **Zeile 6:** Der Schlüssel `reserviert` ist frei gewählt. Unter diesem Namen fragst du den Fehler im Template ab. Der Wert darf Details tragen, hier den Namen.
+
+Im Formular kommt er einfach ins Array: `validators: [Validators.required, …, reservierterName(['admin', 'support', 'root'])]`. Validatoren sollen **rein** sein: nur den Wert lesen, nichts verändern, kein Request. Für Requests gibt es Async-Validatoren (Schritt 4).
+
+## Schritt 3: Fehler zugänglich anzeigen
+
+Fehler zeigst du nicht sofort beim ersten Tastendruck, sondern nach `touched` (Feld einmal verlassen) oder nach einem Absende-Versuch. Die Meldung steht als Text am Feld und ist per `aria-describedby` verknüpft:
+
+<div className="code-num">
+
+```html
+<form [formGroup]="form" (ngSubmit)="absenden()">
+  <label for="name">Benutzername</label>
+  <input id="name" formControlName="benutzername"
+         [attr.aria-invalid]="name.touched && name.invalid ? 'true' : null"
+         aria-describedby="name-hilfe name-fehler" />
+  <p id="name-hilfe">Mindestens 3 Zeichen: a–z, 0–9 und _</p>
+  <p id="name-fehler">
+    @if (name.touched && name.errors; as e) {
+      @if (e['required']) { Bitte gib einen Benutzernamen ein. }
+      @else if (e['minlength']) { Mindestens {{ e['minlength'].requiredLength }} Zeichen. }
+      @else if (e['pattern']) { Nur Kleinbuchstaben, Ziffern und _. }
+      @else if (e['reserviert']) { Dieser Name ist reserviert. }
+    }
+  </p>
+  <button type="submit">Konto anlegen</button>
+</form>
+```
+
+</div>
+
+- **Zeile 4:** `aria-invalid` nur, wenn der Fehler auch sichtbar ist. `null` entfernt das Attribut. `name` ist ein Feld der Klasse: `name = this.form.controls.benutzername`.
+- **Zeile 5:** Hinweis und Fehler werden in dieser Reihenfolge vorgelesen.
+- **Zeile 8–12:** Ein Fehler auf einmal, der wichtigste zuerst. Die Details (`requiredLength`) kommen aus dem Fehlerobjekt, die Zahl steht so nur an einer Stelle.
+
+In der Klasse hält `absenden()` an, wenn das Formular nicht gültig ist, und macht alle Fehler sichtbar:
+
+```ts
+absenden() {
+  if (!this.form.valid) {
+    this.form.markAllAsTouched();
+    return;
+  }
+  // … Konto anlegen
+}
+```
+
+Warum `!this.form.valid` und nicht `this.form.invalid`, zeigt Stufe 2. Fehlertexte, Zeitpunkt und Zusammenfassung erklärt [Formulare vertieft (Barrierefreiheit)](/accessibility/formulare-vertiefung/#fehler-technisch-verknüpfen) im Detail. Angular setzt `novalidate` an das `form`, die Blasen des Browsers erscheinen also nicht.
+
+<Stufe nr={2} />
+
+## Was beim Prüfen passiert
+
+Jede Änderung des Werts löst denselben Ablauf aus. Er erklärt, warum ein Async-Validator manchmal gar nicht startet und warum es einen dritten Status gibt:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 286" role="img" aria-labelledby="ngfv-flow-title">
+    <title id="ngfv-flow-title">Ablauf einer Prüfung: Der Wert ändert sich. Angular bricht eine laufende Async-Prüfung ab und ruft alle Sync-Validatoren auf. Gibt es Fehler, ist der Status INVALID und die Async-Validatoren starten nicht. Gibt es keine, ist der Status PENDING, bis der Async-Validator antwortet, dann VALID oder INVALID. Danach rechnet die Eltern-FormGroup ihren Status neu.</title>
+    <defs>
+      <marker id="ngfv-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" /></marker>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fontSize="12" fill="#1e1226">
+      <rect x="70" y="4" width="220" height="30" rx="8" fill="#ffffff" stroke="#4a3a55" />
+      <text x="180" y="24" textAnchor="middle" fontWeight="700">Wert ändert sich</text>
+      <path d="M180 34 V48" stroke="#4a3a55" markerEnd="url(#ngfv-a)" />
+      <rect x="40" y="50" width="280" height="30" rx="8" fill="#efeaf1" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="180" y="70" textAnchor="middle">laufende Async-Prüfung abbrechen</text>
+      <path d="M180 80 V94" stroke="#4a3a55" markerEnd="url(#ngfv-a)" />
+      <rect x="40" y="96" width="280" height="42" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="180" y="113" textAnchor="middle" fontWeight="700">alle Sync-Validatoren</text>
+      <text x="180" y="129" textAnchor="middle" fontSize="11">Fehler zusammenführen</text>
+      <path d="M120 138 V158" stroke="#4a3a55" markerEnd="url(#ngfv-a)" />
+      <path d="M240 138 V158" stroke="#4a3a55" markerEnd="url(#ngfv-a)" />
+      <text x="114" y="152" textAnchor="end" fontSize="11">Fehler</text>
+      <text x="246" y="152" fontSize="11">keine</text>
+      <rect x="4" y="160" width="168" height="48" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="88" y="179" textAnchor="middle" fontWeight="700">INVALID</text>
+      <text x="88" y="197" textAnchor="middle" fontSize="11">async startet nicht</text>
+      <rect x="188" y="160" width="168" height="48" rx="8" fill="#efeaf1" stroke="#4a3a55" />
+      <text x="272" y="179" textAnchor="middle" fontWeight="700">PENDING</text>
+      <text x="272" y="197" textAnchor="middle" fontSize="11">Async-Validator läuft</text>
+      <path d="M272 208 V222" stroke="#4a3a55" markerEnd="url(#ngfv-a)" />
+      <rect x="188" y="224" width="168" height="26" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="272" y="241" textAnchor="middle" fontSize="11">VALID oder INVALID</text>
+      <rect x="4" y="258" width="352" height="24" rx="8" fill="#ffffff" stroke="#4a3a55" strokeDasharray="4 3" />
+      <text x="180" y="274" textAnchor="middle" fontSize="11">danach: Eltern-FormGroup rechnet ihren Status neu</text>
+    </g>
+  </svg>
+  <figcaption>Sync zuerst, async nur ohne Sync-Fehler. Dazwischen ist das Control PENDING.</figcaption>
+</figure>
+
+Ein Control hat genau einen Status: `VALID`, `INVALID`, `PENDING` oder `DISABLED`. Die Eigenschaften `valid`, `invalid` und `pending` sind nur Abkürzungen dafür. Daraus folgt die wichtigste Regel dieser Stufe:
+
+| Status | `valid` | `invalid` | `pending` | `errors` |
+|---|---|---|---|---|
+| `VALID` | `true` | `false` | `false` | `null` |
+| `INVALID` | `false` | `true` | `false` | Fehlerobjekt |
+| `PENDING` | `false` | **`false`** | `true` | `null` |
+
+Während der Server prüft, ist das Formular **weder gültig noch ungültig**. `if (this.form.invalid) return;` lässt es in diesem Moment durch. `if (!this.form.valid)` hält es an.
+
+Die Eltern-Gruppe rechnet nach jeder Änderung eines Kindes neu. Laut Quelltext (Angular 22.3) in dieser Reihenfolge: deaktiviert → eigene Fehler (`INVALID`) → ein Kind oder sie selbst prüft noch (`PENDING`) → ein Kind ungültig (`INVALID`) → sonst `VALID`.
+
+Probiere die Reihenfolge am Benutzernamen aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <PruefKettePlayground />
+</div>
+
+<Stufe nr={3} />
+
+## Schritt 4: Asynchron prüfen: Ist der Name frei?
+
+Ob ein Name vergeben ist, weiß nur der Server. Ein **Async-Validator** gibt dafür ein Observable (oder Promise) zurück. `KontoApi.istVergeben(name)` ist ein HttpClient-Aufruf, der `Observable<boolean>` liefert:
+
+<div className="code-num">
+
+```ts
+import { AsyncValidatorFn } from '@angular/forms';
+import { catchError, map, of } from 'rxjs';
+
+export function nameFrei(api: KontoApi): AsyncValidatorFn {
+  return (control) =>
+    api.istVergeben(control.value).pipe(
+      map((vergeben) => (vergeben ? { nameVergeben: true } : null)),
+      catchError(() => of(null)),
+    );
+}
+```
+
+</div>
+
+- **Zeile 4:** Wieder eine Factory. Die API kommt als Parameter, so bleibt der Validator eine einfache Funktion ohne eigene DI.
+- **Zeile 7:** Aus der Antwort wird `null` oder ein Fehlerobjekt, genau wie beim Sync-Validator.
+- **Zeile 8:** Fällt der Server aus, zählt der Name als frei. Das zeigt auch die Angular-Doku: Ein Netzproblem soll nicht das ganze Formular sperren. Der Server prüft beim Anlegen ohnehin noch einmal.
+- **Wichtig:** Das Observable muss **abschließen**. HttpClient-Observables tun das nach der Antwort. Erst dann wechselt der Status von `PENDING` weiter.
+
+Im Formular steht er unter `asyncValidators`, getrennt von `validators`:
+
+```ts
+private api = inject(KontoApi); // vor form deklarieren
+form = new FormGroup({
+  benutzername: new FormControl('', {
+    nonNullable: true,
+    validators: [Validators.required, /* … */ reservierterName(['admin', 'support', 'root'])],
+    asyncValidators: [nameFrei(this.api)], // neu
+  }),
+  // …
+});
+```
+
+Feld-Initialisierer laufen in der Reihenfolge, in der sie stehen. Steht `api` unter `form`, ist `this.api` beim Bauen noch `undefined`. Im Template zeigst du die Prüfung mit `@if (name.pending)` an, zum Beispiel als „Name wird geprüft …“.
+
+## Schritt 5: Nicht bei jedem Tastendruck
+
+So, wie er ist, startet der Validator bei jedem Tastendruck ab drei Zeichen einen Request. Angular hilft dabei schon ein Stück: Bei jedem neuen Wert **bricht es die laufende Async-Prüfung ab** (Quelltext, `updateValueAndValidity`). Das nutzt du für einen Debounce:
+
+<div className="code-num">
+
+```ts
+export function nameFrei(api: KontoApi): AsyncValidatorFn {
+  return (control) =>
+    timer(400).pipe( // neu
+      switchMap(() => api.istVergeben(control.value)),
+      map((vergeben) => (vergeben ? { nameVergeben: true } : null)),
+      catchError(() => of(null)),
+    );
+}
+```
+
+</div>
+
+- **Zeile 3:** Erst 400 ms warten. Kommt vorher ein neuer Wert, bricht Angular dieses Observable ab, und der Timer stirbt, bevor ein Request startet.
+- **Zeile 4:** `switchMap` startet den Request erst, wenn der Timer feuert. Wie `switchMap` funktioniert, steht in [Higher-Order-Mapping](/angular/higher-order-mapping/).
+- **Warum kein `debounceTime`?** Jede Prüfung bekommt ein neues Observable mit nur einem Wert. Da gibt es keinen Strom, den man entprellen könnte.
+
+Die Alternative ohne RxJS ist `updateOn: 'blur'` am Control: Wert und Prüfung werden erst beim Verlassen des Feldes aktualisiert (Standard: `'change'`, außerdem `'submit'`). Das spart Requests, aber auch Sync-Fehler erscheinen dann erst nach dem Verlassen.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <DebouncePlayground />
+</div>
+
+Ein abgebrochener Request ist auf dem Client beendet. Der Server kann ihn trotzdem schon bekommen haben. Ein Debounce spart also wirklich Last, das Abbrechen allein nicht.
+
+## Schritt 6: Feldübergreifend: Passwort wiederholen
+
+Die Regel „beide Passwörter gleich“ betrifft zwei Felder. Sie gehört an die **FormGroup**:
+
+<div className="code-num">
+
+```ts
+export const passwoerterGleich: ValidatorFn = (group) => {
+  const pw = group.get('passwort')?.value;
+  const wdh = group.get('passwortWdh')?.value;
+  return pw && wdh && pw !== wdh
+    ? { passwoerterVerschieden: true }
+    : null;
+};
+
+form = new FormGroup(
+  {
+    benutzername: new FormControl('', { /* wie in Schritt 4 */ }),
+    passwort: new FormControl('', { /* wie in Schritt 1 */ }),
+    passwortWdh: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.required],
+    }), // neu
+  },
+  { validators: [passwoerterGleich] }, // neu
+);
+```
+
+</div>
+
+- **Zeile 1:** Ein ganz normaler Validator. Das Control, das er bekommt, ist hier die Gruppe.
+- **Zeile 4:** Solange ein Feld leer ist, schweigt die Regel. Das leere Feld meldet schon `required`.
+- **Zeile 18:** Das zweite Argument von `FormGroup` nimmt Validatoren für die Gruppe.
+- **Zur Laufzeit:** Ändert sich ein Kind, prüft die Gruppe neu. Ein Validator am Feld `passwortWdh` würde nur bei dessen Änderung laufen. Ändert jemand danach das erste Passwort, bliebe sein Ergebnis veraltet.
+
+Der Fehler steht in `form.errors`, nicht am Feld. Angezeigt wird er trotzdem am zweiten Feld:
+
+```html
+<input id="wdh" type="password" formControlName="passwortWdh"
+       [attr.aria-invalid]="wdhFalsch() ? 'true' : null" aria-describedby="wdh-fehler" />
+<p id="wdh-fehler">
+  @if (wdhFalsch()) { Die Passwörter stimmen nicht überein. }
+</p>
+```
+
+Dazu in der Klasse `wdhFalsch() { return this.form.controls.passwortWdh.touched && this.form.hasError('passwoerterVerschieden'); }`.
+
+## Welche Regel wohin?
+
+| Regel | Wo | Warum |
+|---|---|---|
+| Pflicht, Länge, Muster, Zahlbereich | eingebaute `Validators` | gibt es fertig, getestet |
+| Fachregel für ein Feld (reservierte Namen) | eigener Sync-Validator | rein, schnell, testbar wie eine Funktion |
+| Braucht den Server (Name frei?) | Async-Validator mit Debounce | `PENDING` zeigt den Zwischenstand |
+| Vergleicht Felder (Passwörter, Zeitraum von–bis) | Validator an der `FormGroup` | prüft bei jeder Änderung eines Kindes |
+| Alles, was zählt | **Server** | Client-Prüfung lässt sich umgehen |
+
+Für ein kleines Formular mit zwei Pflichtfeldern reichen die eingebauten Validatoren. Einen Async-Validator lohnt sich nur, wenn die frühe Rückmeldung wirklich hilft. Sonst reicht die Fehlermeldung des Servers nach dem Absenden.
+
+## Typische Fehler
+
+### Den Gruppenfehler am Feld abfragen
+
+<CodeCompare
+  lang="html"
+  stacked
+  badNote="immer false: der Fehler steht an der Gruppe"
+  goodNote="die Gruppe fragen, am Feld anzeigen"
+  bad={`@if (wdh.hasError('passwoerterVerschieden')) { … }`}
+  good={`@if (form.hasError('passwoerterVerschieden')) { … }`}
+/>
+
+**Warum falsch:** Ein Validator an der Gruppe schreibt in die `errors` der Gruppe. **Folge:** Die Meldung erscheint nie, das Formular ist trotzdem ungültig, und niemand sieht warum. **Warum die Korrektur geht:** `form.hasError(...)` liest dort, wo der Fehler steht.
+
+### Ein Async-Validator, der nie abschließt
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="bleibt PENDING"
+  goodNote="ein Wert, dann Abschluss"
+  bad={`return (control) =>
+  control.valueChanges.pipe(
+    debounceTime(400),
+    switchMap((name) => api.istVergeben(name)),
+    map((v) => (v ? { nameVergeben: true } : null)),
+  );`}
+  good={`return (control) =>
+  timer(400).pipe(
+    switchMap(() => api.istVergeben(control.value)),
+    map((v) => (v ? { nameVergeben: true } : null)),
+    catchError(() => of(null)),
+  );`}
+/>
+
+**Warum falsch:** `valueChanges` schließt nie ab. Die Validatoren aus `asyncValidators` kombiniert Angular mit `forkJoin` (Quelltext 22.3), und `forkJoin` sendet erst beim Abschluss. Außerdem ruft Angular den Validator ohnehin bei jedem Wert neu auf, ein eigener Strom ist doppelt. **Folge:** Das Feld bleibt `PENDING`, das Formular wird nie gültig. **Warum die Korrektur geht:** Der Wert kommt aus `control.value`, und nach der Antwort schließt das Observable ab.
+
+### invalid statt valid beim Absenden
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="während PENDING geht das Formular durch"
+  goodNote="hält auch bei PENDING an"
+  bad={`if (this.form.invalid) return;`}
+  good={`if (!this.form.valid) {
+  this.form.markAllAsTouched();
+  return;
+}`}
+/>
+
+**Warum falsch:** Bei `PENDING` ist `invalid` `false`. **Folge:** Wer schnell tippt und Enter drückt, schickt einen Namen ab, den der Server noch prüft, vielleicht einen vergebenen. **Warum die Korrektur geht:** `valid` ist nur bei `VALID` wahr.
+
+<Stufe nr={4} />
+
+## Validatoren zur Laufzeit und in Template-driven Forms
+
+**Regeln ändern:** Ein Firmenkonto braucht eine USt-IdNr., ein Privatkonto nicht. Mit `addValidators` und `removeValidators` änderst du die Liste. Die neue Regel gilt laut Doku erst nach `updateValueAndValidity()`. Entfernen vergleicht per Funktionsreferenz, halte den Validator darum in einer Konstante:
+
+```ts
+const pflicht = Validators.required;
+firma ? ustId.addValidators(pflicht) : ustId.removeValidators(pflicht);
+ustId.updateValueAndValidity();
+```
+
+<Deeper title="Template-driven Forms: Validator als Direktive">
+
+In [Template-driven Forms](/angular/template-driven-forms/) gibt es kein `validators`-Array. Die Regel kommt als Attribut ans Feld. Dafür verpackst du die Funktion in eine Direktive und meldest sie über den Token `NG_VALIDATORS` an (für asynchrone `NG_ASYNC_VALIDATORS`):
+
+```ts
+@Directive({
+  selector: '[appReservierterName]',
+  providers: [{ provide: NG_VALIDATORS, useExisting: ReservierterNameDirective, multi: true }],
+})
+export class ReservierterNameDirective implements Validator {
+  liste = input<string[]>([], { alias: 'appReservierterName' });
+  validate(control: AbstractControl) {
+    return reservierterName(this.liste())(control);
+  }
+}
+```
+
+`multi: true` hängt den Validator an die vorhandenen an. `useExisting` sorgt laut Doku dafür, dass Angular genau die Instanz mit dem Input verwendet, nicht eine neue. Feldübergreifende Direktiven sitzen am `form`-Tag.
+
+</Deeper>
+
+**Signal Forms** (stabil seit v22) beschreiben Regeln anders, in einem Schema. Das erklärt [Signal Forms](/angular/signal-forms/). Wie ein eigenes Eingabe-Element mit Validierung zusammenspielt, zeigt [ControlValueAccessor](/angular/control-value-accessor/).

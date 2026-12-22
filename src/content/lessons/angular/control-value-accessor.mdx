@@ -1,0 +1,895 @@
+---
+title: Dynamische Formulare und ControlValueAccessor
+navTitle: ControlValueAccessor
+topic: angular
+group: forms
+summary: 'Formulare aus Daten bauen und eigene Eingabe-Komponenten anschließen. Schritt für Schritt an einem Buchungsformular für eine Ferienwohnung: Zusatzfragen aus einer Konfiguration, Gäste als FormArray und ein eigener Zähler, der über ControlValueAccessor und NG_VALUE_ACCESSOR wie ein natives Feld funktioniert. Dazu die Aufrufreihenfolge, typische Fehler mit dirty und touched und FormValueControl aus Signal Forms. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [ControlValueAccessor, NG_VALUE_ACCESSOR, FormArray, Dynamische Formulare, FormValueControl]
+cheatsheet:
+  - 'Dynamisches Formular: Die Felder kommen als Daten (`FeldConfig[]`), eine Funktion baut daraus ein `FormGroup`, das Template rendert sie mit `@for` und `@switch`. Mit `computed()` entsteht das Formular neu, wenn eine andere Konfiguration kommt. Preis: Die Schlüssel prüft der Compiler nicht.'
+  - '`FormArray` für Listen gleichartiger Controls ohne Namen: `push()`, `removeAt(i)`, im Template `formArrayName` und `[formControlName]="$index"`. Eine Gruppe hat feste Schlüssel, ein Array Positionen.'
+  - 'Interview: `ControlValueAccessor` ist die Brücke zwischen Formular-API und Element. `writeValue` schreibt vom Formular in die Komponente, die gespeicherten Callbacks aus `registerOnChange` und `registerOnTouched` melden Eingabe und Fokusverlust zurück. `setDisabledState` ist optional.'
+  - 'Interview: Anmelden mit `{ provide: NG_VALUE_ACCESSOR, useExisting: forwardRef(() => Zaehler), multi: true }`. Fehlt der Provider: `NG01203` (No value accessor). Fehlt `multi: true`: `NG01200`.'
+  - 'Interview: `writeValue` macht nichts `dirty` oder `touched`, das tun nur die Callbacks. Darum nie `onChange` in `writeValue` aufrufen: Sonst ist das Formular nach `reset()` sofort wieder `dirty`.'
+  - 'Den Wert im Accessor in einem Signal halten. `writeValue` kommt von außen, ein normales Feld bemerkt Angular mit OnPush (Standard seit v22) nicht.'
+  - 'Signal Forms: `FormValueControl` (stabil, neu in v22.0) braucht nur `value = model()`. Laut Guide läuft so ein Control auch mit Reactive Forms. Nie `ControlValueAccessor` und `FormValueControl` in derselben Komponente.'
+notes:
+  - point: 'Ein dynamisches Formular baut seine Controls aus einer **Konfiguration** statt aus festen Feldern im Template.'
+    explain: 'Jede Frage ist ein Datensatz mit `key`, `label`, `typ` und optional `pflicht`. Eine Funktion legt pro Eintrag ein `FormControl` an, Startwert und Validator hängen am Typ. Die Schlüssel kennt erst die Laufzeit, darum prüft der Compiler `form.value.ankunft` nicht.'
+    code:
+      lang: ts
+      code: |
+        for (const f of felder) {
+          const start = f.typ === 'checkbox' ? false : '';
+          const validator = f.pflicht
+            ? Validators.required : null;
+          controls[f.key] =
+            new FormControl(start, validator);
+        }
+        return new FormGroup(controls);
+  - point: 'Das Template läuft mit `@for` über die Konfiguration und wählt mit `@switch` pro Typ das passende Element.'
+    explain: 'Das Formular entsteht mit `form = computed(() => toFormGroup(this.felder()))`. Kommt eine andere Liste, baut `computed()` ein neues `FormGroup`, alte Eingaben verschwinden. `[formControlName]` steht in eckigen Klammern, weil der Name ein Ausdruck ist.'
+    code:
+      lang: html
+      code: |
+        <form [formGroup]="form()">
+          @for (f of felder(); track f.key) {
+            @switch (f.typ) {
+              @case ('text') {
+                <input [formControlName]="f.key" />
+              }
+            }
+          }
+        </form>
+  - point: 'Für eine Liste gleichartiger Controls ohne Namen nimmst du `FormArray`: `push()` hängt an, `removeAt(i)` entfernt.'
+    explain: 'Eine `FormGroup` hat Schlüssel, die beim Schreiben feststehen. Ein `FormArray` hat Positionen, die sich beim Hinzufügen und Entfernen verschieben. Wert und Gültigkeit rechnet Angular nach jeder Änderung neu.'
+    code:
+      lang: ts
+      code: |
+        const gast = () =>
+          new FormControl('', { nonNullable: true });
+
+        // vereinfacht: in der Lektion Teil von form()
+        gaeste = new FormArray([gast()]);
+        gastHinzu() { this.gaeste.push(gast()); }
+        gastWeg(i: number) { this.gaeste.removeAt(i); }
+  - point: 'Im Template adressierst du Array-Einträge über `formArrayName` und `[formControlName]="$index"`.'
+    explain: 'Der Index ist der Name im Array. Ohne eckige Klammern wäre der Name der Text `$index`, und Angular findet kein Control. `track g` verfolgt das Control-Objekt, so bleiben beim Entfernen die Zeilen der anderen Gäste erhalten.'
+    code:
+      lang: html
+      code: |
+        <div formArrayName="gaeste">
+          @for (g of form().controls.gaeste.controls;
+                track g) {
+            <input [formControlName]="$index" />
+          }
+        </div>
+  - point: '`NG01203: No value accessor` heißt: Auf dem Element gibt es niemanden, der Werte schreibt und Änderungen meldet.'
+    explain: 'Die Direktive `formControlName` braucht einen Value Accessor. Für `<input>` liefert Angular den `DefaultValueAccessor` mit, für eine eigene Komponente nicht. Die Komponente muss dann selbst `ControlValueAccessor` implementieren.'
+    code:
+      lang: html
+      code: |
+        <input formControlName="ankunft" />  <!-- ok -->
+        <app-zaehler formControlName="naechte" />
+        <!-- NG01203 ohne eigenen Accessor -->
+  - point: '`ControlValueAccessor` hat vier Methoden: `writeValue`, `registerOnChange`, `registerOnTouched` und optional `setDisabledState`.'
+    explain: '`writeValue` schreibt vom Formular in die Komponente, etwa bei `setValue()`. Die beiden `register…`-Methoden bekommen Funktionen, die sich die Komponente merkt und bei Eingabe oder Fokusverlust aufruft. `null` kommt zum Beispiel nach `reset()` eines nullable Controls, darum der Fallback.'
+    code:
+      lang: ts
+      code: |
+        export class Zaehler
+          implements ControlValueAccessor {
+          wert = signal(1);
+          private onChange: (v: number) => void = () => {};
+
+          writeValue(v: number | null) {
+            this.wert.set(v ?? 1);
+          }
+          registerOnChange(fn: (v: number) => void) {
+            this.onChange = fn;
+          }
+          // registerOnTouched, setDisabledState …
+        }
+  - point: 'Die Komponente meldet sich unter `NG_VALUE_ACCESSOR` mit `useExisting`, `forwardRef` und `multi: true` als eigener Accessor an.'
+    explain: '`useExisting` verweist auf genau diese Instanz. `forwardRef` braucht es, weil die Klasse im eigenen Decorator noch nicht definiert ist. Das Token ist ein Multi-Token: Fehlt `multi: true`, meldet Angular im Dev-Modus `NG01200`.'
+    code:
+      lang: ts
+      code: |
+        providers: [
+          {
+            provide: NG_VALUE_ACCESSOR,
+            useExisting: forwardRef(() => Zaehler),
+            multi: true,
+          },
+        ],
+  - point: 'Beim Verbinden ruft Angular `writeValue`, `setDisabledState`, dann `registerOnChange` und `registerOnTouched` auf.'
+    explain: '`setDisabledState` läuft standardmäßig (`always`) auch bei `false`. Danach gilt: Code → Ansicht über `writeValue` und `setDisabledState`, Nutzer → Formular über `onChange` und `onTouched`. Setzt `onChange` den Wert, läuft `writeValue` nicht zurück in die Komponente.'
+    code:
+      lang: text
+      code: |
+        Verbinden    → writeValue(Startwert)
+                     → setDisabledState(false)
+                     → registerOnChange, registerOnTouched
+        setValue(4)  → writeValue(4)
+        disable()    → setDisabledState(true)
+        Klick auf +  → onChange(3): value, dirty
+        Fokus weg    → onTouched(): touched
+  - point: 'Ruf `onChange` nie in `writeValue` auf: Sonst gilt ein Wert aus dem Code als Eingabe.'
+    explain: '`onChange` macht das Control `dirty`. `reset()` setzt erst `pristine` und ruft danach `setValue()`, also ist das Formular sofort wieder `dirty`. `valueChanges` sendet außerdem doppelt. `writeValue` soll nur anzeigen.'
+    code:
+      lang: ts
+      code: |
+        // falsch
+        writeValue(v: number | null) {
+          this.wert.set(v ?? 1);
+          this.onChange(this.wert());
+        }
+        // richtig: nur anzeigen
+        writeValue(v: number | null) {
+          this.wert.set(v ?? 1);
+        }
+  - point: 'Nur der Callback aus `registerOnTouched` macht das Control `touched`: Ruf ihn auf, wenn der Fokus die Komponente verlässt.'
+    explain: 'Speichert `registerOnTouched` nichts, bleibt `touched` immer `false`. Zeigt das Template Fehler erst bei `touched`, erscheint die Meldung nie. `focusout` steigt von den Knöpfen zum Host auf.'
+    code:
+      lang: ts
+      code: |
+        host: { '(focusout)': 'onTouched()' },
+        // …
+        protected onTouched: () => void = () => {};
+        registerOnTouched(fn: () => void) {
+          this.onTouched = fn;
+        }
+  - point: 'Halte den Wert im Accessor in einem **Signal**, nicht in einem normalen Feld.'
+    explain: '`writeValue` ruft das Formular von außen auf, nicht ein Template-Ereignis der Komponente. Ein normales Feld meldet Angular nichts. Mit OnPush, seit v22 der Standard, zeigt der Zähler nach `patchValue()` sonst den alten Wert.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Anzeige bleibt alt
+        wert = 1;
+        writeValue(v: number | null) { this.wert = v ?? 1; }
+
+        // richtig
+        wert = signal(1);
+        writeValue(v: number | null) {
+          this.wert.set(v ?? 1);
+        }
+  - point: 'In Signal Forms reicht für ein eigenes Control `FormValueControl` mit `value = model()` (stabil, neu in v22.0).'
+    explain: 'Statt vier Methoden und eines Providers reicht ein Model-Signal, optionale Inputs wie `disabled` bindet die Direktive `FormField`. Laut Migrationsguide funktioniert so ein Control auch mit `formControlName`. Nie `ControlValueAccessor` und `FormValueControl` in derselben Komponente.'
+    code:
+      lang: ts
+      code: |
+        export class Zaehler
+          implements FormValueControl<number> {
+          value = model(1);
+          disabled = input(false); // optional
+        }
+terms:
+  - { term: 'Dynamisches Formular', definition: 'Ein Formular, dessen Felder aus Daten kommen, etwa aus einer Konfiguration vom Server. Code baut daraus die Controls, das Template rendert sie in einer Schleife.' }
+  - { term: 'FormArray', definition: 'Ein Container für Controls ohne Namen, adressiert über die Position. Passt für Listen, die wachsen und schrumpfen. Methoden: `push`, `insert`, `removeAt`, `at`, `clear`.' }
+  - { term: 'Value Accessor', definition: 'Das Objekt, über das eine Formular-Direktive den Wert eines Elements schreibt und Änderungen erfährt. Für native Elemente bringt Angular eingebaute mit, zum Beispiel `DefaultValueAccessor`.' }
+  - { term: 'ControlValueAccessor', definition: 'Das Interface für einen Value Accessor: `writeValue`, `registerOnChange`, `registerOnTouched` und optional `setDisabledState`. Eigene Eingabe-Komponenten implementieren es.' }
+  - { term: 'NG_VALUE_ACCESSOR', definition: 'Das Multi-Token, unter dem sich Value Accessors anmelden. `formControlName`, `formControl` und `ngModel` lesen es am eigenen Element.' }
+  - { term: 'dirty und touched', definition: '`dirty`: Der Nutzer hat den Wert geändert. `touched`: Der Nutzer hat das Feld verlassen. Bei eigenen Controls setzen das nur die Callbacks `onChange` und `onTouched`.' }
+  - { term: 'FormValueControl', definition: 'Interface aus Signal Forms für eigene Controls mit einem Wert. Pflicht ist nur `value` als `model()`. Stabil, neu in v22.0.' }
+related:
+  - angular/reactive-forms
+  - angular/forms-validierung
+  - angular/template-driven-forms
+  - angular/signal-forms
+  - angular/provider-arten
+  - angular/change-detection
+  - angular/inputs-outputs
+  - angular/dynamische-komponenten
+  - html/formular-grundlagen
+  - accessibility/formulare
+interview:
+  - question: 'Was ist ein ControlValueAccessor, und wann brauchst du einen?'
+    level: leicht
+    kind: Definition
+    short: |
+      Ein ControlValueAccessor ist die Brücke zwischen der Formular-API und einem Element. Er schreibt Werte vom Formular in das Element (`writeValue`) und meldet Eingaben und Fokusverlust über zwei gespeicherte Callbacks zurück. Ich brauche ihn, wenn eine eigene Komponente wie ein Zähler oder Datumswähler mit `formControlName`, `formControl` oder `ngModel` funktionieren soll.
+    detail: |
+      Für native Elemente bringt Angular Accessors mit, etwa `DefaultValueAccessor` für Textfelder und `CheckboxControlValueAccessor` für Checkboxen. Eine eigene Komponente implementiert das Interface selbst und meldet sich unter `NG_VALUE_ACCESSOR` an. Danach gelten Validatoren, `dirty`, `touched`, `disable()` und `reset()` wie bei einem nativen Feld.
+
+      Fehlt der Accessor, wirft Angular zur Laufzeit `NG01203: No value accessor for form control …`.
+    pitfalls:
+      - 'Zu glauben, ein `model()` reiche für die Formular-Anbindung. Zwei-Wege-Binding ja, aber ohne Validatoren, `dirty` und `reset()`.'
+      - '`setDisabledState` für Pflicht zu halten. Es ist optional.'
+  - question: 'In welcher Reihenfolge ruft Angular die Methoden auf, und was löst später welche aus?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Beim Verbinden zuerst `writeValue` mit dem Startwert, dann `setDisabledState`, dann `registerOnChange` und `registerOnTouched`. Später lösen `setValue`, `patchValue` und `reset` ein `writeValue` aus, `disable` und `enable` ein `setDisabledState`. In die andere Richtung ruft die Komponente `onChange` bei einer Eingabe und `onTouched` beim Verlassen.
+    detail: |
+      So steht es im Quelltext von `setUpControlValueAccessor` (Angular 22.3). `setDisabledState` läuft standardmäßig auch bei `false` (`callSetDisabledState: 'always'`). `'whenDisabledForLegacyCode'` ist das alte Verhalten.
+
+      Der `onChange`-Callback setzt den Wert mit `emitModelToViewChange: false`, darum läuft `writeValue` nicht zurück, und macht das Control `dirty`. Der `onTouched`-Callback macht es `touched`. Bei `updateOn: 'blur'` merkt sich das Control den Wert aus `onChange` und übernimmt ihn erst bei `onTouched`.
+    pitfalls:
+      - 'Zu erwarten, dass `onChange` vor `writeValue` verfügbar ist. Beim ersten `writeValue` ist noch der Platzhalter registriert.'
+      - 'Zu glauben, `writeValue` mache das Control `dirty`.'
+  - question: 'Was ist hier falsch? Nach form.reset() zeigt das Formular sofort wieder dirty.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        writeValue(v: number | null) {
+          this.wert.set(v ?? 1);
+          this.onChange(this.wert());
+        }
+    short: |
+      `writeValue` ruft `onChange` auf und meldet damit einen Wert aus dem Code als Eingabe. `reset()` setzt das Control erst auf `pristine` und ruft danach `setValue()`. Das löst `writeValue` aus, `onChange` macht das Control wieder `dirty`. Die Zeile mit `onChange` muss weg: `writeValue` soll nur anzeigen.
+    detail: |
+      Im Quelltext von `FormControl.reset` steht die Reihenfolge `markAsPristine`, `markAsUntouched`, `setValue`. Der `onChange`-Callback setzt `_pendingDirty` und ruft `markAsDirty()`. Außerdem setzt er den Wert ein zweites Mal, darum sendet `valueChanges` doppelt.
+
+      Eine Endlosschleife entsteht nicht: Der Callback setzt den Wert mit `emitModelToViewChange: false`, `writeValue` läuft also nicht erneut.
+    pitfalls:
+      - 'Eine Endlosschleife als Folge zu erwarten. Das Problem ist der falsche Status.'
+  - question: 'Ein Formular soll seine Felder aus einer Server-Konfiguration bauen. Wie gehst du vor, und was kostet das?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Ich beschreibe jedes Feld als Datensatz mit Schlüssel, Typ, Beschriftung und Regeln, baue daraus per Funktion ein `FormGroup` und rendere das Template mit `@for` und `@switch` über den Typ. Wiederholbare Teile wie Gäste werden ein `FormArray`, eigene Eingaben bekommen einen ControlValueAccessor. Mit `computed()` entsteht das Formular neu, wenn die Konfiguration wechselt.
+    detail: |
+      Der Preis: Die Schlüssel kennt erst die Laufzeit, also prüft der Compiler weder Template noch `form.value`. Die Rendering-Logik ist eigener Code, den man testen muss. Wechselt die Konfiguration, gehen Eingaben verloren, wenn man das Formular neu baut.
+
+      Das lohnt sich, wenn sich Felder wirklich pro Mandant oder Produkt ändern. Für ein festes Formular mit drei Feldern ist ein normales Template einfacher und voll typisiert.
+    pitfalls:
+      - 'Jedes Formular generisch zu bauen, auch wenn die Felder feststehen.'
+      - '`[formControlName]` ohne eckige Klammern zu schreiben. Dann ist der Name der feste Text.'
+  - question: 'ControlValueAccessor oder FormValueControl: Was ist der Unterschied?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `ControlValueAccessor` ist der Vertrag für Reactive und Template-driven Forms: vier Methoden, Callbacks und ein Provider unter `NG_VALUE_ACCESSOR`. `FormValueControl` kommt aus Signal Forms, ist seit v22.0 stabil und braucht nur `value = model()`. Laut Migrationsguide funktioniert so ein Control auch mit Reactive Forms.
+    detail: |
+      Bei `FormValueControl` bindet die Direktive `FormField` den Wert und optionale Inputs wie `disabled` oder `errors` automatisch. Die Komponente hat keine Callbacks und keinen Provider. Der Migrationsguide warnt ausdrücklich davor, beide Interfaces in derselben Komponente zu implementieren.
+
+      In bestehenden Projekten mit Reactive Forms bleibt `ControlValueAccessor` der verbreitete Weg.
+    pitfalls:
+      - 'Beide Interfaces in einer Komponente zu kombinieren.'
+exercises:
+  - title: 'Fehler finden: No value accessor'
+    difficulty: Grundlagen
+    task: |
+      Beim Öffnen der Buchung wirft Angular `NG01203: No value accessor for form control name: 'naechte'`. Der Zähler implementiert alle vier Methoden. Was fehlt?
+    start:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-zaehler',
+          template: `…`,
+        })
+        export class Zaehler implements ControlValueAccessor {
+          // writeValue, registerOnChange, registerOnTouched,
+          // setDisabledState: alle vorhanden
+        }
+    goal: '`<app-zaehler formControlName="naechte" />` funktioniert ohne Fehler.'
+    hint: 'Das Interface allein sagt der Direktive nichts. Wie findet `formControlName` den Accessor?'
+    solution:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-zaehler',
+          template: `…`,
+          providers: [
+            { provide: NG_VALUE_ACCESSOR, useExisting: forwardRef(() => Zaehler), multi: true },
+          ],
+        })
+        export class Zaehler implements ControlValueAccessor {
+          // …
+        }
+    explanation: |
+      `implements` ist nur eine Prüfung beim Kompilieren. Zur Laufzeit fragt `formControlName` den Injector des eigenen Elements nach `NG_VALUE_ACCESSOR`. Erst der Provider stellt den Zähler dort bereit. `useExisting` verweist auf die vorhandene Instanz, `forwardRef` überbrückt, dass die Klasse im Decorator noch nicht definiert ist, und `multi: true` ist nötig, weil das Token eine Liste liefert. Ohne `multi: true` käme `NG01200`.
+  - title: 'Fehler finden: Gäste ohne Control'
+    difficulty: Fortgeschritten
+    task: |
+      Die Gästeliste wirft beim Rendern `Cannot find control with path: 'gaeste -> $index'`. Finde den Fehler.
+    start:
+      lang: html
+      code: |
+        <div formArrayName="gaeste">
+          @for (g of form().controls.gaeste.controls; track g) {
+            <input formControlName="$index" />
+          }
+        </div>
+    goal: 'Jedes Eingabefeld ist mit dem Control an seiner Position verbunden.'
+    hint: 'Was ist der Wert eines Attributs ohne eckige Klammern?'
+    solution:
+      lang: html
+      code: |
+        <div formArrayName="gaeste">
+          @for (g of form().controls.gaeste.controls; track g) {
+            <input [formControlName]="$index" />
+          }
+        </div>
+    explanation: |
+      Ohne eckige Klammern ist der Wert der feste Text `'$index'`. Das Array hat aber nur Positionen `0`, `1`, … und kein Control mit diesem Namen. Mit `[formControlName]` wertet Angular den Ausdruck aus und übergibt die Zahl. Die Fehlermeldung nennt darum den Pfad `gaeste -> $index`.
+  - title: 'Zähler reparieren: drei Fehler'
+    difficulty: Herausforderung
+    task: |
+      Der Zähler hat drei Fehler: Die Meldung „Pflichtfeld“ erscheint nie, nach `form.reset()` ist das Formular sofort `dirty`, und nach `patchValue({ naechte: 5 })` zeigt er weiter den alten Wert. Die Komponente nutzt OnPush (Standard seit v22). Repariere die Klasse.
+    start:
+      lang: ts
+      code: |
+        export class Zaehler implements ControlValueAccessor {
+          wert = 1;
+          private onChange: (v: number) => void = () => {};
+
+          writeValue(v: number | null) {
+            this.wert = v ?? 1;
+            this.onChange(this.wert);
+          }
+          registerOnChange(fn: (v: number) => void) { this.onChange = fn; }
+          registerOnTouched() {}
+
+          aendern(schritt: number) {
+            this.wert = Math.max(1, this.wert + schritt);
+            this.onChange(this.wert);
+          }
+        }
+    goal: '`touched` wird beim Verlassen `true`, `reset()` lässt das Formular `pristine`, und `patchValue()` ändert die Anzeige.'
+    hint: 'Welche Methode setzt `touched`? Wer darf `onChange` aufrufen? Und was bemerkt Angular bei OnPush?'
+    solution:
+      lang: ts
+      code: |
+        // im @Component: host: { '(focusout)': 'onTouched()' }
+        export class Zaehler implements ControlValueAccessor {
+          wert = signal(1);
+          private onChange: (v: number) => void = () => {};
+          protected onTouched: () => void = () => {};
+
+          writeValue(v: number | null) {
+            this.wert.set(v ?? 1);
+          }
+          registerOnChange(fn: (v: number) => void) { this.onChange = fn; }
+          registerOnTouched(fn: () => void) { this.onTouched = fn; }
+
+          aendern(schritt: number) {
+            this.wert.update((w) => Math.max(1, w + schritt));
+            this.onChange(this.wert());
+          }
+        }
+    explanation: |
+      - **touched:** Nur der Callback aus `registerOnTouched` setzt `touched`. Er wird jetzt gespeichert und bei `focusout` aufgerufen.
+      - **dirty nach reset:** `writeValue` ruft kein `onChange` mehr auf. Werte aus dem Code gelten so nicht als Eingabe.
+      - **alte Anzeige:** `writeValue` kommt von außen, nicht aus einem Template-Ereignis. Ein Signal, das das Template liest, markiert die Komponente bei jeder Änderung, auch mit OnPush.
+quiz:
+  - question: 'Das Formular ruft `form.reset()` auf. Welche Methode des Zählers läuft dabei?'
+    kind: Vorhersage
+    options:
+      - '`writeValue` mit dem Startwert'
+      - '`registerOnChange` erneut'
+      - '`onChange` mit dem Startwert'
+      - 'keine, reset() betrifft nur das Control'
+    answer: 0
+    explanation: '`reset()` setzt das Control auf `pristine` und `untouched` und ruft dann `setValue()`. Das schreibt über `writeValue` in die Komponente. `register…` läuft nur beim Verbinden. `onChange` ruft nur die Komponente selbst bei einer Eingabe auf.'
+  - question: 'Welche Methoden muss ein ControlValueAccessor haben?'
+    kind: Mehrfachauswahl
+    options:
+      - '`writeValue`'
+      - '`registerOnChange`'
+      - '`registerOnTouched`'
+      - '`setDisabledState`'
+    answer: [0, 1, 2]
+    explanation: '`setDisabledState` ist optional. Fehlt es, erfährt die Komponente nichts von `disable()`. Die anderen drei sind Pflicht.'
+  - question: '`writeValue` macht das Control dirty.'
+    kind: Richtig oder falsch
+    options: ['Richtig', 'Falsch']
+    answer: 1
+    explanation: 'Falsch. `dirty` setzt nur der Callback aus `registerOnChange`, `touched` nur der aus `registerOnTouched`. Ein Wert aus dem Code gilt nicht als Eingabe. Wer in `writeValue` selbst `onChange` aufruft, macht genau das kaputt.'
+  - question: 'Was ist falsch an diesem Provider?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        providers: [
+          { provide: NG_VALUE_ACCESSOR, useExisting: forwardRef(() => Zaehler) },
+        ],
+    options:
+      - '`multi: true` fehlt, Angular meldet NG01200'
+      - '`useClass` statt `useExisting` wäre nötig'
+      - '`forwardRef` ist hier verboten'
+      - 'nichts, der Provider ist korrekt'
+    answer: 0
+    explanation: '`NG_VALUE_ACCESSOR` ist ein Multi-Token, die Direktive erwartet eine Liste. Ohne `multi: true` ist es keine, und Angular meldet im Dev-Modus `NG01200`. `useClass` würde eine zweite Instanz bauen statt die vorhandene Komponente zu nutzen, `forwardRef` ist gerade richtig.'
+  - question: 'Welchen Wert hat `gaeste.value` am Ende?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        const gaeste = new FormArray([new FormControl('Ana')]);
+        gaeste.push(new FormControl('Ben'));
+        gaeste.push(new FormControl('Cem'));
+        gaeste.removeAt(0);
+    options:
+      - "`['Ben', 'Cem']`"
+      - "`['Ana', 'Ben']`"
+      - "`['', 'Ben', 'Cem']`"
+      - "`{ 1: 'Ben', 2: 'Cem' }`"
+    answer: 0
+    explanation: '`removeAt(0)` entfernt den ersten Eintrag, die anderen rücken nach vorn. Ein `FormArray` hat keine festen Schlüssel, nur Positionen, darum ist der Wert wieder ein lückenloses Array.'
+  - question: 'Der Zähler speichert den Wert in einem normalen Feld (`wert = 1`) und nutzt OnPush. Was zeigt er nach `form.patchValue({ naechte: 5 })`?'
+    kind: Vorhersage
+    options:
+      - 'weiter den alten Wert'
+      - '5'
+      - 'einen Fehler in der Konsole'
+      - '5, aber erst nach einem Klick irgendwo auf der Seite'
+    answer: 0
+    explanation: '`writeValue` setzt das Feld zwar auf 5, aber das Formular ruft es von außen auf. Ein normales Feld meldet Angular nichts, und mit OnPush prüft Angular den Zähler nicht. Ein Klick irgendwo anders markiert nur die Komponente, in deren Template er passiert. Mit einem Signal aktualisiert sich die Anzeige sofort.'
+sources:
+  - { title: 'Angular: ControlValueAccessor (API)', url: 'https://angular.dev/api/forms/ControlValueAccessor' }
+  - { title: 'Angular: NG_VALUE_ACCESSOR (API)', url: 'https://angular.dev/api/forms/NG_VALUE_ACCESSOR' }
+  - { title: 'Angular: DefaultValueAccessor (API)', url: 'https://angular.dev/api/forms/DefaultValueAccessor' }
+  - { title: 'Angular: FormArray (API)', url: 'https://angular.dev/api/forms/FormArray' }
+  - { title: 'Angular: ReactiveFormsModule (API, callSetDisabledState)', url: 'https://angular.dev/api/forms/ReactiveFormsModule' }
+  - { title: 'Angular: Reactive forms (FormArray, Zoneless)', url: 'https://angular.dev/guide/forms/reactive-forms' }
+  - { title: 'Angular: Building dynamic forms', url: 'https://angular.dev/guide/forms/dynamic-forms' }
+  - { title: 'Angular: NG01203 Missing value accessor', url: 'https://angular.dev/errors/NG01203' }
+  - { title: 'Angular: Signal Forms, custom controls', url: 'https://angular.dev/guide/forms/signals/custom-controls' }
+  - { title: 'Angular: FormValueControl (API)', url: 'https://angular.dev/api/forms/signals/FormValueControl' }
+  - { title: 'Angular: Signal Forms, Migration', url: 'https://angular.dev/guide/forms/signals/migration' }
+  - { title: 'Angular-Quelltext 22.3.x: forms/src/directives/shared.ts (setUpControlValueAccessor, selectValueAccessor)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/forms/src/directives/shared.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: forms/src/model/form_control.ts (setValue, reset)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/forms/src/model/form_control.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { CvaBrueckePlayground, DynamischesFormularPlayground } from '@/components/react/demos/angular/ControlValueAccessorPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Manche Formulare kennst du erst zur Laufzeit. Diese Lektion baut dafür ein Beispiel auf: das **Buchungsformular einer Ferienwohnung**. Jede Unterkunft stellt andere Zusatzfragen (Parkplatz, Strandkorb, Skipässe), die Zahl der Gäste ändert sich beim Ausfüllen, und die Zahl der Nächte wählt man mit einem eigenen Zähler statt mit einem Textfeld.
+
+Das sind zwei Probleme:
+
+- **Dynamische Felder:** Die Felder stehen nicht fest im Template, sondern kommen aus einer Konfiguration, oft vom Server.
+- **Eigene Eingabe-Komponenten:** Der Zähler ist eine Komponente, kein `<input>`. Das Formular weiß nicht, wie es ihren Wert liest und schreibt.
+
+**Wie ginge es ohne?** Du schreibst jedes mögliche Feld ins Template und blendest es mit `@if` ein, je nach Unterkunft. Bei jeder neuen Zusatzfrage änderst du Template, Formular und Tests, und das Template wächst mit jeder Unterkunft. Für den Zähler bleibt dir ohne Formular-Anbindung nur ein eigenes `model()`. Dann prüft aber kein Validator den Wert, und `reset()` erreicht ihn nicht.
+
+Die Grundlagen von `FormGroup`, `FormControl` und `FormBuilder` stehen in [Reactive Forms](/angular/reactive-forms/). Hier geht es darum, Formulare aus Daten zu bauen und eigene Controls anzuschließen.
+
+## Schritt 1: Felder aus einer Konfiguration
+
+Die Zusatzfragen beschreibst du als Daten. Jede Frage hat einen Schlüssel, eine Beschriftung und einen Typ:
+
+<div className="code-num">
+
+```ts
+export interface FeldConfig {
+  key: string;
+  label: string;
+  typ: 'text' | 'checkbox';
+  pflicht?: boolean;
+}
+
+// kommt später vom Server, hier fest
+export const STRAND: FeldConfig[] = [
+  { key: 'ankunft', label: 'Ankunftszeit', typ: 'text', pflicht: true },
+  { key: 'strandkorb', label: 'Strandkorb', typ: 'checkbox' },
+];
+```
+
+</div>
+
+Aus dieser Liste baut eine kleine Funktion ein `FormGroup`, ein Control pro Frage:
+
+<div className="code-num">
+
+```ts
+function toFormGroup(felder: FeldConfig[]): FormGroup {
+  const controls: Record<string, FormControl> = {};
+  for (const f of felder) {
+    const start = f.typ === 'checkbox' ? false : '';
+    const validator = f.pflicht ? Validators.required : null;
+    controls[f.key] = new FormControl(start, validator);
+  }
+  return new FormGroup(controls);
+}
+```
+
+</div>
+
+- **Zeile 2:** Die Schlüssel kennt erst die Laufzeit. Darum ist das Objekt nur ein `Record<string, FormControl>`, und der Compiler kann `form.value.ankunft` nicht prüfen.
+- **Zeile 4–6:** Startwert und Validator hängen am Typ und an `pflicht`. Hier entscheidet die Konfiguration, nicht das Template.
+
+Die Komponente bekommt die Liste als Input und leitet das Formular daraus ab:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-buchung',
+  imports: [ReactiveFormsModule],
+  templateUrl: './buchung.html',
+})
+export class Buchung {
+  felder = input.required<FeldConfig[]>();
+  form = computed(() => toFormGroup(this.felder()));
+}
+```
+
+</div>
+
+- **Zeile 8:** `computed()` baut ein neues `FormGroup`, sobald eine andere Liste kommt. Eingaben zur alten Unterkunft verschwinden dabei. Das ist hier gewollt: Neue Unterkunft, neue Fragen.
+
+Das Template läuft über die Liste und wählt pro Typ das passende Element:
+
+<div className="code-num">
+
+```html
+<form [formGroup]="form()">
+  @for (f of felder(); track f.key) {
+    <label>
+      {{ f.label }}
+      @switch (f.typ) {
+        @case ('text') { <input [formControlName]="f.key" /> }
+        @case ('checkbox') { <input type="checkbox" [formControlName]="f.key" /> }
+      }
+    </label>
+  }
+</form>
+```
+
+</div>
+
+- **Zeile 2:** `track f.key`: Der Schlüssel ist eindeutig und stabil.
+- **Zeile 6–7:** `[formControlName]` mit eckigen Klammern, weil der Name ein Ausdruck ist. Der Wert muss zu einem Schlüssel aus `toFormGroup` passen, sonst meldet Angular zur Laufzeit, dass es kein Control findet.
+
+## Schritt 2: Gäste als FormArray
+
+Die Zahl der Gäste steht nicht fest. Für eine Liste gleichartiger Controls ohne eigene Namen gibt es `FormArray` (**stabil**). Das Formular bekommt zwei feste Teile dazu, `extras` für die Zusatzfragen und `gaeste`:
+
+<div className="code-num">
+
+```ts
+const gast = () => new FormControl('', { nonNullable: true });
+
+export class Buchung {
+  felder = input.required<FeldConfig[]>();
+  form = computed(() => new FormGroup({
+    extras: toFormGroup(this.felder()),
+    gaeste: new FormArray([gast()]), // neu
+  }));
+
+  gastHinzu() { this.form().controls.gaeste.push(gast()); }
+  gastWeg(i: number) { this.form().controls.gaeste.removeAt(i); }
+}
+```
+
+</div>
+
+- **Zeile 7:** Das Array startet mit einem Gast. Sein Typ ist `FormArray<FormControl<string>>`, `controls.gaeste` braucht darum keinen Cast.
+- **Zeile 10–11:** `push()` hängt ein Control an, `removeAt(i)` entfernt eines. Wert und Gültigkeit des ganzen Formulars rechnet Angular danach neu.
+
+Im Template haben die Einträge keine Namen, nur Positionen:
+
+<div className="code-num">
+
+```html
+<div formArrayName="gaeste">
+  @for (g of form().controls.gaeste.controls; track g) {
+    <input [formControlName]="$index" [attr.aria-label]="'Gast ' + ($index + 1)" />
+    <button type="button" (click)="gastWeg($index)">Entfernen</button>
+  }
+</div>
+<button type="button" (click)="gastHinzu()">Gast hinzufügen</button>
+```
+
+</div>
+
+- **Zeile 1:** `formArrayName` verbindet den Bereich mit dem Array im Formular.
+- **Zeile 2:** `track g` verfolgt das Control-Objekt. Entfernst du Gast 1, bleiben die Zeilen der anderen Gäste erhalten.
+- **Zeile 3:** Der Index ist der Name im Array. Die Beschriftung kommt per `aria-label`, weil es kein sichtbares Label gibt.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>FormGroup: feste Namen</span></p>
+
+```html
+<input formControlName="ankunft" />
+<!-- value: { ankunft: '18 Uhr' } -->
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>FormArray: Positionen</span></p>
+
+```html
+<input [formControlName]="$index" />
+<!-- value: ['Ana', 'Ben'] -->
+```
+
+</div>
+</div>
+
+Beide sind Container für Controls, und Werte, Gültigkeit und Status funktionieren gleich. Der Unterschied ist die Adresse: Eine Gruppe hat Schlüssel, die schon beim Schreiben feststehen. Ein Array hat Positionen, die sich beim Hinzufügen und Entfernen verschieben. Darum passt das Array für Listen und die Gruppe für Felder mit eigener Bedeutung.
+
+Probier im Modell aus, wie Konfiguration und Gäste den Formularwert verändern:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <DynamischesFormularPlayground />
+</div>
+
+## Schritt 3: Ein eigener Zähler im Formular
+
+Die Zahl der Nächte wählt man mit einem Zähler aus zwei Knöpfen. Der naheliegende Versuch:
+
+```html
+<app-zaehler formControlName="naechte" />
+```
+
+Zur Laufzeit wirft Angular einen Fehler (gekürzt):
+
+```text
+NG01203: No value accessor for form control name: 'naechte'
+```
+
+Die Direktive `formControlName` braucht auf dem Element einen **Value Accessor**: ein Objekt, das weiß, wie man den Wert ins Element schreibt und Änderungen zurückmeldet. Beim nativen `<input>` liefert Angular ihn mit, für deine Komponente nicht.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Angular bringt den Accessor mit</span></p>
+
+```html
+<input formControlName="ankunft" />
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>die Komponente ist ihr eigener Accessor</span></p>
+
+```html
+<app-zaehler formControlName="naechte" />
+```
+
+</div>
+</div>
+
+Links schreibt der eingebaute `DefaultValueAccessor` in `input.value` und hört auf das `input`-Ereignis. Rechts muss der Zähler dieselbe Aufgabe selbst übernehmen. Dafür implementiert er das Interface `ControlValueAccessor` (**stabil**) und meldet sich unter dem Token `NG_VALUE_ACCESSOR` (**stabil**) an:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-zaehler',
+  template: `
+    <button type="button" aria-label="Eine Nacht weniger"
+      (click)="aendern(-1)" [disabled]="gesperrt()">−</button>
+    <output>{{ wert() }}</output>
+    <button type="button" aria-label="Eine Nacht mehr"
+      (click)="aendern(1)" [disabled]="gesperrt()">+</button>
+  `,
+  host: { '(focusout)': 'onTouched()' },
+  providers: [
+    { provide: NG_VALUE_ACCESSOR, useExisting: forwardRef(() => Zaehler), multi: true },
+  ],
+})
+```
+
+</div>
+
+- **Zeile 10:** Verlässt der Fokus den Zähler, meldet er „berührt“. `focusout` steigt von den Knöpfen zum Host auf.
+- **Zeile 12:** Die Komponente stellt sich selbst unter dem Token bereit. `useExisting` verweist auf genau diese Instanz, `forwardRef` braucht es, weil die Klasse an dieser Stelle noch nicht definiert ist. Beides erklärt [Provider-Arten](/angular/provider-arten/).
+
+Die Klasse dazu:
+
+<div className="code-num">
+
+```ts
+export class Zaehler implements ControlValueAccessor {
+  wert = signal(1);
+  gesperrt = signal(false);
+  private onChange: (v: number) => void = () => {};
+  protected onTouched: () => void = () => {};
+
+  writeValue(v: number | null) { this.wert.set(v ?? 1); }
+  registerOnChange(fn: (v: number) => void) { this.onChange = fn; }
+  registerOnTouched(fn: () => void) { this.onTouched = fn; }
+  setDisabledState(d: boolean) { this.gesperrt.set(d); }
+
+  aendern(schritt: number) {
+    this.wert.update((w) => Math.max(1, w + schritt));
+    this.onChange(this.wert());
+  }
+}
+```
+
+</div>
+
+- **Zeile 4–5:** Platzhalter, bis das Formular seine Funktionen übergibt. Ohne sie würde ein Aufruf vorher abstürzen.
+- **Zeile 7:** `writeValue` schreibt einen Wert **vom Formular in die Komponente**, etwa bei `setValue()`. `null` kommt zum Beispiel nach `reset()` eines nullable Controls, darum der Fallback.
+- **Zeile 8–9:** Das Formular übergibt zwei Funktionen. Die Komponente merkt sie sich und ruft sie später auf.
+- **Zeile 10:** Optional. `disable()` am Control kommt hier an.
+- **Zeile 14:** Nur bei einer Eingabe des Nutzers meldet der Zähler den neuen Wert ans Formular.
+
+Jetzt funktioniert `<app-zaehler formControlName="naechte" />` wie ein natives Feld, mit Validatoren, `dirty`, `touched` und `reset()`.
+
+<Stufe nr={2} />
+
+## Was zwischen Formular und Zähler passiert
+
+Der Accessor ist eine Brücke mit zwei Richtungen. Laut Quelltext (`setUpControlValueAccessor`, Angular 22.3) ruft die Direktive beim Verbinden in dieser Reihenfolge auf:
+
+1. `writeValue(startwert)`
+2. `setDisabledState(disabled)`: Standard ist `'always'`, also auch bei `false`.
+3. `registerOnChange(fn)` und `registerOnTouched(fn)`
+
+Danach fließen Werte so:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 232" role="img" aria-labelledby="ngcva-bridge-title">
+    <title id="ngcva-bridge-title">Links das FormControl naechte, rechts der Zähler als ControlValueAccessor. Zwei Pfeile nach rechts: setValue im Code ruft writeValue auf, der Zähler setzt sein Signal. disable() ruft setDisabledState auf, der Zähler sperrt seine Knöpfe. Zwei Pfeile nach links: Ein Klick auf Plus ruft onChange auf, das Control bekommt den neuen Wert und wird dirty. Verlässt der Fokus den Zähler, ruft er onTouched auf, das Control wird touched.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="2" y="4" width="120" height="224" rx="10" fill="#ffffff" stroke="#1e1226" strokeWidth="1.4" />
+      <text x="12" y="24" fontSize="12" fontWeight="700">FormControl</text>
+      <text x="12" y="39" fontSize="10.5" fill="#4a3a55" fontFamily="ui-monospace, monospace">naechte</text>
+      <rect x="238" y="4" width="120" height="224" rx="10" fill="#ffffff" stroke="#1e1226" strokeWidth="1.4" />
+      <text x="248" y="24" fontSize="12" fontWeight="700">Zaehler</text>
+      <text x="248" y="39" fontSize="10.5" fill="#4a3a55">ControlValueAccessor</text>
+
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5">
+        <text x="12" y="70">setValue(4)</text>
+        <text x="248" y="70">wert.set(4)</text>
+        <text x="12" y="114">disable()</text>
+        <text x="248" y="114" textLength="104" lengthAdjust="spacingAndGlyphs">gesperrt.set(true)</text>
+        <text x="12" y="166" textLength="100" lengthAdjust="spacingAndGlyphs">value 3, dirty</text>
+        <text x="248" y="166">Klick auf +</text>
+        <text x="12" y="210">touched</text>
+        <text x="248" y="210">Fokus weg</text>
+      </g>
+
+      <path d="M126 74 L232 74" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#ngcva-a)" />
+      <path d="M126 118 L232 118" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#ngcva-a)" />
+      <path d="M234 170 L128 170" stroke="#0e5c4b" strokeWidth="1.6" markerEnd="url(#ngcva-a)" />
+      <path d="M234 214 L128 214" stroke="#0e5c4b" strokeWidth="1.6" markerEnd="url(#ngcva-a)" />
+
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5" fontWeight="700" textAnchor="middle">
+        <text x="180" y="68" fill="#a3104f">writeValue(4)</text>
+        <text x="180" y="112" fill="#a3104f" textLength="102" lengthAdjust="spacingAndGlyphs">setDisabledState</text>
+        <text x="180" y="164" fill="#0e5c4b">onChange(3)</text>
+        <text x="180" y="208" fill="#0e5c4b">onTouched()</text>
+      </g>
+      <text x="180" y="92" fontSize="10" fill="#4a3a55" textAnchor="middle">Code → Ansicht</text>
+      <text x="180" y="190" fontSize="10" fill="#4a3a55" textAnchor="middle">Nutzer → Formular</text>
+    </g>
+    <defs>
+      <marker id="ngcva-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Oben schreibt der Code in die Komponente, unten meldet die Komponente an das Formular.</figcaption>
+</figure>
+
+Zwei Details aus dem Quelltext erklären typische Fehler:
+
+- **Kein Kreislauf:** Ruft der Zähler `onChange(3)`, setzt das Control den Wert mit `emitModelToViewChange: false`. `writeValue` läuft dann **nicht** zurück in die Komponente.
+- **`dirty` und `touched` kommen nur über die Callbacks:** `onChange` macht das Control `dirty`, `onTouched` macht es `touched`. `writeValue` ändert keines von beiden. Ein Wert aus dem Code gilt also nicht als Eingabe.
+
+Im Modell kannst du die Aufrufe einzeln auslösen:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <CvaBrueckePlayground />
+</div>
+
+## Wie die Direktive den Accessor findet
+
+`formControlName`, `formControl` und `ngModel` fragen den Injector **ihres eigenen Elements** nach `NG_VALUE_ACCESSOR`. Das Token ist ein Multi-Token, das Ergebnis also ein Array. Laut Quelltext (`selectValueAccessor`) gewinnt ein eigener Accessor vor einem eingebauten, und der eingebaute vor dem `DefaultValueAccessor`.
+
+| Element | Accessor | Wert |
+|---|---|---|
+| `<input>`, `<textarea>` | `DefaultValueAccessor` | String |
+| `<input type="checkbox">` | `CheckboxControlValueAccessor` | Boolean |
+| `<input type="number">` | `NumberValueAccessor` | Zahl oder `null` |
+| `<select>` | `SelectControlValueAccessor` | Wert der Option |
+| `<app-zaehler>` | `Zaehler` selbst | was du festlegst |
+
+Fehlt `multi: true`, ist das Ergebnis kein Array, und Angular meldet im Dev-Modus `NG01200`. Fehlt der Provider ganz, kommt `NG01203` aus Schritt 3.
+
+<Stufe nr={3} />
+
+## Schritt 4: Der Zähler in der Konfiguration
+
+Die Berghütte fragt nach Skipässen. Dafür bekommt die Konfiguration einen dritten Typ, und das Template rendert den Zähler wie jedes andere Feld:
+
+```ts
+typ: 'text' | 'checkbox' | 'zaehler';   // in FeldConfig, neu: 'zaehler'
+const start = f.typ === 'checkbox' ? false
+  : f.typ === 'zaehler' ? 1 : '';       // in toFormGroup
+```
+
+```html
+@case ('zaehler') { <app-zaehler [formControlName]="f.key" /> }
+```
+
+Für `@switch` ist der Zähler ein Fall wie die anderen. `Zaehler` muss dafür in `imports` der Komponente `Buchung` stehen.
+
+Hier zahlt sich der Accessor aus: Die Formular-Logik kennt nur Controls. Ob dahinter ein `<input>` oder eine Komponente steht, entscheidet allein das Template.
+
+## Was wann passt
+
+| Lösung | Passt, wenn … | Preis |
+|---|---|---|
+| Feste Felder im Template | die Felder beim Schreiben feststehen | am einfachsten, voll typisiert |
+| Formular aus Konfiguration | Felder vom Server oder pro Mandant kommen | keine Typen für die Schlüssel, eigene Rendering-Logik |
+| `FormArray` | eine Liste gleichartiger Einträge wächst und schrumpft | Positionen statt Namen |
+| Komponente mit `model()` | sie nur Two-Way-Binding braucht, ohne Formular | keine Validatoren, kein `reset()` |
+| `ControlValueAccessor` | eine eigene Komponente in Reactive oder Template-driven Forms laufen soll | vier Methoden, Provider |
+
+Kein Overengineering: Hat das Formular drei feste Felder, schreib sie ins Template. Ein Konfigurationsformular lohnt sich erst, wenn sich die Felder wirklich ändern.
+
+## Typische Fehler
+
+### onTouched wird nie aufgerufen
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="registerOnTouched speichert nichts"
+  goodNote="Fokus weg: onTouched()"
+  bad={`registerOnTouched() {}`}
+  good={`host: { '(focusout)': 'onTouched()' },
+// …
+registerOnTouched(fn: () => void) { this.onTouched = fn; }`}
+/>
+
+**Warum falsch:** `touched` setzt nur der gespeicherte Callback. **Folge:** Zeigt das Template Fehler erst bei `touched`, erscheint „Pflichtfeld“ unter dem Zähler nie. **Warum die Korrektur geht:** Der Fokuswechsel ruft den Callback, das Control wird `touched`. Wie man Fehler zugänglich zeigt, steht in [Validatoren](/angular/forms-validierung/).
+
+### onChange in writeValue
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="meldet Code-Werte als Eingabe"
+  goodNote="nur anzeigen"
+  bad={`writeValue(v: number | null) {
+  this.wert.set(v ?? 1);
+  this.onChange(this.wert());
+}`}
+  good={`writeValue(v: number | null) {
+  this.wert.set(v ?? 1);
+}`}
+/>
+
+**Warum falsch:** `writeValue` meldet den Wert zurück, obwohl er vom Formular kam. **Folge:** `onChange` macht das Control `dirty`. Nach `reset()` ist das Formular sofort wieder `dirty`, denn `reset()` setzt erst `pristine` und ruft danach `setValue()`. `valueChanges` sendet außerdem doppelt. **Warum die Korrektur geht:** `writeValue` zeigt nur an, gemeldet wird nur bei echter Eingabe.
+
+### Der Wert in einem normalen Feld
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="patchValue() ändert die Anzeige nicht"
+  goodNote="Signal: Angular aktualisiert die Ansicht"
+  bad={`wert = 1;
+writeValue(v: number | null) { this.wert = v ?? 1; }`}
+  good={`wert = signal(1);
+writeValue(v: number | null) { this.wert.set(v ?? 1); }`}
+/>
+
+**Warum falsch:** `writeValue` ruft das Formular von außen auf, kein Template-Ereignis des Zählers. Ein normales Feld meldet Angular nichts. **Folge:** Mit OnPush, seit v22 der Standard, zeigt der Zähler nach `patchValue()` den alten Wert. **Warum die Korrektur geht:** Ein Signal, das das Template liest, markiert die Komponente bei jeder Änderung. Mehr in [Change Detection](/angular/change-detection/).
+
+<Deeper title="Zoneless: push() außerhalb eines Klicks">
+Ruft ein Klick-Handler im Template `push()` auf, aktualisiert Angular die Ansicht ohnehin. Laut Reactive-Forms-Guide plant eine Änderung am Formular-Modell selbst aber **keinen** Lauf der Change Detection. Fügst du Gäste außerhalb eines Template-Ereignisses hinzu, etwa nach einem Request, empfiehlt der Guide, `valueChanges` an `ChangeDetectorRef.markForCheck()` zu koppeln.
+</Deeper>
+
+<Stufe nr={4} />
+
+## Signal Forms: FormValueControl
+
+Mit Signal Forms (`@angular/forms/signals`, stabil seit v22) gibt es einen einfacheren Vertrag für eigene Controls: `FormValueControl` (**stabil, neu in v22.0**, geprüft Dezember 2026, Angular 22.3). Pflicht ist nur ein `value` als `model()`:
+
+```ts
+export class Zaehler implements FormValueControl<number> {
+  value = model(1);
+  disabled = input(false); // optional, bindet die Direktive FormField
+}
+```
+
+Statt vier Methoden und eines Providers reicht ein Model-Signal. Laut Migrationsguide funktioniert so ein Control auch unverändert mit `formControlName` in Reactive Forms. Implementiere aber nie `ControlValueAccessor` und `FormValueControl` in derselben Komponente, auch das sagt der Guide ausdrücklich. Wann Signal Forms passen, erklärt [Signal Forms](/angular/signal-forms/).

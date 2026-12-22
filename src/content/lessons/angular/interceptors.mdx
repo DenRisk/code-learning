@@ -1,0 +1,860 @@
+---
+title: Interceptors und HttpContext
+navTitle: Interceptors
+topic: angular
+group: http
+summary: 'Token, Ladebalken und 401-Behandlung an einer Stelle statt in jedem Service. Schritt für Schritt an einem Helpdesk: funktionale Interceptors mit HttpInterceptorFn und withInterceptors, Requests klonen, die Reihenfolge der Kette auf Hin- und Rückweg, Fehler zentral behandeln, ein Ladezähler mit finalize und Ausnahmen pro Request mit HttpContext und HttpContextToken. Dazu die klassischen Interceptor-Klassen mit withInterceptorsFromDi und Interceptors nur für einen Bereich. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [HttpInterceptorFn, withInterceptors, HttpContext, HttpContextToken, HttpErrorResponse, finalize, withInterceptorsFromDi]
+cheatsheet:
+  - 'Ein Interceptor ist eine Funktion vom Typ `HttpInterceptorFn`, die `HttpClient` bei jedem Request aufruft: `(req, next) => next(req)`. Registriert wird er mit `provideHttpClient(withInterceptors([...]))`.'
+  - 'Interview: Requests sind unveränderlich. Ändern heißt `req.clone({ setHeaders: ... })` und den Klon an `next()` geben. `req.headers.set()` allein ändert nichts, es gibt neue Header zurück.'
+  - 'Interview: Die Reihenfolge im Array ist die Reihenfolge der Kette. Der erste Interceptor sieht den Request zuerst und die Antwort zuletzt.'
+  - 'Die Kette läuft erst beim Abonnieren. Jedes neue Abo, auch durch `retry()`, schickt den Request erneut durch alle Interceptors.'
+  - '`inject()` geht nur im synchronen Teil des Interceptors. In Callbacks von `pipe()` wie `catchError` wirft es NG0203.'
+  - 'Fehler mit `throwError(() => err)` weitergeben, nicht mit `EMPTY` verschlucken. Ladezähler mit `finalize`, weil es bei Erfolg, Fehler und Abbruch läuft.'
+  - 'Interview: `HttpContext` trägt typisierte Infos pro Request zu den Interceptors, ohne Header. Das Token (`new HttpContextToken<boolean>(() => true)`) ist eine Konstante mit Standardwert.'
+  - 'Klassisch: Klassen mit `HttpInterceptor`, registriert über `HTTP_INTERCEPTORS` mit `multi: true` und `withInterceptorsFromDi()`. Die Doku rät zu funktionalen Interceptors.'
+notes:
+  - point: 'Ein **Interceptor** ist eine Funktion, die `HttpClient` bei **jedem** Request aufruft, auf dem Hinweg und auf dem Rückweg.'
+    explain: 'Er sitzt zwischen deinem Code und dem Server (Middleware). Typisch sind Token, Ladebalken, Logging und die Reaktion auf eine abgelaufene Sitzung. Die Services bleiben schlicht und wissen nichts davon.'
+    code:
+      lang: ts
+      code: |
+        export const logInterceptor: HttpInterceptorFn =
+          (req, next) => {
+            console.log(req.method, req.url);
+            return next(req);
+          };
+  - point: '`next(req)` reicht den Request weiter und gibt ein Observable zurück. Registriert wird mit `provideHttpClient(withInterceptors([...]))`.'
+    explain: '`next` ist der nächste Schritt der Kette: der nächste Interceptor oder das Backend. Ohne `next()` geht kein Request raus. `withInterceptors` ist **stabil**. `HttpClient` lässt sich seit v21 auch ohne `provideHttpClient()` injizieren, für Interceptors brauchst du es aber.'
+    code:
+      lang: ts
+      code: |
+        export const appConfig: ApplicationConfig = {
+          providers: [
+            provideHttpClient(
+              withInterceptors([logInterceptor]),
+            ),
+          ],
+        };
+  - point: 'Requests sind unveränderlich: Ändern heißt `req.clone({ setHeaders })`, und **der Klon** geht an `next()`.'
+    explain: '`clone()` baut eine Kopie mit den neuen Headern. `req.headers.set()` allein ändert nichts: Es gibt nur neue Header zurück, der Request geht ohne Token raus, und TypeScript meldet nichts. Für fremde Adressen bleibt der Request, wie er ist, sonst ginge dein Token an jede fremde API.'
+    code:
+      lang: ts
+      code: |
+        const token = inject(AuthService).token();
+        if (!token || !req.url.startsWith('/api/')) {
+          return next(req);
+        }
+        return next(req.clone({
+          setHeaders: { Authorization: `Bearer ${token}` },
+        }));
+  - point: 'Die Reihenfolge im Array ist die Reihenfolge der Kette. Der erste sieht den Request zuerst und die Antwort zuletzt.'
+    explain: 'Code vor `next()` läuft in Array-Reihenfolge, jeder sieht nur die Änderungen der vorderen. Operatoren an `next(req)` wie `tap`, `catchError` und `finalize` wirken auf die Antwort, der hinterste sieht sie zuerst. Ein Logger hinter `authInterceptor` sieht also den Header.'
+    code:
+      lang: text
+      code: |
+        withInterceptors([a, b])
+        Hinweg:   a → b → Backend
+        Rückweg:  Backend → b → a
+  - point: 'Die Kette läuft erst beim Abonnieren. Jedes weitere Abo, auch `retry()`, schickt den Request erneut durch alle Interceptors.'
+    explain: '`http.get()` baut nur ein Observable, erst `subscribe()`, `toSignal()` oder die `async`-Pipe starten es. Jede Wiederholung beginnt wieder mit dem unveränderten Original. Darum sollen Interceptors bei jedem Durchlauf dasselbe tun (idempotent). Den Body schützt Angular nicht vor tiefen Änderungen.'
+  - point: '`next()` liefert einen Strom von `HttpEvent`s. Für die fertige Antwort prüfst du `event.type === HttpEventType.Response`.'
+    explain: 'Im Strom stecken zum Beispiel `Sent` beim Absenden und am Ende `Response`. Ohne Prüfung würde `tap` für jedes Event laufen. Werte wie `start` leben in der Closure des einen Requests.'
+    code:
+      lang: ts
+      code: |
+        const start = performance.now();
+        return next(req).pipe(
+          tap((event) => {
+            if (event.type === HttpEventType.Response) {
+              console.log(event.status,
+                performance.now() - start);
+            }
+          }),
+        );
+  - point: '`inject()` gehört oben in den Interceptor. In Callbacks von `pipe()` wie `catchError` wirft es NG0203.'
+    explain: 'Angular ruft nur den synchronen Teil der Funktion im Injection Context auf. Der Callback läuft erst, wenn die Antwort kommt. Der Fehler zeigt sich oft spät, beim ersten echten 401.'
+    code:
+      lang: ts
+      code: |
+        const router = inject(Router); // oben
+        return next(req).pipe(catchError((err) => {
+          router.navigate(['/login']);
+          return throwError(() => err);
+        }));
+  - point: 'Fehler zentral behandeln, aber mit `throwError(() => err)` weitergeben, nicht mit `EMPTY` verschlucken.'
+    explain: 'Bei 401 meldet der Interceptor ab und schickt zum Login. Danach geht der Fehler weiter, damit die Komponente ihren eigenen Fehlerzustand zeigen kann. Mit `EMPTY` bekommt der Aufrufer weder Daten noch Fehler.'
+    code:
+      lang: ts
+      code: |
+        // auth, router: oben per inject()
+        catchError((err: unknown) => {
+          if (err instanceof HttpErrorResponse
+              && err.status === 401) {
+            auth.abmelden();
+            router.navigate(['/login']);
+          }
+          return throwError(() => err);
+        })
+  - point: 'Ein Ladebalken für alle Requests: ein **Zähler** im Service, hochzählen beim Start, herunterzählen in `finalize`.'
+    explain: 'Ein Zähler statt Boolean, weil mehrere Requests gleichzeitig laufen. `finalize` läuft bei Erfolg, Fehler und Abbruch, etwa durch `switchMap`, so bleibt der Zähler nie hängen. Mit `tap` auf `Response` bliebe er nach einem Fehler über 0.'
+    code:
+      lang: ts
+      code: |
+        const lade = inject(LadeService);
+        lade.aktiv.update((n) => n + 1);
+        return next(req).pipe(
+          finalize(() =>
+            lade.aktiv.update((n) => n - 1)),
+        );
+        // LadeService: laedt = computed(
+        //   () => this.aktiv() > 0)
+  - point: '`HttpContext` trägt typisierte Infos **pro Request** zu den Interceptors. Der Schlüssel ist ein `HttpContextToken` mit Standardwert.'
+    explain: 'Der Aufrufer setzt den Wert mit `new HttpContext().set(...)`, der Interceptor liest ihn mit `req.context.get(...)`, ohne Wert gilt der Standard. Das Token ist eine Konstante: Ein zweites `new HttpContextToken(...)` wäre ein anderer Schlüssel. Anders als ein Header bleibt der Kontext im Browser. Beide APIs sind **stabil**.'
+    code:
+      lang: ts
+      code: |
+        export const LADEBALKEN =
+          new HttpContextToken<boolean>(() => true);
+        // Interceptor:
+        if (!req.context.get(LADEBALKEN)) return next(req);
+        // Polling:
+        this.http.get('/api/tickets/neu', {
+          context: new HttpContext()
+            .set(LADEBALKEN, false),
+        });
+  - point: 'Klassisch: Klassen mit `HttpInterceptor` und `next.handle(req)`, registriert über `HTTP_INTERCEPTORS` (multi) und `withInterceptorsFromDi()`.'
+    explain: 'Laut Guide können Klassen dasselbe, ihre Reihenfolge folgt aber der Provider-Registrierung und ist in verschachtelter DI schwer vorherzusagen. Die API-Doku rät zu funktionalen Interceptors. Ohne `withInterceptorsFromDi()` ignoriert `provideHttpClient()` die Klassen.'
+    code:
+      lang: ts
+      code: |
+        @Injectable()
+        export class AuthInterceptor
+            implements HttpInterceptor {
+          intercept(req: HttpRequest<unknown>,
+              next: HttpHandler) {
+            return next.handle(req);
+          }
+        }
+
+        provideHttpClient(withInterceptorsFromDi()),
+        { provide: HTTP_INTERCEPTORS,
+          useClass: AuthInterceptor, multi: true },
+  - point: '`provideHttpClient()` an einer Route erzeugt ein eigenes `HttpClient` ohne die Interceptors aus `appConfig`.'
+    explain: 'Mit `withRequestsMadeViaParent()` (stabil, seit v19.0) laufen die Requests nach den eigenen Interceptors weiter durch das `HttpClient` der Eltern. Es lässt sich nicht mit `withFetch()` oder `withXhr()` im selben Aufruf kombinieren.'
+    code:
+      lang: ts
+      code: |
+        providers: [
+          provideHttpClient(
+            withInterceptors([auditInterceptor]),
+            withRequestsMadeViaParent(),
+          ),
+        ],
+terms:
+  - { term: 'Interceptor', definition: 'Eine Funktion, die `HttpClient` bei jedem Request aufruft. Sie kann den Request ändern, die Antwort auswerten oder selbst antworten (Middleware).' }
+  - { term: 'HttpInterceptorFn', definition: 'Der Typ eines funktionalen Interceptors: `(req, next) => Observable<HttpEvent>`. Läuft im Injection Context, darf also `inject()` nutzen.' }
+  - { term: 'next', definition: 'Der nächste Schritt der Kette (`HttpHandlerFn`): der nächste Interceptor oder das Backend, das den echten Request schickt.' }
+  - { term: 'HttpEvent', definition: 'Ein Ereignis im Strom, den `next()` liefert, zum Beispiel `Sent` beim Absenden und `Response` mit der fertigen Antwort.' }
+  - { term: 'HttpContext', definition: 'Eine typisierte Map an jedem Request für Infos an die Interceptors. Sie geht nicht an den Server.' }
+  - { term: 'HttpContextToken', definition: 'Der Schlüssel für einen Wert im `HttpContext`, mit einer Funktion für den Standardwert. Wird als Konstante angelegt.' }
+  - { term: 'idempotent', definition: 'Hier: Ein Interceptor tut bei jedem Durchlauf desselben Requests dasselbe, auch bei einer Wiederholung.' }
+related:
+  - angular/httpclient
+  - angular/api-schicht
+  - angular/auth
+  - angular/di-grundlagen
+  - angular/provider-arten
+  - angular/rxjs-fehler-cleanup
+  - angular/resource
+  - angular/http-router-tests
+interview:
+  - question: 'Was ist ein HTTP-Interceptor in Angular, und wofür setzt du ihn ein?'
+    level: leicht
+    kind: Definition
+    short: |
+      Eine Funktion, die `HttpClient` bei jedem Request aufruft, bevor er rausgeht, und deren Observable auch die Antwort sieht. Ich nutze sie für Dinge, die für alle Requests gleich sind: Auth-Header, Ladeanzeige, Logging, zentrale Reaktion auf 401. Registriert wird sie mit `provideHttpClient(withInterceptors([...]))`.
+    detail: |
+      Modern ist ein Interceptor eine `HttpInterceptorFn`: `(req, next) => Observable<HttpEvent>`. Er ändert den Request nur über `req.clone(...)` und reicht ihn mit `next()` weiter. Angular ruft ihn im Injection Context auf, darum funktioniert `inject()`.
+
+      Klassisch gibt es Klassen mit dem Interface `HttpInterceptor`, registriert über `HTTP_INTERCEPTORS` und `withInterceptorsFromDi()`. Laut Guide können sie dasselbe, die Doku rät aber zu Funktionen, weil die Reihenfolge der Klassen in verschachtelter DI schwer vorherzusagen ist.
+    pitfalls:
+      - 'Fachlogik wie das Umbauen von DTOs in einen Interceptor zu packen. Sie gehört in den API-Service.'
+      - 'Zu glauben, ein Interceptor laufe schon beim Aufruf von `http.get()`. Er läuft erst beim Abonnieren.'
+  - question: 'Was ist hier falsch?'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        export const fehlerInterceptor: HttpInterceptorFn = (req, next) =>
+          next(req).pipe(
+            catchError((err) => {
+              if (err.status === 401) inject(Router).navigate(['/login']);
+              return EMPTY;
+            }),
+          );
+    short: |
+      Zwei Fehler. `inject(Router)` steht im `catchError`-Callback, der läuft später außerhalb des Injection Context und wirft NG0203, genau beim ersten 401. Und `EMPTY` verschluckt jeden Fehler: Der Aufrufer bekommt weder Daten noch Fehler. Richtig: `inject()` vor `pipe()` und `return throwError(() => err)`.
+    detail: |
+      Angular ruft den Interceptor in `runInInjectionContext` auf. Das gilt nur für den synchronen Teil der Funktion, nicht für Callbacks, die erst beim Eintreffen der Antwort laufen.
+
+      `EMPTY` ist sofort fertig, ohne Wert. Eine Komponente mit `subscribe` sieht nur `complete`, mit `toSignal()` bleibt der Startwert stehen. Sie kann keinen Fehler anzeigen. Mit `throwError` reagiert der Interceptor zentral, und der Aufrufer behält trotzdem seinen Fehlerzustand.
+    pitfalls:
+      - 'Den Fehler nur zu loggen und `of(null)` zurückzugeben. Dann rechnet der Aufrufer mit `null` als echten Daten.'
+  - question: 'In welcher Reihenfolge laufen mehrere Interceptors, und wann ist das wichtig?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      In der Reihenfolge des Arrays in `withInterceptors`. Der erste sieht den Request zuerst, gibt ihn mit `next()` an den zweiten, der letzte an das Backend. Die Antwort läuft umgekehrt zurück, der erste sieht sie zuletzt. Wichtig ist das, wenn ein Interceptor das Ergebnis eines anderen braucht, etwa ein Logger, der den Auth-Header sehen soll.
+    detail: |
+      Jeder Interceptor sieht nur die Änderungen der Interceptors vor ihm. Operatoren, die er an `next(req)` hängt (`tap`, `catchError`, `finalize`), wirken auf die Antwort, und zwar nach denen der Interceptors hinter ihm.
+
+      Bei Klassen über `HTTP_INTERCEPTORS` gilt die Reihenfolge der Provider-Registrierung. Laut Guide ist sie in einer verschachtelten DI-Konfiguration schwer vorherzusagen.
+    pitfalls:
+      - 'Zu erwarten, dass die Antwort in derselben Reihenfolge zurückläuft wie der Request.'
+  - question: 'Ein Request soll keinen Ladebalken auslösen. Eigener Header oder HttpContext?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `HttpContext`. Ich lege ein `HttpContextToken<boolean>` mit Standardwert `true` an, der Aufrufer setzt es mit `new HttpContext().set(LADEBALKEN, false)`, der Interceptor liest es mit `req.context.get(...)`. Der Kontext bleibt im Browser und ist typisiert.
+    detail: |
+      Ein eigener Header geht an den Server, löst bei fremden Origins einen CORS-Preflight aus und müsste vom Interceptor wieder entfernt werden. Er ist nur ein String.
+
+      Das Token muss eine Konstante sein: Angular nutzt es als Schlüssel in einer Map, ein zweites `new HttpContextToken(...)` ist ein anderer Schlüssel. Der Kontext ist veränderlich und wird beim Klonen geteilt.
+    pitfalls:
+      - 'Das Token im Interceptor neu zu erzeugen. Dann liest er immer den Standardwert.'
+  - question: 'Wie würdest du einen Token-Refresh bei 401 in einem Interceptor aufbauen?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Im `catchError` des Interceptors: bei 401 einmal den Refresh-Request starten, danach mit `switchMap` den ursprünglichen Request mit dem neuen Token klonen und erneut an `next()` geben. Laufen mehrere Requests gleichzeitig in 401, sollen sie auf denselben Refresh warten. Den Refresh-Request selbst markiere ich mit einem `HttpContextToken`, damit er nicht wieder im Refresh landet. Scheitert der Refresh, melde ich ab.
+    detail: |
+      Das ist ein gängiger Aufbau, keine fertige Angular-API. Wichtig sind drei Dinge: `inject()` für den Auth-Service steht oben im Interceptor, nicht im Callback. Der Retry nutzt `next(klon)`, damit nur die Interceptors dahinter erneut laufen. Und der Refresh darf nicht endlos laufen, darum die Markierung per Kontext.
+
+      Wo der Token liegt und welche Risiken es gibt, gehört zur Authentifizierung. Bei Cookies statt Tokens entfällt das Anhängen ganz.
+    pitfalls:
+      - 'Für jeden 401 einen eigenen Refresh zu starten.'
+      - 'Den Refresh-Request durch denselben Interceptor laufen zu lassen, ohne ihn auszunehmen. Das kann eine Schleife ergeben.'
+exercises:
+  - title: 'Code vervollständigen: Sprache mitschicken'
+    task: |
+      Jeder Request soll den Header `Accept-Language: de` tragen. Ergänze die Lücke.
+    start:
+      lang: ts
+      code: |
+        export const spracheInterceptor: HttpInterceptorFn = (req, next) => {
+          return ___;
+        };
+    goal: 'Jeder Request kommt mit `Accept-Language: de` beim Server an.'
+    hint: 'Der Request ist unveränderlich. Welche Methode baut eine Kopie mit zusätzlichen Headern?'
+    solution:
+      lang: ts
+      code: |
+        export const spracheInterceptor: HttpInterceptorFn = (req, next) => {
+          return next(req.clone({ setHeaders: { 'Accept-Language': 'de' } }));
+        };
+    explanation: |
+      `clone()` baut einen neuen Request, `setHeaders` setzt darin den Header. Der Klon geht an `next()`. Würdest du nur `req.headers.set(...)` aufrufen, entstünden neue Header, die niemand nutzt. Registrieren nicht vergessen: `withInterceptors([..., spracheInterceptor])`.
+  - title: 'Fehler finden: Der Ladebalken bleibt stehen'
+    task: |
+      Nach einem Serverfehler oder wenn die Suche einen alten Request abbricht, verschwindet der Ladebalken nie wieder. Finde den Grund und korrigiere den Interceptor.
+    start:
+      lang: ts
+      code: |
+        export const ladeInterceptor: HttpInterceptorFn = (req, next) => {
+          const lade = inject(LadeService);
+          lade.aktiv.update((n) => n + 1);
+          return next(req).pipe(
+            tap((event) => {
+              if (event.type === HttpEventType.Response) {
+                lade.aktiv.update((n) => n - 1);
+              }
+            }),
+          );
+        };
+    goal: 'Der Zähler sinkt bei Erfolg, Fehler und Abbruch.'
+    hint: 'Kommt bei einem Fehler oder einem Abbruch überhaupt ein `Response`-Event an?'
+    solution:
+      lang: ts
+      code: |
+        export const ladeInterceptor: HttpInterceptorFn = (req, next) => {
+          const lade = inject(LadeService);
+          lade.aktiv.update((n) => n + 1);
+          return next(req).pipe(
+            finalize(() => lade.aktiv.update((n) => n - 1)),
+          );
+        };
+    explanation: |
+      `tap` sieht nur Werte. Bei einem Fehler kommt statt der Antwort ein Error, bei einem Abbruch durch `switchMap` gar nichts mehr. Der Zähler bleibt dann über 0, und `laedt()` bleibt `true`. `finalize` läuft bei Erfolg, Fehler und Abmelden, also genau einmal pro Request.
+  - title: 'Feature bauen: Login ohne alten Token'
+    task: |
+      Der Login-Request an `/api/login` soll keinen (vielleicht abgelaufenen) Token tragen. Lege ein `HttpContextToken` `OHNE_TOKEN` an, werte es im `authInterceptor` aus und setze es beim Login-Aufruf.
+    start:
+      lang: ts
+      code: |
+        export const authInterceptor: HttpInterceptorFn = (req, next) => {
+          const token = inject(AuthService).token();
+          if (!token || !req.url.startsWith('/api/')) return next(req);
+          return next(req.clone({ setHeaders: { Authorization: `Bearer ${token}` } }));
+        };
+
+        // auth.service.ts
+        login(daten: LoginDaten) {
+          return this.http.post<Sitzung>('/api/login', daten);
+        }
+    goal: 'Der Login geht ohne Authorization-Header raus, alle anderen `/api/`-Requests mit.'
+    hint: 'Welchen Standardwert braucht das Token, damit sich für alle anderen Requests nichts ändert?'
+    solution:
+      lang: ts
+      code: |
+        export const OHNE_TOKEN = new HttpContextToken<boolean>(() => false);
+
+        export const authInterceptor: HttpInterceptorFn = (req, next) => {
+          const token = inject(AuthService).token();
+          if (!token || !req.url.startsWith('/api/') || req.context.get(OHNE_TOKEN)) {
+            return next(req);
+          }
+          return next(req.clone({ setHeaders: { Authorization: `Bearer ${token}` } }));
+        };
+
+        // auth.service.ts
+        login(daten: LoginDaten) {
+          return this.http.post<Sitzung>('/api/login', daten, {
+            context: new HttpContext().set(OHNE_TOKEN, true),
+          });
+        }
+    explanation: |
+      Der Standardwert `false` sorgt dafür, dass alle anderen Requests weiter den Token bekommen. Nur der Login setzt `true`. Das Token ist eine exportierte Konstante, denn Service und Interceptor müssen denselben Schlüssel benutzen. Eine Prüfung der URL würde auch gehen, das Token macht die Ausnahme aber dort sichtbar, wo der Request entsteht.
+quiz:
+  - question: 'Was steht in der Konsole, wenn ein Request mit `withInterceptors([a, b])` erfolgreich endet?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        const a: HttpInterceptorFn = (req, next) => {
+          console.log('a hin');
+          return next(req).pipe(tap({ complete: () => console.log('a zurück') }));
+        };
+        const b: HttpInterceptorFn = (req, next) => {
+          console.log('b hin');
+          return next(req).pipe(tap({ complete: () => console.log('b zurück') }));
+        };
+    options:
+      - 'a hin, b hin, b zurück, a zurück'
+      - 'a hin, b hin, a zurück, b zurück'
+      - 'b hin, a hin, a zurück, b zurück'
+      - 'a hin, a zurück, b hin, b zurück'
+    answer: 0
+    explanation: |
+      Auf dem Hinweg gilt die Array-Reihenfolge: a ruft `next()`, das startet b. Die Antwort kommt vom Backend zuerst bei b an und dann bei a. Das Missverständnis hinter Antwort 2: Der Rückweg laufe in derselben Reihenfolge wie der Hinweg.
+  - question: 'Was schickt dieser Interceptor an den Server?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        export const authInterceptor: HttpInterceptorFn = (req, next) => {
+          const token = inject(AuthService).token();
+          req.headers.set('Authorization', `Bearer ${token}`);
+          return next(req);
+        };
+    options:
+      - 'Den Request ohne Authorization-Header'
+      - 'Den Request mit Authorization-Header'
+      - 'Nichts, TypeScript meldet einen Fehler'
+      - 'Nichts, Angular wirft zur Laufzeit einen Fehler'
+    answer: 0
+    explanation: |
+      `HttpHeaders` sind unveränderlich. `set()` gibt neue Header zurück, die hier verloren gehen, und `req` bleibt, wie es war. TypeScript sieht darin keinen Fehler, und Angular wirft auch keinen. Richtig ist `next(req.clone({ setHeaders: ... }))`.
+  - question: 'Ein Interceptor läuft, sobald `http.get()` aufgerufen wird, auch wenn niemand abonniert.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. `http.get()` baut nur ein Observable. Die Kette mit allen Interceptors startet erst beim Abonnieren, etwa durch `subscribe()`, `toSignal()` oder die `async`-Pipe. Jedes weitere Abo startet sie erneut.
+  - question: 'Der Polling-Request setzt `LADEBALKEN` auf `false`, der Ladebalken blitzt trotzdem auf. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        export const ladeInterceptor: HttpInterceptorFn = (req, next) => {
+          const LADEBALKEN = new HttpContextToken<boolean>(() => true);
+          if (!req.context.get(LADEBALKEN)) return next(req);
+          // … zählen
+        };
+    options:
+      - 'Das Token wird bei jedem Aufruf neu erzeugt und ist ein anderer Schlüssel als beim Aufrufer.'
+      - '`HttpContext` geht beim Klonen verloren.'
+      - 'Der Standardwert gilt immer, `set()` wird ignoriert.'
+      - '`get()` gibt bei Booleans immer `true` zurück.'
+    answer: 0
+    explanation: |
+      Tokens sind Schlüssel einer Map und werden als Objekte verglichen. Das neue Token kennt der Kontext nicht, also liefert `get()` den Standardwert `true`. Das Token muss eine gemeinsame, exportierte Konstante sein. Der Kontext geht beim Klonen übrigens nicht verloren, Klone teilen ihn.
+  - question: 'Wann läuft `finalize(() => lade.aktiv.update((n) => n - 1))` im Lade-Interceptor? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - 'Wenn die Antwort erfolgreich da ist'
+      - 'Wenn der Server mit einem Fehler antwortet'
+      - 'Wenn `switchMap` den Request abbricht'
+      - 'Schon beim Absenden, beim `Sent`-Event'
+    answer: [0, 1, 2]
+    explanation: |
+      `finalize` läuft, wenn das Observable endet, egal wie: fertig, Fehler oder Abmelden. Darum eignet es sich für einen Zähler. Beim `Sent`-Event läuft der Request noch, das ist nur ein Zwischenschritt im Strom.
+  - question: 'Die Route `admin` hat `providers: [provideHttpClient(withInterceptors([auditInterceptor]))]`. Läuft der `authInterceptor` aus `appConfig` für Requests aus dem Admin-Bereich?'
+    kind: Vorhersage
+    options:
+      - 'Nein, dort gibt es ein eigenes, unabhängiges HttpClient.'
+      - 'Ja, Interceptors werden immer von den Eltern geerbt.'
+      - 'Ja, aber erst nach dem auditInterceptor.'
+      - 'Nein, und auch der auditInterceptor läuft nicht.'
+    answer: 0
+    explanation: |
+      `provideHttpClient()` in einem Kind-Injector erzeugt standardmäßig ein unabhängiges `HttpClient`. Es nutzt nur seine eigenen Interceptors. Sollen die Requests danach auch durch die Interceptors der Eltern laufen, braucht es `withRequestsMadeViaParent()`. Dann wäre Antwort 3 richtig.
+sources:
+  - { title: 'Angular: Interceptors (Guide)', url: 'https://angular.dev/guide/http/interceptors' }
+  - { title: 'Angular: HttpInterceptorFn (API)', url: 'https://angular.dev/api/common/http/HttpInterceptorFn' }
+  - { title: 'Angular: withInterceptors (API)', url: 'https://angular.dev/api/common/http/withInterceptors' }
+  - { title: 'Angular: HttpContext (API)', url: 'https://angular.dev/api/common/http/HttpContext' }
+  - { title: 'Angular: HttpContextToken (API)', url: 'https://angular.dev/api/common/http/HttpContextToken' }
+  - { title: 'Angular: HttpRequest (API, clone)', url: 'https://angular.dev/api/common/http/HttpRequest' }
+  - { title: 'Angular: HttpInterceptor (API, klassisch)', url: 'https://angular.dev/api/common/http/HttpInterceptor' }
+  - { title: 'Angular: withInterceptorsFromDi (API)', url: 'https://angular.dev/api/common/http/withInterceptorsFromDi' }
+  - { title: 'Angular: withRequestsMadeViaParent (API)', url: 'https://angular.dev/api/common/http/withRequestsMadeViaParent' }
+  - { title: 'Angular-Quelltext 22.3.x: interceptor.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/common/http/src/interceptor.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: provider.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/common/http/src/provider.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: module.ts (HttpClientModule)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/common/http/src/module.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { KettePlayground, LadebalkenPlayground } from '@/components/react/demos/angular/InterceptorsPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Fast jeder Request einer echten App braucht dieselben Extras: einen Token im Header, einen Ladebalken und eine Reaktion, wenn die Sitzung abgelaufen ist. Ein **Interceptor** ist eine Funktion, die `HttpClient` bei **jedem** Request aufruft. Sie sitzt zwischen deinem Code und dem Server und sieht den Request auf dem Hinweg und die Antwort auf dem Rückweg. Man nennt so etwas auch Middleware.
+
+Das Beispiel dieser Lektion ist ein Helpdesk: Eine Ticketliste lädt `/api/tickets`, der Nutzer ist angemeldet, und alle 30 Sekunden fragt die App nach neuen Tickets. Wie du Requests schreibst, zeigt [HttpClient](/angular/httpclient/). Hier geht es um alles, was für alle Requests gleich ist.
+
+## Wie ginge es ohne?
+
+Jeder Service setzt den Header selbst:
+
+```ts
+export class TicketApi {
+  private http = inject(HttpClient);
+  private auth = inject(AuthService);
+
+  laden() {
+    const headers = { Authorization: `Bearer ${this.auth.token()}` };
+    return this.http.get<Ticket[]>('/api/tickets', { headers });
+  }
+}
+```
+
+Das tut weh, sobald es mehr Services gibt. Jeder wiederholt die Zeile, irgendwann vergisst einer sie, und Ladebalken und Fehlerbehandlung kommen noch dazu. Ein Interceptor erledigt das an **einer** Stelle, die Services bleiben schlicht.
+
+## Schritt 1: Ein Interceptor, der mitliest
+
+<div className="code-num">
+
+```ts
+// log.interceptor.ts
+import { HttpInterceptorFn } from '@angular/common/http';
+
+export const logInterceptor: HttpInterceptorFn = (req, next) => {
+  console.log(req.method, req.url);
+  return next(req);
+};
+```
+
+</div>
+
+- **Zeile 4:** Ein funktionaler Interceptor hat den Typ `HttpInterceptorFn`. Er bekommt den Request (`HttpRequest`) und `next`, den nächsten Schritt der Kette.
+- **Zeile 5:** Hier liest du den Request, bevor er losgeht.
+- **Zeile 6:** `next(req)` reicht den Request weiter, zum nächsten Interceptor oder zum Server. Es gibt ein Observable zurück, und das gibst du zurück. Ohne `next()` geht kein Request raus.
+
+Registriert wird der Interceptor einmal in der App-Konfiguration:
+
+<div className="code-num">
+
+```ts
+// app.config.ts
+export const appConfig: ApplicationConfig = {
+  providers: [
+    provideHttpClient(withInterceptors([logInterceptor])),
+  ],
+};
+```
+
+</div>
+
+- **Zeile 4:** `withInterceptors([...])` hängt die Funktionen an `HttpClient` an. Status: **stabil**, geprüft Dezember 2026, Angular 22.3. `HttpClient` lässt sich seit v21 auch ohne `provideHttpClient()` injizieren, für Interceptors brauchst du es aber ([Bootstrap](/angular/bootstrap-standalone/)).
+
+Ab jetzt läuft jeder Request von `TicketApi` durch `logInterceptor`, ohne dass der Service davon weiß.
+
+## Schritt 2: Den Token anhängen
+
+<div className="code-num">
+
+```ts
+export const authInterceptor: HttpInterceptorFn = (req, next) => {
+  const token = inject(AuthService).token();
+  if (!token || !req.url.startsWith('/api/')) return next(req);
+  const authReq = req.clone({
+    setHeaders: { Authorization: `Bearer ${token}` },
+  });
+  return next(authReq);
+};
+```
+
+</div>
+
+- **Zeile 2:** `inject()` funktioniert, weil Angular jeden Interceptor in einem [Injection Context](/angular/di-grundlagen/#der-injection-context) aufruft, dem des Injectors, der ihn registriert hat.
+- **Zeile 3:** Ohne Token oder für fremde Adressen bleibt der Request, wie er ist. Sonst ginge dein Token an jede fremde API, die die App aufruft.
+- **Zeile 4:** Ein `HttpRequest` ist unveränderlich (immutable). `clone()` baut eine Kopie, `setHeaders` setzt darin Header.
+- **Zeile 7:** Weiter geht der **Klon**, nicht das Original.
+
+Den Header kennst du aus dem Service. Neu ist nur der Ort:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>im Service</span></p>
+
+```ts
+this.http.get('/api/tickets', {
+  headers: { Authorization: t },
+});
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>im Interceptor</span></p>
+
+```ts
+next(req.clone({
+  setHeaders: { Authorization: t },
+}));
+```
+
+</div>
+</div>
+
+Beide schicken denselben Header. Im Service gilt er für einen Aufruf, und jeder Service muss daran denken. Im Interceptor gilt er für jeden Request, die Services enthalten nur noch Fachlogik. Wo der Token herkommt und warum `HttpClient` schon einen eingebauten XSRF-Schutz mitbringt, erklärt [Authentifizierung](/angular/auth/).
+
+<Stufe nr={2} />
+
+## Die Kette: hin und zurück
+
+Mehrere Interceptors bilden eine Kette in der Reihenfolge des Arrays. Jeder ruft mit `next()` den nächsten auf, der letzte das Backend, das den echten Request schickt. Die Antwort fließt denselben Weg zurück, also in umgekehrter Reihenfolge.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 300" role="img" aria-labelledby="ngic-kette-title">
+    <title id="ngic-kette-title">{"Kette mit withInterceptors([authInterceptor, ladeInterceptor, fehlerInterceptor]). Der Request läuft von TicketApi über 1 authInterceptor (setzt den Token im Klon), 2 ladeInterceptor (Zähler plus 1) und 3 fehlerInterceptor zum Backend. Die Antwort läuft umgekehrt zurück: fehlerInterceptor fängt 401 ab, ladeInterceptor zählt in finalize herunter, authInterceptor reicht weiter."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="70" y="4" width="220" height="44" rx="8" fill="#ffffff" stroke="#1e1226" strokeWidth="1.4" />
+      <text x="82" y="23" fontSize="12" fontWeight="700">{"TicketApi"}</text>
+      <text x="82" y="40" fontSize="10.5" fontFamily="ui-monospace, monospace">{"http.get('/api/tickets')"}</text>
+
+      <rect x="70" y="66" width="220" height="44" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="82" y="85" fontSize="12" fontWeight="700">{"1 authInterceptor"}</text>
+      <text x="82" y="102" fontSize="10.5">{"hin: Token in den Klon"}</text>
+
+      <rect x="70" y="128" width="220" height="44" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="82" y="147" fontSize="12" fontWeight="700">{"2 ladeInterceptor"}</text>
+      <text x="82" y="164" fontSize="10.5">{"hin: Zähler +1, zurück: finalize −1"}</text>
+
+      <rect x="70" y="190" width="220" height="44" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="82" y="209" fontSize="12" fontWeight="700">{"3 fehlerInterceptor"}</text>
+      <text x="82" y="226" fontSize="10.5">{"zurück: catchError, 401 → Login"}</text>
+
+      <rect x="70" y="252" width="220" height="44" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="82" y="271" fontSize="12" fontWeight="700">{"Backend"}</text>
+      <text x="82" y="288" fontSize="10.5">{"schickt den echten Request"}</text>
+
+      <g stroke="#4a3a55" strokeWidth="1.4">
+        <path d="M130 49 L130 64" markerEnd="url(#ngic-a1)" />
+        <path d="M130 111 L130 126" markerEnd="url(#ngic-a1)" />
+        <path d="M130 173 L130 188" markerEnd="url(#ngic-a1)" />
+        <path d="M130 235 L130 250" markerEnd="url(#ngic-a1)" />
+        <path d="M230 64 L230 49" markerEnd="url(#ngic-a1)" />
+        <path d="M230 126 L230 111" markerEnd="url(#ngic-a1)" />
+        <path d="M230 188 L230 173" markerEnd="url(#ngic-a1)" />
+        <path d="M230 250 L230 235" markerEnd="url(#ngic-a1)" />
+      </g>
+      <g fontSize="10" fill="#4a3a55">
+        <text x="64" y="160" textAnchor="end">{"Request"}</text>
+        <text x="64" y="173" textAnchor="end">{"↓"}</text>
+        <text x="296" y="160">{"Antwort"}</text>
+        <text x="296" y="173">{"↑"}</text>
+      </g>
+    </g>
+    <defs>
+      <marker id="ngic-a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Links der Hinweg, rechts der Rückweg. Wer zuerst im Array steht, sieht den Request zuerst und die Antwort zuletzt.</figcaption>
+</figure>
+
+- **Hinweg:** Code vor `next()` läuft in Array-Reihenfolge. Ein Interceptor sieht nur, was die vorderen schon geändert haben.
+- **Rückweg:** Operatoren, die ein Interceptor an `next(req)` hängt (`tap`, `catchError`, `finalize`), wirken auf die Antwort. Der hinterste sieht sie zuerst.
+- **Abkürzung:** Ein Interceptor darf `next()` weglassen und selbst antworten, etwa aus einem Cache mit `of(new HttpResponse({ body }))`. Die Interceptors dahinter und der Server sehen den Request dann nie.
+
+Probier aus, was die Reihenfolge für einen Log-Interceptor bedeutet:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <KettePlayground />
+</div>
+
+## Was zur Laufzeit passiert
+
+**Die Kette läuft erst beim Abonnieren.** `http.get()` baut nur ein Observable. Erst `subscribe()`, `toSignal()` oder die `async`-Pipe starten die Interceptors. Jedes weitere Abo, auch ein `retry()` in der Komponente, schickt den Request erneut durch die ganze Kette. Weil der Request unveränderlich ist, beginnt jede Wiederholung wieder mit dem Original. Der Guide nennt das idempotent: Ein Interceptor tut bei jedem Durchlauf dasselbe. Nur den Body schützt Angular nicht vor tiefen Änderungen.
+
+**`next()` liefert einen Strom von Events.** Nicht nur die Antwort kommt zurück, sondern mehrere `HttpEvent`s, zum Beispiel `Sent` beim Absenden und am Ende `Response`. Wer die Antwort auswerten will, prüft den Typ:
+
+<div className="code-num">
+
+```ts
+export const logInterceptor: HttpInterceptorFn = (req, next) => {
+  const start = performance.now();
+  return next(req).pipe(
+    tap((event) => {
+      if (event.type === HttpEventType.Response) {
+        console.log(req.url, event.status, performance.now() - start);
+      }
+    }),
+  );
+};
+```
+
+</div>
+
+- **Zeile 2:** `start` lebt in der Closure dieses einen Requests. So passt die Antwort zum richtigen Start.
+- **Zeile 5:** Ohne die Prüfung würde `tap` für jedes Event loggen, auch für `Sent`.
+
+**`inject()` nur am Anfang.** Angular ruft die Funktion selbst im Injection Context auf, aber nur den synchronen Teil. Callbacks in `pipe()` laufen später, wenn die Antwort kommt. Dort wirft `inject()` den Fehler NG0203. Darum stehen alle `inject()` oben in der Funktion.
+
+<Stufe nr={3} />
+
+## Schritt 3: 401 an einer Stelle behandeln
+
+Läuft die Sitzung ab, antwortet der Server mit 401. Statt jede Komponente darauf vorzubereiten, schickt ein Interceptor den Nutzer zum Login:
+
+<div className="code-num">
+
+```ts
+export const fehlerInterceptor: HttpInterceptorFn = (req, next) => {
+  const router = inject(Router);
+  const auth = inject(AuthService);
+  return next(req).pipe(
+    catchError((err: unknown) => {
+      if (err instanceof HttpErrorResponse && err.status === 401) {
+        auth.abmelden();
+        router.navigate(['/login']);
+      }
+      return throwError(() => err);
+    }),
+  );
+};
+```
+
+</div>
+
+- **Zeile 2–3:** Beide `inject()` stehen vor `pipe()`. Im `catchError` gibt es keinen Injection Context mehr.
+- **Zeile 6:** Fehler von `HttpClient` sind `HttpErrorResponse`. Was Status 0 bedeutet, steht in [HttpClient](/angular/httpclient/).
+- **Zeile 10:** Der Fehler geht weiter an den Aufrufer. Die Ticketliste kann so trotzdem ihren eigenen Fehlerzustand zeigen.
+
+Die Konfiguration wächst: `withInterceptors([authInterceptor, ladeInterceptor, fehlerInterceptor])`. Den `ladeInterceptor` baust du jetzt.
+
+## Schritt 4: Ein Ladebalken für alle Requests
+
+<div className="code-num">
+
+```ts
+@Service()
+export class LadeService {
+  readonly aktiv = signal(0);
+  readonly laedt = computed(() => this.aktiv() > 0);
+}
+
+export const ladeInterceptor: HttpInterceptorFn = (req, next) => {
+  const lade = inject(LadeService);
+  lade.aktiv.update((n) => n + 1);
+  return next(req).pipe(
+    finalize(() => lade.aktiv.update((n) => n - 1)),
+  );
+};
+```
+
+</div>
+
+- **Zeile 3:** Ein Zähler statt `true`/`false`, denn oft laufen mehrere Requests gleichzeitig. Mit einem Boolean würde der erste fertige Request den Balken ausschalten.
+- **Zeile 9:** Hochzählen, sobald der Request startet, also beim Abonnieren.
+- **Zeile 11:** `finalize` läuft bei Erfolg, bei Fehler und beim Abbruch, etwa wenn `switchMap` einen alten Request verwirft. So bleibt der Zähler nie hängen ([finalize im Detail](/angular/rxjs-fehler-cleanup/#schritt-7-ladeanzeige-mit-finalize)).
+
+Die App-Shell zeigt den Balken mit `@if (lade.laedt())`. Weil `laedt` ein Signal ist, aktualisiert Angular die Anzeige von selbst.
+
+## Schritt 5: Ausnahmen mit HttpContext
+
+Die Abfrage nach neuen Tickets läuft alle 30 Sekunden. Der Balken soll dabei nicht jedes Mal aufblitzen. Der Interceptor braucht also eine Information **pro Request**. Dafür gibt es `HttpContext`:
+
+<div className="code-num">
+
+```ts
+// lade.interceptor.ts
+export const LADEBALKEN = new HttpContextToken<boolean>(() => true);
+
+export const ladeInterceptor: HttpInterceptorFn = (req, next) => {
+  if (!req.context.get(LADEBALKEN)) return next(req); // neu
+  // … zählen wie in Schritt 4
+};
+
+// ticket-api.ts
+neueTickets() {
+  return this.http.get<Ticket[]>('/api/tickets/neu', {
+    context: new HttpContext().set(LADEBALKEN, false),
+  });
+}
+```
+
+</div>
+
+- **Zeile 2:** Ein `HttpContextToken` ist ein typisierter Schlüssel. Die Funktion liefert den Standardwert, hier `true`: Alle Requests ohne eigenen Wert zeigen den Balken.
+- **Zeile 5:** `get()` gibt den gesetzten Wert zurück oder den Standardwert.
+- **Zeile 12:** Der Aufrufer setzt den Wert für diesen einen Request. `set()` gibt denselben Kontext zurück, du kannst mehrere `set()` verketten.
+
+Das Token ist eine Konstante. Angular vergleicht Tokens als Objekte, ein zweites `new HttpContextToken(...)` wäre ein anderer Schlüssel. `HttpContext` und `HttpContextToken` sind **stabil**.
+
+Warum kein eigener Header wie `X-Ohne-Ladebalken`? Ein Header geht an den Server, löst bei fremden Origins einen CORS-Preflight aus und ist nur ein String. Der Kontext bleibt im Browser und ist typisiert.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <LadebalkenPlayground />
+</div>
+
+## Interceptor oder Service?
+
+| Aufgabe | Wohin | Warum |
+|---|---|---|
+| Token, Sprache, Ladebalken, Logging | Interceptor | gleich für alle Requests |
+| 401: abmelden und zum Login | Interceptor | eine Stelle statt jeder Komponente |
+| „Ticket nicht gefunden“ anzeigen | Komponente oder Service | braucht fachlichen Kontext |
+| DTO in ein Modell umbauen | API-Service | gehört zum Endpunkt, siehe [API-Schicht](/angular/api-schicht/) |
+| `retry()` für einen GET | Service | nicht jeder Request darf wiederholt werden |
+
+Faustregel: In den Interceptor kommt Technik, die für alle Requests gleich ist. Fachlogik bleibt im Service, sonst passiert Wichtiges an einer Stelle, die beim Lesen des Service niemand sieht. Auch `httpResource()` nutzt `HttpClient`, die Interceptors gelten dort also genauso ([resource](/angular/resource/)).
+
+## Typische Fehler
+
+### Den Header ändern, ohne zu klonen
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="set() baut neue Header, das Ergebnis geht verloren"
+  goodNote="Klon mit Header weiterreichen"
+  bad={`req.headers.set('Authorization', 'Bearer ' + token);
+return next(req);`}
+  good={`return next(req.clone({
+  setHeaders: { Authorization: 'Bearer ' + token },
+}));`}
+/>
+
+**Warum falsch:** Auch `HttpHeaders` sind unveränderlich, `set()` gibt ein neues Objekt zurück. **Folge:** Der Request geht ohne Token raus, der Server antwortet mit 401, und TypeScript meldet nichts. **Warum die Korrektur geht:** `clone()` baut einen neuen Request mit dem Header, und genau der geht an `next()`.
+
+### Fehler verschlucken
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="EMPTY: der Aufrufer bekommt weder Daten noch Fehler"
+  goodNote="Fehler weitergeben"
+  bad={`catchError(() => EMPTY)`}
+  good={`catchError((err) => {
+  // zentral reagieren, z. B. bei 401
+  return throwError(() => err);
+})`}
+/>
+
+**Warum falsch:** `EMPTY` sendet nichts und ist sofort fertig. **Folge:** Die Ticketliste wartet auf Daten, die nie kommen. Sie sieht keinen Fehler und kann keinen Hinweis zeigen. **Warum die Korrektur geht:** `throwError` reicht den Fehler weiter, der Interceptor hat trotzdem zentral reagiert.
+
+### inject() im Callback
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="NG0203, aber erst beim ersten 401"
+  goodNote="inject() vor pipe()"
+  bad={`return next(req).pipe(catchError((err) => {
+  inject(Router).navigate(['/login']);
+  return throwError(() => err);
+}));`}
+  good={`const router = inject(Router);
+return next(req).pipe(catchError((err) => {
+  router.navigate(['/login']);
+  return throwError(() => err);
+}));`}
+/>
+
+**Warum falsch:** Der Callback läuft, wenn die Antwort kommt, außerhalb des Injection Context. **Folge:** NG0203, und zwar erst, wenn wirklich ein Fehler auftritt, also oft erst in Produktion. **Warum die Korrektur geht:** `inject()` läuft synchron beim Aufruf des Interceptors, der Callback nutzt nur noch die Variable.
+
+<Stufe nr={4} />
+
+## Klassisch: Interceptor-Klassen
+
+Ältere Apps nutzen Klassen, die das Interface `HttpInterceptor` umsetzen (stabil):
+
+<div className="code-num">
+
+```ts
+@Injectable()
+export class AuthInterceptor implements HttpInterceptor {
+  private auth = inject(AuthService);
+  intercept(req: HttpRequest<unknown>, next: HttpHandler) {
+    const authReq = req.clone({
+      setHeaders: { Authorization: `Bearer ${this.auth.token()}` },
+    });
+    return next.handle(authReq);
+  }
+}
+
+// app.config.ts
+providers: [
+  provideHttpClient(withInterceptorsFromDi()),
+  { provide: HTTP_INTERCEPTORS, useClass: AuthInterceptor, multi: true },
+],
+```
+
+</div>
+
+- **Zeile 8:** Statt `next(req)` heißt es `next.handle(req)`. Laut Guide können Klassen dasselbe wie Funktionen.
+- **Zeile 14:** Ohne `withInterceptorsFromDi()` ignoriert `provideHttpClient()` die Klassen. Mit dem deprecated `HttpClientModule` (seit v18) waren sie automatisch aktiv.
+- **Zeile 15:** Registriert über einen [Multi-Provider](/angular/provider-arten/#multi-true--viele-beiträge-ein-token). Die Reihenfolge folgt der Registrierung der Provider. In einer verschachtelten DI-Konfiguration ist sie laut Guide schwer vorherzusagen.
+
+`withInterceptorsFromDi()` zeigt keinen Status als deprecated. Die API-Doku rät aber, funktionale Interceptors zu bevorzugen, weil die Unterstützung für Klassen später auslaufen könnte. Beide Arten zusammen gehen auch: `provideHttpClient(withInterceptors([...]), withInterceptorsFromDi())`.
+
+## Interceptors nur für einen Bereich
+
+`provideHttpClient()` in den `providers` einer Route erzeugt dort ein **eigenes**, unabhängiges `HttpClient`. Die Interceptors aus `appConfig` gelten für dessen Requests dann nicht mehr. Mit `withRequestsMadeViaParent()` laufen die Requests nach den eigenen Interceptors weiter durch das `HttpClient` der Eltern:
+
+```ts
+{
+  path: 'admin',
+  providers: [
+    provideHttpClient(
+      withInterceptors([auditInterceptor]),
+      withRequestsMadeViaParent(),
+    ),
+  ],
+  loadChildren: () => import('./admin/admin.routes'),
+}
+```
+
+`withRequestsMadeViaParent()` ist **stabil**, seit v19.0, und lässt sich nicht mit `withFetch()` oder `withXhr()` im selben Aufruf kombinieren. Wie du Interceptors testest, zeigt [HTTP, Router, Forms und Mocks testen](/angular/http-router-tests/).

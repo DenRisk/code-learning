@@ -1,0 +1,772 @@
+---
+title: Router Events, Navigationsfehler, Scrollen und History
+navTitle: Navigationsablauf
+topic: angular
+group: routing
+summary: 'Eine Navigation ist kein Moment, sondern ein Ablauf mit Stationen und vier möglichen Enden. Am Beispiel eines Shops mit langer Produktliste: Ladeanzeige mit currentNavigation, Router-Events für Seitenaufrufe, Scroll-Position bei Zurück mit withInMemoryScrolling. Dann, was der Router dabei intern tut, Navigationsfehler mit withNavigationErrorHandler, ein sicherer Zurück-Button und navigate gegenüber navigateByUrl. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Router Events, withNavigationErrorHandler, withInMemoryScrolling, currentNavigation, navigateByUrl]
+cheatsheet:
+  - 'Jede Navigation läuft durch Stationen: `NavigationStart`, `RoutesRecognized`, `GuardsCheckStart/End`, `ResolveStart/End`. Sie endet mit genau einem von `NavigationEnd`, `NavigationCancel`, `NavigationError` oder `NavigationSkipped`.'
+  - 'Interview: Ladeanzeige mit `computed(() => !!router.currentNavigation())`. Das Signal ist `null`, sobald die Navigation vorbei ist, egal wie sie endet. Ein eigenes Flag, das nur bei `NavigationEnd` zurückspringt, hängt nach Abbruch und Fehler.'
+  - '`navigate()` und `navigateByUrl()` geben ein `Promise<boolean>`: `true` bei Erfolg, `false` bei Abbruch oder übersprungener Navigation. Bei einem Fehler wird es abgelehnt, außer mit `resolveNavigationPromiseOnError: true`.'
+  - '`withNavigationErrorHandler(fn)` fängt Fehler aus Guards, Resolvern und Lazy Loading zentral. Gibt `fn` einen `RedirectCommand` zurück, wird aus dem Fehler eine Umleitung: `NavigationCancel` statt `NavigationError`.'
+  - '`withInMemoryScrolling({ scrollPositionRestoration: ''enabled'' })`: Zurück stellt die alte Position wieder her, vorwärts geht es nach oben. Ohne Einstellung (`''disabled''`) scrollt der Router gar nicht. `anchorScrolling: ''enabled''` springt zum Fragment.'
+  - 'Interview: `navigate()` baut aus Befehlen einen `UrlTree` (relativ mit `relativeTo`, mit `queryParams`) und ruft dann `navigateByUrl()`. `navigateByUrl()` nimmt eine fertige URL und ist immer absolut. `routerLink` ruft intern `navigateByUrl()`.'
+  - 'Zurück-Button: `Location.back()` nur, wenn es in der App eine vorige Navigation gab (`lastSuccessfulNavigation()?.previousNavigation`). Sonst führt er bei einem geteilten Link aus der App hinaus.'
+notes:
+  - point: 'Eine Navigation ist ein Ablauf mit Stationen, und sie endet mit **genau einem** von vier Events.'
+    explain: 'Der Router sucht die Route, fragt Guards, lässt Resolver laden, tauscht Komponenten und schreibt die URL. Jede Station meldet er über `router.events`. Am Ende steht `NavigationEnd`, `NavigationCancel`, `NavigationError` oder `NavigationSkipped`.'
+    code:
+      lang: text
+      code: |
+        NavigationStart
+        RoutesRecognized
+        GuardsCheckStart … GuardsCheckEnd
+        ResolveStart … ResolveEnd
+        NavigationEnd     Erfolg
+        NavigationCancel  z. B. Guard gibt false
+        NavigationError   z. B. Resolver wirft
+        NavigationSkipped gleiche URL
+  - point: 'Eine Ladeanzeige liest `router.currentNavigation()`: Das Signal hält die laufende Navigation, sonst `null`.'
+    explain: 'Du setzt den Wert nie selbst. Der Router setzt ihn am Ende jeder Navigation auf `null`, auch nach Abbruch und Fehler. `currentNavigation` ist stabil und neu in v20.2.'
+    code:
+      lang: ts
+      code: |
+        export class App {
+          private router = inject(Router);
+          laedt = computed(
+            () => !!this.router.currentNavigation(),
+          );
+        }
+  - point: 'Ein Lade-Flag, das nur `NavigationEnd` zurücksetzt, hängt nach einem Abbruch oder Fehler für immer.'
+    explain: 'Lehnt ein Guard ab, kommt `NavigationCancel`, wirft ein Resolver, kommt `NavigationError`. Beide setzen das Flag nicht zurück. `currentNavigation()` hat dieses Problem nicht und braucht kein Abo.'
+    code:
+      lang: ts
+      code: |
+        // falsch: hängt bei Cancel und Error
+        if (e instanceof NavigationStart)
+          this.laedt.set(true);
+        if (e instanceof NavigationEnd)
+          this.laedt.set(false);
+  - point: 'Für Seitenaufrufe filterst du `router.events` auf `NavigationEnd` und liest `urlAfterRedirects`.'
+    explain: '`router.events` ist ein Observable mit Events aller Art. `filter` mit `instanceof` lässt nur `NavigationEnd` durch. `urlAfterRedirects` ist die Seite, die der Nutzer nach allen Weiterleitungen wirklich sieht. `takeUntilDestroyed()` beendet das Abo.'
+    code:
+      lang: ts
+      code: |
+        this.router.events
+          .pipe(
+            filter((e) => e instanceof NavigationEnd),
+            takeUntilDestroyed(),
+          )
+          .subscribe((e) =>
+            this.analyse.seitenaufruf(e.urlAfterRedirects),
+          );
+  - point: '`navigate()` gibt `true` bei Erfolg und `false` bei Abbruch oder Überspringen. Bei einem Fehler wird das Promise abgelehnt.'
+    explain: 'Die URL schreibt der Router standardmäßig erst nach Erfolg (`urlUpdateStrategy: ''deferred''`), bei Abbruch und Fehler bleibt die alte stehen. `code` am Event sagt den Grund, etwa `GuardRejected` oder `IgnoredSameUrlNavigation`. Mit `resolveNavigationPromiseOnError: true` löst das Promise bei Fehlern mit `false` auf.'
+    code:
+      lang: ts
+      code: |
+        try {
+          const ok = await this.router.navigate(['/kasse']);
+          if (ok) this.toast('Weiter zur Kasse');
+        } catch {
+          this.toast('Kasse konnte nicht geladen werden');
+        }
+  - point: '`withInMemoryScrolling` mit `''enabled''` stellt bei Zurück die Position wieder her und scrollt vorwärts nach oben.'
+    explain: 'Standard ist `''disabled''`: Der Router scrollt nicht, die Detailseite öffnet dann mitten auf der Seite. `''top''` scrollt immer nach oben, auch bei Zurück. `anchorScrolling: ''enabled''` springt zum Fragment, bei Zurück gilt stattdessen die gespeicherte Position.'
+    code:
+      lang: ts
+      code: |
+        provideRouter(
+          routes,
+          withInMemoryScrolling({
+            scrollPositionRestoration: 'enabled',
+            anchorScrolling: 'enabled',
+          }),
+        )
+  - point: 'Der Router speichert die Position bei `NavigationStart` und scrollt kurz nach `NavigationEnd`. Später geladene Daten verpasst er.'
+    explain: 'Bei Zurück (`popstate`) findet er die Position über `restoredState.navigationId`. Er wartet auf `setTimeout` und `requestAnimationFrame`, nicht auf HTTP-Daten der Komponente. Ist die Liste dann noch leer, landet Zurück oben. Abhilfe: Daten aus einem Service-Cache oder Resolver.'
+    code:
+      lang: ts
+      code: |
+        // Zurück landet oben: Daten kommen zu spät
+        produkte = httpResource<Produkt[]>(
+          () => '/api/produkte',
+        );
+
+        // beim Zurück sofort da
+        produkte = inject(ProduktKatalog).produkte;
+  - point: '`withNavigationErrorHandler()` behandelt Navigationsfehler zentral. Ein `RedirectCommand` macht daraus eine Umleitung.'
+    explain: 'Der Handler bekommt das `NavigationError`-Event und läuft im Injection Context. Gibt er einen `RedirectCommand` zurück, sendet der Router `NavigationCancel` mit dem Code `Redirect` statt `NavigationError`. Andere Rückgabewerte ignoriert er. Ohne Handler gibt `routerLink` den Fehler an den `ErrorHandler`.'
+    code:
+      lang: ts
+      code: |
+        withNavigationErrorHandler((e) => {
+          inject(FehlerLog).melden(e.error);
+          const router = inject(Router);
+          return new RedirectCommand(
+            router.parseUrl('/fehler'),
+          );
+        })
+  - point: 'Ein Zurück-Button ruft `location.back()` nur, wenn es in der App eine vorige Navigation gab.'
+    explain: 'Kommt der Nutzer über einen geteilten Link, ist `previousNavigation` `null`, und `back()` würde die App verlassen. Dann führt eine feste Route zur Liste. `back()` löst ein `popstate` aus, die Scroll-Position wird so wiederhergestellt.'
+    code:
+      lang: ts
+      code: |
+        zurueck() {
+          const vorher = this.router
+            .lastSuccessfulNavigation()?.previousNavigation;
+          if (vorher) this.location.back();
+          else this.router.navigateByUrl('/produkte');
+        }
+  - point: '`navigate()` baut aus Befehlen einen `UrlTree` und ruft dann `navigateByUrl()`. `navigateByUrl()` ist immer absolut.'
+    explain: 'Nur `navigate()` kennt `relativeTo`, `queryParams` und `queryParamsHandling`. Darum gilt `defaultQueryParamsHandling` nicht für `navigateByUrl()`. Auch `routerLink` ruft beim Klick `navigateByUrl()`. Beide Methoden geben ein `Promise<boolean>` zurück.'
+    code:
+      lang: ts
+      code: |
+        // relativ, Query zusammengeführt
+        router.navigate([], {
+          queryParams: { seite: 3 },
+          queryParamsHandling: 'merge',
+        });
+        // fertige URL, kein merge
+        router.navigateByUrl('/produkte?seite=3');
+  - point: 'Error Boundaries fangen Fehler **nach** der Navigation, beim Rendern der Komponente. Developer Preview seit v22.3.'
+    explain: 'Wirft die Komponente im Konstruktor, in `ngOnInit` oder im Template, zeigt das Outlet mit `withErrorBoundaries()` die `errorComponent` der Route. Fehler aus Guards und Resolvern bleiben Navigationsfehler und gehen an `withNavigationErrorHandler`.'
+    code:
+      lang: ts
+      code: |
+        {
+          path: 'produkte/:id',
+          component: ProduktDetail,
+          errorComponent: ProduktFehler,
+        }
+        // provideRouter(routes, withErrorBoundaries())
+terms:
+  - { term: 'Router Event', definition: 'Ein Objekt, das der Router über `router.events` (ein Observable) sendet, wenn eine Navigation eine Station erreicht, zum Beispiel `NavigationStart` oder `NavigationEnd`.' }
+  - { term: 'Navigation', definition: 'Ein Objekt für einen Navigationsversuch: `id`, Ziel-URL, `trigger` (`imperative`, `popstate`, `hashchange`), `extras` und `previousNavigation`. `router.currentNavigation()` liefert die laufende, sonst `null`.' }
+  - { term: 'NavigationCancel', definition: 'Ende einer Navigation, die absichtlich nicht stattfindet, etwa weil ein Guard `false` liefert oder eine neuere Navigation sie ablöst. `code` sagt, warum.' }
+  - { term: 'NavigationError', definition: 'Ende einer Navigation, die an einem unerwarteten Fehler scheitert, zum Beispiel ein Resolver, der wirft, oder keine passende Route.' }
+  - { term: 'RedirectCommand', definition: 'Ein Rückgabewert, der den Router umleitet: ein `UrlTree` als Ziel plus optionale Navigationsoptionen.' }
+  - { term: 'Scroll Restoration', definition: 'Das Wiederherstellen der Scroll-Position, wenn der Nutzer per Zurück-Taste zu einer Seite zurückkehrt.' }
+  - { term: 'popstate', definition: 'Browser-Ereignis bei Zurück und Vor in der History. Der Router startet darauf eine Navigation mit `trigger: ''popstate''`.' }
+related:
+  - angular/router-grundlagen
+  - angular/route-daten
+  - angular/guards-resolver
+  - angular/error-handling
+  - angular/signals-und-rxjs
+  - angular/http-router-tests
+  - accessibility/navigation-seitentitel
+interview:
+  - question: 'Welche Router-Events kommen bei einer erfolgreichen Navigation, und wie kann eine Navigation enden?'
+    level: leicht
+    kind: Definition
+    short: |
+      Der Reihe nach: `NavigationStart`, `RoutesRecognized`, `GuardsCheckStart`, `GuardsCheckEnd`, `ResolveStart`, `ResolveEnd` und zum Schluss `NavigationEnd`. Enden kann sie auf vier Arten: `NavigationEnd` bei Erfolg, `NavigationCancel` bei Abbruch, etwa durch einen Guard, `NavigationError` bei einem Fehler und `NavigationSkipped`, wenn der Router sie gar nicht erst startet, zum Beispiel bei gleicher URL.
+    detail: |
+      Dazu kommen Events für Sonderfälle: `RouteConfigLoadStart/End` beim Nachladen einer Routen-Konfiguration, `ChildActivationStart/End` und `ActivationStart/End` pro Route und `Scroll`, wenn `withInMemoryScrolling` aktiv ist.
+
+      Die URL schreibt der Router standardmäßig erst nach Erfolg (`urlUpdateStrategy: 'deferred'`). Bei `NavigationCancel` und `NavigationError` bleibt die alte Adresse stehen.
+    pitfalls:
+      - 'Zu glauben, jede Navigation ende mit `NavigationEnd`.'
+      - 'Zu erwarten, dass `NavigationSkipped` nach einem `NavigationStart` kommt. Die übersprungene Navigation startet gar nicht.'
+  - question: 'Was ist an dieser Ladeanzeige falsch?'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        laedt = signal(false);
+
+        constructor() {
+          inject(Router).events.pipe(takeUntilDestroyed())
+            .subscribe((e) => {
+              if (e instanceof NavigationStart) this.laedt.set(true);
+              if (e instanceof NavigationEnd) this.laedt.set(false);
+            });
+        }
+    short: |
+      Das Flag springt nur bei `NavigationEnd` zurück. Bricht ein Guard ab oder wirft ein Resolver, kommt `NavigationCancel` oder `NavigationError`, und die Ladeanzeige bleibt für immer stehen. Einfacher und richtig: `laedt = computed(() => !!router.currentNavigation())`. Das Signal ist nach jedem Ende `null`.
+    detail: |
+      Wer bei Events bleiben will, muss alle vier Enden behandeln. `NavigationSkipped` ist dabei harmlos, weil davor kein `NavigationStart` kommt. Mit `currentNavigation` gibt es diese Fehlerquelle nicht, und es braucht kein Abo und kein Aufräumen. Laut API ist das Signal `null`, sobald der Router nicht navigiert.
+    pitfalls:
+      - 'Nur den Erfolgsfall zu testen. Der Fehler zeigt sich erst, wenn ein Guard nein sagt.'
+  - question: 'navigate oder navigateByUrl: Was ist der Unterschied?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `navigate()` nimmt ein Array von Befehlen wie bei `routerLink`, kann mit `relativeTo` relativ rechnen und Query-Parameter mit `queryParamsHandling` zusammenführen. Daraus baut es einen `UrlTree` und ruft `navigateByUrl()`. `navigateByUrl()` nimmt eine fertige URL als String oder `UrlTree` und ist immer absolut. Beide geben ein `Promise<boolean>` zurück.
+    detail: |
+      Laut Quelltext (Angular 22.3) ist `navigate()` genau `navigateByUrl(createUrlTree(commands, extras), extras)`. Darum gilt `defaultQueryParamsHandling` aus `withRouterConfig` nur für `navigate()` und `routerLink`, nicht für `navigateByUrl()`. Die Verhaltensoptionen wie `replaceUrl`, `skipLocationChange`, `state` und `info` nehmen beide.
+    pitfalls:
+      - 'Zu glauben, `navigate([''detail''])` rechne ohne `relativeTo` relativ zur aktuellen Route.'
+  - question: 'Ein Resolver wirft. Was passiert, und wie behandelst du das zentral?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Die Navigation endet mit `NavigationError`, die URL bleibt die alte, und das Promise von `navigate()` wird abgelehnt. Zentral behandle ich das mit `withNavigationErrorHandler()`: Der Handler meldet den Fehler und gibt einen `RedirectCommand` auf eine Fehlerseite zurück. Dann sendet der Router `NavigationCancel` mit dem Code `Redirect` statt `NavigationError` und navigiert zur Fehlerseite.
+    detail: |
+      Der Handler läuft im Injection Context, `inject()` geht also. Andere Rückgabewerte als `RedirectCommand` ignoriert der Router. Ohne Handler fängt `routerLink` die Ablehnung ab und gibt sie an den `ErrorHandler` der Anwendung weiter (Quelltext 22.3). Bei eigenem `navigate()` ohne `catch` entsteht eine unbehandelte Promise-Ablehnung.
+
+      Fehler beim Rendern der Komponente sind etwas anderes: Sie entstehen nach der Navigation. Dafür gibt es seit v22.3 Error Boundaries im Router (Developer Preview).
+    pitfalls:
+      - 'Fehler aus Resolvern in jeder Komponente einzeln abzufangen.'
+      - '`resolveNavigationPromiseOnError: true` zu setzen und dann `false` nicht zu prüfen. Dann verschwindet der Fehler still.'
+  - question: 'Nach Zurück landet die Produktliste immer oben, obwohl scrollPositionRestoration auf enabled steht. Die Liste lädt ihre Daten per httpResource. Warum?'
+    level: schwer
+    kind: Debugging
+    short: |
+      Der Router stellt die Position kurz nach `NavigationEnd` wieder her. Dann ist die Liste noch leer, weil die Daten erst nach der Navigation laden. Die Seite ist zu kurz, die Position 1200 gibt es noch nicht. Lösung: die Daten vor dem Aktivieren haben (Resolver oder Cache im Service) oder das `Scroll`-Event selbst behandeln und nach dem Laden scrollen.
+    detail: |
+      Laut Quelltext (Angular 22.3) speichert der `RouterScroller` bei `NavigationStart` die aktuelle Position unter der ID der vorigen Navigation. Nach `NavigationEnd` wartet er auf `setTimeout` und `requestAnimationFrame` und sendet dann ein `Scroll`-Event mit der gespeicherten Position, wenn die Navigation per `popstate` kam. Asynchron geladene Daten sind dann oft noch nicht da.
+    pitfalls:
+      - 'Zu glauben, der Router warte auf Daten, die die Komponente selbst lädt.'
+exercises:
+  - title: 'Vorhersagen: Wie endet die Navigation?'
+    task: |
+      Die Seite zeigt `/produkte`. Ein Guard auf `produkte/:id` liefert `false`. Was steht in `ok`, welches Event beendet die Navigation, und welche URL zeigt der Browser danach?
+    start:
+      lang: ts
+      code: |
+        const ok = await this.router.navigate(['/produkte', 17]);
+    goal: 'Du nennst Promise-Wert, End-Event mit Code und URL und kannst sie begründen.'
+    hint: 'Ein Guard mit `false` ist kein Fehler, sondern ein gewollter Abbruch.'
+    solution:
+      lang: text
+      code: |
+        ok      false
+        Event   NavigationCancel, code GuardRejected
+        URL     /produkte (unverändert)
+    explanation: |
+      Ein Guard mit `false` bricht ab, er wirft nicht. Darum `NavigationCancel` mit `NavigationCancellationCode.GuardRejected`, und das Promise löst mit `false` auf, statt abgelehnt zu werden. Weil der Router die URL standardmäßig erst nach Erfolg schreibt (`urlUpdateStrategy: 'deferred'`), bleibt `/produkte` in der Adresszeile.
+  - title: 'Fehler finden: Die Ladeanzeige hängt'
+    task: |
+      Nach einem abgelehnten Login-Guard dreht sich die Ladeanzeige für immer. Finde den Fehler und ersetze die Lösung durch eine kürzere, die in allen Fällen stimmt.
+    start:
+      lang: ts
+      code: |
+        export class App {
+          laedt = signal(false);
+
+          constructor() {
+            inject(Router).events.pipe(takeUntilDestroyed())
+              .subscribe((e) => {
+                if (e instanceof NavigationStart) this.laedt.set(true);
+                if (e instanceof NavigationEnd) this.laedt.set(false);
+              });
+          }
+        }
+    goal: 'Die Anzeige verschwindet nach Erfolg, Abbruch und Fehler, ohne eigenes Abo.'
+    hint: 'Welche Events beenden eine Navigation außer `NavigationEnd`? Und welches Signal des Routers ist während einer Navigation gesetzt?'
+    solution:
+      lang: ts
+      code: |
+        export class App {
+          private router = inject(Router);
+          laedt = computed(() => !!this.router.currentNavigation());
+        }
+    explanation: |
+      Der Guard beendet die Navigation mit `NavigationCancel`, nicht mit `NavigationEnd`. Das Flag bleibt `true`. `currentNavigation()` hält die laufende Navigation und ist danach `null`, egal ob sie mit End, Cancel oder Error endet. `computed()` rechnet bei jeder Änderung neu, ein Abo und `takeUntilDestroyed()` braucht es nicht mehr.
+  - title: 'Vervollständigen: Fehlerseite statt Stillstand'
+    task: |
+      Wenn ein Resolver oder ein Lazy-Chunk scheitert, soll die App den Fehler an `FehlerLog.melden()` geben und auf `/fehler` umleiten. Ergänze die Router-Konfiguration.
+    start:
+      lang: ts
+      code: |
+        provideRouter(
+          routes,
+          withNavigationErrorHandler((e) => {
+            // ___
+          }),
+        )
+    goal: 'Der Fehler wird gemeldet, und der Router navigiert zu `/fehler`, ohne dass ein `NavigationError` gesendet wird.'
+    hint: 'Der Handler läuft im Injection Context. Welcher Rückgabewert macht aus einem Fehler eine Umleitung?'
+    solution:
+      lang: ts
+      code: |
+        provideRouter(
+          routes,
+          withNavigationErrorHandler((e) => {
+            inject(FehlerLog).melden(e.error);
+            const router = inject(Router);
+            return new RedirectCommand(router.parseUrl('/fehler'));
+          }),
+        )
+    explanation: |
+      `e` ist das `NavigationError`-Event, `e.error` der eigentliche Fehler. Weil der Handler im Injection Context läuft, funktioniert `inject()`. Gibt er einen `RedirectCommand` zurück, wertet der Router den Fehler wie eine Umleitung durch einen Guard: Er sendet `NavigationCancel` mit dem Code `Redirect` und startet die Navigation zu `/fehler`. Jeder andere Rückgabewert ändert nichts an der Fehlerbehandlung.
+quiz:
+  - question: 'In welcher Reihenfolge kommen diese Events bei einer erfolgreichen Navigation?'
+    kind: Reihenfolge
+    options:
+      - 'NavigationStart, RoutesRecognized, GuardsCheckStart, ResolveStart, NavigationEnd'
+      - 'NavigationStart, GuardsCheckStart, RoutesRecognized, ResolveStart, NavigationEnd'
+      - 'RoutesRecognized, NavigationStart, ResolveStart, GuardsCheckStart, NavigationEnd'
+      - 'NavigationStart, ResolveStart, GuardsCheckStart, RoutesRecognized, NavigationEnd'
+    answer: 0
+    explanation: |
+      Erst muss der Router wissen, welche Routen passen (`RoutesRecognized`), denn Guards und Resolver hängen an Routen. Guards laufen vor Resolvern, damit keine Daten für eine Seite laden, die man gar nicht betreten darf.
+  - question: 'Du rufst `router.navigate([''/produkte''])` auf, während `/produkte` schon angezeigt wird. Was passiert mit Standardeinstellungen?'
+    kind: Vorhersage
+    options:
+      - 'NavigationSkipped, das Promise liefert `false`'
+      - 'NavigationEnd, die Komponente wird neu erstellt'
+      - 'NavigationCancel mit GuardRejected'
+      - 'NavigationError, weil die URL gleich ist'
+    answer: 0
+    explanation: |
+      `onSameUrlNavigation` ist standardmäßig `'ignore'`. Der Router sendet `NavigationSkipped` mit dem Code `IgnoredSameUrlNavigation`, noch vor `NavigationStart`, und das Promise löst mit `false` auf. Es ist weder ein Abbruch durch einen Guard noch ein Fehler.
+  - question: 'Welche Aussagen über `withInMemoryScrolling({ scrollPositionRestoration: ''enabled'' })` stimmen? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - 'Bei Zurück stellt der Router die gespeicherte Position wieder her.'
+      - 'Bei einer normalen Navigation vorwärts scrollt er nach oben oder zum Anker.'
+      - 'Er wartet, bis alle HTTP-Daten der neuen Seite geladen sind.'
+      - 'Ohne das Feature scrollt der Router bei Navigationen nicht.'
+    answer: [0, 1, 3]
+    explanation: |
+      `'enabled'` stellt bei Zurück die Position wieder her und scrollt vorwärts nach oben oder zum Anker (zum Anker nur mit `anchorScrolling: 'enabled'`). Ohne das Feature gibt es keinen Router-Scroller. Auf Daten, die die Komponente selbst lädt, wartet er nicht: Er scrollt kurz nach `NavigationEnd`.
+  - question: 'Ein `withNavigationErrorHandler` gibt einen `RedirectCommand` zurück. Welches Event sendet der Router für die gescheiterte Navigation?'
+    kind: Vorhersage
+    options:
+      - 'NavigationError'
+      - 'NavigationCancel mit dem Code Redirect'
+      - 'NavigationEnd'
+      - 'NavigationSkipped'
+    answer: 1
+    explanation: |
+      Laut API wird der Fehler dann wie eine Umleitung durch einen Guard behandelt: kein `NavigationError`, sondern `NavigationCancel` mit `NavigationCancellationCode.Redirect`. Danach startet die Navigation zum neuen Ziel.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        // withRouterConfig({ defaultQueryParamsHandling: 'merge' })
+        // aktuelle URL: /produkte?kategorie=schuhe&seite=2
+        this.router.navigateByUrl('/produkte?seite=3');
+    options:
+      - 'Nichts, `kategorie` bleibt dank `merge` erhalten.'
+      - '`defaultQueryParamsHandling` gilt nicht für `navigateByUrl`, `kategorie` fällt weg.'
+      - '`navigateByUrl` darf keine Query-Parameter enthalten.'
+      - '`navigateByUrl` rechnet relativ und ergibt `/produkte/produkte?seite=3`.'
+    answer: 1
+    explanation: |
+      `navigateByUrl()` nimmt die URL so, wie sie ist. Die Einstellung wirkt laut API nur auf `createUrlTree()`, also auf `navigate()` und `routerLink`. Richtig wäre `navigate([], { queryParams: { seite: 3 }, queryParamsHandling: 'merge' })`.
+  - question: '`router.currentNavigation()` ist nach einer Navigation, die ein Guard abgebrochen hat, wieder `null`.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 0
+    explanation: |
+      Richtig. Das Signal hält nur die laufende Navigation und ist `null`, sobald der Router nicht mehr navigiert, egal wie die Navigation endete. Darum eignet es sich für Ladeanzeigen.
+sources:
+  - { title: 'Angular: Router lifecycle and events', url: 'https://angular.dev/guide/routing/lifecycle-and-events' }
+  - { title: 'Angular: Router (API, navigate, navigateByUrl, currentNavigation, lastSuccessfulNavigation)', url: 'https://angular.dev/api/router/Router' }
+  - { title: 'Angular: withNavigationErrorHandler (API)', url: 'https://angular.dev/api/router/withNavigationErrorHandler' }
+  - { title: 'Angular: withInMemoryScrolling (API)', url: 'https://angular.dev/api/router/withInMemoryScrolling' }
+  - { title: 'Angular: InMemoryScrollingOptions (API)', url: 'https://angular.dev/api/router/InMemoryScrollingOptions' }
+  - { title: 'Angular: RouterConfigOptions (API)', url: 'https://angular.dev/api/router/RouterConfigOptions' }
+  - { title: 'Angular: NavigationBehaviorOptions (API)', url: 'https://angular.dev/api/router/NavigationBehaviorOptions' }
+  - { title: 'Angular: NavigationCancellationCode (API)', url: 'https://angular.dev/api/router/NavigationCancellationCode' }
+  - { title: 'Angular: NavigationSkippedCode (API)', url: 'https://angular.dev/api/router/NavigationSkippedCode' }
+  - { title: 'Angular: Navigation (API)', url: 'https://angular.dev/api/router/Navigation' }
+  - { title: 'Angular: Location (API)', url: 'https://angular.dev/api/common/Location' }
+  - { title: 'Angular: ViewportScroller (API)', url: 'https://angular.dev/api/common/ViewportScroller' }
+  - { title: 'Angular: Error boundaries im Router', url: 'https://angular.dev/guide/routing/error-boundaries' }
+  - { title: 'Angular: withErrorBoundaries (API)', url: 'https://angular.dev/api/router/withErrorBoundaries' }
+  - { title: 'Angular-Quelltext 22.3.x: navigation_transition.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/router/src/navigation_transition.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: router_scroller.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/router/src/router_scroller.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: router.ts (navigate, navigateByUrl)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/router/src/router.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: router_link.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/router/src/directives/router_link.ts' }
+---
+
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import CodeCompare from '@/components/site/CodeCompare';
+import { NavigationEndePlayground, ScrollWiederherstellenPlayground } from '@/components/react/demos/angular/NavigationAblaufPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Ein Klick auf einen `routerLink` wirkt wie ein Moment. Für den Router ist es ein **Ablauf**: Route suchen, Guards fragen, Daten laden, Komponenten tauschen, URL schreiben. Das dauert manchmal eine Sekunde, und es kann unterwegs scheitern.
+
+Unser Beispiel ist ein **Shop**: eine lange Produktliste unter `/produkte` und eine Detailseite `/produkte/:id`, die lazy geladen wird und ihre Daten per Resolver holt. Ohne weitere Arbeit hat er drei Probleme:
+
+1. Nach dem Klick passiert eine Sekunde lang sichtbar nichts.
+2. Scheitert der Resolver, bleibt die Liste einfach stehen. Niemand erfährt davon.
+3. Mit der Zurück-Taste landet die Liste oben. Das Produkt, bei dem du warst, ist weg.
+
+Der Router meldet jede Station des Ablaufs und bietet Einstellungen für Fehler und Scrollen. Routen, Links und `navigate()` selbst erklärt [Router-Grundlagen](/angular/router-grundlagen/).
+
+## Schritt 1: Eine Ladeanzeige
+
+Der Router hat ein Signal `currentNavigation`. Es hält die laufende Navigation und ist `null`, wenn gerade keine läuft:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-root',
+  imports: [RouterOutlet],
+  template: `
+    @if (laedt()) { <div class="ladebalken">Lädt …</div> }
+    <router-outlet />
+  `,
+})
+export class App {
+  private router = inject(Router);
+  laedt = computed(() => !!this.router.currentNavigation());
+}
+```
+
+</div>
+
+- **Zeile 11:** `currentNavigation()` liefert ein `Navigation`-Objekt oder `null`. `!!` macht daraus `true` oder `false`. Status: **stabil**, neu in v20.2.
+- **Zeile 5:** Die Anzeige erscheint, solange der Router arbeitet, auch während Lazy-Chunk und Resolver laden.
+- **Was du nicht tust:** Du setzt den Wert nie selbst. Der Router setzt ihn am Ende jeder Navigation auf `null`, auch wenn sie abbricht oder scheitert.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>du setzt das Flag</span></p>
+
+```ts
+laedt = signal(false);
+async speichern() {
+  this.laedt.set(true);
+  try { await this.api.speichern(); }
+  finally { this.laedt.set(false); }
+}
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>der Router setzt es</span></p>
+
+```ts
+laedt = computed(
+  () => !!this.router.currentNavigation(),
+);
+```
+
+</div>
+</div>
+
+Links musst du an jedes Ende denken, darum steht das Zurücksetzen in `finally`. Rechts gibt es kein Ende, das du vergessen kannst: Der Router kennt alle.
+
+## Schritt 2: Seitenaufrufe mit Router-Events
+
+Der Shop soll jeden Seitenaufruf an ein Analyse-Tool melden. Dafür gibt es `router.events`, ein Observable mit einem Event pro Station:
+
+<div className="code-num">
+
+```ts
+export class App {
+  private router = inject(Router);
+  private analyse = inject(Analyse);
+  laedt = computed(() => !!this.router.currentNavigation());
+
+  constructor() {
+    this.router.events
+      .pipe(filter((e) => e instanceof NavigationEnd), takeUntilDestroyed())
+      .subscribe((e) => this.analyse.seitenaufruf(e.urlAfterRedirects)); // neu
+  }
+}
+```
+
+</div>
+
+- **Zeile 8:** `router.events` sendet Events aller Art. `filter` mit `instanceof` lässt nur `NavigationEnd` durch, TypeScript kennt danach den Typ. `takeUntilDestroyed()` beendet das Abo mit der Komponente.
+- **Zeile 9:** `urlAfterRedirects` ist die URL nach allen Weiterleitungen, also die Seite, die der Nutzer wirklich sieht.
+
+Die wichtigsten Events in ihrer Reihenfolge. Jede Navigation endet mit **genau einem** der vier rechten Kästen:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 304" role="img" aria-labelledby="ngna-ev-title">
+    <title id="ngna-ev-title">Ablauf einer Navigation von oben nach unten. Auslöser ist ein Klick, navigate oder die Zurück-Taste. Bei gleicher URL endet sie sofort mit NavigationSkipped. Sonst folgen NavigationStart, RoutesRecognized, GuardsCheckStart bis GuardsCheckEnd, wobei ein Guard mit false zu NavigationCancel führt, dann ResolveStart bis ResolveEnd, wobei ein Fehler zu NavigationError führt. Danach aktiviert der Router die Komponenten und schreibt die URL, dann kommt NavigationEnd und mit withInMemoryScrolling ein Scroll-Event.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="6" width="206" height="28" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="14" y="25" fontSize="11">Klick · navigate() · Zurück-Taste</text>
+      <g fontFamily="ui-monospace, monospace" fontSize="11">
+        <rect x="4" y="44" width="206" height="28" rx="8" fill="#ffffff" stroke="#1e1226" />
+        <text x="14" y="63">NavigationStart</text>
+        <rect x="4" y="82" width="206" height="28" rx="8" fill="#ffffff" stroke="#1e1226" />
+        <text x="14" y="101">RoutesRecognized</text>
+        <rect x="4" y="120" width="206" height="28" rx="8" fill="#ffffff" stroke="#1e1226" />
+        <text x="14" y="139">GuardsCheckStart … End</text>
+        <rect x="4" y="158" width="206" height="28" rx="8" fill="#ffffff" stroke="#1e1226" />
+        <text x="14" y="177">ResolveStart … End</text>
+      </g>
+      <rect x="4" y="196" width="206" height="28" rx="8" fill="#ffffff" stroke="#8c7799" strokeDasharray="3 2" />
+      <text x="14" y="215" fontSize="11">Komponenten tauschen, URL schreiben</text>
+      <rect x="4" y="234" width="206" height="28" rx="8" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.6" />
+      <text x="14" y="253" fontSize="11" fontFamily="ui-monospace, monospace" fontWeight="700">NavigationEnd</text>
+      <rect x="4" y="272" width="206" height="28" rx="8" fill="#ffffff" stroke="#8c7799" strokeDasharray="3 2" />
+      <text x="14" y="291" fontSize="11"><tspan fontFamily="ui-monospace, monospace">Scroll</tspan> (mit Scroll-Feature)</text>
+
+      <g stroke="#4a3a55" strokeWidth="1.3">
+        <path d="M60 34 V42" markerEnd="url(#ngna-a)" />
+        <path d="M60 72 V80" markerEnd="url(#ngna-a)" />
+        <path d="M60 110 V118" markerEnd="url(#ngna-a)" />
+        <path d="M60 148 V156" markerEnd="url(#ngna-a)" />
+        <path d="M60 186 V194" markerEnd="url(#ngna-a)" />
+        <path d="M60 224 V232" markerEnd="url(#ngna-a)" />
+        <path d="M60 262 V270" markerEnd="url(#ngna-a)" />
+        <path d="M210 20 H236" markerEnd="url(#ngna-a)" />
+        <path d="M210 134 H236" markerEnd="url(#ngna-a)" />
+        <path d="M210 172 H236" markerEnd="url(#ngna-a)" />
+      </g>
+
+      <rect x="238" y="4" width="118" height="32" rx="8" fill="#efeaf1" stroke="#4a3a55" strokeWidth="1.4" />
+      <text x="244" y="17" fontSize="9.5" fontFamily="ui-monospace, monospace" fontWeight="700">NavigationSkipped</text>
+      <text x="244" y="30" fontSize="9.5" fill="#4a3a55">gleiche URL</text>
+      <rect x="238" y="118" width="118" height="32" rx="8" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.4" />
+      <text x="244" y="131" fontSize="9.5" fontFamily="ui-monospace, monospace" fontWeight="700">NavigationCancel</text>
+      <text x="244" y="144" fontSize="9.5" fill="#a8380b">Guard gibt false</text>
+      <rect x="238" y="156" width="118" height="32" rx="8" fill="#fbe3ee" stroke="#c21366" strokeWidth="1.4" />
+      <text x="244" y="169" fontSize="9.5" fontFamily="ui-monospace, monospace" fontWeight="700">NavigationError</text>
+      <text x="244" y="182" fontSize="9.5" fill="#a8380b">Resolver wirft</text>
+      <text x="244" y="246" fontSize="10" fill="#0e5c4b" fontWeight="700">Erfolg</text>
+      <text x="244" y="260" fontSize="10" fill="#4a3a55">URL ist neu</text>
+    </g>
+    <defs>
+      <marker id="ngna-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Vereinfacht nach Guide und Quelltext (Angular 22.3). Ein Fehler kann auch an anderen Stationen auftreten, etwa wenn keine Route passt.</figcaption>
+</figure>
+
+## Schritt 3: Zurück zur richtigen Stelle
+
+Ohne Einstellung scrollt der Router bei einer Navigation gar nicht. Öffnest du Produkt 17 weit unten in der Liste, beginnt die Detailseite mitten im Text. Und Zurück landet irgendwo. Das ändert ein Router-Feature:
+
+<div className="code-num">
+
+```ts
+// app.config.ts
+provideRouter(
+  routes,
+  withInMemoryScrolling({
+    scrollPositionRestoration: 'enabled',
+    anchorScrolling: 'enabled',
+  }),
+)
+```
+
+</div>
+
+- **Zeile 5:** `'enabled'`: Bei Zurück stellt der Router die gespeicherte Position wieder her. Vorwärts scrollt er nach oben oder zum Anker. `'top'` scrollt immer nach oben, `'disabled'` (Standard) gar nicht. Laut API soll `'enabled'` künftig Standard werden.
+- **Zeile 6:** Steht ein Fragment in der URL (`/produkte/17#bewertungen`), scrollt der Router zum Element mit dieser `id`. Bei Zurück gilt stattdessen die gespeicherte Position.
+
+Status, geprüft Dezember 2026, Angular 22.3: `withInMemoryScrolling` ist **stabil**. Ein Link zu den Bewertungen auf derselben Seite:
+
+```html
+<a [routerLink]="[]" fragment="bewertungen">Bewertungen</a>
+```
+
+Scrollen allein reicht für Screenreader nicht. Wohin der Fokus nach einem Seitenwechsel gehört, erklärt [Navigation und Seitentitel](/accessibility/navigation-seitentitel/).
+
+<Stufe nr={2} />
+
+## Die Stationen einer Navigation
+
+| Event | Was gerade passiert |
+|---|---|
+| `NavigationStart` | Der Router beginnt. `navigationTrigger` sagt, ob Code (`imperative`) oder die History (`popstate`) sie ausgelöst hat. |
+| `RoutesRecognized` | Die passenden Routen und ihre Parameter stehen fest. |
+| `GuardsCheckStart/End` | Guards laufen. `GuardsCheckEnd` meldet in `shouldActivate`, ob es weitergeht. |
+| `ResolveStart/End` | Resolver laden Daten. |
+| `NavigationEnd` | Komponenten sind getauscht, die URL ist geschrieben. |
+
+Zwischen `ResolveEnd` und `NavigationEnd` lädt der Router den Code aus `loadComponent`, laut Quelltext also erst nach den Resolvern. Probier aus, wie weit eine Navigation in jedem Fall kommt:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <NavigationEndePlayground />
+</div>
+
+Achte auf die Zeile „Flag nur bei End“: Ein eigenes Lade-Flag, das nur `NavigationEnd` zurücksetzt, hängt bei Abbruch und Fehler. `currentNavigation()` ist in jedem Fall `null`.
+
+## Vier Enden und das Promise
+
+`navigate()` und `navigateByUrl()` geben ein `Promise<boolean>` zurück. Es passt zum Ende der Navigation:
+
+| Ende | Typischer Grund | `code` | Promise | URL |
+|---|---|---|---|---|
+| `NavigationEnd` | Erfolg | – | `true` | neu |
+| `NavigationCancel` | Guard gibt `false` | `GuardRejected` | `false` | alt |
+| | Guard leitet um | `Redirect` | – | danach das neue Ziel |
+| | neuere Navigation startet | `SupersededByNewNavigation` | `false` | alt |
+| `NavigationError` | Resolver wirft, Lazy-Chunk fehlt, keine Route passt | – | abgelehnt | alt |
+| `NavigationSkipped` | gleiche URL | `IgnoredSameUrlNavigation` | `false` | alt |
+
+Die alte URL bleibt, weil der Router sie standardmäßig erst nach Erfolg schreibt (`urlUpdateStrategy: 'deferred'`). Abbruch ist also normal und kein Fehler, nur `NavigationError` lehnt das Promise ab. Mit `withRouterConfig({ resolveNavigationPromiseOnError: true })` löst es stattdessen mit `false` auf.
+
+## Wie der Router scrollt
+
+Mit `withInMemoryScrolling` arbeitet ein `RouterScroller`. Laut Quelltext (Interna, Stand Angular 22.3):
+
+1. **Bei `NavigationStart`** speichert er die aktuelle Position, etwa `[0, 1200]`, unter der ID der letzten Navigation.
+2. **Kommt die Navigation per Zurück-Taste** (`popstate`), steht in `restoredState.navigationId` die ID des alten Eintrags. Darüber findet er die Position wieder.
+3. **Nach `NavigationEnd`** wartet er auf `setTimeout` und `requestAnimationFrame`, damit die neue Seite gerendert ist, und sendet ein `Scroll`-Event.
+4. **Dann scrollt er** über den `ViewportScroller`: zur gespeicherten Position, zum Anker oder nach oben.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ScrollWiederherstellenPlayground />
+</div>
+
+Vergleiche `'top'` und `'enabled'` beim Zurück: Beide scrollen vorwärts nach oben, nur `'enabled'` kehrt zu Produkt 17 zurück.
+
+<Stufe nr={3} />
+
+## Schritt 4: Navigationsfehler abfangen
+
+Bisher endet ein scheiternder Resolver mit `NavigationError`, und der Nutzer sieht weiter die Liste. Jetzt bekommt der Shop eine Fehlerseite:
+
+<div className="code-num">
+
+```ts
+provideRouter(
+  routes,
+  withInMemoryScrolling({ scrollPositionRestoration: 'enabled' }),
+  withNavigationErrorHandler((e) => {                   // neu
+    inject(FehlerLog).melden(e.error);
+    const router = inject(Router);
+    return new RedirectCommand(router.parseUrl('/fehler'));
+  }),
+)
+```
+
+</div>
+
+- **Zeile 4:** `e` ist das `NavigationError`-Event. Der Handler läuft im Injection Context, darum geht `inject()`. Status: **stabil**.
+- **Zeile 5:** `e.error` ist der eigentliche Fehler, hier für Logging.
+- **Zeile 7:** Ein `RedirectCommand` macht aus dem Fehler eine Umleitung, wie bei einem Guard. Der Router sendet dann **kein** `NavigationError`, sondern `NavigationCancel` mit dem Code `Redirect`, und navigiert zu `/fehler`. Andere Rückgabewerte ignoriert er.
+
+**Ohne Handler:** `routerLink` fängt das abgelehnte Promise ab und gibt den Fehler an den `ErrorHandler` der Anwendung (Quelltext 22.3). Rufst du selbst `navigate()` auf, lehnt das Promise ab. Ohne `catch` ist das eine unbehandelte Ablehnung. Den `ErrorHandler` selbst erklärt [Fehlerbehandlung](/angular/error-handling/).
+
+## Schritt 5: Ein Zurück-Button
+
+Die Detailseite bekommt einen Button „Zurück zur Liste“. Er soll sich wie die Zurück-Taste verhalten, damit die Scroll-Position stimmt. Kommt der Nutzer aber über einen geteilten Link, gibt es keine Liste davor:
+
+<div className="code-num">
+
+```ts
+export class ProduktDetail {
+  private router = inject(Router);
+  private location = inject(Location); // @angular/common
+
+  zurueck() {
+    const vorher = this.router.lastSuccessfulNavigation()?.previousNavigation;
+    if (vorher) {
+      this.location.back();
+    } else {
+      this.router.navigateByUrl('/produkte');
+    }
+  }
+}
+```
+
+</div>
+
+- **Zeile 6:** `lastSuccessfulNavigation()` ist die Navigation zu dieser Seite. `previousNavigation` ist die erfolgreiche davor, beim Einstieg per Link `null`.
+- **Zeile 8:** `location.back()` geht in der History zurück. Der Router bekommt ein `popstate` und stellt die Scroll-Position wieder her.
+- **Zeile 10:** Ohne Vorgänger würde `back()` die App verlassen. Darum hier eine feste Route.
+
+Laut API ist der Router der richtige Weg für Routenwechsel. `Location.go()` ändert nur die Adresse und ist kein Ersatz für `navigate()`.
+
+## navigate oder navigateByUrl?
+
+Wann du welche Methode nimmst, steht in [Router-Grundlagen](/angular/router-grundlagen/#links-navigate-relativ-oder-absolut). Hier der technische Unterschied:
+
+| Merkmal | `navigate(befehle, extras)` | `navigateByUrl(url, extras)` |
+|---|---|---|
+| Ziel | Array wie bei `routerLink` | fertige URL (String) oder `UrlTree` |
+| Relativ | mit `relativeTo` | nie |
+| Query-Parameter | `queryParams`, `queryParamsHandling` | stehen im String |
+| `defaultQueryParamsHandling` | gilt | gilt nicht |
+| Gemeinsam | `replaceUrl`, `skipLocationChange`, `state`, `info` | dieselben |
+
+Laut Quelltext ist `navigate()` nur eine Abkürzung: Sie baut mit `createUrlTree()` einen `UrlTree` und ruft `navigateByUrl()`. Auch `routerLink` ruft beim Klick `navigateByUrl()`.
+
+## Typische Fehler
+
+### Die Ladeanzeige hängt
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="nur NavigationEnd setzt zurück"
+  goodNote="null nach jedem Ende"
+  bad={`if (e instanceof NavigationStart) this.laedt.set(true);
+if (e instanceof NavigationEnd) this.laedt.set(false);`}
+  good={`laedt = computed(() => !!this.router.currentNavigation());`}
+/>
+
+**Warum falsch:** `NavigationCancel` und `NavigationError` setzen das Flag nicht zurück. **Folge:** Nach einem abgelehnten Guard dreht sich der Ladebalken für immer. **Warum die Korrektur geht:** Der Router setzt `currentNavigation` am Ende jeder Navigation auf `null`.
+
+### Scroll-Position mit nachgeladenen Daten
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Daten kommen nach dem Scroll-Event"
+  goodNote="Liste bleibt im Service, ist beim Zurück sofort da"
+  bad={`export class ProduktListe {
+  produkte = httpResource<Produkt[]>(() => '/api/produkte');
+}`}
+  good={`export class ProduktListe {
+  produkte = inject(ProduktKatalog).produkte; // einmal geladen, gecacht
+}`}
+/>
+
+**Warum falsch:** Der Router scrollt kurz nach `NavigationEnd`. Lädt die Liste erst danach, ist die Seite noch zu kurz für `y = 1200`. **Folge:** Trotz `'enabled'` landet Zurück oben. **Warum die Korrektur geht:** Sind die Daten beim Aktivieren schon da, etwa aus einem Service oder Resolver, rendert die Liste sofort in voller Länge.
+
+<Deeper title="Selbst scrollen, wenn die Daten da sind">
+Die API-Doku von `InMemoryScrollingOptions` zeigt den anderen Weg: das `Scroll`-Event selbst abonnieren, Daten laden und dann `viewportScroller.scrollToPosition(e.position)` aufrufen. `e.position` ist nur bei Zurück gesetzt. Das Feature muss aktiv sein, sonst kommen keine `Scroll`-Events. Mit `'disabled'` scrollt der Router dabei nicht selbst. Hast du einen festen Header, verschiebt `viewportScroller.setOffset([0, 64])` das Ziel beim Anker-Sprung.
+</Deeper>
+
+### Promise von navigate() ignoriert
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Fehler ist eine unbehandelte Ablehnung"
+  goodNote="Abbruch und Fehler getrennt behandelt"
+  bad={`this.router.navigate(['/kasse']);
+this.toast('Weiter zur Kasse');`}
+  good={`try {
+  const ok = await this.router.navigate(['/kasse']);
+  if (ok) this.toast('Weiter zur Kasse');
+} catch {
+  this.toast('Kasse konnte nicht geladen werden');
+}`}
+/>
+
+**Warum falsch:** Die Meldung erscheint, bevor die Navigation fertig ist, und auch, wenn ein Guard abbricht. **Folge:** Falsche Rückmeldung, und ein Fehler bleibt unbehandelt. **Warum die Korrektur geht:** `false` heißt Abbruch, eine Ablehnung heißt Fehler.
+
+<Stufe nr={4} />
+
+## Für Fortgeschrittene
+
+### Alle Events und Debugging
+
+Neben den Haupt-Events gibt es `RouteConfigLoadStart/End` (eine Routen-Konfiguration aus `loadChildren` lädt), `ChildActivationStart/End` und `ActivationStart/End` pro Route sowie `Scroll`. Laut Guide feuern die Start-Events der Aktivierung schon in der Guard-Phase. `provideRouter(routes, withDebugTracing())` schreibt alle Events in die Konsole, nur für die Entwicklung.
+
+### Error Boundaries: Fehler nach der Navigation
+
+`withNavigationErrorHandler` sieht nur Fehler **in** der Navigation. Wirft dagegen die Komponente selbst, etwa im Konstruktor, in `ngOnInit` oder im Template, gibt es seit v22.3 **Error Boundaries** (Status: **Developer Preview seit v22.3**). Mit `withErrorBoundaries()` zeigt das Outlet dann die `errorComponent` der Route statt der kaputten Komponente:
+
+```ts
+// provideRouter(routes, withErrorBoundaries())
+{ path: 'produkte/:id', component: ProduktDetail, errorComponent: ProduktFehler }
+```
+
+Fehler aus Guards und Resolvern behandeln Error Boundaries laut Guide nicht.
+
+### URL, History und Abbruch einstellen
+
+In `withRouterConfig({ … })`: `urlUpdateStrategy: 'eager'` schreibt die URL schon am Anfang, eine gescheiterte Navigation zeigt dann ihre Ziel-URL. `canceledNavigationResolution: 'computed'` springt nach einem Abbruch an die passende Stelle der History zurück, statt den aktuellen Eintrag zu ersetzen (Standard `'replace'`). Das betrifft vor allem Zurück-Navigationen, die ein `canDeactivate`-Guard abbricht, siehe [Guards und Resolver](/angular/guards-resolver/).

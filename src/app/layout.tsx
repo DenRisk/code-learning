@@ -28,8 +28,6 @@ const themeInit = `(() => {
   const dark = stored ? stored === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#1a0f22' : '#fbf3f1');
-  // Platz für „Weiter, wo du aufgehört hast“ auf der Startseite reservieren (siehe ResumeCard)
-  try { if (localStorage.getItem('cl-last-lesson-v1')) document.documentElement.dataset.resume = ''; } catch {}
 })();`;
 
 export default function RootLayout({ children }: { children: ReactNode }) {
@@ -58,10 +56,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <Link href="/" className="logo">
               code learning<span aria-hidden="true" className="text-accent">.</span>
             </Link>
-            <div className="ml-[clamp(24px,8vw,136px)] flex h-full items-center">
+            <div className="ml-[clamp(16px,5vw,96px)] flex h-full items-center">
               <HeaderNav />
             </div>
-            <div className="ml-auto flex items-center gap-1.5">
+            <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1.5 lg:pl-8">
               <SearchDialog entries={searchEntries} basePath={process.env.NEXT_PUBLIC_BASE_PATH ?? ''} />
               <span aria-hidden="true" className="mx-2 hidden h-8 w-px bg-line sm:block" />
               <ThemeToggle />

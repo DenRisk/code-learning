@@ -5,7 +5,7 @@ import { getLessons, lessonHref } from '@/lib/content';
 import { DAILY_COUNT, questionId } from '@/lib/daily-quiz';
 
 export const metadata: Metadata = {
-  title: 'Täglicher Wissenstest',
+  title: 'Daily Quiz',
   description: `Jeden Tag bis zu ${DAILY_COUNT} Fragen aus den Lektionen, die du schon gelesen hast.`,
 };
 
@@ -26,7 +26,7 @@ export default async function DailyQuizPage() {
     <main id="inhalt" tabIndex={-1} className="mx-auto max-w-[900px] px-[var(--gutter)] pt-12 pb-16 outline-none lg:pt-20">
       <header>
         <h1 className="text-[clamp(40px,4.6vw,68px)] leading-[1.02] tracking-[-0.03em]">
-          Täglicher Wissenstest
+          Daily Quiz
           <span className="text-accent" aria-hidden="true">
             .
           </span>

@@ -1,0 +1,825 @@
+---
+title: 'HttpClient: Requests, Header, Params und Fehler'
+navTitle: HttpClient
+topic: angular
+group: http
+summary: 'Daten vom Server mit HttpClient laden und senden, Schritt für Schritt an einem Mängelmelder einer Smart-City-App: Meldungen laden, Filter als Query-Parameter, anlegen, ändern und löschen, Header und die ganze Antwort lesen, Fehler unterscheiden und Requests abbrechen. Dazu, was beim Abonnieren passiert und wann ein Request als Fehler endet. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [HttpClient, HttpParams, HttpHeaders, HttpErrorResponse, provideHttpClient]
+cheatsheet:
+  - '`HttpClient` ist seit v21 ohne Provider injizierbar. `provideHttpClient(...)` brauchst du nur für Features wie `withInterceptors([...])` oder `withXhr()`. Seit v22 nutzt es standardmäßig `fetch`, `withFetch()` ist deprecated.'
+  - 'Interview: HttpClient liefert kalte Observables. Ohne `subscribe()` geht kein Request raus, jedes Abo schickt einen eigenen, `unsubscribe()` bricht einen laufenden ab. Nach der Antwort ist das Observable fertig (`complete`).'
+  - 'Query-Parameter per `params: { seite, status }`, Header per `headers: { … }`. `HttpParams` und `HttpHeaders` sind unveränderlich: `set()` gibt ein neues Objekt zurück, das du zuweisen musst.'
+  - '`get<Meldung[]>()` ist nur eine Typ-Behauptung. HttpClient prüft die Daten zur Laufzeit nicht.'
+  - 'Interview: Jeder Status außer 2xx landet als `HttpErrorResponse` im Fehlerkanal. `status` 0 heißt: keine Antwort (Netzwerk, Timeout). Bei 4xx/5xx steht der Body des Servers in `error`. Kaputtes JSON bei 200 ist auch ein Fehler.'
+  - '`observe: ''response''` liefert die ganze `HttpResponse` mit `status`, `headers` und `body`, etwa für einen Header wie `X-Total-Count`.'
+  - 'Wiederholen nur bei GET und nur bei Status 0 oder 5xx. Ein POST kann schon angekommen sein, ein automatischer zweiter Versuch legt dann doppelt an.'
+notes:
+  - point: '`HttpClient` ist seit v21 ohne Provider injizierbar. `provideHttpClient(...)` brauchst du nur für Features.'
+    explain: 'Features sind etwa `withInterceptors([...])` oder `withXhr()`. Seit v22 schickt HttpClient standardmäßig über `fetch`, darum ist `withFetch()` deprecated. Den Zugriff auf den Server legst du in einen Service.'
+    code:
+      lang: ts
+      code: |
+        // app.config.ts: nur für Features nötig
+        provideHttpClient(withInterceptors([...]))
+
+        // meldungen-api.ts
+        export class MeldungenApi {
+          private http = inject(HttpClient);
+        }
+  - point: 'HttpClient liefert **kalte** Observables: ohne `subscribe()` kein Request, jedes Abo ein eigener Request.'
+    explain: 'Das Observable beschreibt den Request nur. Anders als ein Promise von `fetch()` startet es nicht sofort. Ein zweites `subscribe()` fragt den Server noch einmal, es gibt keinen Cache.'
+    code:
+      lang: ts
+      code: |
+        const meldungen$ = http.get<Meldung[]>(url);
+        // noch kein Request
+        meldungen$.subscribe(); // Request 1
+        meldungen$.subscribe(); // Request 2
+  - point: '`unsubscribe()` vor der Antwort bricht den Request ab. Nach der Antwort endet das Observable von selbst.'
+    explain: 'Nach der Antwort kommen `next(body)` und `complete`, ein fertiger Request braucht kein Abmelden. `toSignal()` abonniert sofort und meldet sich ab, wenn die Seite zerstört wird. Bis zur Antwort gilt der Startwert.'
+    code:
+      lang: ts
+      code: |
+        meldungen = toSignal(this.api.liste(), {
+          initialValue: [],
+        });
+        // Seite zerstört: Abo endet, Request abgebrochen
+  - point: 'Query-Parameter gibst du als `params` mit. HttpClient baut daraus den Query-String und kodiert Sonderzeichen.'
+    explain: 'Erlaubt sind Strings, Zahlen, Booleans und Arrays davon. Ohne Filter lässt du den Schlüssel ganz weg. Header funktionieren genauso über `headers`.'
+    code:
+      lang: ts
+      code: |
+        const params: Record<string, string | number> =
+          { seite };
+        if (status) params['status'] = status;
+        return this.http.get<Meldung[]>('/api/meldungen',
+          { params });
+        // → /api/meldungen?seite=2&status=offen
+  - point: '`HttpParams` und `HttpHeaders` sind unveränderlich: `set()` gibt ein neues Objekt zurück, das du zuweisen musst.'
+    explain: 'Wer das Ergebnis von `set()` nicht zuweist, verliert den Parameter. Der Server bekommt dann keinen Filter und liefert alle Meldungen, ohne Fehlermeldung. Ein einfaches Objekt in `params` vermeidet die Falle.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Ergebnis von set() geht verloren
+        const params = new HttpParams();
+        params.set('status', 'offen');
+
+        // richtig
+        let p = new HttpParams().set('seite', seite);
+        if (status) p = p.set('status', status);
+  - point: 'Zum Schreiben gibt es `post`, `put`, `patch` und `delete`. Im Klick-Handler musst du selbst abonnieren.'
+    explain: 'Der Body ist das zweite Argument, Objekte gehen als JSON raus. Der Typparameter beschreibt die Antwort. Ohne `error`-Callback meldet RxJS den Fehler als unbehandelt, und der Nutzer erfährt nichts.'
+    code:
+      lang: ts
+      code: |
+        melden() {
+          this.api.anlegen({ titel: this.titel() })
+            .subscribe({
+              next: (m) => this.gespeichert.set(m),
+              error: () =>
+                this.fehler.set('Melden fehlgeschlagen.'),
+            });
+        }
+  - point: '`get<Meldung[]>()` ist nur eine Typ-Behauptung. HttpClient prüft die Daten zur Laufzeit nicht.'
+    explain: 'Der Typ gilt nur beim Build. Schickt der Server etwas anderes, merkt das erst der Code, der die Daten benutzt. Prüfen kannst du mit einer eigenen Funktion oder mit `parse` in `httpResource()`.'
+    code:
+      lang: ts
+      code: |
+        this.http.get<Meldung[]>('/api/meldungen');
+        // Kommt { daten: [...] }, bricht erst @for.
+  - point: 'Jeder Status außer 2xx landet als `HttpErrorResponse` im Fehlerkanal. `ok` ist dort immer `false`.'
+    explain: '`status` 0 heißt: Es kam keine Antwort, etwa ohne Netz oder nach einem Timeout. Bei 4xx/5xx steht der Body des Servers in `error`, als Objekt bei JSON, sonst als Text. Auch Status 200 mit kaputtem JSON ist ein Fehler, typisch bei einer Login-Seite oder einem Proxy, die HTML schicken.'
+    code:
+      lang: text
+      code: |
+        Fall              status  err.error
+        offline/Timeout   0       Fehler des Browsers
+        404 + JSON        404     Body als Objekt
+        502 + HTML        502     Body als String
+        200, kein JSON    200     SyntaxError
+  - point: 'Entscheide Fehlertexte am `status`, nicht an `message`.'
+    explain: '`message` ist für Logs gedacht. Bei 4xx schickt der Server im Beispiel `{ fehler: ''…'' }`. Ist der Body Text, ist `err.error?.fehler` `undefined`, und der Fallback greift.'
+    code:
+      lang: ts
+      code: |
+        function fehlerText(err: HttpErrorResponse) {
+          if (err.status === 0) return 'Keine Verbindung.';
+          if (err.status === 404) return 'Nicht gefunden.';
+          if (err.status >= 500) return 'Serverfehler.';
+          return err.error?.fehler
+            ?? `Fehler ${err.status}`;
+        }
+  - point: '`observe: ''response''` liefert die ganze `HttpResponse` mit `status`, `headers` und `body`.'
+    explain: 'So liest du etwa die Gesamtzahl aus dem Header `X-Total-Count`. `body` kann `null` sein, `headers.get()` liefert `string | null`. Bei einer anderen Origin sieht der Browser eigene Header nur, wenn der Server sie per `Access-Control-Expose-Headers` freigibt.'
+    code:
+      lang: ts
+      code: |
+        this.http.get<Meldung[]>('/api/meldungen', {
+          params,
+          observe: 'response',
+        }).pipe(map((res) => ({
+          meldungen: res.body ?? [],
+          gesamt: Number(
+            res.headers.get('X-Total-Count') ?? 0),
+        })));
+  - point: 'Wechselt der Filter, meldet `switchMap` das alte Abo ab, und HttpClient bricht den alten Request ab.'
+    explain: 'So überschreibt keine Antwort auf einen alten Filter die neue. Für reines Lesen erledigt `httpResource()` dasselbe ohne RxJS, sie ist seit v22.0 stabil. Schreiben (POST, PATCH, DELETE) bleibt bei `HttpClient`.'
+    code:
+      lang: ts
+      code: |
+        filter = signal<'offen' | 'erledigt' | null>(null);
+        daten = toSignal(
+          toObservable(this.filter).pipe(
+            switchMap((f) => this.api.liste(f, 1)),
+          ),
+        );
+  - point: 'Wiederholen nur bei GET und nur bei Status 0 oder 5xx. Ein POST kann schon angekommen sein.'
+    explain: 'Bei 4xx hilft ein zweiter Versuch nicht. Bei POST sagt ein Fehler nicht, ob der Server schon gespeichert hat, ein automatischer zweiter Versuch legt dann doppelt an. Die Option `timeout` begrenzt einen Versuch, danach meldet HttpClient Status 0.'
+    code:
+      lang: text
+      code: |
+        GET, Status 0 oder 5xx   wiederholen, mit Pause
+        GET, 4xx                 nicht wiederholen
+        POST                     nicht automatisch
+terms:
+  - { term: 'HttpClient', definition: 'Der Angular-Service für HTTP-Requests. Seine Methoden (`get`, `post`, `put`, `patch`, `delete`) geben Observables zurück.' }
+  - { term: 'Kaltes Observable', definition: 'Ein Observable, das erst beim Abonnieren arbeitet, und zwar für jedes Abo neu. Bei HttpClient heißt das: ein Request pro `subscribe()`.' }
+  - { term: 'Query-Parameter', definition: 'Die Paare `?name=wert&…` hinter dem Pfad einer URL. HttpClient hängt sie aus der Option `params` an und kodiert sie.' }
+  - { term: 'HttpParams / HttpHeaders', definition: 'Unveränderliche Klassen für Query-Parameter und Header. Jede Änderung (`set`, `append`, `delete`) liefert ein neues Objekt.' }
+  - { term: 'HttpResponse', definition: 'Die ganze Antwort mit `status`, `headers`, `body` und `url`. Du bekommst sie mit `observe: ''response''`.' }
+  - { term: 'HttpErrorResponse', definition: 'Das Fehlerobjekt von HttpClient. `status` ist der HTTP-Status oder 0, `error` der Body des Servers oder der Fehler des Browsers, `ok` ist immer `false`.' }
+  - { term: 'Backend (HttpBackend)', definition: 'Die Schicht, die den Request wirklich abschickt. Seit v22 standardmäßig `fetch`, mit `withXhr()` das ältere `XMLHttpRequest`.' }
+related:
+  - angular/interceptors
+  - angular/api-schicht
+  - angular/resource
+  - angular/rxjs-grundlagen
+  - angular/rxjs-fehler-cleanup
+  - angular/higher-order-mapping
+  - angular/signals-und-rxjs
+  - angular/bootstrap-standalone
+  - angular/http-router-tests
+  - performance/requests-planen
+interview:
+  - question: 'Warum schickt `this.http.post(url, body)` allein keinen Request?'
+    level: leicht
+    kind: Zusammenhang
+    short: |
+      HttpClient gibt ein kaltes Observable zurück. Es beschreibt den Request nur. Erst `subscribe()` startet ihn, und jedes weitere Abo startet einen neuen. Bei einem GET in `toSignal()` oder der `async`-Pipe abonniert Angular für mich. Bei einem POST aus einem Klick-Handler muss ich selbst `subscribe()` aufrufen.
+    detail: |
+      Laut Guide passiert bei HttpClient kein Request, bis das Observable abonniert ist. Das ist anders als bei `fetch()`: Ein Promise startet sofort, ob jemand `then()` aufruft oder nicht.
+
+      Der Vorteil: Abbrechen ist eingebaut. `unsubscribe()` bricht einen laufenden Request ab, darum funktionieren Operatoren wie `switchMap` mit HttpClient so gut.
+    pitfalls:
+      - 'Zu glauben, ein zweites `subscribe()` liefere die gespeicherte Antwort. Es schickt einen zweiten Request.'
+      - 'Ein Observable ohne Abo zurückzugeben und sich zu wundern, warum der Server nichts speichert.'
+  - question: 'Was steht in einer HttpErrorResponse bei Status 0, bei 404 und bei einer 200-Antwort mit kaputtem JSON?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Status 0 heißt: Es kam keine Antwort, etwa ohne Netz oder nach einem Timeout. `error` enthält dann den Fehler des Browsers. Bei 404 steht der Body des Servers in `error`, als Objekt, wenn er JSON ist, sonst als Text. Bei 200 mit kaputtem JSON ist `status` 200, aber es ist trotzdem ein Fehler: `ok` ist `false`, `error` ist der `SyntaxError`.
+    detail: |
+      HttpClient schickt jeden Status außer 2xx in den Fehlerkanal. Ein 2xx wird nur dann zum Wert, wenn sich der Body im gewünschten `responseType` lesen lässt. Für diesen Fall lautet `message` laut Quelltext „Http failure during parsing for …“.
+
+      Typischer Auslöser für kaputtes JSON: Ein Proxy oder eine Login-Seite antwortet mit HTML und Status 200.
+    pitfalls:
+      - 'Fehler an `message` zu unterscheiden statt an `status`.'
+      - 'Zu glauben, ein Status 200 könne nie im Fehlerkanal landen.'
+  - question: 'Was ist hier falsch? Der Filter kommt nie beim Server an.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        const params = new HttpParams();
+        params.set('status', 'offen');
+        return this.http.get<Meldung[]>('/api/meldungen', { params });
+    short: |
+      `HttpParams` ist unveränderlich. `set()` ändert das Objekt nicht, sondern gibt ein neues zurück, und das wird hier weggeworfen. Richtig ist `const params = new HttpParams().set('status', 'offen');` oder einfach ein Objekt: `{ params: { status: 'offen' } }`.
+    detail: |
+      Laut Guide sind Instanzen von `HttpParams` und `HttpHeaders` unveränderlich. Das macht sie sicher zum Teilen, etwa in Interceptors, die einen Request klonen statt ihn zu ändern. Der Preis ist diese Falle: Jede Änderung muss zugewiesen werden.
+    pitfalls:
+      - 'Den Fehler im Backend zu suchen, weil die URL ohne `?status=offen` ankommt.'
+  - question: 'HttpClient oder httpResource: Wann nimmst du was?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Zum Lesen von Daten, die an Signals hängen, nehme ich `httpResource()`: Sie lädt bei jeder Änderung neu, bricht alte Requests ab und liefert Status und Fehler als Signals. Für Schreiben (POST, PATCH, DELETE) und für RxJS-Ketten nehme ich `HttpClient` direkt. `httpResource()` nutzt intern ebenfalls `HttpClient`, Interceptors gelten also für beide.
+    detail: |
+      `httpResource()` ist seit v22.0 stabil und für Lesen gedacht. Wer eine Aktion auslöst, will genau einen Request zu genau diesem Zeitpunkt, und das ist ein `subscribe()` auf HttpClient. Details zu Ressourcen stehen in [Resource und httpResource](/angular/resource/).
+    pitfalls:
+      - 'Mit einer Ressource zu speichern, weil sie „auch Requests macht“.'
+  - question: 'Ein Kollege setzt `retry(3)` an alle Requests der App. Was hältst du davon?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Für GET bei Status 0 oder 5xx ist Wiederholen sinnvoll, am besten mit Pause. Bei 4xx hilft es nicht, ein 404 bleibt ein 404. Bei POST ist es gefährlich: Ein Fehler sagt nicht, ob der Server schon gespeichert hat, ein zweiter Versuch legt dann doppelt an. Ich wiederhole also gezielt, nur lesende Requests und nur vorübergehende Fehler.
+    detail: |
+      `retry` abonniert das Observable neu, bei HttpClient heißt das: ein neuer Request. Mit `retry({ count, delay })` und einer Funktion als `delay` lässt sich nach Status filtern, siehe [Wiederholen mit retry](/angular/rxjs-fehler-cleanup/#schritt-6-wiederholen-mit-retry).
+
+      Global gehört so etwas, wenn überhaupt, in einen Interceptor, der die Methode prüft. Ein `timeout` pro Request begrenzt, wie lange ein einzelner Versuch dauern darf.
+    pitfalls:
+      - 'Zu glauben, ein Timeout beweise, dass der Server nichts gespeichert hat.'
+exercises:
+  - title: 'Vorhersage: Wie viele Requests?'
+    task: |
+      Wie viele Requests an `/api/meldungen` schickt dieser Code, und in welcher Zeile startet jeder?
+    start:
+      lang: ts
+      code: |
+        const meldungen$ = this.http.get<Meldung[]>('/api/meldungen');
+        const anzahl$ = meldungen$.pipe(map((m) => m.length));
+        meldungen$.subscribe((m) => console.log(m));
+        anzahl$.subscribe((n) => console.log(n));
+    goal: 'Du nennst die Zahl und begründest sie mit „kalt“.'
+    hint: 'Arbeitet ein Observable von HttpClient schon beim Erstellen oder erst beim Abonnieren?'
+    solution:
+      lang: text
+      code: |
+        2 Requests
+        Zeile 1 und 2: keiner, nur Beschreibungen
+        Zeile 3: Request 1
+        Zeile 4: Request 2 (anzahl$ abonniert meldungen$ neu)
+    explanation: |
+      HttpClient liefert kalte Observables. `pipe(map(...))` baut nur ein neues Observable, das beim Abonnieren seinerseits `meldungen$` abonniert. Darum startet jedes `subscribe()` einen eigenen Request. Brauchst du beides aus einem Request, abonniere einmal, etwa mit `toSignal()`, und leite die Anzahl mit `computed()` ab.
+  - title: 'Fehler finden: Die Meldung wird nie gespeichert'
+    task: |
+      Ein Klick auf „Melden“ zeigt „Danke!“, aber auf dem Server kommt nichts an, und auch der Filter beim Laden fehlt. Finde beide Fehler.
+    start:
+      lang: ts
+      code: |
+        melden() {
+          this.api.anlegen({ titel: this.titel() });
+          this.danke.set(true);
+        }
+
+        liste(status: string) {
+          let params = new HttpParams();
+          params.set('status', status);
+          return this.http.get<Meldung[]>('/api/meldungen', { params });
+        }
+    goal: 'Der POST geht raus, „Danke!“ erscheint erst nach Erfolg, und die URL enthält `?status=…`.'
+    hint: 'Was macht ein Observable ohne Abo? Und was gibt `set()` zurück?'
+    solution:
+      lang: ts
+      code: |
+        melden() {
+          this.api.anlegen({ titel: this.titel() }).subscribe({
+            next: () => this.danke.set(true),
+            error: () => this.fehler.set('Melden fehlgeschlagen.'),
+          });
+        }
+
+        liste(status: string) {
+          const params = new HttpParams().set('status', status);
+          return this.http.get<Meldung[]>('/api/meldungen', { params });
+        }
+    explanation: |
+      `anlegen()` gibt ein kaltes Observable zurück. Ohne `subscribe()` geht kein Request raus, „Danke!“ war also gelogen. Jetzt startet `subscribe()` den POST, und „Danke!“ kommt erst im `next`-Callback. `HttpParams` ist unveränderlich: `set()` liefert ein neues Objekt, das vorher verworfen wurde. Ein einfaches Objekt `{ params: { status } }` ginge genauso.
+  - title: 'Code vervollständigen: Fehlertext nach Status'
+    task: |
+      Ergänze `fehlerText()`. Ohne Verbindung soll „Keine Verbindung.“ kommen, bei 404 „Nicht gefunden.“, bei 5xx „Serverfehler.“ und sonst der Text aus dem Feld `fehler` im Body des Servers, falls vorhanden.
+    start:
+      lang: ts
+      code: |
+        function fehlerText(err: HttpErrorResponse): string {
+          // ___
+        }
+    goal: 'Alle vier Fälle sind abgedeckt, ohne `message` zu lesen.'
+    hint: 'Welcher Status steht für „keine Antwort“? Wo steht der Body des Servers?'
+    solution:
+      lang: ts
+      code: |
+        function fehlerText(err: HttpErrorResponse): string {
+          if (err.status === 0) return 'Keine Verbindung.';
+          if (err.status === 404) return 'Nicht gefunden.';
+          if (err.status >= 500) return 'Serverfehler.';
+          return err.error?.fehler ?? `Fehler ${err.status}`;
+        }
+    explanation: |
+      `status` 0 steht laut Guide für Netzwerk- und Timeout-Fehler, dort gibt es keinen Body. Bei 4xx und 5xx enthält `error` den Body des Servers, geparst als Objekt, wenn er JSON ist. Ist er Text, liefert `err.error?.fehler` `undefined`, und der Fallback greift. `message` ist für Logs gedacht, nicht für Entscheidungen.
+quiz:
+  - question: 'Ein Service gibt `this.http.get(url)` zurück. Die Komponente ruft die Methode auf, abonniert aber nicht. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Der Request läuft, das Ergebnis geht verloren.'
+      - 'Es geht kein Request raus.'
+      - 'Angular abonniert automatisch beim nächsten Rendern.'
+      - 'Der Compiler meldet einen Fehler.'
+    answer: 1
+    explanation: |
+      HttpClient-Observables sind kalt: Ohne Abo passiert nichts. Das Missverständnis hinter Antwort 1 kommt von `fetch()`, dessen Promise sofort startet. Angular abonniert nur, wenn du `toSignal()` oder die `async`-Pipe benutzt.
+  - question: 'Der Server antwortet mit 404 und dem JSON-Body `{ "fehler": "Gibt es nicht" }`. Was ist richtig? (mehrere richtig)'
+    options:
+      - 'Das Observable meldet einen Fehler, kein `next`.'
+      - '`err.status` ist 404.'
+      - '`err.error.fehler` ist `''Gibt es nicht''`.'
+      - '`err.ok` ist `true`, weil eine Antwort kam.'
+    answer: [0, 1, 2]
+    explanation: |
+      Jeder Status außer 2xx landet im Fehlerkanal. `error` enthält den Body des Servers, hier als Objekt geparst. `ok` ist bei `HttpErrorResponse` immer `false`, auch wenn der Server geantwortet hat.
+  - question: 'Was bedeutet `status` 0 in einer HttpErrorResponse?'
+    options:
+      - 'Der Server hat mit einem leeren Body geantwortet.'
+      - 'Es kam keine HTTP-Antwort, etwa wegen Netzwerkfehler oder Timeout.'
+      - 'Der Request wurde mit `unsubscribe()` abgebrochen.'
+      - 'Der Status ist unbekannt, aber der Server lief.'
+    answer: 1
+    explanation: |
+      Laut Guide haben Netzwerk- und Timeout-Fehler den Status 0. Ein leerer Body hat seinen echten Status. Ein `unsubscribe()` erzeugt gar keinen Fehler, das Abo endet einfach still.
+  - question: 'Warum fehlt `?seite=2` in der URL?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        const params = new HttpParams();
+        params.set('seite', 2);
+        this.http.get('/api/meldungen', { params }).subscribe();
+    options:
+      - '`set()` gibt ein neues HttpParams zurück, das Ergebnis wird verworfen.'
+      - 'Zahlen sind als Parameter nicht erlaubt.'
+      - 'Bei GET werden Parameter ignoriert.'
+      - '`params` muss als zweites Argument direkt übergeben werden.'
+    answer: 0
+    explanation: |
+      `HttpParams` ist unveränderlich. Richtig: `const params = new HttpParams().set('seite', 2);`. Zahlen und Booleans sind erlaubt, HttpClient macht beim Bauen der URL Text daraus.
+  - question: '`this.http.get<Meldung[]>(url)` stellt sicher, dass die Antwort ein Array von Meldungen ist.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Laut Guide ist der Typparameter eine Behauptung über die Daten des Servers, HttpClient prüft sie nicht. Schickt der Server etwas anderes, merkt das erst der Code, der die Daten benutzt.
+  - question: 'Du willst den Header `X-Total-Count` der Antwort lesen. Welche Option brauchst du?'
+    options:
+      - '`responseType: ''json''`'
+      - '`observe: ''response''`'
+      - '`headers: { ''X-Total-Count'': '''' }`'
+      - '`reportDownloadProgress: true`'
+    answer: 1
+    explanation: |
+      Mit `observe: 'response'` bekommst du statt des Bodys die ganze `HttpResponse` mit `headers`, `status` und `body`. Die Option `headers` setzt Header des Requests, nicht der Antwort.
+sources:
+  - { title: 'Angular: Setting up HttpClient', url: 'https://angular.dev/guide/http/setup' }
+  - { title: 'Angular: Making HTTP requests', url: 'https://angular.dev/guide/http/making-requests' }
+  - { title: 'Angular: HttpClient (API)', url: 'https://angular.dev/api/common/http/HttpClient' }
+  - { title: 'Angular: withFetch (API, deprecated)', url: 'https://angular.dev/api/common/http/withFetch' }
+  - { title: 'Angular: HttpErrorResponse (API)', url: 'https://angular.dev/api/common/http/HttpErrorResponse' }
+  - { title: 'Angular: HttpParams (API)', url: 'https://angular.dev/api/common/http/HttpParams' }
+  - { title: 'Angular CHANGELOG (v20.1 timeout, v21 statusText, v22.0 fetch als Standard, v22.1 JSONP)', url: 'https://github.com/angular/angular/blob/main/CHANGELOG.md' }
+  - { title: 'Angular-Quelltext 22.3.x: fetch.ts (FetchBackend, Status 0, Parse-Fehler)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/common/http/src/fetch.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: provider.ts (withFetch, withXhr)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/common/http/src/provider.ts' }
+  - { title: 'MDN: Access-Control-Expose-Headers', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Access-Control-Expose-Headers' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { AbonnierenPlayground, FehlerArtenPlayground } from '@/components/react/demos/angular/HttpclientPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Fast jede Angular-App spricht mit einem Server. `HttpClient` ist der eingebaute Service dafür: Er schickt Requests, wandelt JSON um, meldet Fehler und lässt sich abbrechen.
+
+Das Beispiel dieser Lektion ist der **Mängelmelder einer Smart-City-App**: Bürger melden Schlaglöcher und kaputte Laternen, die Stadt markiert sie als erledigt. Erst lädt die App nur die Liste, am Ende filtert sie, speichert, liest Header und zeigt passende Fehlertexte.
+
+**Wie ginge es ohne?** Mit `fetch()` geht das auch. Du musst aber selbst prüfen, ob der Status passt, selbst JSON lesen und selbst Query-Strings bauen:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>fetch, alles von Hand</span></p>
+
+```ts
+const res = await fetch('/api/meldungen');
+if (!res.ok) throw new Error(`${res.status}`);
+const daten = (await res.json()) as Meldung[];
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>HttpClient</span></p>
+
+```ts
+this.http.get<Meldung[]>('/api/meldungen');
+// JSON gelesen, 4xx/5xx als Fehler,
+// abbrechbar, Interceptors möglich
+```
+
+</div>
+</div>
+
+Beide schicken am Ende denselben Request, denn HttpClient nutzt seit v22 standardmäßig selbst `fetch`. Der Unterschied liegt im **Zeitpunkt**: Ein Promise startet sofort. Ein Observable von HttpClient beschreibt den Request nur und startet ihn erst, wenn jemand abonniert. Dafür kann es abbrechen und mit RxJS-Operatoren kombiniert werden (siehe [RxJS-Grundlagen](/angular/rxjs-grundlagen/)).
+
+## Schritt 1: Meldungen laden
+
+Der Zugriff auf den Server kommt in einen Service:
+
+<div className="code-num">
+
+```ts
+// meldungen-api.ts
+import { Injectable, inject } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
+
+export interface Meldung { id: number; titel: string; status: 'offen' | 'erledigt' }
+
+@Injectable({ providedIn: 'root' })
+export class MeldungenApi {
+  private http = inject(HttpClient);
+
+  liste() {
+    return this.http.get<Meldung[]>('/api/meldungen');
+  }
+}
+```
+
+</div>
+
+- **Zeile 9:** `HttpClient` ist seit v21 ohne Einrichtung injizierbar. `provideHttpClient(...)` in `app.config.ts` brauchst du nur für Features wie Interceptors. Status: **stabil**.
+- **Zeile 12:** `get<Meldung[]>` gibt ein `Observable<Meldung[]>` zurück. HttpClient liest den Body standardmäßig als JSON. Hier geht noch **kein** Request raus.
+
+Die Seite abonniert mit `toSignal()`:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-meldungen',
+  template: `
+    @for (m of meldungen(); track m.id) {
+      <p>{{ m.titel }} ({{ m.status }})</p>
+    }
+  `,
+})
+export class MeldungenSeite {
+  private api = inject(MeldungenApi);
+  meldungen = toSignal(this.api.liste(), { initialValue: [] });
+}
+```
+
+</div>
+
+- **Zeile 11:** `toSignal()` abonniert sofort, jetzt startet der Request. Bis zur Antwort gilt der Startwert `[]`. Wird die Seite zerstört, meldet `toSignal()` das Abo ab, ein noch laufender Request wird abgebrochen. Mehr zur Brücke in [Signals und RxJS](/angular/signals-und-rxjs/).
+
+## Schritt 2: Filter und Seite als Query-Parameter
+
+Die Liste soll nach Status filtern und blättern: `/api/meldungen?seite=2&status=offen`. Den Query-String baust du nicht selbst, du gibst `params` mit:
+
+<div className="code-num">
+
+```ts
+liste(status: 'offen' | 'erledigt' | null, seite: number) {
+  const params: Record<string, string | number> = { seite };
+  if (status) params['status'] = status;      // neu
+  return this.http.get<Meldung[]>('/api/meldungen', { params });
+}
+```
+
+</div>
+
+- **Zeile 2:** Erlaubt sind Strings, Zahlen, Booleans und Arrays davon. HttpClient macht Text daraus und kodiert Sonderzeichen.
+- **Zeile 3:** Ohne Filter fehlt `status` ganz. So bekommt der Server kein `status=null`.
+
+Statt eines Objekts geht auch die Klasse `HttpParams`. Sie ist **unveränderlich**: `set()` ändert nichts, sondern gibt ein neues Objekt zurück.
+
+```ts
+let params = new HttpParams().set('seite', seite);
+if (status) params = params.set('status', status); // zuweisen!
+```
+
+Header funktionieren genauso: als Objekt in `headers` oder als unveränderliche `HttpHeaders`.
+
+## Schritt 3: Melden, erledigen, löschen
+
+Zum Schreiben gibt es eine Methode je HTTP-Methode. Der Body ist das zweite Argument, HttpClient schickt Objekte als JSON:
+
+<div className="code-num">
+
+```ts
+anlegen(neu: { titel: string }) {
+  return this.http.post<Meldung>('/api/meldungen', neu);
+}
+erledigen(id: number) {
+  return this.http.patch<Meldung>(`/api/meldungen/${id}`, { status: 'erledigt' });
+}
+loeschen(id: number) {
+  return this.http.delete<void>(`/api/meldungen/${id}`);
+}
+```
+
+</div>
+
+- **Zeile 2:** Der Typparameter beschreibt die **Antwort**, hier die gespeicherte Meldung mit neuer `id`.
+- **Zeile 8:** `delete` hat kein Argument für einen Body. `put` ersetzt eine Ressource ganz, `patch` nur einzelne Felder.
+
+Die Komponente ruft die Methode im Klick-Handler auf. Weil niemand sonst abonniert, musst du es selbst tun:
+
+<div className="code-num">
+
+```ts
+melden() {
+  this.api.anlegen({ titel: this.titel() }).subscribe({
+    next: (m) => this.gespeichert.set(m),
+    error: () => this.fehler.set('Melden fehlgeschlagen.'),
+  });
+}
+```
+
+</div>
+
+- **Zeile 2:** `subscribe()` startet den POST. Nach der Antwort meldet das Observable `complete`, das Abo endet von selbst.
+- **Zeile 4:** Ohne `error`-Callback meldet RxJS den Fehler als unbehandelt. In neuen CLI-Projekten landet er beim `ErrorHandler`, der Nutzer erfährt nichts.
+
+<Stufe nr={2} />
+
+## Was beim Abonnieren passiert
+
+Ein Observable von HttpClient ist **kalt**: Es arbeitet erst beim Abonnieren, und zwar für jedes Abo neu. So läuft ein Request ab:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 302" role="img" aria-labelledby="nghc-flow-title">
+    <title id="nghc-flow-title">{"Ablauf eines HttpClient-Requests. 1: http.get baut ein Observable, es passiert noch nichts. Mit subscribe startet der Ablauf. 2: HttpClient baut einen HttpRequest und reicht ihn durch die Interceptors. 3: Das Backend schickt ihn mit fetch ab; unsubscribe in dieser Phase bricht den Request ab. 4: Die Antwort wird geprüft. Bei Status 2xx und lesbarem Body kommt next mit dem Body, dann complete. In allen anderen Fällen kommt error mit einer HttpErrorResponse."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="196" height="40" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="12" y="20" fontSize="11.5" fontWeight="700">{"1 Observable bauen"}</text>
+      <text x="12" y="36" fontSize="10.5" fontFamily="ui-monospace, monospace">{"http.get<Meldung[]>(url)"}</text>
+      <text x="210" y="28" fontSize="10.5" fill="#4a3a55">{"noch kein Request"}</text>
+
+      <path d="M60 44 L60 70" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#nghc-a)" />
+      <text x="68" y="61" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#c21366" fontWeight="700">{"subscribe()"}</text>
+
+      <rect x="4" y="72" width="196" height="40" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="12" y="88" fontSize="11.5" fontWeight="700">{"2 HttpRequest bauen"}</text>
+      <text x="12" y="104" fontSize="10.5">{"durch die Interceptors"}</text>
+      <text x="210" y="96" fontSize="10.5" fill="#4a3a55">{"z. B. Auth-Header"}</text>
+
+      <path d="M60 112 L60 136" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghc-a)" />
+
+      <rect x="4" y="138" width="196" height="40" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="12" y="154" fontSize="11.5" fontWeight="700">{"3 Backend schickt ab"}</text>
+      <text x="12" y="170" fontSize="10.5" fontFamily="ui-monospace, monospace">{"fetch(…) · Standard v22"}</text>
+      <text x="210" y="154" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#a8380b">{"unsubscribe()"}</text>
+      <text x="210" y="170" fontSize="10.5" fill="#a8380b">{"→ Request abgebrochen"}</text>
+
+      <path d="M60 178 L60 202" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghc-a)" />
+
+      <rect x="4" y="204" width="196" height="34" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="12" y="225" fontSize="11.5" fontWeight="700">{"4 Antwort prüfen"}</text>
+
+      <path d="M60 238 L60 256" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#nghc-a)" />
+      <path d="M150 238 L150 246 L264 246 L264 256" fill="none" stroke="#a8380b" strokeWidth="1.4" markerEnd="url(#nghc-a)" />
+
+      <rect x="4" y="258" width="170" height="40" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="12" y="274" fontSize="10.5" fontWeight="700">{"2xx und Body lesbar"}</text>
+      <text x="12" y="290" fontSize="10.5" fontFamily="ui-monospace, monospace">{"next(body), complete"}</text>
+
+      <rect x="182" y="258" width="174" height="40" rx="8" fill="#fbe3ee" stroke="#a8380b" />
+      <text x="190" y="274" fontSize="10.5" fontWeight="700">{"alles andere"}</text>
+      <text x="190" y="290" fontSize="10.5" fontFamily="ui-monospace, monospace">{"error(HttpErrorResponse)"}</text>
+    </g>
+    <defs>
+      <marker id="nghc-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Ein Abo, ein Request. Nach der Antwort endet das Observable.</figcaption>
+</figure>
+
+Daraus folgen drei Regeln, die du im Modell ausprobieren kannst:
+
+1. **Ohne Abo kein Request.** Ein Observable zu bauen kostet nichts.
+2. **Jedes Abo ein eigener Request.** Ein zweites `subscribe()` fragt den Server noch einmal, es gibt keinen Cache.
+3. **`unsubscribe()` bricht ab.** Laut Guide wird ein laufender Request dabei abgebrochen. Darauf bauen `switchMap` und `toSignal()` auf.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AbonnierenPlayground />
+</div>
+
+| Aufgabe | Wer |
+|---|---|
+| URL, Methode, Params, Header, Antworttyp festlegen | du |
+| abonnieren (selbst, mit `toSignal()` oder der `async`-Pipe) | du |
+| Request bauen, durch Interceptors reichen, abschicken | HttpClient |
+| JSON lesen, Status prüfen, `next` oder `error` senden | HttpClient |
+| Typ der Daten prüfen | niemand, siehe unten |
+
+**Der Typ ist ein Versprechen.** `get<Meldung[]>()` sagt TypeScript beim Build, was ankommt. Laut Guide prüft HttpClient das zur Laufzeit nicht. Schickt der Server `{ daten: [...] }` statt eines Arrays, bricht erst `@for`. Prüfen kannst du mit einer eigenen Funktion oder mit `parse` in [httpResource](/angular/resource/). Wie du Server-Daten in eigene Typen umbaust, zeigt [API-Services und DTOs](/angular/api-schicht/).
+
+## Wann ein Request als Fehler endet
+
+HttpClient schickt **jeden Status außer 2xx** in den Fehlerkanal, als `HttpErrorResponse`. Anders als bei `fetch()` musst du `ok` also nicht selbst prüfen. Die wichtigen Felder:
+
+| Fall | `status` | `error` enthält |
+|---|---|---|
+| keine Verbindung, Timeout | `0` | den Fehler des Browsers, keine Server-Antwort |
+| 4xx/5xx mit JSON-Body | z. B. `404` | den Body als Objekt |
+| 4xx/5xx mit Text oder HTML | z. B. `502` | den Body als String |
+| 200, Body ist kein JSON | `200` | den `SyntaxError` beim Lesen |
+
+Die letzte Zeile überrascht oft: Status 200 und trotzdem ein Fehler. Das passiert etwa, wenn ein Proxy oder eine Login-Seite HTML schickt. `ok` ist bei `HttpErrorResponse` immer `false`.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <FehlerArtenPlayground />
+</div>
+
+<Deeper title="Interna, Stand Angular 22.3">
+- Der `FetchBackend` verbindet jedes Abo mit einem eigenen `AbortController`. Die Teardown-Logik ruft `abort()` auf, wenn das Abo endet, bevor die Antwort fertig ist.
+- Bei Status 4xx/5xx versucht er JSON zu lesen. Klappt das nicht, gibt er den Text weiter, damit du an die Fehlermeldung kommst. Bei 2xx wird derselbe Lesefehler zum `HttpErrorResponse` mit dem Text „Http failure during parsing for …“.
+- Mit der Option `timeout` (neu in v20.1) bricht der Backend nach der Zeit ab. Interceptors zählen laut Guide nicht dazu.
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 4: Header schicken und die ganze Antwort lesen
+
+Die Liste soll anzeigen, wie viele Meldungen es insgesamt gibt. Der Server schickt die Zahl im Header `X-Total-Count`. Standardmäßig liefert HttpClient aber nur den Body. Mit `observe: 'response'` bekommst du die ganze Antwort:
+
+<div className="code-num">
+
+```ts
+liste(status: 'offen' | 'erledigt' | null, seite: number) {
+  const params: Record<string, string | number> = { seite };
+  if (status) params['status'] = status;
+  return this.http
+    .get<Meldung[]>('/api/meldungen', {
+      params,
+      headers: { 'Accept-Language': 'de' },   // neu
+      observe: 'response',                     // neu
+    })
+    .pipe(map((res) => ({
+      meldungen: res.body ?? [],
+      gesamt: Number(res.headers.get('X-Total-Count') ?? 0),
+    })));
+}
+```
+
+</div>
+
+- **Zeile 7:** Ein Header für **diesen** Request. Header für alle Requests, etwa ein Token, gehören in einen [Interceptor](/angular/interceptors/).
+- **Zeile 8:** Jetzt ist das Ergebnis eine `HttpResponse<Meldung[]>`. Der Wert muss ein fester Text sein, keine `string`-Variable, sonst passt die Überladung nicht.
+- **Zeile 11:** `body` kann `null` sein, etwa bei leerer Antwort.
+- **Zeile 12:** `headers.get()` liefert `string | null`. Liegt die API auf einer anderen Origin, sieht der Browser eigene Header nur, wenn der Server sie per `Access-Control-Expose-Headers` freigibt. Sonst ist das Ergebnis `null`.
+
+`observe: 'events'` liefert zusätzlich Zwischenschritte wie Fortschritt, siehe Stufe 4.
+
+## Schritt 5: Fehler in der Oberfläche zeigen
+
+Die Seite soll je nach Fehler einen passenden Text zeigen. Entscheide am `status`, nicht an `message`:
+
+<div className="code-num">
+
+```ts
+function fehlerText(err: HttpErrorResponse): string {
+  if (err.status === 0) return 'Keine Verbindung zum Server.';
+  if (err.status === 404) return 'Nicht gefunden.';
+  if (err.status >= 500) return 'Serverfehler. Bitte später erneut.';
+  return err.error?.fehler ?? `Fehler ${err.status}`;
+}
+
+export class MeldungenSeite {
+  private api = inject(MeldungenApi);
+  fehler = signal<string | null>(null);
+
+  daten = toSignal(
+    this.api.liste(null, 1).pipe(
+      catchError((err: HttpErrorResponse) => {
+        this.fehler.set(fehlerText(err));
+        return of({ meldungen: [], gesamt: 0 });
+      }),
+    ),
+  );
+}
+```
+
+</div>
+
+- **Zeile 5:** Bei 4xx schickt unser Server `{ fehler: '…' }`. Ist der Body Text, ist `err.error?.fehler` `undefined`, und der Fallback greift.
+- **Zeile 14 bis 17:** `catchError` fängt den Fehler und ersetzt ihn durch eine leere Liste. Ohne ihn würde `toSignal()` den Fehler beim Lesen von `daten()` werfen.
+
+**Wiederholen?** Bei Status 0 oder 5xx kann ein zweiter Versuch helfen, aber nur bei lesenden Requests wie diesem GET. Wie du mit `retry` gezielt und mit Pause wiederholst, steht in [Wiederholen mit retry](/angular/rxjs-fehler-cleanup/#schritt-6-wiederholen-mit-retry). Wie lange ein Versuch dauern darf, begrenzt die Option `timeout` in Millisekunden. Danach bricht HttpClient ab und meldet Status 0.
+
+## Schritt 6: Abbrechen, wenn der Filter wechselt
+
+Wechselt der Nutzer schnell von „offen“ zu „erledigt“, laufen zwei Requests. Die Antwort auf den alten Filter darf die neue nicht überschreiben. `switchMap` meldet das alte Abo ab, und HttpClient bricht den alten Request ab:
+
+```ts
+filter = signal<'offen' | 'erledigt' | null>(null);
+
+daten = toSignal(
+  toObservable(this.filter).pipe(
+    switchMap((f) => this.api.liste(f, 1)), // alter Request: abort
+  ),
+);
+```
+
+Im Netzwerk-Tab der DevTools siehst du den alten Request dann als abgebrochen. Wie `switchMap` und seine Geschwister arbeiten, steht in [Higher-Order Mapping](/angular/higher-order-mapping/). Für reines Lesen erledigt `httpResource()` dasselbe ohne RxJS.
+
+## HttpClient, httpResource oder fetch?
+
+| Merkmal | `HttpClient` | `httpResource()` | `fetch()` |
+|---|---|---|---|
+| Ergebnis | Observable, kalt | Signals: Wert, Status, Fehler | Promise, startet sofort |
+| Neu laden bei Änderung | selbst, z. B. `switchMap` | automatisch, wenn gelesene Signals sich ändern | selbst |
+| Interceptors | ja | ja, nutzt HttpClient | nein |
+| Fehler bei 4xx/5xx | ja, `HttpErrorResponse` | ja, im Signal `error()` | nein, `ok` selbst prüfen |
+| Gut für | Schreiben, RxJS-Ketten | Daten lesen, die an Signals hängen | Code außerhalb von Angular |
+| Status | stabil | stabil seit v22.0 | Web-Standard |
+
+Für die Liste des Mängelmelders ginge also auch `httpResource()`, mehr dazu in [Resource und httpResource](/angular/resource/) und, framework-übergreifend, in [Requests planen](/performance/requests-planen/). Für „Melden“ und „Erledigen“ bleibt `HttpClient` die richtige Wahl.
+
+## Typische Fehler
+
+### Kein subscribe, kein Request
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="kein Abo: Der POST geht nie raus, „Danke“ erscheint trotzdem"
+  goodNote="subscribe() startet den Request, Danke erst nach Erfolg"
+  bad={`melden() {
+  this.api.anlegen({ titel: this.titel() });
+  this.danke.set(true);
+}`}
+  good={`melden() {
+  this.api.anlegen({ titel: this.titel() })
+    .subscribe(() => this.danke.set(true));
+}`}
+/>
+
+**Warum falsch:** `anlegen()` gibt nur eine Beschreibung des Requests zurück. **Folge:** Der Server speichert nichts, und es gibt keinen Fehler, der darauf hinweist. **Warum die Korrektur geht:** Erst `subscribe()` startet das kalte Observable, und die Erfolgsmeldung hängt an der Antwort.
+
+### Zweimal abonniert, zweimal geladen
+
+<CodeCompare
+  lang="html"
+  stacked
+  badNote="zwei async-Pipes auf dasselbe Observable: zwei Requests"
+  goodNote="einmal abonnieren (toSignal), dann beliebig oft lesen"
+  bad={`<p>{{ (meldungen$ | async)?.length }} Meldungen</p>
+@for (m of meldungen$ | async; track m.id) { … }`}
+  good={`<p>{{ meldungen().length }} Meldungen</p>
+@for (m of meldungen(); track m.id) { … }`}
+/>
+
+**Warum falsch:** Jede `async`-Pipe abonniert für sich. **Folge:** Doppelte Last auf dem Server, und beide Teile können kurz verschiedene Daten zeigen. **Warum die Korrektur geht:** `meldungen = toSignal(...)` abonniert genau einmal. Ein Signal zu lesen startet keinen Request.
+
+### HttpParams geändert, aber nicht zugewiesen
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="set() gibt ein neues Objekt zurück, das hier verloren geht"
+  goodNote="Ergebnis zuweisen oder gleich ein Objekt nehmen"
+  bad={`const params = new HttpParams();
+params.set('status', 'offen');`}
+  good={`const params = new HttpParams().set('status', 'offen');
+// oder: { params: { status: 'offen' } }`}
+/>
+
+**Warum falsch:** `HttpParams` ist unveränderlich. **Folge:** Der Server bekommt keinen Filter und liefert alle Meldungen, ohne Fehlermeldung. **Warum die Korrektur geht:** Das neue Objekt aus `set()` wird verwendet.
+
+Noch ein Klassiker: `retry` an einem POST. Warum das doppelte Meldungen erzeugen kann, steht in [retry bei einem POST](/angular/rxjs-fehler-cleanup/#retry-bei-einem-post).
+
+<Stufe nr={4} />
+
+## Upload-Fortschritt mit withXhr()
+
+Beim Hochladen eines Fotos zur Meldung soll ein Fortschrittsbalken laufen. Die Fetch-API meldet keinen Upload-Fortschritt. Dafür stellst du HttpClient auf `XMLHttpRequest` um:
+
+<div className="code-num">
+
+```ts
+// app.config.ts
+providers: [provideHttpClient(withXhr())],
+
+// meldungen-api.ts
+fotoHochladen(id: number, foto: File) {
+  return this.http.post(`/api/meldungen/${id}/foto`, foto, {
+    reportUploadProgress: true,
+    observe: 'events',
+  });
+}
+```
+
+</div>
+
+- **Zeile 2:** `withXhr()` ist **stabil**. Laut API-Doku nicht beim Server-Rendering verwenden: XHR auf dem Server ist deprecated, die Entfernung ist für v23 geplant.
+- **Zeile 7:** Mit dem Standard-Backend `fetch` wirft genau diese Option einen Fehler.
+- **Zeile 8:** Statt einer Antwort kommen Ereignisse. Bei `HttpEventType.UploadProgress` stehen `loaded` und `total` darin, am Ende kommt `HttpEventType.Response`.
+
+## Klassisch und veraltet
+
+| Alt | Heute | Status (geprüft Dezember 2026, Angular 22.3) |
+|---|---|---|
+| `HttpClientModule` in einem NgModule | nichts oder `provideHttpClient(...)` | deprecated seit v18 |
+| `provideHttpClient(withFetch())` | nichts, `fetch` ist Standard | deprecated seit v22.0 |
+| Option `reportProgress` | `reportUploadProgress`, `reportDownloadProgress` | deprecated seit v22.0 |
+| `res.statusText` | `res.status` | deprecated seit v21 |
+| `jsonp()`, `withJsonpSupport()` | normale Requests (CORS) | deprecated seit v22.1, wegen XSS-Risiko |
+
+In älteren Projekten steht außerdem oft `constructor(private http: HttpClient) {}` statt `inject(HttpClient)`. Beides liefert denselben Service. Interceptors als Klassen mit `withInterceptorsFromDi()` erklärt [Interceptors und HttpContext](/angular/interceptors/).

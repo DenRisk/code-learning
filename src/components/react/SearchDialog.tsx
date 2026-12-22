@@ -142,10 +142,11 @@ export default function SearchDialog({ entries, basePath }: Props) {
       <button type="button" onClick={open} className="search-trigger" aria-keyshortcuts="Control+K Meta+K">
         <Icon name="search" size={18} />
         <span className="search-trigger-label">
-          <span className="hidden xl:inline">Themen oder Lektionen suchen …</span>
-          <span className="xl:hidden">Suchen</span>
+          <span className="hidden xl:inline">Themen oder Lektionen suchen</span>
+          <span className="hidden lg:inline xl:hidden">Lektionen suchen</span>
+          <span className="lg:hidden">Suchen</span>
         </span>
-        <kbd className="search-trigger-kbd">Strg K</kbd>
+        <kbd className="search-trigger-kbd hidden 2xl:inline-flex">Strg K</kbd>
       </button>
 
       <dialog
