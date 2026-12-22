@@ -1,0 +1,826 @@
+---
+title: 'HTTP, Router, Forms und Mocks testen'
+navTitle: HTTP, Router, Forms testen
+topic: angular
+group: testing
+summary: 'Tests für Code, der mit Server, Router und Formularen arbeitet. Schritt für Schritt am Mängelmelder einer Smart-City-App: den API-Service gegen das Test-Backend mit HttpTestingController testen, Fehler des Servers simulieren, den Auth-Interceptor prüfen, Guard und Weiterleitung mit RouterTestingHarness, Validator und Formular testen und Abhängigkeiten mit vi.fn und vi.spyOn ersetzen. Dazu typische Fehler und die klassischen Testing-Module. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [HttpTestingController, provideHttpClientTesting, RouterTestingHarness, Vitest, Mocks]
+cheatsheet:
+  - '`provideHttpClientTesting()` ersetzt nur das Backend: `HttpClient` und Interceptors laufen echt, aber kein Request geht ins Netz. Mit Features gilt: `provideHttpClient(...)` **vor** `provideHttpClientTesting()`.'
+  - 'Interview: Ablauf mit `HttpTestingController`: Code abonniert, `expectOne(url)` holt genau einen offenen Request, `flush(body)` antwortet, `verify()` in `afterEach` meldet vergessene oder doppelte Requests.'
+  - '`expectOne()` vergleicht die ganze URL mit Query-Parametern. Für einzelne Parameter nimm eine Funktion: `expectOne((r) => r.params.get(''status'') === ''offen'')`.'
+  - 'Fehler simulieren: `flush(body, { status: 404, statusText: ''Not Found'' })` für Server-Fehler, `error(new ProgressEvent(''offline''))` für Status 0. Ein eigener `status` ohne `statusText` wirft.'
+  - 'Interview: Guards und Routen testest du mit echten Routen in `provideRouter([...])` und `RouterTestingHarness` (stabil), nicht mit einem gemockten Router.'
+  - 'Validatoren sind Funktionen: direkt mit `new FormControl(...)` aufrufen, ohne TestBed. Im DOM: `value` setzen, `dispatchEvent(new Event(''input''))`, dann `await fixture.whenStable()`.'
+  - 'Interview: `vi.fn()` baut eine neue Mock-Funktion. `vi.spyOn(obj, ''m'')` beobachtet eine echte Methode und ruft sie weiter auf, bis `mockReturnValue()` o. Ä. sie ersetzt.'
+notes:
+  - point: '`provideHttpClientTesting()` ersetzt nur das Backend: `HttpClient` und Interceptors laufen echt, nichts geht ins Netz.'
+    explain: 'Ein Mock von `HttpClient` prüft weder URL noch Parameter noch Body, und Interceptors laufen nicht. Mit dem Test-Backend sieht der Test den echten Request. `HttpClient` ist laut Guide in der Testumgebung schon vorhanden. `HttpTestingController` ist die Steuerung, mit der der Test Requests findet und beantwortet.'
+    code:
+      lang: ts
+      code: |
+        TestBed.configureTestingModule({
+          providers: [provideHttpClientTesting()],
+        });
+        const ctrl = TestBed.inject(HttpTestingController);
+  - point: 'Jeder HTTP-Test läuft in dieser Reihenfolge: abonnieren, erwarten, antworten, prüfen.'
+    explain: '`firstValueFrom()` abonniert und startet den Request. `expectOne()` holt ihn aus der Liste offener Requests, `flush()` antwortet mit Status 200. `verify()` in `afterEach` meldet Requests, die kein `expectOne()` abgeholt hat. Im Code ist `api` der Service `MeldungenApi`, `ctrl` der `HttpTestingController` und `MELDUNGEN` die Testdaten.'
+    code:
+      lang: ts
+      code: |
+        const p = firstValueFrom(api.liste('offen', 2));
+        const req = ctrl.expectOne(
+          '/api/meldungen?seite=2&status=offen');
+        expect(req.request.method).toBe('GET');
+        req.flush(MELDUNGEN);
+        expect(await p).toEqual(MELDUNGEN);
+  - point: '`expectOne()` vergleicht die ganze URL samt Query-Parametern. Kein oder mehr als ein Treffer macht den Test rot.'
+    explain: 'Interessiert dich nur ein Parameter, gib statt der URL eine Funktion mit. Die Suchmethoden nehmen auch ein Objekt `{ method, url }`. Zwei Abos auf denselben Request fallen so als mehr als ein Treffer auf. `ctrl` ist der `HttpTestingController`.'
+    code:
+      lang: ts
+      code: |
+        ctrl.expectOne((r) =>
+          r.url === '/api/meldungen' &&
+          r.params.get('status') === 'offen');
+  - point: 'Server-Fehler simulierst du mit `flush(body, { status, statusText })`, Netzwerkfehler mit `error(new ProgressEvent(…))`.'
+    explain: 'Jeder Status außer 2xx kommt als `HttpErrorResponse` an, der Body steht in `error`. `error()` meldet HttpClient mit Status 0. Bei eigenem `status` ist `statusText` Pflicht, sonst wirft `flush()`. `req` ist der Request, den `expectOne()` geholt hat.'
+    code:
+      lang: ts
+      code: |
+        req.flush({ fehler: 'Gibt es nicht' },
+          { status: 404, statusText: 'Not Found' });
+
+        req.error(new ProgressEvent('offline'));
+        // → HttpErrorResponse mit status 0
+  - point: '`verify()` meldet nur Requests, die noch niemand abgeholt hat. Abgeholt, aber nie beantwortet fällt dort nicht auf.'
+    explain: '`expectOne()` nimmt den Request aus der Liste, die `verify()` prüft. Fehlt danach `flush()` und wartet der Test mit `await`, läuft er in den Timeout. Zu jedem `expectOne()` gehört ein `flush()` oder `error()`. `ctrl` ist der `HttpTestingController`.'
+    code:
+      lang: ts
+      code: |
+        afterEach(() => ctrl.verify());
+        // rot: Request nie mit expectOne() abgeholt
+        // nicht rot: abgeholt, aber kein flush()
+  - point: 'Für einen Interceptor-Test steht `provideHttpClient(withInterceptors([...]))` **vor** `provideHttpClientTesting()`.'
+    explain: 'Laut Guide überschreibt das Testing Teile von `provideHttpClient()`. Umgekehrt setzt `provideHttpClient()` wieder das echte Fetch-Backend, und `expectOne()` findet nichts. `req.request` zeigt den Request so, wie er nach dem Interceptor ankommt. `authInterceptor` ist der Interceptor der App, er hängt den Token (hier `abc`) an.'
+    code:
+      lang: ts
+      code: |
+        providers: [
+          provideHttpClient(
+            withInterceptors([authInterceptor])),
+          provideHttpClientTesting(),
+        ]
+        // im Test:
+        expect(req.request.headers.get('Authorization'))
+          .toBe('Bearer abc');
+  - point: 'Guards testest du mit echten Routen in `provideRouter([...])` und `RouterTestingHarness`, nicht mit einem gemockten Router.'
+    explain: '`RouterTestingHarness.create()` rendert eine eigene Wurzel mit `RouterOutlet`. `navigateByUrl(url, Komponente)` wartet auf das Ende der Navigation samt Umleitung und wirft, wenn eine andere Komponente im Outlet steht. Die Harness ist stabil. Hier leitet `loginGuard` Gäste von der geschützten `MeldenSeite` auf `LoginSeite` um.'
+    code:
+      lang: ts
+      code: |
+        provideRouter([
+          { path: 'melden', component: MeldenSeite,
+            canActivate: [loginGuard] },
+          { path: 'login', component: LoginSeite },
+        ]),
+        // im Test:
+        const harness = await RouterTestingHarness.create();
+        await harness.navigateByUrl('/melden', LoginSeite);
+  - point: 'Ein Validator ist eine Funktion: Du testest ihn direkt mit `new FormControl(...)`, ohne TestBed.'
+    explain: 'Laut Forms-Guide lassen sich Reactive Forms synchron und ohne gerenderte Oberfläche testen. Die Komponente brauchst du erst, wenn du prüfst, was der Nutzer sieht. `plzImStadtgebiet` ist der Validator: PLZ, die mit 50 beginnen, sind gültig (`null`), andere liefern `{ ausserhalb: true }`.'
+    code:
+      lang: ts
+      code: |
+        expect(plzImStadtgebiet(new FormControl('10115')))
+          .toEqual({ ausserhalb: true });
+        expect(plzImStadtgebiet(new FormControl('50667')))
+          .toBeNull();
+  - point: 'Eingabe im DOM: `value` setzen, das `input`-Ereignis auslösen und vor dem Prüfen des Textes `await fixture.whenStable()`.'
+    explain: 'Ohne Ereignis erfährt `formControlName` nichts von der Änderung. Der Wert steht danach sofort im Control. Den Hinweis im Template rendert erst der nächste Durchlauf der Change Detection. `plz` ist das PLZ-Eingabefeld, `fixture` die Komponente im Test.'
+    code:
+      lang: ts
+      code: |
+        plz.value = '10115';
+        plz.dispatchEvent(new Event('input'));
+        await fixture.whenStable();
+        expect(fixture.nativeElement.textContent)
+          .toContain('Nur PLZ der Stadt');
+  - point: '`vi.spyOn()` beobachtet eine echte Methode und ruft sie weiter auf. Erst `mockReturnValue()` ersetzt sie.'
+    explain: '`vi.fn()` baut dagegen eine neue Mock-Funktion. Beide zeichnen Aufrufe auf, die du mit `toHaveBeenCalledWith` prüfst. Hier ist `api` der Service `MeldungenApi`, `anlegen` seine Methode zum Melden, `seite` die `MeldenSeite` und `of(MELDUNG)` eine sofortige Antwort. Klassisch mit Jasmine ruft `spyOn` die echte Methode nicht auf.'
+    code:
+      lang: ts
+      code: |
+        const anlegen = vi.spyOn(api, 'anlegen')
+          .mockReturnValue(of(MELDUNG));
+        seite.melden();
+        expect(anlegen).toHaveBeenCalledWith(
+          { titel: 'Schlagloch', plz: '50667' });
+  - point: 'Wo möglich echte Implementierungen, sonst Fakes. Mocks und Stubs nur als letzten Ausweg.'
+    explain: 'So empfiehlt es der Routing-Guide: Mocks machen Tests brüchig, weil sie deine Annahmen prüfen statt den Code. Ein Stub liefert feste Antworten, ein Fake ist eine vereinfachte, funktionierende Version, ein Spy beobachtet eine echte Methode. `useValue` gibt dem Injector ein fertiges Objekt.'
+    code:
+      lang: text
+      code: |
+        Stub  Objekt in useValue   feste Antworten
+        Mock  vi.fn()              neue Funktion
+        Spy   vi.spyOn(obj, 'm')   echte Methode beobachten
+        Fake  eigene Klasse        vereinfacht, funktioniert
+  - point: '`HttpClientTestingModule` und `RouterTestingModule` sind deprecated. Heute: `provideHttpClientTesting()` und `provideRouter()`.'
+    explain: 'Ältere Tests importieren noch die Module. Klassen-Interceptors testest du mit `withInterceptorsFromDi()` und dem Token `HTTP_INTERCEPTORS`. `AuthInterceptor` ist ein Interceptor als Klasse, `multi: true` hängt ihn an die Liste der Interceptors an.'
+    code:
+      lang: ts
+      code: |
+        providers: [
+          provideHttpClient(withInterceptorsFromDi()),
+          provideHttpClientTesting(),
+          { provide: HTTP_INTERCEPTORS,
+            useClass: AuthInterceptor, multi: true },
+        ]
+terms:
+  - { term: 'Test-Backend', definition: 'Der Ersatz für das echte HTTP-Backend, den `provideHttpClientTesting()` einsetzt. Er schickt nichts ab, sondern legt jeden Request in eine Liste offener Requests.' }
+  - { term: 'HttpTestingController', definition: 'Die Steuerung des Test-Backends: `expectOne`, `expectNone`, `match` finden Requests, `verify` prüft, ob noch welche offen sind.' }
+  - { term: 'TestRequest', definition: 'Ein abgefangener Request. `request` zeigt Methode, URL, Header und Body; `flush()` antwortet, `error()` simuliert einen Netzwerkfehler.' }
+  - { term: 'RouterTestingHarness', definition: 'Testhilfe aus `@angular/router/testing`. Sie rendert eine eigene Wurzel mit `RouterOutlet`, navigiert und wartet, bis die Navigation fertig ist.' }
+  - { term: 'Stub', definition: 'Ein Ersatzobjekt mit festen Antworten, etwa `{ isLoggedIn: () => true }`.' }
+  - { term: 'Fake', definition: 'Eine vereinfachte, aber funktionierende Implementierung, etwa ein Speicher im Arbeitsspeicher statt eines Servers.' }
+  - { term: 'Mock / Spy', definition: 'Eine Funktion, die ihre Aufrufe aufzeichnet. `vi.fn()` baut eine neue, `vi.spyOn()` legt sich um eine vorhandene Methode.' }
+related:
+  - angular/testing-grundlagen
+  - angular/komponenten-tests
+  - angular/async-tests
+  - angular/httpclient
+  - angular/interceptors
+  - angular/guards-resolver
+  - angular/reactive-forms
+  - angular/forms-validierung
+interview:
+  - question: 'Warum testest du einen API-Service mit HttpTestingController und nicht mit einem Mock von HttpClient?'
+    level: leicht
+    kind: Zusammenhang
+    short: |
+      Ein Mock von `HttpClient` gibt zurück, was ich ihm sage. Er prüft nicht, welche URL, welche Parameter und welcher Body wirklich rausgehen, und Interceptors laufen gar nicht. Mit `provideHttpClientTesting()` läuft alles echt bis auf das letzte Glied: Der Request landet im Test-Backend, ich prüfe ihn mit `expectOne()` und antworte mit `flush()`.
+    detail: |
+      Laut Guide ist der Ablauf: Die App macht zuerst ihre Requests, dann prüft der Test, welche gemacht wurden, und beantwortet sie. `verify()` deckt am Ende vergessene oder doppelte Requests auf.
+
+      Fehler wie ein verlorener Query-Parameter oder ein doppeltes Abo fallen so im Test auf. Ein Mock von `get()` hätte sie durchgelassen.
+    pitfalls:
+      - 'Zu glauben, `provideHttpClientTesting()` schalte auch die Interceptors ab.'
+      - 'Komponenten-Tests auch auf HTTP-Ebene zu schreiben. Dort reicht meist ein Stub des API-Service.'
+  - question: 'Was ist hier falsch? Der Test bricht in der markierten Zeile mit einem Fehler ab.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        const req = ctrl.expectOne('/api/meldungen?seite=1');
+        req.flush({ fehler: 'Kaputt' }, { status: 500 }); // hier
+    short: |
+      Wer einen eigenen `status` setzt, muss auch `statusText` angeben. Sonst wirft `flush()` laut Quelltext „statusText is required when setting a custom status.“ Richtig: `req.flush({ fehler: 'Kaputt' }, { status: 500, statusText: 'Server Error' });`.
+    detail: |
+      Ohne `status` setzt `flush()` selbst 200 und „OK“, bei Body `null` 204 und „No Content“. Erst ein eigener Status verlangt einen eigenen Text. Ein Status außerhalb von 2xx landet dann als `HttpErrorResponse` im Fehlerkanal, der Body steht in `error`.
+    pitfalls:
+      - 'Den Fehler im Service zu suchen, obwohl der Test selbst wirft.'
+  - question: 'Ein Test ruft `expectOne()`, aber nie `flush()`. Schlägt `verify()` in `afterEach` an?'
+    level: mittel
+    kind: Vorhersage
+    short: |
+      Nein. `verify()` meldet nur Requests, die noch niemand mit `expectOne()` oder `match()` abgeholt hat. Abgeholt, aber nie beantwortet ist für `verify()` kein Fehler. Wartet der Test mit `await` auf das Ergebnis, hängt er bis zum Timeout.
+    detail: |
+      Im Quelltext entfernt `match()` die Treffer aus der Liste offener Requests, `expectOne()` nutzt `match()`. `verify()` prüft genau diese Liste. Darum gehört zu jedem `expectOne()` ein `flush()` oder `error()`.
+    pitfalls:
+      - 'Zu glauben, `verify()` prüfe, ob jeder Request eine Antwort bekommen hat.'
+  - question: 'Wie testest du einen Guard, der Gäste zum Login umleitet?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Mit echten Routen: `provideRouter([...])` mit Guard und Login-Route, den Auth-Service als Stub, dann `RouterTestingHarness.create()` und `navigateByUrl('/melden', LoginSeite)`. Die Harness wartet, bis die Navigation samt Umleitung fertig ist, und wirft, wenn eine andere Komponente im Outlet steht. Den Router selbst mocke ich nicht.
+    detail: |
+      Der Routing-Guide rät ausdrücklich davon ab, den Router zu mocken: Echte Routen machen Tests robuster und zeigen echte Probleme, wenn sich der Router ändert. Zusätzlich kann ich `TestBed.inject(Router).url` prüfen.
+    pitfalls:
+      - '`router.navigate` zu mocken und zu prüfen, ob es aufgerufen wurde. Ein Guard gibt einen `UrlTree` zurück und navigiert nicht selbst.'
+  - question: 'Stub, Fake, Mock oder Spy: Was nimmst du wann?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Am liebsten die echte Abhängigkeit, wenn sie schnell und vorhersagbar ist. Für HTTP das Test-Backend. Für einen Service mit Server-Zugriff in einem Komponenten-Test einen Stub mit festen Antworten. Einen Spy mit `vi.spyOn`, wenn ich prüfen will, dass und wie etwas aufgerufen wurde. Je mehr ich mocke, desto mehr teste ich meine Annahmen statt den Code.
+    detail: |
+      Der Routing-Guide empfiehlt echte Implementierungen, wo möglich, sonst Fakes, die sich ähnlich verhalten, und Mocks oder Stubs nur als letzten Ausweg, weil sie Tests brüchig machen. TestBed liefert standardmäßig die echten Abhängigkeiten, ersetzen musst du sie ausdrücklich.
+    pitfalls:
+      - 'Jede Abhängigkeit zu mocken und dann nur zu prüfen, ob Methoden aufgerufen wurden.'
+exercises:
+  - title: 'Vorhersage: Wo wird der Test rot?'
+    task: |
+      Läuft dieser Test grün? Wenn nicht: Welche Zeile wirft, und was steht ungefähr in der Meldung?
+    start:
+      lang: ts
+      code: |
+        afterEach(() => ctrl.verify());
+
+        it('lädt die Liste', () => {
+          api.liste(null, 1).subscribe();
+          api.liste('offen', 1).subscribe();
+          ctrl.expectOne('/api/meldungen?seite=1').flush([]);
+        });
+    goal: 'Du nennst die werfende Zeile und den offenen Request.'
+    hint: 'Welche ganze URL hat der zweite Request? Und was prüft `verify()`?'
+    solution:
+      lang: text
+      code: |
+        Der Test selbst läuft durch.
+        expectOne findet genau einen Treffer: /api/meldungen?seite=1
+        afterEach: verify() wirft
+        „Expected no open requests, found 1:
+         GET /api/meldungen?seite=1&status=offen“
+    explanation: |
+      `expectOne()` vergleicht die ganze URL samt Query-Parametern. Der zweite Request hat `&status=offen` und passt darum nicht. Er bleibt in der Liste offener Requests, und `verify()` meldet ihn. Richtig wäre ein zweites `expectOne()` mit seiner URL und ein eigenes `flush()`.
+  - title: 'Fehler finden: Der Interceptor-Test'
+    task: |
+      Der Test soll prüfen, dass der Auth-Interceptor den Token anhängt und eine 401-Antwort ankommt. Er schlägt fehl. Finde beide Fehler.
+    start:
+      lang: ts
+      code: |
+        TestBed.configureTestingModule({
+          providers: [
+            { provide: AuthService, useValue: { token: signal('abc') } },
+            provideHttpClientTesting(),
+            provideHttpClient(withInterceptors([authInterceptor])),
+          ],
+        });
+        // … im Test:
+        req.flush({ fehler: 'Kein Zugriff' }, { status: 401 });
+    goal: 'Der Request landet im Test-Backend, und `flush()` liefert eine 401.'
+    hint: 'Welcher Provider muss zuerst stehen? Was verlangt `flush()` bei einem eigenen Status?'
+    solution:
+      lang: ts
+      code: |
+        TestBed.configureTestingModule({
+          providers: [
+            { provide: AuthService, useValue: { token: signal('abc') } },
+            provideHttpClient(withInterceptors([authInterceptor])),
+            provideHttpClientTesting(),
+          ],
+        });
+        // … im Test:
+        req.flush({ fehler: 'Kein Zugriff' },
+          { status: 401, statusText: 'Unauthorized' });
+    explanation: |
+      Laut Guide muss `provideHttpClient()` vor `provideHttpClientTesting()` stehen, weil das Testing-Teile davon überschreibt. Umgekehrt setzt `provideHttpClient()` wieder das echte Fetch-Backend, und `expectOne()` findet keinen Request. Bei einem eigenen `status` verlangt `flush()` außerdem einen `statusText`, sonst wirft es.
+  - title: 'Code vervollständigen: Eingeloggt auf die Meldeseite'
+    task: |
+      Ergänze den Test: Ein eingeloggter Nutzer navigiert zu `/melden` und sieht die `MeldenSeite`. Nutze die Funktion `setup(eingeloggt)` aus Schritt 4.
+    start:
+      lang: ts
+      code: |
+        it('lässt Eingeloggte auf die Meldeseite', async () => {
+          // ___
+        });
+    goal: 'Der Test schlägt fehl, wenn der Guard umleitet.'
+    hint: '`navigateByUrl()` hat einen zweiten Parameter für die erwartete Komponente.'
+    solution:
+      lang: ts
+      code: |
+        it('lässt Eingeloggte auf die Meldeseite', async () => {
+          const harness = await setup(true);
+          await harness.navigateByUrl('/melden', MeldenSeite);
+          expect(TestBed.inject(Router).url).toBe('/melden');
+        });
+    explanation: |
+      `navigateByUrl()` wartet, bis die Navigation fertig ist. Mit dem zweiten Parameter wirft es, wenn danach eine andere Komponente im Outlet steht. Leitet der Guard fälschlich um, stünde dort `LoginSeite`, und der Test wäre rot. Die URL-Prüfung macht das Ergebnis zusätzlich sichtbar.
+quiz:
+  - question: 'Der Service schickt `GET /api/meldungen?seite=1`. Der Test ruft `ctrl.expectOne(''/api/meldungen'')`. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Der Request wird gefunden, Query-Parameter zählen nicht.'
+      - '`expectOne()` wirft: kein Treffer. Die Meldung nennt den offenen Request.'
+      - 'Der Test bleibt hängen.'
+      - '`expectOne()` liefert `null`.'
+    answer: 1
+    explanation: |
+      Laut Guide vergleichen die Erwartungs-Methoden die ganze URL samt Query-Parametern. Ohne Treffer wirft `expectOne()` „found none“ und listet laut Quelltext die offenen Requests auf, hier `GET /api/meldungen?seite=1`. Es liefert nie `null`.
+  - question: 'Was kommt beim Abonnenten an, wenn der Test `req.error(new ProgressEvent(''offline''))` aufruft?'
+    options:
+      - 'Ein `next` mit leerem Body.'
+      - 'Eine `HttpErrorResponse` mit `status` 0.'
+      - 'Eine `HttpErrorResponse` mit `status` 500.'
+      - 'Nichts, das Observable endet still.'
+    answer: 1
+    explanation: |
+      `error()` simuliert laut Guide einen Netzwerkfehler. HttpClient meldet ihn als `HttpErrorResponse` mit Status 0, wie in der App ohne Verbindung. Für 4xx/5xx nimmst du `flush()` mit `status` und `statusText`.
+  - question: 'Warum wirft diese Zeile?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        req.flush(null, { status: 503 });
+    options:
+      - 'Bei Status 503 darf der Body nicht `null` sein.'
+      - 'Ein eigener `status` braucht auch einen `statusText`.'
+      - '`flush()` kennt keine Fehler, dafür gibt es nur `error()`.'
+      - 'Der Request wurde schon mit `verify()` geschlossen.'
+    answer: 1
+    explanation: |
+      `flush()` liefert auch Fehler-Antworten, aber bei eigenem `status` verlangt es einen `statusText`. Nur ohne `status` setzt es selbst 200 „OK“ oder, bei `null`, 204 „No Content“. `error()` ist für Netzwerkfehler mit Status 0 gedacht.
+  - question: '`vi.spyOn(api, ''anlegen'')` ersetzt die Methode, sodass kein Request mehr rausgeht.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Ein Spy zeichnet Aufrufe auf und ruft weiter die echte Methode auf. Erst `mockReturnValue()`, `mockImplementation()` o. Ä. ersetzt sie. Das Missverständnis kommt daher, dass `vi.fn()` ohne Implementierung nichts tut.
+  - question: 'Was macht `await harness.navigateByUrl(''/melden'', MeldenSeite)`? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - 'Es wartet, bis die Navigation samt Umleitungen fertig ist.'
+      - 'Es wirft, wenn danach eine andere Komponente im Outlet steht.'
+      - 'Es gibt die Instanz der gerenderten `MeldenSeite` zurück.'
+      - 'Es ersetzt den Router durch einen Mock.'
+    answer: [0, 1, 2]
+    explanation: |
+      Die Harness benutzt den echten Router mit den Routen aus `provideRouter()`. Laut API-Doku wartet `navigateByUrl()` auf das Ende der Navigation und wirft, wenn die erwartete Komponente nicht aktiv ist. Sonst gibt es ihre Instanz zurück.
+  - question: 'Du willst den Validator `plzImStadtgebiet` testen. Was brauchst du mindestens?'
+    options:
+      - 'TestBed mit `ReactiveFormsModule`.'
+      - 'Eine gerenderte Komponente mit Formular.'
+      - 'Nur `new FormControl(''10115'')` und einen Funktionsaufruf.'
+      - 'Einen Spy auf `Validators`.'
+    answer: 2
+    explanation: |
+      Ein Validator ist eine Funktion: Control rein, `null` oder ein Fehlerobjekt raus. Laut Forms-Guide lassen sich Reactive Forms synchron und ohne gerenderte Oberfläche testen. Die Komponente brauchst du erst, wenn du prüfst, was der Nutzer sieht.
+sources:
+  - { title: 'Angular: Test requests (HTTP testen)', url: 'https://angular.dev/guide/http/testing' }
+  - { title: 'Angular: Testing routing and navigation', url: 'https://angular.dev/guide/routing/testing' }
+  - { title: 'Angular: Forms overview, Abschnitt Testing', url: 'https://angular.dev/guide/forms#testing' }
+  - { title: 'Angular: RouterTestingHarness (API, stabil)', url: 'https://angular.dev/api/router/testing/RouterTestingHarness' }
+  - { title: 'Angular: HttpClientTestingModule (API, deprecated)', url: 'https://angular.dev/api/common/http/testing/HttpClientTestingModule' }
+  - { title: 'Angular-Quelltext 22.3.x: Test-Backend (expectOne, verify)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/common/http/testing/src/backend.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: TestRequest (flush, error)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/common/http/testing/src/request.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: router_testing_harness.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/router/testing/src/router_testing_harness.ts' }
+  - { title: 'Vitest: vi (vi.fn, vi.spyOn, restoreAllMocks)', url: 'https://vitest.dev/api/vi' }
+  - { title: 'Vitest: Mock-Funktionen (mockReturnValue, mockReset)', url: 'https://vitest.dev/api/mock' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Stufe from '@/components/site/Stufe';
+import { TestBackendPlayground, SpyPlayground } from '@/components/react/demos/angular/HttpRouterTestsPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Echter Code spricht mit einem Server, hängt an Routen und prüft Formulare. Ein Unit-Test soll das alles prüfen, ohne einen Server zu brauchen und ohne langsam oder zufällig zu werden. Wie Tests mit TestBed grundsätzlich laufen, steht in [Testing in Angular](/angular/testing-grundlagen/).
+
+Das Beispiel ist der **Mängelmelder einer Smart-City-App** aus [HttpClient](/angular/httpclient/): Ein `MeldungenApi`-Service lädt Meldungen, ein Interceptor hängt den Token an, ein Guard schützt die Seite „Melden“, und dort prüft ein Formular die Postleitzahl. Schritt für Schritt bekommt jedes Teil seinen Test.
+
+**Wie ginge es ohne?** Naheliegend ist, `HttpClient` selbst zu ersetzen:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>HttpClient gemockt</span></p>
+
+```ts
+const http = { get: vi.fn(() => of(MELDUNGEN)) };
+// providers: [{ provide: HttpClient,
+//               useValue: http }]
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Test-Backend</span></p>
+
+```ts
+providers: [provideHttpClientTesting()]
+// HttpClient echt, Interceptors echt,
+// nur das Abschicken ist ersetzt
+```
+
+</div>
+</div>
+
+Beide Tests laufen ohne Server. Der Mock links liefert aber immer `MELDUNGEN`, egal welche URL, welche Parameter oder welcher Body ankommen, und Interceptors laufen gar nicht. Der Test prüft also nur, was du dir ausgedacht hast. Rechts ersetzt Angular nur das letzte Glied, das den Request abschickt. Der Test sieht den echten Request und antwortet selbst.
+
+## Schritt 1: Den Service gegen das Test-Backend testen
+
+Der Service aus der Lektion HttpClient (vereinfacht):
+
+```ts
+liste(status: 'offen' | 'erledigt' | null, seite: number) {
+  const params: Record<string, string | number> = { seite };
+  if (status) params['status'] = status;
+  return this.http.get<Meldung[]>('/api/meldungen', { params });
+}
+```
+
+Der Test:
+
+<div className="code-num">
+
+```ts
+describe('MeldungenApi', () => {
+  let api: MeldungenApi;
+  let ctrl: HttpTestingController;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [provideHttpClientTesting()] });
+    api = TestBed.inject(MeldungenApi);
+    ctrl = TestBed.inject(HttpTestingController);
+  });
+  afterEach(() => ctrl.verify());
+
+  it('lädt offene Meldungen von Seite 2', async () => {
+    const ergebnis = firstValueFrom(api.liste('offen', 2));
+    const req = ctrl.expectOne('/api/meldungen?seite=2&status=offen');
+    expect(req.request.method).toBe('GET');
+    req.flush(MELDUNGEN);
+    expect(await ergebnis).toEqual(MELDUNGEN);
+  });
+});
+```
+
+</div>
+
+- **Zeile 6:** `HttpClient` ist laut Guide in der Testumgebung schon vorhanden. `provideHttpClientTesting()` (aus `@angular/common/http/testing`) schaltet es auf ein **Test-Backend** um und liefert den `HttpTestingController`.
+- **Zeile 10:** `verify()` nach jedem Test meldet Requests, die kein `expectOne()` abgeholt hat.
+- **Zeile 13:** `firstValueFrom()` abonniert. Erst jetzt entsteht der Request, denn HttpClient-Observables sind kalt. Warum ein `expect` im `subscribe`-Callback gefährlich ist, zeigt [Asynchrone Tests](/angular/async-tests/#schritt-1-ein-test-der-immer-grün-ist).
+- **Zeile 14:** `expectOne()` sucht genau einen offenen Request mit dieser **ganzen** URL, Query-Parameter eingeschlossen. Kein oder mehr als ein Treffer: Der Test wird rot.
+- **Zeile 16:** `flush()` antwortet mit Status 200 und dem Body. Erst jetzt erfüllt sich `ergebnis`.
+
+## Schritt 2: Fehler des Servers simulieren
+
+Die Seite soll bei einem Fehler den passenden Text zeigen. Dafür muss der Test Fehler erzeugen können:
+
+<div className="code-num">
+
+```ts
+it('meldet 404 als HttpErrorResponse', async () => {
+  const ergebnis = firstValueFrom(api.liste(null, 1));
+  ctrl.expectOne('/api/meldungen?seite=1').flush(
+    { fehler: 'Gibt es nicht' },
+    { status: 404, statusText: 'Not Found' },
+  );
+  await expect(ergebnis).rejects.toMatchObject({ status: 404 });
+});
+
+it('meldet fehlendes Netz als Status 0', async () => {
+  const ergebnis = firstValueFrom(api.liste(null, 1));
+  ctrl.expectOne('/api/meldungen?seite=1').error(new ProgressEvent('offline'));
+  await expect(ergebnis).rejects.toMatchObject({ status: 0 });
+});
+```
+
+</div>
+
+- **Zeile 3–6:** `flush()` liefert auch Fehler. Jeder Status außer 2xx landet als `HttpErrorResponse` im Fehlerkanal, der Body steht in `error`. Bei eigenem `status` ist `statusText` Pflicht.
+- **Zeile 12:** `error()` simuliert laut Guide einen Netzwerkfehler. HttpClient meldet ihn mit Status 0.
+
+Welche Felder eine `HttpErrorResponse` in welchem Fall hat, erklärt [Wann ein Request als Fehler endet](/angular/httpclient/#wann-ein-request-als-fehler-endet).
+
+<Stufe nr={2} />
+
+## Was im Test-Backend passiert
+
+`provideHttpClientTesting()` tauscht nur den `HttpBackend` aus, das Glied, das sonst `fetch` aufruft. Alles davor läuft wie in der App:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 302" role="img" aria-labelledby="nghrt-flow-title">
+    <title id="nghrt-flow-title">{"Ablauf im Test. 1: Dein Code ruft api.liste auf und abonniert. 2: HttpClient und Interceptors laufen wie in der App. 3: Das Test-Backend ersetzt fetch, nichts geht ins Netz; der Request liegt in der Liste offener Requests. Der Test steuert: expectOne nimmt ihn heraus, flush antwortet, verify prüft, ob die Liste leer ist. Die Antwort läuft zurück: bei 2xx next mit Body und complete, sonst error mit HttpErrorResponse."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="196" height="40" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="12" y="20" fontSize="11.5" fontWeight="700">{"1 Dein Code"}</text>
+      <text x="12" y="36" fontSize="10.5" fontFamily="ui-monospace, monospace">{"api.liste(null, 1)"}</text>
+      <path d="M60 44 L60 70" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#nghrt-a)" />
+      <text x="68" y="61" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#c21366" fontWeight="700">{"subscribe()"}</text>
+      <rect x="4" y="72" width="196" height="40" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="12" y="88" fontSize="11.5" fontWeight="700">{"2 HttpClient, Interceptors"}</text>
+      <text x="12" y="104" fontSize="10.5">{"laufen wie in der App"}</text>
+      <path d="M60 112 L60 136" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghrt-a)" />
+      <rect x="4" y="138" width="196" height="96" rx="8" fill="#fdf0d5" stroke="#b26a00" strokeWidth="1.6" />
+      <text x="12" y="155" fontSize="11.5" fontWeight="700">{"3 Test-Backend"}</text>
+      <text x="12" y="171" fontSize="10.5">{"statt fetch: nichts geht ins Netz"}</text>
+      <text x="12" y="193" fontSize="10.5" fontWeight="700">{"offene Requests:"}</text>
+      <rect x="12" y="200" width="180" height="24" rx="5" fill="#ffffff" stroke="#b26a00" />
+      <text x="18" y="216" fontSize="10.5" fontFamily="ui-monospace, monospace">{"GET …/meldungen?seite=1"}</text>
+      <text x="214" y="132" fontSize="11" fontWeight="700">{"Der Test steuert:"}</text>
+      <rect x="214" y="140" width="142" height="28" rx="6" fill="#ffffff" stroke="#8c7799" />
+      <text x="220" y="158" fontSize="10.5" fontFamily="ui-monospace, monospace">{"expectOne(url)"}</text>
+      <rect x="214" y="174" width="142" height="28" rx="6" fill="#ffffff" stroke="#8c7799" />
+      <text x="220" y="192" fontSize="10.5" fontFamily="ui-monospace, monospace">{"flush(body, opts)"}</text>
+      <rect x="214" y="208" width="142" height="28" rx="6" fill="#ffffff" stroke="#8c7799" />
+      <text x="220" y="226" fontSize="10.5" fontFamily="ui-monospace, monospace">{"verify()"}</text>
+      <text x="286" y="226" fontSize="10">{"Liste leer?"}</text>
+      <path d="M214 154 L204 154" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghrt-a)" />
+      <path d="M214 188 L204 188" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghrt-a)" />
+      <path d="M214 222 L204 222" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghrt-a)" />
+      <path d="M60 234 L60 256" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#nghrt-a)" />
+      <path d="M150 234 L150 246 L264 246 L264 256" fill="none" stroke="#a8380b" strokeWidth="1.4" markerEnd="url(#nghrt-a)" />
+      <rect x="4" y="258" width="170" height="40" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="12" y="274" fontSize="10.5" fontWeight="700">{"flush mit 2xx"}</text>
+      <text x="12" y="290" fontSize="10.5" fontFamily="ui-monospace, monospace">{"next(body), complete"}</text>
+      <rect x="182" y="258" width="174" height="40" rx="8" fill="#fbe3ee" stroke="#a8380b" />
+      <text x="190" y="274" fontSize="10.5" fontWeight="700">{"anderer Status, error()"}</text>
+      <text x="190" y="290" fontSize="10.5" fontFamily="ui-monospace, monospace">{"error(HttpErrorResponse)"}</text>
+    </g>
+    <defs>
+      <marker id="nghrt-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Vorher: Request offen. Während: Der Test holt ihn ab und antwortet. Nachher: Die Antwort läuft zurück, auch durch die Interceptors.</figcaption>
+</figure>
+
+Daraus folgt die Reihenfolge jedes HTTP-Tests: **abonnieren → erwarten → antworten → prüfen**. Laut Guide ist die Bibliothek genau für dieses Muster gebaut. Probier aus, wann der Test rot wird:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TestBackendPlayground />
+</div>
+
+| Methode | Was sie tut | Wann rot? |
+|---|---|---|
+| `expectOne(url)` | holt genau einen Treffer aus der Liste | bei 0 oder mehr als 1 Treffer |
+| `expectNone(url)` | prüft, dass es keinen Treffer gibt | bei mindestens 1 Treffer |
+| `match(url)` | holt alle Treffer als Array | nie, du prüfst selbst |
+| `verify()` | prüft, ob noch Requests offen sind | wenn einer nie abgeholt wurde |
+
+Statt einer URL nehmen alle drei Suchmethoden auch ein Objekt `{ method, url }` oder eine Funktion. Die Funktion hilft, wenn dich nur ein Parameter interessiert: `expectOne((r) => r.url === '/api/meldungen' && r.params.get('status') === 'offen')`.
+
+Wichtig: Abgeholt heißt nicht beantwortet. `verify()` meldet nur Requests, die noch in der Liste liegen. Ein Request, den `expectOne()` geholt, aber nie mit `flush()` beantwortet hat, fällt dort nicht auf. Wartet der Test mit `await` auf ihn, läuft er in den Timeout.
+
+<Stufe nr={3} />
+
+## Schritt 3: Den Interceptor testen
+
+Der [Auth-Interceptor](/angular/interceptors/#schritt-2-den-token-anhängen) hängt den Token an Requests an `/api/` an, sonst nicht. Damit er im Test läuft, braucht es `provideHttpClient(withInterceptors([...]))`:
+
+<div className="code-num">
+
+```ts
+beforeEach(() => {
+  TestBed.configureTestingModule({
+    providers: [
+      { provide: AuthService, useValue: { token: signal('abc') } },
+      provideHttpClient(withInterceptors([authInterceptor])),
+      provideHttpClientTesting(),
+    ],
+  });
+  http = TestBed.inject(HttpClient);
+  ctrl = TestBed.inject(HttpTestingController);
+});
+
+it('hängt den Token an Requests an /api/', () => {
+  http.get('/api/meldungen').subscribe();
+  const req = ctrl.expectOne('/api/meldungen');
+  expect(req.request.headers.get('Authorization')).toBe('Bearer abc');
+  req.flush([]);
+});
+
+it('schickt fremden Adressen keinen Token', () => {
+  http.get('https://wetter.example/heute').subscribe();
+  const req = ctrl.expectOne('https://wetter.example/heute');
+  expect(req.request.headers.has('Authorization')).toBe(false);
+  req.flush({});
+});
+```
+
+</div>
+
+- **Zeile 4:** Ein Stub für den `AuthService`: nur das Signal, das der Interceptor liest.
+- **Zeile 5–6:** Die Reihenfolge zählt. Laut Guide überschreibt `provideHttpClientTesting()` Teile von `provideHttpClient()`, darum steht es **danach**.
+- **Zeile 14:** Der Test benutzt `HttpClient` direkt. So prüft er nur den Interceptor, keinen Service. Der Guide rät, einen Interceptor nach dem anderen zu testen.
+- **Zeile 16:** `req.request` ist der Request, wie er **nach** dem Interceptor im Backend ankommt, also der Klon mit Header.
+- **Zeile 20–25:** Der zweite Fall ist genauso wichtig: Der Token darf nicht an fremde Adressen gehen.
+
+## Schritt 4: Guard und Weiterleitung mit RouterTestingHarness
+
+Die Seite `/melden` ist nur für Eingeloggte. Der Guard (wie in [Umleiten statt blockieren](/angular/guards-resolver/#schritt-2-umleiten-statt-blockieren)):
+
+```ts
+export const loginGuard: CanActivateFn = () => {
+  const auth = inject(AuthService);
+  const router = inject(Router);
+  return auth.isLoggedIn() ? true : router.createUrlTree(['/login']);
+};
+```
+
+Der Test baut **echte** Routen und navigiert mit `RouterTestingHarness` aus `@angular/router/testing`. Status: **stabil**, geprüft Dezember 2026, Angular 22.3.
+
+<div className="code-num">
+
+```ts
+async function setup(eingeloggt: boolean) {
+  TestBed.configureTestingModule({
+    providers: [
+      { provide: AuthService, useValue: { isLoggedIn: vi.fn(() => eingeloggt) } },
+      provideRouter([
+        { path: 'melden', component: MeldenSeite, canActivate: [loginGuard] },
+        { path: 'login', component: LoginSeite },
+      ]),
+    ],
+  });
+  return RouterTestingHarness.create();
+}
+
+it('leitet Gäste zum Login', async () => {
+  const harness = await setup(false);
+  await harness.navigateByUrl('/melden', LoginSeite);
+  expect(TestBed.inject(Router).url).toBe('/login');
+});
+```
+
+</div>
+
+- **Zeile 4:** `vi.fn(() => eingeloggt)` liefert den gewünschten Zustand und merkt sich die Aufrufe.
+- **Zeile 5–8:** Die echten Routen samt Guard. Der Routing-Guide rät ausdrücklich: **Router nicht mocken**, sondern echte Routen und die Harness. Das hält Tests stabil, auch wenn sich der Router intern ändert.
+- **Zeile 11:** `create()` rendert eine eigene Wurzel mit `RouterOutlet`. Eine Test-Host-Komponente brauchst du nicht.
+- **Zeile 16:** `navigateByUrl()` wartet, bis die Navigation samt Umleitung fertig ist. Der zweite Parameter ist selbst eine Prüfung: Steht danach eine andere Komponente im Outlet, wirft die Methode. Sonst gibt sie die Instanz zurück.
+- **Zeile 17:** Zusätzlich lässt sich die URL prüfen.
+
+Den Inhalt der gerenderten Seite liest du über `harness.routeNativeElement`. So testest du auch Komponenten, die Route-Parameter lesen: Navigiere zu `/meldungen/7` und prüfe den Text.
+
+## Schritt 5: Validator und Formular testen
+
+Das Formular auf `/melden` erlaubt nur Postleitzahlen der Stadt. Der Validator ist eine einfache Funktion (wie in [Ein eigener Validator](/angular/forms-validierung/#schritt-2-ein-eigener-validator)):
+
+```ts
+export const plzImStadtgebiet: ValidatorFn = (control) =>
+  !control.value || String(control.value).startsWith('50')
+    ? null
+    : { ausserhalb: true };
+```
+
+Eine Funktion testest du ohne TestBed:
+
+```ts
+it('lehnt PLZ außerhalb der Stadt ab', () => {
+  expect(plzImStadtgebiet(new FormControl('10115'))).toEqual({ ausserhalb: true });
+  expect(plzImStadtgebiet(new FormControl('50667'))).toBeNull();
+});
+```
+
+Laut Forms-Guide lassen sich [Reactive Forms](/angular/reactive-forms/) synchron und ohne gerenderte Oberfläche testen: `form.setValue(...)`, dann `form.valid` prüfen. Ob der Nutzer den Hinweis **sieht**, prüft erst ein Test mit DOM. Die Seite (vereinfacht):
+
+```ts
+@Component({
+  selector: 'app-melden',
+  imports: [ReactiveFormsModule],
+  template: `
+    <form [formGroup]="form" (ngSubmit)="melden()">
+      <input id="titel" formControlName="titel" aria-label="Titel" />
+      <input id="plz" formControlName="plz" aria-label="PLZ" />
+      @if (form.controls.plz.hasError('ausserhalb')) {
+        <p>Nur PLZ der Stadt.</p>
+      }
+      <button [disabled]="form.invalid">Melden</button>
+    </form>
+  `,
+})
+export class MeldenSeite {
+  private api = inject(MeldungenApi);
+  form = inject(NonNullableFormBuilder).group({
+    titel: ['', Validators.required],
+    plz: ['', [Validators.required, plzImStadtgebiet]],
+  });
+  danke = signal(false);
+  melden() {
+    this.api.anlegen(this.form.getRawValue()).subscribe(() => this.danke.set(true));
+  }
+}
+```
+
+Der Test:
+
+<div className="code-num">
+
+```ts
+it('zeigt den Hinweis bei fremder PLZ', async () => {
+  const fixture = TestBed.createComponent(MeldenSeite);
+  await fixture.whenStable();
+  const plz: HTMLInputElement = fixture.nativeElement.querySelector('#plz');
+
+  plz.value = '10115';
+  plz.dispatchEvent(new Event('input'));
+  expect(fixture.componentInstance.form.controls.plz.value).toBe('10115');
+
+  await fixture.whenStable();
+  expect(fixture.nativeElement.textContent).toContain('Nur PLZ der Stadt');
+});
+```
+
+</div>
+
+- **Zeile 6–7:** Wie ein Nutzer: Wert setzen, dann das `input`-Ereignis auslösen. Ohne Ereignis erfährt `formControlName` nichts von der Änderung.
+- **Zeile 8:** Der Wert steht sofort im Control. Das Formular-Modell ist synchron.
+- **Zeile 10:** Den Hinweis rendert erst der nächste Durchlauf der Change Detection. `whenStable()` wartet darauf, siehe [Wann das DOM aktuell ist](/angular/testing-grundlagen/#wann-das-dom-aktuell-ist).
+
+## Schritt 6: Mocks mit vi.fn und vi.spyOn
+
+Nach dem Absenden ruft `MeldenSeite.melden()` die Methode `api.anlegen(...)` auf und setzt `danke` auf `true`. Für diesen Komponenten-Test interessiert der Server nicht, nur: Wird mit den richtigen Daten gemeldet?
+
+<div className="code-num">
+
+```ts
+it('meldet mit den Formulardaten', () => {
+  const api = TestBed.inject(MeldungenApi);
+  const anlegen = vi.spyOn(api, 'anlegen').mockReturnValue(of(MELDUNG));
+  const fixture = TestBed.createComponent(MeldenSeite);
+  const seite = fixture.componentInstance;
+
+  seite.form.setValue({ titel: 'Schlagloch', plz: '50667' });
+  seite.melden();
+
+  expect(anlegen).toHaveBeenCalledWith({ titel: 'Schlagloch', plz: '50667' });
+  expect(seite.danke()).toBe(true);
+});
+```
+
+</div>
+
+- **Zeile 2:** Dieselbe Instanz, die auch die Komponente bekommt: Der Service ist ein Singleton im Test-Injector.
+- **Zeile 3:** `vi.spyOn()` legt sich um die echte Methode. Erst `mockReturnValue()` ersetzt sie, hier durch ein `of(MELDUNG)`, das sofort liefert.
+- **Zeile 10:** Der Spy hat den Aufruf mit seinen Argumenten aufgezeichnet.
+
+Der häufigste Irrtum: Ein Spy allein ersetzt nichts.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <SpyPlayground />
+</div>
+
+| Ersatz | Vitest | Typischer Einsatz |
+|---|---|---|
+| Stub | Objekt in `useValue` | feste Antworten, etwa `isLoggedIn` |
+| Mock | `vi.fn()` | neue Funktion, Aufrufe prüfen |
+| Spy | `vi.spyOn(obj, 'm')` | echte Methode beobachten oder gezielt ersetzen |
+| Fake | eigene Klasse in `useClass` | vereinfachte, funktionierende Version |
+
+Der Routing-Guide empfiehlt: wo möglich echte Implementierungen, sonst Fakes, Mocks und Stubs nur als letzten Ausweg. Sie machen Tests brüchig, weil sie deine Annahmen prüfen statt den Code. Wann ein Stub für Komponenten reicht, zeigt [Echter Service oder Stub?](/angular/komponenten-tests/#schritt-6-echter-service-oder-stub).
+
+## Welches Werkzeug wann?
+
+| Was du testest | Werkzeug |
+|---|---|
+| Service mit `HttpClient` | `provideHttpClientTesting()`, `HttpTestingController` |
+| Interceptor | zusätzlich `provideHttpClient(withInterceptors([...]))` davor |
+| Guard, Umleitung, Route-Parameter | `provideRouter([...])`, `RouterTestingHarness` |
+| Validator | direkter Aufruf mit `new FormControl(...)` |
+| Formular, wie der Nutzer es sieht | TestBed, `dispatchEvent`, `whenStable()` |
+| Komponente, die einen API-Service nutzt | Stub oder `vi.spyOn(...).mockReturnValue(...)` |
+
+`httpResource()` testest du mit demselben Test-Backend, zusätzlich mit `TestBed.tick()`, siehe [Eine Ressource testen](/angular/async-tests/#schritt-5-eine-ressource-testen). Was Unit-Tests nicht abdecken, etwa den echten Server, prüfen [E2E-Tests](/angular/e2e-tests/).
+
+## Typische Fehler
+
+### Provider in der falschen Reihenfolge
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="provideHttpClient() setzt danach wieder das echte Backend"
+  goodNote="erst die Features, dann das Test-Backend"
+  bad={`providers: [
+  provideHttpClientTesting(),
+  provideHttpClient(withInterceptors([authInterceptor])),
+]`}
+  good={`providers: [
+  provideHttpClient(withInterceptors([authInterceptor])),
+  provideHttpClientTesting(),
+]`}
+/>
+
+**Warum falsch:** Beide setzen den `HttpBackend`, der spätere Provider gewinnt. Im Quelltext 22.3 setzt `provideHttpClient()` das echte Fetch-Backend. **Folge:** Der Request landet nicht im Test-Backend, `expectOne()` findet nichts. **Warum die Korrektur geht:** Das Test-Backend kommt zuletzt und ersetzt das echte.
+
+### Eigener Status ohne statusText
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="flush() wirft, bevor der Service den Fehler sieht"
+  goodNote="mit statusText kommt eine HttpErrorResponse an"
+  bad={`req.flush({ fehler: 'Kaputt' }, { status: 500 });`}
+  good={`req.flush({ fehler: 'Kaputt' }, { status: 500, statusText: 'Server Error' });`}
+/>
+
+**Warum falsch:** Bei eigenem `status` verlangt `flush()` einen `statusText`. **Folge:** „statusText is required when setting a custom status.“ Der Test ist rot, obwohl die Fehlerbehandlung stimmen könnte. **Richtig:** beides angeben.
+
+### HttpClient mocken statt das Backend
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="grün, obwohl der Filter nie beim Server ankommt"
+  goodNote="die URL im Test-Backend verrät den Fehler"
+  bad={`vi.spyOn(http, 'get').mockReturnValue(of(MELDUNGEN));
+expect(await firstValueFrom(api.liste('offen', 1))).toEqual(MELDUNGEN);`}
+  good={`const p = firstValueFrom(api.liste('offen', 1));
+ctrl.expectOne('/api/meldungen?seite=1&status=offen').flush(MELDUNGEN);
+expect(await p).toEqual(MELDUNGEN);`}
+/>
+
+**Warum falsch:** Der Mock antwortet unabhängig von URL und Parametern. **Folge:** Ein Fehler wie ein verlorenes `HttpParams.set()` bleibt unentdeckt. **Warum die Korrektur geht:** `expectOne()` vergleicht die ganze URL. Fehlt `status=offen`, wird der Test rot.
+
+<Stufe nr={4} />
+
+## Fortgeschritten und klassisch
+
+- **Klassisch:** Ältere Tests importieren `HttpClientTestingModule` (**deprecated**, stattdessen `provideHttpClientTesting()`) und `RouterTestingModule` (**deprecated**, stattdessen `provideRouter()`). Klassen-Interceptors testest du mit `provideHttpClient(withInterceptorsFromDi())` und `{ provide: HTTP_INTERCEPTORS, useClass: AuthInterceptor, multi: true }`. Mit Jasmine heißt der Spy `spyOn(api, 'anlegen').and.returnValue(...)`, und anders als bei Vitest ruft er die echte Methode **nicht** auf.
+- **Abgebrochene Requests:** Bricht der Code einen Request ab, etwa mit `switchMap`, bleibt er offen, und `verify()` meldet ihn, solange er nicht abgeholt ist. `verify({ ignoreCancelled: true })` übergeht abgebrochene Requests. `flush()` auf einen abgebrochenen Request wirft.
+- **Guard ohne Router:** Einen Guard kannst du auch direkt aufrufen, in `TestBed.runInInjectionContext(() => loginGuard(route, state))`. Das ist schneller, prüft aber nicht, ob die Routen-Konfiguration stimmt.

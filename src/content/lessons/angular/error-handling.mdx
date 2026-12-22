@@ -1,0 +1,773 @@
+---
+title: 'ErrorHandler und Fehlerbehandlung in allen Schichten'
+navTitle: Fehlerbehandlung
+topic: angular
+group: fehler
+summary: 'Wo ein Fehler in einer Angular-App landet und wer ihn behandelt. Schritt für Schritt am Kundenportal eines Stromanbieters: erst ein Fehler, den niemand fängt, dann ein eigener ErrorHandler fürs Monitoring und die globalen Listener. Danach, was der ErrorHandler sieht und was nicht. In der Praxis Fehlerzustand mit httpResource, Fehler am Aufrufort, ein Interceptor, der meldet, @boundary für ein Widget und Navigationsfehler. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [ErrorHandler, provideBrowserGlobalErrorListeners, '@boundary', onViewError, Fehlerbehandlung]
+cheatsheet:
+  - 'Grundregel laut angular.dev: Fehler dort behandeln, wo sie entstehen (`try`/`catch`, `catchError`, `error()` einer Ressource). Der `ErrorHandler` ist vor allem zum **Melden** unerwarteter Fehler an Logging und Fehler-Tracking da.'
+  - 'Interview: Angular fängt Fehler aus Code, den es selbst aufruft (Konstruktor, Lifecycle Hooks, Template, Event-Listener), dazu die `async`-Pipe. Was dein eigener Code aufruft, fängt Angular nicht an der Aufrufstelle.'
+  - '`provideBrowserGlobalErrorListeners()` (stabil, neu in v20) leitet `error` und `unhandledrejection` von `window` an den `ErrorHandler`. Ohne den Provider erreicht ein `subscribe()` ohne `error`-Callback in einer zonenlosen App den `ErrorHandler` nicht.'
+  - 'Eigener Handler: `{ provide: ErrorHandler, useClass: GlobalErrorHandler }`. Mit `extends ErrorHandler` und `super.handleError(error)` bleibt die Ausgabe `ERROR …` in der Konsole erhalten.'
+  - '`resource()` und `httpResource()` melden Fehler nicht an den `ErrorHandler`, sondern über `status()` und `error()`. Die Komponente zeigt den Fehler und bietet `reload()` an.'
+  - 'Interview: `@boundary { … } @error { … }` (Developer Preview, neu in v22.2) fängt Fehler beim Erstellen und Rendern eines Bereichs und zeigt einen Ersatz. `$reset()` versucht es neu. Angular ruft dann `onViewError()` des Handlers, falls vorhanden, sonst `handleError()`.'
+  - 'Schichten: Interceptor meldet, was für alle Requests gleich ist, und reicht weiter. Service übersetzt, was er fachlich versteht. Komponente zeigt. Router: `withNavigationErrorHandler`. ErrorHandler meldet den Rest.'
+notes:
+  - point: 'Behandle einen Fehler dort, wo er entsteht. Was durchrutscht, meldet Angular an **einen** zentralen Dienst, den `ErrorHandler`.'
+    explain: 'Am Aufrufort kennst du den Zusammenhang: welche Liste leer blieb, welcher Knopf geklickt wurde. Werkzeuge dafür sind `try`/`catch`, `catchError` und `error()` einer Ressource. Der `ErrorHandler` ist laut angular.dev vor allem zum Melden an Logging und Fehler-Tracking da.'
+    code:
+      lang: text
+      code: |
+        Behandeln  am Aufrufort    Nutzer informieren
+        Melden     im ErrorHandler Team informieren
+  - point: 'Wirft ein Lifecycle Hook, fängt Angular den Fehler, weil es den Hook selbst aufruft. Der Standard schreibt ihn nur in die Konsole.'
+    explain: 'Um `ngOnInit` kannst du kein `try` legen, den Aufruf macht Angular. Der Standard-`ErrorHandler` schreibt `console.error(''ERROR'', error)`. Die App läuft weiter, aber das Diagramm fehlt, und der Nutzer bekommt keinen Hinweis. `zeichneChart` ist hier ein Platzhalter für eine Chart-Bibliothek.'
+    code:
+      lang: ts
+      code: |
+        export class VerbrauchsChart {
+          werte = input.required<number[]>();
+          ngOnInit() {
+            zeichneChart(this.werte()); // wirft bei []
+          }
+        }
+  - point: 'Ein eigener Handler erbt von `ErrorHandler`, meldet ans Monitoring und ruft `super.handleError()` für die Konsole.'
+    explain: '`FehlerLog` ist dein Service für das Fehler-Tracking. Den Router darfst du injizieren, die URL hilft beim Nachstellen. Ohne `super.handleError()` bleibt die Konsole beim Entwickeln leer.'
+    code:
+      lang: ts
+      code: |
+        @Injectable()
+        export class GlobalErrorHandler
+          extends ErrorHandler {
+          private log = inject(FehlerLog);
+          private router = inject(Router);
+          override handleError(error: unknown) {
+            this.log.melden(error, this.router.url);
+            super.handleError(error);
+          }
+        }
+  - point: 'Registriert wird der Handler unter dem Token `ErrorHandler`. `providers: [GlobalErrorHandler]` allein ersetzt nichts.'
+    explain: 'Angular fragt nach dem Token `ErrorHandler`. Erst `useClass` setzt deine Klasse an diese Stelle, sonst bleibt der Standard aktiv und das Monitoring leer.'
+    code:
+      lang: ts
+      code: |
+        providers: [
+          provideBrowserGlobalErrorListeners(),
+          { provide: ErrorHandler,
+            useClass: GlobalErrorHandler },
+        ],
+  - point: '`provideBrowserGlobalErrorListeners()` (stabil, neu in v20) leitet `error` und `unhandledrejection` von `window` an den `ErrorHandler`.'
+    explain: 'In einer zonenlosen App (Standard seit v21) erreichen ein `subscribe()` ohne `error`-Callback und ein Promise ohne `catch` den Handler nur über diese Listener. Ohne sie steht der Fehler nur in der Browser-Konsole. Die CLI legt den Provider in neuen Apps an.'
+    code:
+      lang: text
+      code: |
+        subscribe() ohne error, Promise ohne catch
+          → window: error / unhandledrejection
+          → Listener → ErrorHandler.handleError()
+  - point: 'Angular fängt Fehler aus Code, den es selbst aufruft. „Angular fängt“ heißt aber nicht „Angular rettet“.'
+    explain: 'Beim `ErrorHandler` landen Fehler aus Konstruktor, Hooks, Template, Event-Listenern und der `async`-Pipe. Wirft ein Service mitten in deinem Klick-Handler, läuft der Rest des Handlers nicht mehr. Was `catchError` oder `try`/`catch` behandelt hat, kommt nie an.'
+    code:
+      lang: text
+      code: |
+        ngOnInit, (click), async-Pipe  → ErrorHandler
+        httpResource                   → status/error()
+        catchError, try/catch          → nirgends
+  - point: '`httpResource()` meldet Fehler nicht an den `ErrorHandler`, sondern hält sie als Fehlerzustand. Die Komponente zeigt sie.'
+    explain: '`error()` liefert den letzten Fehler oder `undefined`. `rechnungen` ist die `httpResource`, `fehlerText()` ein `computed()`, das den Fehler mit `nutzerText()` (einmal für die ganze App) in einen Text übersetzt. `hasValue()` steht im Template zuerst, weil `value()` im Fehlerfall wirft.'
+    code:
+      lang: html
+      code: |
+        @if (rechnungen.hasValue()) {
+          <!-- Liste -->
+        } @else if (rechnungen.error()) {
+          <p role="alert">{{ fehlerText() }}</p>
+          <button (click)="rechnungen.reload()">
+            Erneut versuchen</button>
+        }
+  - point: 'Eine Aktion wie „PDF laden“ fängt ihren Fehler im `subscribe()` und zeigt dem Nutzer einen Hinweis.'
+    explain: 'Ohne `error`-Callback wirft RxJS den Fehler asynchron. Mit den globalen Listenern erfährt das Team davon, der Nutzer aber hat geklickt, und nichts ist passiert. `hinweis` ist ein Signal für den Hinweistext, `nutzerText()` macht aus dem Fehler einen Satz.'
+    code:
+      lang: ts
+      code: |
+        this.api.pdf(id).subscribe({
+          next: (blob) => this.speichern(blob),
+          error: (err) =>
+            this.hinweis.set(nutzerText(err)),
+        });
+  - point: 'Ein Interceptor meldet Status 0 und 5xx zentral und reicht den Fehler mit `throwError` weiter.'
+    explain: 'Behandelte Fehler sieht der `ErrorHandler` nie, darum meldet der Interceptor Serverausfälle selbst. 4xx meldet er nicht, das ist meist ein erwarteter Fall. Weil er weiterreicht, zeigt die Komponente trotzdem ihren Text. `log` ist dein Fehler-Tracking, `req` der Request.'
+    code:
+      lang: ts
+      code: |
+        catchError((err: unknown) => {
+          if (err instanceof HttpErrorResponse &&
+              (err.status === 0 || err.status >= 500)) {
+            log.melden(err, req.url);
+          }
+          return throwError(() => err);
+        })
+  - point: '`@boundary` (Developer Preview, neu in v22.2) fängt Fehler beim Erstellen und Rendern eines Bereichs und zeigt den `@error`-Block.'
+    explain: 'Die Rechnungsliste außerhalb läuft weiter. `verbrauch()` liefert die Daten fürs Diagramm. `$reset()` setzt die Boundary zurück und versucht, den Inhalt neu zu rendern. Ein `@boundary` um `<ng-content />` fängt keine Fehler aus projiziertem Inhalt.'
+    code:
+      lang: html
+      code: |
+        @boundary {
+          <app-verbrauchs-chart [werte]="verbrauch()" />
+        } @error {
+          <p>Das Diagramm ist nicht verfügbar.</p>
+          <button (click)="$reset()">
+            Erneut versuchen</button>
+        }
+  - point: 'Fängt ein `@boundary` einen Fehler, ruft Angular `onViewError()` des Handlers auf, falls vorhanden, sonst `handleError()`.'
+    explain: 'Gefangen heißt: Die Seite zeigt den Ersatz. Gemeldet wird der Fehler trotzdem. So landet auch ein abgefangener Render-Fehler im Monitoring. `log` und `router` sind wie im eigenen Handler injiziert.'
+    code:
+      lang: ts
+      code: |
+        override onViewError(
+          error: Error, details: ErrorDetails,
+        ): void {
+          this.log.melden(error, this.router.url);
+        }
+  - point: 'Der `ErrorHandler` meldet, er rettet nicht. Navigieren im Handler wirft den Nutzer bei jedem Fehler von der Seite.'
+    explain: 'Der Handler sieht jeden unerwarteten Fehler, ohne zu wissen, wie schlimm er ist. Fehlerseiten macht der Router mit `withNavigationErrorHandler`, Ersatz für Widgets `@boundary`, Fehlertexte die Komponente.'
+    code:
+      lang: ts
+      code: |
+        // falsch
+        override handleError(error: unknown) {
+          this.log.melden(error);
+          this.router.navigate(['/fehler']);
+        }
+terms:
+  - { term: 'ErrorHandler', definition: 'Klasse aus `@angular/core`, an die Angular unbehandelte Fehler meldet. Standard: `console.error(''ERROR'', error)`. Du ersetzt sie per Provider durch eine eigene Klasse.' }
+  - { term: 'Unbehandelter Fehler', definition: 'Ein Fehler, den kein `try`/`catch`, kein `catchError` und kein `error`-Callback abfängt. Angular meldet ihn an den `ErrorHandler`, wenn es den Code selbst aufgerufen hat oder die globalen Listener aktiv sind.' }
+  - { term: 'provideBrowserGlobalErrorListeners', definition: 'Provider, der Listener für `error` und `unhandledrejection` an `window` hängt und diese Fehler an den `ErrorHandler` gibt. Die CLI legt ihn in neuen Apps an.' }
+  - { term: 'Fehlerzustand', definition: 'Ein Fehler als Teil des State, etwa `status()` gleich `error` bei einer Ressource. Die Oberfläche kann ihn anzeigen, statt dass er wirft.' }
+  - { term: 'Error Boundary (@boundary)', definition: 'Template-Block, der Fehler beim Erstellen und Rendern seines Inhalts fängt und stattdessen den `@error`-Block zeigt. Developer Preview seit v22.2.' }
+  - { term: 'onViewError', definition: 'Optionale Methode des `ErrorHandler`. Angular ruft sie für Fehler auf, die eine Error Boundary gefangen hat, mit Zusatzinfos in `details`.' }
+related:
+  - angular/rxjs-fehler-cleanup
+  - angular/resource
+  - angular/interceptors
+  - angular/httpclient
+  - angular/api-schicht
+  - angular/navigation-ablauf
+  - angular/bootstrap-standalone
+  - angular/testing-grundlagen
+  - javascript/error-handling
+interview:
+  - question: 'Was macht der ErrorHandler in Angular, und was macht er nicht?'
+    level: leicht
+    kind: Definition
+    short: |
+      Angular meldet unbehandelte Fehler an den `ErrorHandler`, etwa aus Konstruktoren, Lifecycle Hooks, Templates und Event-Listenern. Standardmäßig schreibt er sie mit `console.error` in die Konsole. Mit einem eigenen Handler schicke ich sie zusätzlich an ein Fehler-Tracking. Er behandelt aber nichts: Er zeigt keinen Fehlertext, wiederholt keinen Request und repariert keinen kaputten Zustand.
+    detail: |
+      Laut angular.dev sind Fehler, die beim `ErrorHandler` ankommen, *unerwartet*: Sie können unbehebbar sein oder auf einen kaputten Zustand hindeuten. Behandeln soll man Fehler dort, wo sie entstehen, mit `try`/`catch` oder `catchError`. Den `ErrorHandler` beschreibt der Guide als Werkzeug zum Melden möglicherweise fataler Fehler.
+    pitfalls:
+      - 'Im `ErrorHandler` für jeden Fehler auf eine Fehlerseite zu navigieren.'
+      - 'Zu glauben, der `ErrorHandler` sehe auch Fehler, die schon mit `catchError` gefangen wurden.'
+  - question: 'Eine zonenlose App ohne `provideBrowserGlobalErrorListeners()`. Ein `subscribe()` ohne `error`-Callback bekommt eine 500. Was sieht der ErrorHandler?'
+    level: mittel
+    kind: Vorhersage
+    short: |
+      Nichts. RxJS meldet den Fehler asynchron als unbehandelten Fehler, er landet als `error`-Event auf `window`. Erst `provideBrowserGlobalErrorListeners()` leitet dieses Event an den `ErrorHandler`. Ohne den Provider steht der Fehler nur in der Browser-Konsole, das Monitoring erfährt nichts.
+    detail: |
+      Angular fängt asynchrone Fehler nur, wo es selbst auf das Ergebnis wartet, etwa in der `async`-Pipe. Ein eigenes `subscribe()` gehört nicht dazu. Mit Zone.js war das anders: Die Zone hat solche Fehler abgefangen. Seit v21 ist zonenlos Standard, darum legt die CLI den Provider in neuen Apps an.
+    pitfalls:
+      - 'Den Provider beim Aufräumen der `app.config.ts` zu löschen, weil er „nichts tut“.'
+  - question: 'Was ist hier falsch? Das Monitoring bekommt die Fehler, aber in der Konsole steht beim Entwickeln nichts mehr.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        @Injectable()
+        export class GlobalErrorHandler implements ErrorHandler {
+          private log = inject(FehlerLog);
+          handleError(error: unknown) {
+            this.log.melden(error);
+          }
+        }
+    short: |
+      Die Klasse ersetzt den Standard-Handler, und genau der schrieb `ERROR …` in die Konsole. Jetzt schreibt niemand mehr. Die globalen Listener rufen außerdem `preventDefault()` auf, darum meldet auch der Browser nichts. Lösung: `extends ErrorHandler` und am Ende `super.handleError(error)` aufrufen, oder selbst `console.error`.
+    detail: |
+      Laut Quelltext (22.3) ist der Standard `console.error('ERROR', error)`. Die Listener aus `provideBrowserGlobalErrorListeners()` geben `e.error` an den Handler und rufen `e.preventDefault()`. Das verhindert die eigene Ausgabe des Browsers.
+    pitfalls:
+      - 'Den Fehler im Monitoring zu suchen, statt in der eigenen Handler-Klasse.'
+  - question: 'Wie verteilst du Fehlerbehandlung auf die Schichten einer Angular-App?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Jede Schicht übernimmt, was sie versteht. Ein Interceptor meldet Netz- und Serverfehler zentral und reicht sie weiter. Der Service übersetzt fachlich, etwa 404 zu `null`. Die Komponente zeigt den Fehler und bietet „Erneut versuchen“ an, bei Daten über den Fehlerzustand einer Ressource. Ein Widget, das beim Rendern scheitern kann, kommt in ein `@boundary`. Navigationsfehler behandelt `withNavigationErrorHandler`. Der `ErrorHandler` meldet alles Unerwartete, was übrig bleibt.
+    detail: |
+      Das ist eine verbreitete Aufteilung, keine Angular-Regel. Angular selbst gibt nur das Prinzip vor: am Aufrufort behandeln, dort ist der Kontext. Für eine kleine App reicht oft weniger: Fehlerzustände der Ressourcen und ein `ErrorHandler`, der meldet.
+    pitfalls:
+      - 'Fehler in jeder Schicht zu fangen und zu loggen, dann steht derselbe Fehler dreimal im Monitoring.'
+      - 'Im Interceptor `EMPTY` zurückzugeben, dann sieht die Komponente den Fehler nie.'
+  - question: 'Ein `@boundary` fängt einen Fehler. Dein ErrorHandler hat `handleError()` und `onViewError()`. Welche Methode ruft Angular auf?'
+    level: schwer
+    kind: Vorhersage
+    short: |
+      `onViewError(error, details)`. Laut Quelltext (22.3) ruft Angular `onViewError` auf, wenn der Handler die Methode hat, und sonst `handleError`. Der Fehler ist gefangen, die Seite zeigt den `@error`-Block, aber das Monitoring erfährt trotzdem davon.
+    detail: |
+      `@boundary` ist Developer Preview (neu in v22.2). `details` enthält Zusatzinfos, unter anderem `boundary.reset`, dieselbe Funktion wie `$reset()` im Template. Wirft der `@error`-Block selbst, geht der Fehler an die nächste äußere Boundary oder gilt als unbehandelt.
+    pitfalls:
+      - 'Zu glauben, ein gefangener Fehler komme gar nicht mehr beim ErrorHandler an.'
+exercises:
+  - title: 'Vorhersage: Wohin geht der Fehler?'
+    task: |
+      Zonenlose App mit `provideBrowserGlobalErrorListeners()` und eigenem `ErrorHandler`. Bei welchen Zeilen ruft Angular `handleError()` auf?
+    start:
+      lang: ts
+      code: |
+        // A: im Lifecycle Hook einer Komponente
+        ngOnInit() { throw new Error('A'); }
+        // B: Server antwortet mit 500
+        rechnungen = httpResource<Rechnung[]>(() => '/api/rechnungen');
+        // C: kein error-Callback, Server antwortet mit 500
+        this.api.pdf(id).subscribe((blob) => this.speichern(blob));
+        // D: Fehler wird ersetzt
+        this.api.liste().pipe(catchError(() => of([]))).subscribe();
+    goal: 'Du nennst die Zeilen und begründest jede.'
+    hint: 'Wer ruft den Code auf? Steht der Fehler im State? Fängt ihn jemand?'
+    solution:
+      lang: text
+      code: |
+        A: ja   – Angular ruft ngOnInit auf und fängt den Fehler
+        B: nein – Fehlerzustand: status() 'error', error()
+        C: ja   – über window 'error' und die globalen Listener
+        D: nein – catchError hat den Fehler ersetzt
+    explanation: |
+      Angular fängt Fehler aus Code, den es selbst aufruft (A). Eine Ressource zeigt den Fehler in ihrem Zustand, statt ihn zu melden (B). Ein `subscribe()` ohne `error`-Callback wirft asynchron, das `error`-Event auf `window` kommt nur über `provideBrowserGlobalErrorListeners()` beim Handler an (C). Was `catchError` ersetzt, ist behandelt und für den ErrorHandler unsichtbar (D).
+  - title: 'Fehler finden: Der eigene Handler wird nie benutzt'
+    task: |
+      Das Team hat einen eigenen Handler geschrieben. Trotzdem steht in der Konsole weiter nur `ERROR …`, und im Monitoring kommt nichts an. Außerdem landet der Nutzer bei jedem Fehler auf `/fehler`. Finde beide Probleme.
+    start:
+      lang: ts
+      code: |
+        @Injectable()
+        export class GlobalErrorHandler extends ErrorHandler {
+          private log = inject(FehlerLog);
+          private router = inject(Router);
+          override handleError(error: unknown) {
+            this.log.melden(error);
+            this.router.navigate(['/fehler']);
+            super.handleError(error);
+          }
+        }
+
+        // app.config.ts
+        providers: [provideBrowserGlobalErrorListeners(), GlobalErrorHandler],
+    goal: 'Angular benutzt den eigenen Handler, und er meldet nur.'
+    hint: 'Unter welchem Token fragt Angular nach dem Handler? Und was soll der Handler laut Guide tun?'
+    solution:
+      lang: ts
+      code: |
+        @Injectable()
+        export class GlobalErrorHandler extends ErrorHandler {
+          private log = inject(FehlerLog);
+          override handleError(error: unknown) {
+            this.log.melden(error);
+            super.handleError(error);
+          }
+        }
+
+        // app.config.ts
+        providers: [
+          provideBrowserGlobalErrorListeners(),
+          { provide: ErrorHandler, useClass: GlobalErrorHandler },
+        ],
+    explanation: |
+      `providers: [GlobalErrorHandler]` registriert nur die Klasse unter ihrem eigenen Namen. Angular fragt aber nach dem Token `ErrorHandler` und bekommt den Standard. Erst `{ provide: ErrorHandler, useClass: … }` ersetzt ihn. Die Navigation gehört nicht in den Handler: Er sieht jeden unerwarteten Fehler, auch den eines einzelnen Widgets, und hat keinen Kontext. Fehlerseiten macht der Router (`withNavigationErrorHandler`), Fehlertexte die Komponente.
+  - title: 'Code vervollständigen: Das Diagramm darf ausfallen'
+    task: |
+      Das Verbrauchsdiagramm wirft manchmal beim Rendern. Die Rechnungsliste daneben soll stehen bleiben. Ergänze das Template: Bei einem Fehler erscheint „Diagramm nicht verfügbar.“ und ein Knopf, der es neu versucht.
+    start:
+      lang: html
+      code: |
+        <h2>Dein Verbrauch</h2>
+        <app-verbrauchs-chart [werte]="verbrauch()" />
+        <app-rechnungen-liste />
+    goal: 'Nur das Diagramm wird ersetzt, die Liste bleibt.'
+    hint: 'Welcher Block fängt Fehler beim Rendern? Welche Funktion steht im Fehlerblock bereit?'
+    solution:
+      lang: html
+      code: |
+        <h2>Dein Verbrauch</h2>
+        @boundary {
+          <app-verbrauchs-chart [werte]="verbrauch()" />
+        } @error {
+          <p>Diagramm nicht verfügbar.</p>
+          <button type="button" (click)="$reset()">Erneut versuchen</button>
+        }
+        <app-rechnungen-liste />
+    explanation: |
+      `@boundary` fängt Fehler, die Komponenten in seinem Inhalt beim Erstellen oder bei der Change Detection werfen, und zeigt dann den `@error`-Block. `$reset()` setzt die Boundary zurück und rendert den Inhalt neu. Die Liste steht außerhalb und ist nicht betroffen. Status: Developer Preview (neu in v22.2).
+quiz:
+  - question: 'Zonenlose App ohne `provideBrowserGlobalErrorListeners()`. Ein `subscribe()` ohne `error`-Callback bekommt eine 500. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Angular ruft `handleError()` auf.'
+      - 'Der Fehler steht nur in der Browser-Konsole, der ErrorHandler sieht ihn nicht.'
+      - 'Die App stürzt ab und zeigt eine weiße Seite.'
+      - 'Der Fehler wird still verworfen.'
+    answer: 1
+    explanation: |
+      RxJS meldet den Fehler asynchron, er wird zum `error`-Event auf `window`. Ohne die globalen Listener leitet ihn niemand an den `ErrorHandler` weiter. Die App läuft weiter, und der Browser schreibt den Fehler als unbehandelt in die Konsole. Mit Zone.js hätte die Zone ihn gemeldet, darum hält sich Antwort 1 hartnäckig.
+  - question: 'Welche Fehler meldet Angular an den ErrorHandler? (mehrere richtig)'
+    options:
+      - 'Ein Fehler in `ngOnInit`.'
+      - 'Ein Fehler im Klick-Handler einer Komponente.'
+      - 'Eine 500 in `httpResource()`.'
+      - 'Ein Fehler, den `catchError(() => of([]))` ersetzt.'
+    answer: [0, 1]
+    explanation: |
+      Hooks und Event-Listener ruft Angular selbst auf, dort fängt und meldet es Fehler. Eine Ressource zeigt den Fehler in `status()` und `error()`, statt ihn zu melden. Was `catchError` ersetzt hat, ist behandelt.
+  - question: 'Ein eigener ErrorHandler kann einen Fehler beheben und die kaputte Komponente neu rendern.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Der `ErrorHandler` bekommt nur das Fehlerobjekt, wenn alles schon passiert ist. Laut angular.dev ist er vor allem zum Melden an Logging und Fehler-Tracking gedacht. Neu rendern kann ein `@boundary` mit `$reset()`, neu laden eine Ressource mit `reload()`.
+  - question: 'Warum benutzt Angular weiter den Standard-Handler?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        export const appConfig: ApplicationConfig = {
+          providers: [provideBrowserGlobalErrorListeners(), GlobalErrorHandler],
+        };
+    options:
+      - '`GlobalErrorHandler` ist nur unter seinem eigenen Token registriert, nicht als `ErrorHandler`.'
+      - 'Der Handler muss in `main.ts` stehen, nicht in `app.config.ts`.'
+      - '`provideBrowserGlobalErrorListeners()` überschreibt den eigenen Handler.'
+      - 'Eigene Handler brauchen `providedIn: ''root''`.'
+    answer: 0
+    explanation: |
+      Angular fragt nach dem Token `ErrorHandler`. Richtig ist `{ provide: ErrorHandler, useClass: GlobalErrorHandler }`. Die globalen Listener geben Fehler nur an den Handler weiter, der unter diesem Token registriert ist.
+  - question: 'Ein `@boundary` fängt einen Render-Fehler. Der ErrorHandler hat keine Methode `onViewError`. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Angular ruft `handleError()` auf und zeigt den `@error`-Block.'
+      - 'Der Fehler geht nirgends hin, die Boundary hat ihn gefangen.'
+      - 'Angular zeigt den `@error`-Block nicht, weil `onViewError` fehlt.'
+      - 'Die ganze Seite wird neu gerendert.'
+    answer: 0
+    explanation: |
+      Laut Quelltext (22.3) ruft Angular `onViewError` auf, wenn es die Methode gibt, sonst `handleError`. Gefangen heißt hier: Die Seite zeigt den Ersatz. Gemeldet wird der Fehler trotzdem.
+  - question: 'Die Rechnungsliste lädt mit `httpResource()`, der Server ist nicht erreichbar. Wo gehört der Text „Keine Verbindung“ hin?'
+    options:
+      - 'In den ErrorHandler, der ein Toast zeigt.'
+      - 'In die Komponente, im Zweig für `rechnungen.error()`, mit einem Knopf für `reload()`.'
+      - 'In den Interceptor, der den Text direkt ins DOM schreibt.'
+      - 'In `ngOnInit` mit `try`/`catch` um `httpResource()`.'
+    answer: 1
+    explanation: |
+      Die Ressource meldet den Fehler nicht an den ErrorHandler, sie hält ihn in `error()`. Die Komponente kennt den Kontext und kann „Erneut versuchen“ anbieten. `try`/`catch` hilft nicht: `httpResource()` wirft beim Erstellen nicht, der Fehler kommt später als Zustand.
+sources:
+  - { title: 'Angular: Unhandled errors in Angular (Guide)', url: 'https://angular.dev/best-practices/error-handling' }
+  - { title: 'Angular: ErrorHandler (API)', url: 'https://angular.dev/api/core/ErrorHandler' }
+  - { title: 'Angular: provideBrowserGlobalErrorListeners (API)', url: 'https://angular.dev/api/core/provideBrowserGlobalErrorListeners' }
+  - { title: 'Angular: Error boundaries with @boundary (Guide, Developer Preview)', url: 'https://angular.dev/guide/templates/error-boundaries' }
+  - { title: 'Angular: withNavigationErrorHandler (API)', url: 'https://angular.dev/api/router/withNavigationErrorHandler' }
+  - { title: 'Angular: Async reactivity with resources (Guide)', url: 'https://angular.dev/guide/signals/resource' }
+  - { title: 'Angular-Quelltext 22.3.x: error_handler.ts (Standard-Handler, globale Listener)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/error_handler.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: boundary.ts (onViewError oder handleError)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/render3/instructions/boundary.ts' }
+  - { title: 'Angular CHANGELOG (v19 Router.errorHandler entfernt, v20 globale Listener, v22.2 @boundary, v22.3 Route Error Boundaries)', url: 'https://github.com/angular/angular/blob/main/CHANGELOG.md' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { FehlerWegPlayground, BoundaryPlayground } from '@/components/react/demos/angular/ErrorHandlingPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Fehler entstehen in jeder Schicht einer App: im Template, in einem Lifecycle Hook, im Request, im Router. Diese Lektion zeigt, **wohin** ein Fehler in Angular wandert, wer ihn **behandelt** (dem Nutzer etwas zeigt, es neu versucht) und wer ihn **meldet** (an Konsole und Fehler-Tracking). Die Grundlagen von `try`/`catch` stehen in [Fehlerbehandlung in JavaScript](/javascript/error-handling/).
+
+Das Beispiel ist die **Rechnungsseite im Kundenportal eines Stromanbieters**: eine Liste der Rechnungen, ein Knopf „PDF laden“ und ein Diagramm mit dem Verbrauch.
+
+**Wie ginge es ohne Plan?** Entweder fängt jede Methode alles mit `try`/`catch` und schreibt es in die Konsole. Dann sieht der Nutzer nichts, und das Team erfährt nichts. Oder niemand fängt etwas. Dann bleibt ein Teil der Seite leer, und der Fehler steht nur in der Konsole eines fremden Browsers.
+
+**Die Grundidee** laut angular.dev: Behandle einen Fehler dort, wo er entsteht, denn dort kennst du den Zusammenhang. Alles, was trotzdem durchrutscht, meldet Angular an **einen** zentralen Dienst, den `ErrorHandler`.
+
+## Schritt 1: Ein Fehler, den niemand fängt
+
+Das Diagramm nutzt eine Chart-Bibliothek. Bei leeren Daten wirft sie:
+
+<div className="code-num">
+
+```ts
+@Component({ selector: 'app-verbrauchs-chart', template: `<canvas #flaeche></canvas>` })
+export class VerbrauchsChart {
+  werte = input.required<number[]>();
+
+  ngOnInit() {
+    // zeichneChart: Platzhalter für eine Chart-Bibliothek
+    zeichneChart(this.werte()); // wirft bei []
+  }
+}
+```
+
+</div>
+
+- **Zeile 5:** `ngOnInit` ruft **Angular** auf, nicht dein Code. Du hast also keine Stelle, an der du ein `try` um den Aufruf legen könntest.
+- **Zeile 7:** Der Fehler fliegt aus dem Hook. Angular fängt ihn und gibt ihn an den `ErrorHandler`.
+
+Der Standard-`ErrorHandler` schreibt laut Quelltext nur `console.error('ERROR', error)`. Die App läuft weiter, aber das Diagramm fehlt. Laut Guide kann ein unbehandelter Fehler zu unerwartetem Verhalten und einer Oberfläche führen, die nicht mehr reagiert. Der Nutzer bekommt keinen Hinweis, und das Team erfährt nichts.
+
+## Schritt 2: Ein eigener ErrorHandler meldet ans Monitoring
+
+Damit das Team von solchen Fehlern erfährt, ersetzt du den Standard durch eine eigene Klasse. `FehlerLog` ist dein Service, der Fehler an ein Fehler-Tracking schickt:
+
+<div className="code-num">
+
+```ts
+import { ErrorHandler, Injectable, inject } from '@angular/core';
+import { Router } from '@angular/router';
+
+@Injectable()
+export class GlobalErrorHandler extends ErrorHandler {
+  private log = inject(FehlerLog);
+  private router = inject(Router);
+
+  override handleError(error: unknown): void {
+    this.log.melden(error, this.router.url);
+    super.handleError(error); // Konsole wie bisher
+  }
+}
+```
+
+</div>
+
+- **Zeile 5:** `ErrorHandler` ist eine Klasse (Status: **stabil**). `extends` erbt die Konsolen-Ausgabe.
+- **Zeile 7:** Den Router darfst du injizieren. Die URL hilft später beim Nachstellen.
+- **Zeile 10:** Melden mit Kontext, also wo der Fehler passiert ist.
+- **Zeile 11:** Ohne diese Zeile bleibt die Konsole beim Entwickeln leer.
+
+Registriert wird der Handler unter dem Token `ErrorHandler`:
+
+<div className="code-num">
+
+```ts
+// app.config.ts
+export const appConfig: ApplicationConfig = {
+  providers: [
+    provideBrowserGlobalErrorListeners(),
+    provideRouter(routes),
+    { provide: ErrorHandler, useClass: GlobalErrorHandler }, // neu
+  ],
+};
+```
+
+</div>
+
+- **Zeile 4:** `provideBrowserGlobalErrorListeners()` (stabil, neu in v20) hängt Listener für `error` und `unhandledrejection` an `window` und gibt diese Fehler an den `ErrorHandler`. Die CLI legt die Zeile in neuen Apps an, mehr in [Bootstrap und ApplicationConfig](/angular/bootstrap-standalone/).
+- **Zeile 6:** Angular fragt nach dem Token `ErrorHandler`. Erst `useClass` setzt deine Klasse an diese Stelle.
+
+<Stufe nr={2} />
+
+## Was beim ErrorHandler ankommt
+
+Nicht jeder Fehler erreicht den `ErrorHandler`. Die Regel aus dem Guide: Angular fängt Fehler aus Code, den es **selbst aufruft**. Asynchrone Fehler fängt es nur, wenn es selbst auf das Ergebnis wartet und der Fehler nicht im Zustand steht.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 318" role="img" aria-labelledby="ngeh-weg-title">
+    <title id="ngeh-weg-title">{"Wege eines Fehlers zum ErrorHandler. Links: Code, den Angular aufruft (Konstruktor, Hooks, Template, Klick-Handler, async-Pipe, toSignal im Template), führt direkt zu handleError. Rechts: asynchrone Fehler ohne Abfangen, etwa subscribe ohne error oder Promise ohne catch, werden zu window-Events error und unhandledrejection und erreichen handleError nur über provideBrowserGlobalErrorListeners. handleError meldet an Monitoring und Konsole. Unten: Fehler, die am Aufrufort behandelt werden (catchError, try/catch, error einer Ressource), kommen dort nicht an."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="172" height="98" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="12" y="22" fontSize="11.5" fontWeight="700">{"Angular ruft deinen Code"}</text>
+      <text x="12" y="42" fontSize="10.5">{"Konstruktor, Hooks"}</text>
+      <text x="12" y="60" fontSize="10.5">{"Template, Klick-Handler"}</text>
+      <text x="12" y="78" fontSize="10.5" fontFamily="ui-monospace, monospace">{"async-Pipe, toSignal()"}</text>
+
+      <rect x="184" y="4" width="172" height="44" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="192" y="22" fontSize="11.5" fontWeight="700">{"Asynchron, ungefangen"}</text>
+      <text x="192" y="38" fontSize="10.5">{"subscribe(), Promise"}</text>
+
+      <path d="M270 48 L270 58" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngeh-a)" />
+
+      <rect x="184" y="60" width="172" height="42" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="192" y="77" fontSize="11" fontWeight="700">{"window-Events"}</text>
+      <text x="192" y="93" fontSize="10" fontFamily="ui-monospace, monospace">{"error, unhandledrejection"}</text>
+
+      <path d="M270 102 L270 112" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngeh-a)" />
+
+      <rect x="184" y="114" width="172" height="42" rx="8" fill="#fff4d6" stroke="#a8380b" strokeDasharray="4 3" />
+      <text x="192" y="131" fontSize="10" fontFamily="ui-monospace, monospace">{"provideBrowserGlobal"}</text>
+      <text x="192" y="147" fontSize="10" fontFamily="ui-monospace, monospace">{"ErrorListeners()"}</text>
+
+      <path d="M90 102 L90 170" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#ngeh-a)" />
+      <path d="M270 156 L270 170" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#ngeh-a)" />
+
+      <rect x="40" y="172" width="280" height="42" rx="8" fill="#fbe3ee" stroke="#c21366" />
+      <text x="180" y="190" fontSize="11.5" fontWeight="700" textAnchor="middle" fontFamily="ui-monospace, monospace">{"ErrorHandler.handleError()"}</text>
+      <text x="180" y="206" fontSize="10.5" textAnchor="middle">{"meldet, rettet nichts"}</text>
+
+      <path d="M180 214 L180 226" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngeh-a)" />
+
+      <rect x="90" y="228" width="180" height="32" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="180" y="248" fontSize="11" textAnchor="middle">{"Monitoring und Konsole"}</text>
+
+      <rect x="4" y="272" width="352" height="42" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="12" y="289" fontSize="10.5" fontWeight="700">{"Am Aufrufort behandelt: kommt hier nicht an"}</text>
+      <text x="12" y="305" fontSize="10" fontFamily="ui-monospace, monospace">{"catchError, try/catch, resource.error()"}</text>
+    </g>
+    <defs>
+      <marker id="ngeh-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Zwei Wege zum ErrorHandler. Der rechte braucht die globalen Listener.</figcaption>
+</figure>
+
+Im Einzelnen, für eine zonenlose App (Standard seit v21):
+
+| Quelle | Wohin der Fehler geht |
+|---|---|
+| Konstruktor, Lifecycle Hook, Template | `ErrorHandler` |
+| Event-Listener im Template, z. B. `(click)` | `ErrorHandler` |
+| `async`-Pipe | `ErrorHandler` |
+| `toSignal()`, im Template gelesen | das Signal wirft beim Lesen, dann `ErrorHandler` |
+| `resource()`, `httpResource()` | in den Zustand: `status()` ist `error`, `error()` hält ihn |
+| `subscribe()` ohne `error`, Promise ohne `catch` | `window`, nur mit den globalen Listenern zum `ErrorHandler` |
+| `catchError`, `try`/`catch` | nirgends, du hast ihn behandelt |
+
+**„Angular fängt“ heißt nicht „Angular rettet“.** Wirft ein Service mitten in deinem Klick-Handler, läuft der Rest des Handlers nicht mehr. Angular fängt den Fehler erst dort, wo es den Handler aufgerufen hat, und meldet ihn. Wie RxJS unbehandelte Fehler asynchron wirft, zeigt [Unbehandelte Fehler](/angular/rxjs-fehler-cleanup/#unbehandelte-fehler-wohin-sie-gehen).
+
+Probier im Modell aus, welcher Fehler wo landet:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <FehlerWegPlayground />
+</div>
+
+## Melden ist nicht Behandeln
+
+Laut Guide sind Fehler beim `ErrorHandler` **unerwartet**: Sie können unbehebbar sein oder heißen, dass der Zustand der App kaputt ist. Der Handler bekommt nur das Fehlerobjekt, nachdem alles passiert ist. Er weiß nicht, welche Liste leer blieb, und kann keinen Request wiederholen.
+
+| Merkmal | Behandeln | Melden |
+|---|---|---|
+| Wo | am Aufrufort, in der Schicht mit dem Kontext | zentral im `ErrorHandler` |
+| Ziel | Nutzer informieren, Ersatz zeigen, neu versuchen | Team informieren |
+| Werkzeuge | `catchError`, `try`/`catch`, `error()`, `@boundary` | Monitoring, Konsole |
+
+<Deeper title="Interna, Stand Angular 22.3">
+- Angular holt den `ErrorHandler` laut Quelltext erst beim ersten Fehler aus dem Injector. Deshalb kann dein Handler Dienste wie den Router injizieren, ohne dass ein Zirkelbezug entsteht.
+- Die globalen Listener geben `e.error` (bei `unhandledrejection` `e.reason`) an den Handler und rufen `e.preventDefault()`. Der Browser schreibt dann keine eigene Meldung in die Konsole, nur noch dein Handler.
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 3: Die Liste zeigt ihren Fehler selbst
+
+Die Rechnungen kommen per `httpResource()` (stabil seit v22.0). Eine Ressource meldet Fehler nicht an den `ErrorHandler`, sie hält sie als **Fehlerzustand**. Die Komponente entscheidet, was der Nutzer sieht:
+
+<div className="code-num">
+
+```ts
+export class RechnungenSeite {
+  rechnungen = httpResource<Rechnung[]>(() => '/api/rechnungen');
+  fehlerText = computed(() => nutzerText(this.rechnungen.error()));
+}
+
+// fehler-text.ts: einmal für die ganze App
+export function nutzerText(err: unknown): string {
+  if (!(err instanceof HttpErrorResponse)) return 'Etwas ist schiefgelaufen.';
+  if (err.status === 0) return 'Keine Verbindung. Prüfe dein Netz.';
+  if (err.status >= 500) return 'Der Server hat ein Problem. Versuch es gleich noch mal.';
+  return 'Die Rechnungen konnten nicht geladen werden.';
+}
+```
+
+</div>
+
+- **Zeile 3:** `error()` liefert den letzten Fehler oder `undefined`. Das `computed()` übersetzt ihn in einen Text.
+- **Zeile 8:** Nicht jeder Fehler ist ein HTTP-Fehler. Für alles andere gibt es einen neutralen Text.
+- **Zeile 9:** Status 0 heißt: keine Antwort. Was die Status bedeuten, steht in [HttpClient](/angular/httpclient/#wann-ein-request-als-fehler-endet).
+
+```html
+@if (rechnungen.hasValue()) {
+  @for (r of rechnungen.value(); track r.id) { <app-rechnung-zeile [rechnung]="r" /> }
+} @else if (rechnungen.error()) {
+  <p role="alert">{{ fehlerText() }}</p>
+  <button type="button" (click)="rechnungen.reload()">Erneut versuchen</button>
+} @else {
+  <p>Rechnungen werden geladen …</p>
+}
+```
+
+`hasValue()` steht zuerst, weil `value()` im Fehlerfall wirft. Mehr dazu in [Resource](/angular/resource/#schritt-8-fehler-zeigen-und-wiederholen).
+
+## Schritt 4: Aktionen fangen am Aufrufort
+
+„PDF laden“ ist eine Aktion: ein Request zu genau diesem Klick. Hier fängst du den Fehler im `subscribe()`:
+
+<div className="code-num">
+
+```ts
+pdfLaden(id: string) {
+  this.api.pdf(id).subscribe({
+    next: (blob) => this.speichern(blob),
+    error: (err) => this.hinweis.set(nutzerText(err)), // neu
+  });
+}
+```
+
+</div>
+
+- **Zeile 4:** Ohne diese Zeile würde RxJS den Fehler asynchron werfen. Mit den globalen Listenern käme er beim `ErrorHandler` an, das Team wüsste Bescheid. Der Nutzer aber hätte geklickt, und nichts wäre passiert.
+
+Mit Promises gilt dasselbe: `await` in einem `try`/`catch`. Bei Strömen, die weiterlaufen sollen (Suche, Polling), gehört `catchError` in das innere Observable, siehe [catchError im inneren Observable](/angular/rxjs-fehler-cleanup/#schritt-3-catcherror-im-inneren-observable). Ein Service fängt nur, was er fachlich versteht, etwa 404 als `null`, und reicht den Rest weiter, siehe [Wo Fehler behandelt werden](/angular/api-schicht/#wo-fehler-behandelt-werden).
+
+## Schritt 5: Ein Interceptor meldet Serverfehler
+
+Behandelte Fehler sieht der `ErrorHandler` nie. Damit das Team trotzdem von Serverausfällen erfährt, meldet ein Interceptor sie zentral und **reicht sie weiter**:
+
+<div className="code-num">
+
+```ts
+export const fehlerMeldenInterceptor: HttpInterceptorFn = (req, next) => {
+  const log = inject(FehlerLog);
+  return next(req).pipe(
+    catchError((err: unknown) => {
+      if (err instanceof HttpErrorResponse && (err.status === 0 || err.status >= 500)) {
+        log.melden(err, req.url);
+      }
+      return throwError(() => err);
+    }),
+  );
+};
+```
+
+</div>
+
+- **Zeile 2:** `inject()` vor `pipe()`, im `catchError` gibt es keinen Injection Context mehr.
+- **Zeile 5:** 4xx meldet er nicht, das ist meist ein erwarteter Fall wie „nicht gefunden“.
+- **Zeile 8:** Der Fehler geht weiter. Die Liste aus Schritt 3 zeigt trotzdem ihren Text.
+
+Registriert wird er mit `provideHttpClient(withInterceptors([fehlerMeldenInterceptor]))`. Er sieht auch die Requests von `httpResource()`. Wie Interceptors arbeiten, steht in [Interceptors](/angular/interceptors/).
+
+## Schritt 6: Ein Widget fällt aus, die Seite bleibt
+
+Das Diagramm aus Schritt 1 soll die Seite nicht mehr beschädigen. `@boundary` fängt Fehler, die Komponenten in seinem Inhalt beim Erstellen oder bei der Change Detection werfen, und zeigt stattdessen den `@error`-Block. Status: **Developer Preview**, neu in v22.2.
+
+<div className="code-num">
+
+```html
+@boundary {
+  <app-verbrauchs-chart [werte]="verbrauch()" />
+} @error {
+  <p>Das Diagramm ist gerade nicht verfügbar.</p>
+  <button type="button" (click)="$reset()">Erneut versuchen</button>
+}
+```
+
+</div>
+
+- **Zeile 1–2:** Wirft das Diagramm, entfernt Angular seinen Inhalt und rendert den `@error`-Block. Die Rechnungsliste außerhalb läuft weiter.
+- **Zeile 4:** Den Fehler selbst bekommst du als `$error`, etwa für `$error.message`. Für Nutzer ist ein fester Text meist besser.
+- **Zeile 5:** `$reset()` setzt die Boundary zurück und versucht den Inhalt neu zu rendern.
+
+Gemeldet wird trotzdem: Laut Quelltext ruft Angular `onViewError()` des Handlers auf, wenn es ihn gibt, sonst `handleError()`. Dein Handler bekommt dafür eine zweite Methode:
+
+```ts
+override onViewError(error: Error, details: ErrorDetails): void {
+  this.log.melden(error, this.router.url); // gefangen, aber gemeldet
+}
+```
+
+Zwei Grenzen nennt der Guide: Ein `@boundary` um `<ng-content />` fängt keine Fehler aus projiziertem Inhalt, der gehört zur Ansicht, die ihn deklariert. Und wirft der `@error`-Block selbst, geht der Fehler an die nächste äußere Boundary.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <BoundaryPlayground />
+</div>
+
+## Schritt 7: Navigationsfehler zentral
+
+Die Detailseite `/rechnungen/:id` lädt ihre Rechnung in einem Resolver. Scheitert er, endet die Navigation mit `NavigationError`. Zentral behandelst du das im Router:
+
+```ts
+provideRouter(routes, withNavigationErrorHandler((e) => {
+  inject(FehlerLog).melden(e.error);
+  return new RedirectCommand(inject(Router).parseUrl('/fehler'));
+}))
+```
+
+Ohne Handler gibt `routerLink` den Fehler an den `ErrorHandler`. Details und die Route-Variante `withErrorBoundaries()` stehen in [Navigationsfehler abfangen](/angular/navigation-ablauf/#schritt-4-navigationsfehler-abfangen).
+
+## Welche Schicht fängt was?
+
+Diese Aufteilung ist verbreitet, aber keine Angular-Regel:
+
+| Schicht | Fängt | Zeigt dem Nutzer | Beispiel |
+|---|---|---|---|
+| Template | Fehler beim Rendern eines Bereichs | ja, `@error`-Block | Diagramm |
+| Komponente | Fehler ihrer Daten und Aktionen | ja | Liste, „PDF laden“ |
+| Service | was er fachlich versteht | nein | 404 → `null` |
+| Interceptor | was für alle Requests gleich ist | nein | 5xx melden |
+| Router | Guards, Resolver, Lazy Loading | Fehlerseite | Detailseite |
+| `ErrorHandler` | alles Unerwartete, was übrig bleibt | nein, meldet | Monitoring |
+
+Für eine kleine App reicht weniger: Fehlerzustände der Ressourcen, Fehler-Callbacks bei Aktionen und ein `ErrorHandler`, der meldet.
+
+## Typische Fehler
+
+### Eigener Handler, leere Konsole
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="ersetzt den Standard: niemand schreibt mehr in die Konsole"
+  goodNote="erbt den Standard und ruft ihn auf"
+  bad={`export class GlobalErrorHandler implements ErrorHandler {
+  handleError(error: unknown) {
+    this.log.melden(error);
+  }
+}`}
+  good={`export class GlobalErrorHandler extends ErrorHandler {
+  override handleError(error: unknown) {
+    this.log.melden(error);
+    super.handleError(error);
+  }
+}`}
+/>
+
+**Warum falsch:** Die Konsolen-Ausgabe stammt vom Standard-Handler, den die Klasse ersetzt. Die globalen Listener rufen `preventDefault()`, also schreibt auch der Browser nichts. **Folge:** Beim Entwickeln siehst du keinen Fehler. **Warum die Korrektur geht:** `super.handleError()` schreibt wieder `ERROR …` in die Konsole.
+
+### Der ErrorHandler als Retter
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="jeder Fehler, auch ein kaputtes Widget, wirft den Nutzer von der Seite"
+  goodNote="melden; die Oberfläche reagiert dort, wo der Kontext ist"
+  bad={`override handleError(error: unknown) {
+  this.log.melden(error);
+  this.router.navigate(['/fehler']);
+}`}
+  good={`override handleError(error: unknown) {
+  this.log.melden(error);
+  super.handleError(error);
+}`}
+/>
+
+**Warum falsch:** Der Handler sieht jeden unerwarteten Fehler, ohne zu wissen, wie schlimm er ist. **Folge:** Ein Fehler im Diagramm kostet den Nutzer die ganze Rechnungsseite. **Warum die Korrektur geht:** Fehlerseiten macht der Router, Ersatz für Widgets `@boundary`, Fehlertexte die Komponente.
+
+### Registriert, aber nicht ersetzt
+
+`providers: [GlobalErrorHandler]` registriert die Klasse nur unter ihrem eigenen Namen. **Folge:** Angular fragt nach dem Token `ErrorHandler` und bekommt weiter den Standard, das Monitoring bleibt leer. **Richtig:** `{ provide: ErrorHandler, useClass: GlobalErrorHandler }`.
+
+<Stufe nr={4} />
+
+## Für Fortgeschrittene
+
+- **Start und Server:** Fehler, bevor Angular die Root-Komponente erstellt hat, erreichen den `ErrorHandler` laut Guide nicht. Das betrifft vor allem Angular Elements. Beim Server-Rendering hängt Angular selbst Listener für `unhandledRejection` und `uncaughtException` an den Node-Prozess, damit der Server nicht abstürzt. Mit Zone.js nur den ersten, weil die Zone die übrigen Fehler schon an den `ErrorHandler` gibt.
+- **Tests:** `TestBed` wirft unerwartete Fehler laut Guide standardmäßig neu, damit kein Test sie übersieht. Nur für Tests, die genau das Weiterlaufen prüfen, gibt es `rethrowApplicationErrors: false`. Grundlagen in [Testing](/angular/testing-grundlagen/).
+- **Klassisch:** In NgModule-Apps steht derselbe Provider in den `providers` eines `@NgModule`. Mit Zone.js (`provideZoneChangeDetection()`) meldet die Zone asynchrone Fehler der App an den `ErrorHandler`, auch ohne globale Listener. `Router.errorHandler` ist seit v19 entfernt, Ersatz ist `withNavigationErrorHandler`.

@@ -1,0 +1,775 @@
+---
+title: 'E2E mit Playwright und Cypress, Coverage und testbare Architektur'
+navTitle: E2E-Tests
+topic: angular
+group: testing
+summary: 'Wie du eine Angular-App im echten Browser testest, Schritt für Schritt am Bestellweg eines Shops: warum Angular keinen eigenen E2E-Runner mehr hat, ng e2e mit Playwright einrichten, stabile Locators mit getByRole und data-testid, warum Tests flackern und wie Playwright wartet, den Server mit page.route() mocken, was in E2E gehört und was nicht, testbare Architektur und was Coverage misst und was nicht. Dazu Cypress im Vergleich. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [E2E, Playwright, Cypress, Coverage, Flaky Tests]
+cheatsheet:
+  - 'Angular hat keinen eigenen E2E-Runner. Protractor ist **klassisch** und seit 2023 am Ende (End of Life). `ng e2e` startet nur das Target `e2e` aus `angular.json`, ein Paket wie `playwright-ng-schematics` oder `@cypress/schematic` richtet es per `ng add` ein.'
+  - 'Interview: E2E-Tests prüfen das Zusammenspiel von Routing, Providern, Server, CSS und Browser. Sie sind langsam und sagen selten, wo der Fehler steckt. Darum nur die wichtigsten Wege der Nutzer, Logik und Grenzfälle in Unit-Tests.'
+  - 'Locators nach dem, was Nutzer sehen: `getByRole(''button'', { name: … })`, wo nötig `getByTestId()` mit `data-testid`. Keine CSS-Klassen, keine Struktur-Selektoren, nie `_ngcontent-…`.'
+  - 'Interview: Playwright kennt Angular nicht, es wartet aufs DOM. Aktionen warten, bis das Element klickbar ist. `await expect(…).toBeVisible()` prüft wiederholt, Standard bis 5 s. `isVisible()` und `waitForTimeout()` raten und machen Tests flaky.'
+  - '`page.route(''**/api/bestellungen'', r => r.fulfill({ status: 500, json }))` mockt den Server im Browser. Route **vor** `goto()` setzen. Jeder Test baut seinen Zustand selbst auf.'
+  - 'Coverage für Unit-Tests: `@vitest/coverage-v8` installieren, `ng test --coverage`, Mindestwerte mit `coverageThresholds`. Coverage misst, was lief, nicht ob etwas geprüft wurde.'
+  - 'Testbar wird Code durch dünne Komponenten: Regeln in reinen Funktionen, Abhängigkeiten per `inject()`, feste Haken (Rollen, Namen, `data-testid`) für E2E.'
+notes:
+  - point: 'Ein **E2E-Test** bedient die fertige App im echten Browser und prüft das Zusammenspiel von Routing, Providern, Server, CSS und Browser.'
+    explain: 'Ein Komponententest prüft eine Komponente in jsdom mit Fakes: schnell, und er zeigt genau, wo der Fehler steckt. Der E2E-Test ist langsamer und sagt bei Rot selten, wo. Darum schreibst du ihn nur für die wichtigsten Wege der Nutzer wie Login, Bestellen und Bezahlen.'
+    code:
+      lang: ts
+      code: |
+        // ganze App, echter Browser, echte Routen
+        await page
+          .getByRole('button', { name: 'In den Warenkorb' })
+          .click();
+        await expect(page.getByTestId('warenkorb-anzahl'))
+          .toHaveText('1');
+  - point: 'Angular hat keinen eigenen E2E-Runner. `ng e2e` startet nur das Target `e2e` aus `angular.json`, ein Paket richtet es per `ng add` ein.'
+    explain: 'Protractor ist **klassisch**: seit 2023 End of Life, das Repository ist archiviert. Fehlt das Target, bietet die CLI beim Aufruf von `ng e2e` an, ein Paket einzurichten. Bei Playwright startet der Builder mit `devServerTarget` vorher den Dev-Server.'
+    code:
+      lang: bash
+      code: |
+        ng add playwright-ng-schematics   # Playwright
+        ng add @cypress/schematic         # Cypress
+        ng e2e                            # Tests starten
+  - point: '`test` und `expect` kommen aus Playwright Test. Der Test läuft in Node und steuert den Browser von außen.'
+    explain: '`page` ist ein frischer Tab: Jeder Test bekommt einen eigenen Browser-Kontext mit eigenen Cookies und eigenem Storage. Ein relativer Pfad in `goto()` braucht eine `baseURL` in `playwright.config.ts`.'
+    code:
+      lang: ts
+      code: |
+        import { test, expect } from '@playwright/test';
+
+        test('legt ein Produkt in den Warenkorb',
+          async ({ page }) => {
+            await page.goto('/produkte/42');
+            // klicken, prüfen …
+          });
+  - point: 'Locators nach dem, was Nutzer sehen: `getByRole` mit Namen, wo nötig `getByTestId` mit `data-testid`. Keine CSS-Klassen.'
+    explain: 'Von CSS und XPath rät Playwright ab, weil sich das DOM oft ändert. `data-testid` ist ein fester Vertrag zwischen App und Test, etwa für eine Zahl ohne guten Namen. Die Attribute `_ngcontent-…` taugen nie als Haken, sie hängen an einem Hash. Passen mehrere Elemente, bricht die Aktion mit einem Fehler ab.'
+    code:
+      lang: ts
+      code: |
+        // stabil
+        page.getByRole('button',
+          { name: 'Jetzt bestellen' })
+        page.getByTestId('warenkorb-anzahl')
+
+        // bricht beim nächsten Redesign
+        page.locator('.btn-primary')
+  - point: 'Playwright kennt Angular nicht, es wartet aufs DOM: Aktionen warten, bis das Element klickbar ist, `await expect(…)` prüft immer wieder.'
+    explain: 'Eine Aktion wie `click()` wartet auf genau ein sichtbares, stabiles, aktiviertes Element, begrenzt nur durch den Test-Timeout (Standard 30 s). Eine Web-First-Assertion prüft wiederholt, bis die Bedingung gilt, standardmäßig höchstens 5 s. `isVisible()` und `textContent()` lesen einmal sofort.'
+    code:
+      lang: text
+      code: |
+        click(), fill()     warten, bis klickbar
+        await expect(…)     prüft wieder, bis 5 s
+        isVisible()         liest einmal, sofort
+  - point: 'Feste Wartezeit plus einmaliges Lesen ist geraten und macht Tests **flaky**: mal grün, mal rot, ohne Codeänderung.'
+    explain: 'Ist der Server langsamer als die Wartezeit, ist der Test rot, obwohl die App stimmt. Ist er schneller, verschenkt jeder Lauf Zeit. Die Playwright-Doku markiert `page.waitForTimeout()` als „Discouraged“. Die Web-First-Assertion wartet genau so lange wie nötig.'
+    code:
+      lang: ts
+      code: |
+        const danke = page.getByText('Danke');
+        // falsch: raten
+        await page.waitForTimeout(2000);
+        expect(await danke.isVisible()).toBe(true);
+        // richtig
+        await expect(danke).toBeVisible();
+  - point: '`page.route()` fängt Requests im Browser ab, `route.fulfill()` antwortet selbst. Die Route steht **vor** dem ersten Seitenaufruf.'
+    explain: 'So prüfst du Fehlerfälle wie Status 500, die du beim echten Server nicht bestellen kannst. Die App bekommt eine echte Antwort und behandelt sie wie jeden Serverfehler. Requests, die vor `page.route()` losgehen, laufen am Mock vorbei. `zumWarenkorb()` ist eine Hilfsfunktion, die Produktseite öffnet und zum Warenkorb klickt.'
+    code:
+      lang: ts
+      code: |
+        await page.route('**/api/bestellungen',
+          (route) => route.fulfill({
+            status: 500,
+            json: { fehler: 'Lager nicht erreichbar' },
+          }),
+        );
+        await zumWarenkorb(page); // erst danach
+  - point: 'Jeder Test baut seinen Zustand selbst auf. Ein Test, der den Warenkorb aus einem anderen Test erwartet, bricht.'
+    explain: 'Jeder Test hat einen eigenen Browser-Kontext, der Warenkorb aus Test 1 ist in Test 2 nicht da. Eine Hilfsfunktion stellt den Zustand in jedem Test her. So läuft jeder Test auch allein und in beliebiger Reihenfolge.'
+    code:
+      lang: ts
+      code: |
+        async function zumWarenkorb(page: Page) {
+          await page.goto('/produkte/42');
+          await page.getByRole('button',
+            { name: 'In den Warenkorb' }).click();
+          await page.getByRole('link',
+            { name: 'Warenkorb' }).click();
+        }
+  - point: 'E2E prüft nur, was nur E2E prüfen kann. Regeln und Grenzfälle gehören in Unit-Tests, Templates in Komponententests.'
+    explain: 'Jeder E2E-Test startet einen Browser und klickt durch echte Seiten. Eine Regel wie die Versandkosten prüfst du als reine Funktion mit vielen Werten in Millisekunden. Das Badge braucht ein Template, aber keinen Browser.'
+    code:
+      lang: text
+      code: |
+        Versand ab 50 € frei     Unit, reine Funktion
+        Badge zeigt Anzahl       Komponente, TestBed
+        Produkt bis Bestellung   E2E
+  - point: 'Testbar wird Code durch **dünne Komponenten**: Regeln in reinen Funktionen, Abhängigkeiten per `inject()`.'
+    explain: 'Steckt die Versandregel im `computed()` der Komponente, kommst du nur mit TestBed und Fake-Store an sie heran (`store` ist der Warenkorb-Store der Komponente). Als reine Funktion testest du sie ohne Angular. Für E2E braucht die App feste Haken: zugängliche Namen und, wo nötig, `data-testid`.'
+    code:
+      lang: ts
+      code: |
+        // versandkosten.ts
+        export function versandkosten(summe: number) {
+          if (summe > 50) {
+            return 0;
+          }
+          return 4.95;
+        }
+        // warenkorb-seite.ts
+        versand = computed(() =>
+          versandkosten(this.store.summe()));
+  - point: 'Coverage für Unit-Tests: `@vitest/coverage-v8` installieren und `ng test --coverage` starten. Mindestwerte setzt `coverageThresholds`.'
+    explain: 'Der Bericht landet im Ordner `coverage/`, `index.html` zeigt ihn im Browser. Mit `"coverage": true` in `angular.json` läuft die Messung bei jedem `ng test` mit. Liegt ein Wert unter dem Mindestwert, schlägt der Befehl fehl, etwa in der CI.'
+    code:
+      lang: bash
+      code: |
+        npm install --save-dev @vitest/coverage-v8
+        ng test --no-watch --coverage
+  - point: 'Coverage misst, welcher Code lief, nicht ob ein Test das Ergebnis prüft. Sie findet Lücken, beweist aber keine Qualität.'
+    explain: 'Ein Test ohne `expect` bringt 100 % und findet nichts. `versandkosten()` ist die Versandregel: ab 50 € frei. Auch mit Prüfung fällt `> 50` statt `>= 50` nur auf, wenn ein Test genau 50 prüft. Eine hohe Zielzahl verleitet zu Tests, die nur Zeilen ausführen.'
+    code:
+      lang: ts
+      code: |
+        // 100 % Abdeckung, findet nichts
+        versandkosten(20);
+        versandkosten(80);
+        // findet den Fehler (> statt >=)
+        expect(versandkosten(50)).toBe(0);
+terms:
+  - { term: 'E2E-Test (End-to-End)', definition: 'Ein Test, der die fertige App in einem echten Browser bedient wie ein Mensch: Seiten öffnen, klicken, tippen und prüfen, was erscheint.' }
+  - { term: 'Locator', definition: 'Bei Playwright die Beschreibung, wie ein Element gefunden wird, etwa über Rolle und Namen. Er sucht bei jeder Aktion neu im aktuellen DOM.' }
+  - { term: 'Web-First-Assertion', definition: 'Eine Prüfung wie `await expect(locator).toBeVisible()`, die so lange wiederholt wird, bis die Bedingung gilt oder der Timeout abläuft.' }
+  - { term: 'Flaky Test', definition: 'Ein Test, der ohne Codeänderung mal grün und mal rot ist. Meist wegen Timing, geteiltem Zustand oder wechselnder Daten.' }
+  - { term: 'Mock (Netzwerk)', definition: 'Eine vorgegebene Antwort statt des echten Servers. Bei Playwright mit `page.route()` und `route.fulfill()`.' }
+  - { term: 'Coverage (Testabdeckung)', definition: 'Anteil der Anweisungen, Zweige, Funktionen und Zeilen, die beim Testen ausgeführt wurden. Sagt nichts darüber, ob das Ergebnis geprüft wurde.' }
+  - { term: 'Protractor', definition: 'Der frühere E2E-Runner von Angular. Klassisch: seit 2023 End of Life, das Repository ist archiviert.' }
+related:
+  - angular/testing-grundlagen
+  - angular/komponenten-tests
+  - angular/async-tests
+  - angular/http-router-tests
+  - angular/architektur-grundlagen
+  - angular/httpclient
+  - angular/angular-ueberblick
+  - accessibility/testen
+  - javascript/debugging
+interview:
+  - question: 'Was findet ein E2E-Test, was Unit- und Komponententests nicht finden?'
+    level: leicht
+    kind: Zusammenhang
+    short: |
+      Fehler im Zusammenspiel: eine falsche Route, ein fehlender Provider, eine geänderte API, ein Button, den CSS verdeckt, ein Problem nur in einem Browser. Unit- und Komponententests prüfen Teile mit Fakes in jsdom. Der E2E-Test bedient die echte App im echten Browser.
+    detail: |
+      Der Preis: E2E-Tests sind langsam und sagen bei Rot selten, wo der Fehler steckt. Darum schreibe ich sie nur für die wichtigsten Wege der Nutzer, etwa Login und Bestellen. Regeln und Grenzfälle prüfe ich darunter, in Unit-Tests, wo sie Millisekunden kosten.
+    pitfalls:
+      - 'Jede Verzweigung per E2E zu testen. Die Suite wird langsam und flackert.'
+      - 'Zu glauben, grüne Komponententests bewiesen, dass die App als Ganzes läuft.'
+  - question: 'Warum `getByRole` statt eines CSS-Selektors wie `.btn-primary`?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      `getByRole('button', { name: 'Jetzt bestellen' })` hängt an dem, was Nutzer sehen und Screenreader vorlesen. Eine CSS-Klasse hängt am Styling und bricht beim nächsten Redesign. Playwright empfiehlt Rollen und feste Test-IDs und rät von CSS und XPath ab.
+    detail: |
+      Locators sind bei Playwright strikt: Passen mehrere Elemente, bricht die Aktion ab, statt still das erste zu nehmen. Wo es keinen guten zugänglichen Namen gibt, etwa bei einer Zahl im Badge, ist `data-testid` ein fester Vertrag zwischen App und Test. Nebeneffekt von `getByRole`: Ein Button ohne zugänglichen Namen fällt im Test sofort auf.
+    pitfalls:
+      - 'Die Attribute `_ngcontent-…` als Haken zu nehmen. Sie hängen an einem Hash und ändern sich.'
+  - question: 'Was ist hier falsch? Der Test ist mal grün, mal rot.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        await page.getByRole('button', { name: 'Jetzt bestellen' }).click();
+        await page.waitForTimeout(1000);
+        expect(await page.getByText('Danke').isVisible()).toBe(true);
+    short: |
+      Der Test rät: Er wartet fest eine Sekunde und prüft dann genau einmal. Antwortet der Server langsamer, ist er rot, obwohl die App stimmt. Richtig ist `await expect(page.getByText('Danke')).toBeVisible();`. Das prüft wiederholt, bis der Text da ist, standardmäßig bis 5 Sekunden.
+    detail: |
+      `isVisible()` liest den aktuellen Zustand sofort, ohne zu warten. Die Playwright-Doku markiert `waitForTimeout()` als „Discouraged“: Tests, die auf Zeit warten, flackern von Natur aus. Web-First-Assertions warten genau so lange wie nötig, also auch nicht länger.
+    pitfalls:
+      - 'Die Wartezeit zu erhöhen. Der Test wird langsamer und flackert trotzdem, wenn der CI-Server noch langsamer ist.'
+  - question: 'Ein Team hat 100 % Coverage. Ist der Code damit gut getestet?'
+    level: schwer
+    kind: Zusammenhang
+    short: |
+      Nein. Coverage misst, welcher Code beim Testen lief, nicht, ob ein Test das Ergebnis prüft. Ein Test ohne `expect` bringt volle Abdeckung und findet keinen Fehler. Ich nutze Coverage, um Lücken zu finden, also Zweige, die nie liefen, nicht als Beweis für Qualität.
+    detail: |
+      Auch mit Prüfungen kann ein Grenzfall fehlen: `summe > 50` statt `>= 50` fällt nur auf, wenn ein Test genau 50 prüft. Ein Mindestwert mit `coverageThresholds` in `angular.json` verhindert, dass Tests unbemerkt wegfallen. Eine hohe Zielzahl verleitet aber zu Tests, die nur Zeilen ausführen.
+    pitfalls:
+      - 'Zu glauben, 100 % Zweige hießen, alle Werte seien geprüft.'
+  - question: 'Protractor ist weg. Wie richtest du E2E-Tests in einem Angular-22-Projekt ein?'
+    level: leicht
+    kind: Definition
+    short: |
+      Angular bringt keinen E2E-Runner mehr mit. `ng e2e` startet nur das Target `e2e` aus `angular.json`. Ich richte es mit `ng add playwright-ng-schematics` oder `ng add @cypress/schematic` ein. Das Paket bringt den Builder mit, der vorher den Dev-Server startet.
+    detail: |
+      Fehlt das Target, bietet die CLI beim Aufruf von `ng e2e` an, ein Paket einzurichten. Die CLI-Doku nennt Playwright, Cypress, Nightwatch, WebdriverIO und Puppeteer. Protractor ist seit 2023 End of Life. Alte Protractor-Tests schreibt man mit einem der neuen Werkzeuge neu.
+    pitfalls:
+      - 'Zu glauben, `ng new` lege E2E-Tests an.'
+exercises:
+  - title: 'Entscheiden: Welche Testart?'
+    task: |
+      Ordne jede Prüfung einer Testart zu (Unit, Komponente mit TestBed, E2E) und begründe kurz:
+
+      1. Versand ist ab 50 € frei, auch bei genau 50 €.
+      2. Das Badge zeigt die Anzahl aus dem Warenkorb-Store.
+      3. Produkt in den Warenkorb legen und bestellen, bis die Danke-Seite kommt.
+    goal: 'Jede Prüfung landet in der günstigsten Testart, die sie sicher prüfen kann.'
+    hint: 'Was braucht die Prüfung wirklich: nur eine Funktion, ein Template oder Routing, Server und Browser zusammen?'
+    solution:
+      lang: text
+      code: |
+        1. Unit: reine Funktion versandkosten(), viele Fälle, Millisekunden
+        2. Komponente: Template und Signals, Store als Fake über TestBed
+        3. E2E: Routing, Provider, Server und Browser zusammen
+    explanation: |
+      Je weiter unten ein Test steht, desto schneller ist er und desto genauer zeigt er den Fehler. Die Versandregel braucht kein Angular. Das Badge braucht ein Template, aber keinen Browser. Nur der Bestellweg hängt an allem zugleich, dafür lohnt sich ein langsamer E2E-Test.
+  - title: 'Fehler finden: Der flackernde Bestelltest'
+    task: |
+      Der Test ist in der CI mal grün, mal rot, und bricht nach jedem Redesign. Finde die zwei Ursachen und schreib ihn richtig.
+    start:
+      lang: ts
+      code: |
+        test('bestellt', async ({ page }) => {
+          await zumWarenkorb(page);
+          await page.locator('.btn-primary').click();
+          await page.waitForTimeout(2000);
+          expect(await page.locator('h1').textContent()).toBe('Danke für deine Bestellung');
+        });
+    goal: 'Der Test findet den Button über seine Rolle und wartet auf die Überschrift, statt zu raten.'
+    hint: 'Woran hängt `.btn-primary`? Und was passiert, wenn der Server nach 2,5 Sekunden antwortet?'
+    solution:
+      lang: ts
+      code: |
+        test('bestellt', async ({ page }) => {
+          await zumWarenkorb(page);
+          await page.getByRole('button', { name: 'Jetzt bestellen' }).click();
+          await expect(
+            page.getByRole('heading', { name: 'Danke für deine Bestellung' }),
+          ).toBeVisible();
+        });
+    explanation: |
+      `.btn-primary` hängt am Styling, nicht an der Bedeutung, und passt oft auf mehrere Buttons. `getByRole` mit Namen findet genau den Button, den Nutzer sehen. Die feste Wartezeit plus `textContent()` prüft einmal nach 2 Sekunden. Die Web-First-Assertion prüft wiederholt, bis die Überschrift da ist, standardmäßig bis 5 Sekunden.
+  - title: 'Code vervollständigen: Fehlerfall mit Mock'
+    task: |
+      Der Server soll beim Bestellen mit Status 500 antworten. Die App zeigt dann eine Meldung mit `role="alert"` und dem Text „Bestellung fehlgeschlagen“. Ergänze den Test.
+    start:
+      lang: ts
+      code: |
+        test('zeigt den Fehler', async ({ page }) => {
+          // ___ Server-Antwort vorgeben
+          await zumWarenkorb(page);
+          await page.getByRole('button', { name: 'Jetzt bestellen' }).click();
+          // ___ Meldung prüfen
+        });
+    goal: 'Der Request erreicht den echten Server nie, und der Test wartet auf die Meldung.'
+    hint: '`page.route()` mit `route.fulfill()`. In welcher Reihenfolge zu `zumWarenkorb()`?'
+    solution:
+      lang: ts
+      code: |
+        test('zeigt den Fehler', async ({ page }) => {
+          await page.route('**/api/bestellungen', (route) =>
+            route.fulfill({ status: 500, json: { fehler: 'Lager nicht erreichbar' } }),
+          );
+          await zumWarenkorb(page);
+          await page.getByRole('button', { name: 'Jetzt bestellen' }).click();
+          await expect(page.getByRole('alert')).toContainText('Bestellung fehlgeschlagen');
+        });
+    explanation: |
+      `page.route()` fängt passende Requests im Browser ab, `fulfill()` antwortet selbst. Die Route steht vor allen Seitenaufrufen, damit kein Request daran vorbeiläuft. Die App bekommt eine echte Antwort mit Status 500 und behandelt sie wie jeden Serverfehler. `toContainText` wartet, bis die Meldung erscheint.
+quiz:
+  - question: 'Du rufst in einem neuen Angular-22-Projekt `ng e2e` auf. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Protractor startet die mitgelieferten Beispieltests.'
+      - 'Playwright startet, weil es seit v22 eingebaut ist.'
+      - 'Es gibt kein Target `e2e`. Die CLI bietet an, ein Paket wie Playwright oder Cypress einzurichten.'
+      - 'Vitest führt alle `*.spec.ts` im Browser aus.'
+    answer: 2
+    explanation: |
+      `ng new` legt kein E2E-Target an. `ng e2e` startet nur das Target `e2e` und bietet sonst an, ein Paket hinzuzufügen. Protractor wird seit Jahren nicht mehr angelegt und ist End of Life. Vitest ist der Runner für `ng test`, nicht für `ng e2e`.
+  - question: 'Warum ist diese Prüfung unzuverlässig?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        await page.getByRole('button', { name: 'Jetzt bestellen' }).click();
+        expect(await page.getByText('Danke').isVisible()).toBe(true);
+    options:
+      - '`isVisible()` liest einmal sofort und wartet nicht auf die Antwort des Servers.'
+      - '`getByText` findet nur Überschriften.'
+      - '`click()` wartet nicht, bis der Button sichtbar ist.'
+      - '`expect` aus Playwright kann keine Booleans vergleichen.'
+    answer: 0
+    explanation: |
+      Die Danke-Meldung erscheint erst nach der Antwort des Servers. `isVisible()` prüft den Zustand genau in diesem Moment. Die Aktion `click()` dagegen wartet, bis der Button sichtbar und klickbar ist. Richtig: `await expect(page.getByText('Danke')).toBeVisible()`.
+  - question: 'Welche Locators überstehen ein Redesign voraussichtlich? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - '`page.getByRole(''button'', { name: ''Jetzt bestellen'' })`'
+      - '`page.getByTestId(''warenkorb-anzahl'')`'
+      - '`page.locator(''.btn-primary'')`'
+      - '`page.locator(''[_ngcontent-ng-c123]'')`'
+    answer: [0, 1]
+    explanation: |
+      Rolle und Name hängen an dem, was Nutzer sehen. `data-testid` ist ein fester Vertrag zwischen App und Test. Eine CSS-Klasse ändert sich mit dem Styling, und `_ngcontent-…` erzeugt Angular für das Scoping von Styles, es ist kein stabiler Haken.
+  - question: '100 % Zweig-Coverage heißt: Jeder Fehler in diesen Zweigen wäre aufgefallen.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Coverage zählt, welche Zweige liefen. Ob ein Test das Ergebnis prüft, misst sie nicht. Ein Test ohne `expect` deckt alles ab und findet nichts. Und selbst mit Prüfung fällt `> 50` statt `>= 50` nur auf, wenn jemand genau 50 testet.
+  - question: 'Die Produktseite lädt beim Öffnen `/api/produkte/42`. Was passiert hier?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        await page.goto('/produkte/42');
+        await page.route('**/api/produkte/42', (route) =>
+          route.fulfill({ json: { id: 42, name: 'Testprodukt' } }),
+        );
+    options:
+      - 'Die Seite zeigt „Testprodukt“.'
+      - 'Der Request beim Laden lief schon zum echten Server. Der Mock greift erst bei späteren Requests.'
+      - 'Playwright lädt die Seite nach dem Setzen der Route automatisch neu.'
+      - '`page.route()` wirft einen Fehler, weil die Seite schon geladen ist.'
+    answer: 1
+    explanation: |
+      `page.route()` gilt nur für Requests, die danach losgehen. Wer beim Laden mocken will, setzt die Route vor `goto()`. Playwright lädt nichts von selbst neu.
+  - question: 'Ein Test ist im ersten Lauf rot und im Retry grün. Wie nennt Playwright ihn im Bericht?'
+    options:
+      - 'passed'
+      - 'flaky'
+      - 'failed'
+      - 'skipped'
+    answer: 1
+    explanation: |
+      Laut Playwright-Doku heißt ein Test, der erst im Retry grün wird, „flaky“. Retries sind standardmäßig aus. Sie machen die CI grüner, beheben aber nicht die Ursache, etwa eine feste Wartezeit.
+sources:
+  - { title: 'Angular: End to End Testing (ng e2e)', url: 'https://angular.dev/tools/cli/end-to-end' }
+  - { title: 'Angular: Code coverage', url: 'https://angular.dev/guide/testing/code-coverage' }
+  - { title: 'Angular: Testing (Überblick)', url: 'https://angular.dev/guide/testing' }
+  - { title: 'Angular: provideProtractorTestingSupport (API)', url: 'https://angular.dev/api/platform-browser/provideProtractorTestingSupport' }
+  - { title: 'GitHub: Protractor Deprecation and Future (angular/protractor#5502)', url: 'https://github.com/angular/protractor/issues/5502' }
+  - { title: 'GitHub: angular/protractor (archiviert)', url: 'https://github.com/angular/protractor' }
+  - { title: 'playwright-ng-schematics (README)', url: 'https://github.com/playwright-community/playwright-ng-schematics' }
+  - { title: 'Playwright: Locators', url: 'https://playwright.dev/docs/locators' }
+  - { title: 'Playwright: Best Practices', url: 'https://playwright.dev/docs/best-practices' }
+  - { title: 'Playwright: Auto-waiting (Actionability)', url: 'https://playwright.dev/docs/actionability' }
+  - { title: 'Playwright: Timeouts', url: 'https://playwright.dev/docs/test-timeouts' }
+  - { title: 'Playwright: Mock APIs', url: 'https://playwright.dev/docs/mock' }
+  - { title: 'Playwright: Retries', url: 'https://playwright.dev/docs/test-retries' }
+  - { title: 'Cypress: Best Practices', url: 'https://docs.cypress.io/app/core-concepts/best-practices' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Stufe from '@/components/site/Stufe';
+import { WartenPlayground, CoveragePlayground } from '@/components/react/demos/angular/E2eTestsPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Ein **E2E-Test** (End-to-End) bedient die fertige App wie ein Mensch: Er öffnet sie in einem echten Browser, klickt, tippt und prüft, was auf dem Bildschirm steht. Er prüft nicht eine Komponente, sondern den ganzen Weg von der Oberfläche bis zum Server.
+
+Das Beispiel dieser Lektion ist der **Bestellweg im Shop**: Produktseite → „In den Warenkorb“ → Warenkorb → „Jetzt bestellen“ → Danke-Seite. Die Tests aus [Testing in Angular](/angular/testing-grundlagen/) und [Komponenten testen](/angular/komponenten-tests/) sind grün. Trotzdem kann der Weg kaputt sein: eine falsche Route, ein fehlender Provider, ein Button, den CSS verdeckt.
+
+**Wie ginge es ohne?** Jemand klickt vor jedem Release den Weg von Hand durch. Das dauert, wird vergessen und prüft selten mehrere Browser. Ein E2E-Test macht dieselben Klicks bei jedem Push.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Komponententest mit TestBed</span></p>
+
+```ts
+// eine Komponente, jsdom, Services als Fakes
+button.click();
+await fixture.whenStable();
+expect(badge.textContent).toBe('1');
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>E2E-Test mit Playwright</span></p>
+
+```ts
+// ganze App, echter Browser, echte Routen
+await page.getByRole('button', { name: 'In den Warenkorb' }).click();
+await expect(page.getByTestId('warenkorb-anzahl')).toHaveText('1');
+```
+
+</div>
+</div>
+
+Beide prüfen dasselbe: Nach dem Klick steht „1“ am Warenkorb. Der Komponententest ist schnell und zeigt genau, welche Komponente kaputt ist. Der E2E-Test ist langsamer, prüft aber das Zusammenspiel von Routing, Providern, HTTP, CSS und Browser.
+
+## Schritt 1: Ein Werkzeug einrichten
+
+Angular bringt **keinen eigenen E2E-Runner** mit. Der frühere, **Protractor**, ist klassisch: Neue Projekte bekommen ihn seit v12 nicht mehr, 2023 endete seine Unterstützung (End of Life), das Repository ist seit Juli 2024 archiviert.
+
+Der Befehl `ng e2e` ist geblieben, aber als leere Hülle: Er startet das Target `e2e` aus `angular.json`. Fehlt es, bietet die CLI an, ein Paket einzurichten. Die CLI-Doku nennt fünf (geprüft Dezember 2026):
+
+```bash
+ng add playwright-ng-schematics   # Playwright
+ng add @cypress/schematic         # Cypress
+# außerdem: @nightwatch/schematics, @wdio/schematics, @puppeteer/ng-schematics
+ng e2e                            # Tests starten
+```
+
+Diese Lektion nutzt **Playwright**. Das Paket `playwright-ng-schematics` installiert Playwright Test und trägt ein Target ein, etwa so (vereinfacht):
+
+<div className="code-num">
+
+```json
+"e2e": {
+  "builder": "playwright-ng-schematics:playwright",
+  "options": {
+    "devServerTarget": "shop:serve"
+  }
+}
+```
+
+</div>
+
+- **Zeile 2:** Der Builder kommt aus dem Paket, nicht von Angular. `ng e2e` ruft nur ihn auf.
+- **Zeile 4:** Mit `devServerTarget` startet der Builder vorher den Dev-Server und gibt dessen Adresse in der Umgebungsvariable `PLAYWRIGHT_TEST_BASE_URL` weiter. Ohne die Option muss die App schon laufen.
+
+`ng e2e --ui` öffnet den UI-Modus von Playwright: Dort siehst du jeden Schritt und das DOM dazu.
+
+## Schritt 2: Der erste Test
+
+Der Test liegt in einer eigenen Datei, getrennt von den Unit-Tests:
+
+<div className="code-num">
+
+```ts
+// e2e/bestellung.spec.ts
+import { test, expect } from '@playwright/test';
+
+test('legt ein Produkt in den Warenkorb', async ({ page }) => {
+  await page.goto('/produkte/42');
+  await page.getByRole('button', { name: 'In den Warenkorb' }).click();
+  await expect(page.getByTestId('warenkorb-anzahl')).toHaveText('1');
+});
+```
+
+</div>
+
+- **Zeile 2:** `test` und `expect` kommen aus Playwright Test, nicht aus Vitest. Der Test läuft in Node und steuert den Browser von außen.
+- **Zeile 4:** `page` ist ein frischer Tab. Jeder Test bekommt einen eigenen Browser-Kontext mit eigenen Cookies und eigenem Storage.
+- **Zeile 5:** Ein relativer Pfad braucht eine `baseURL` in `playwright.config.ts`, etwa aus `PLAYWRIGHT_TEST_BASE_URL`.
+- **Zeile 6:** `getByRole` sucht wie ein Screenreader: einen Button mit diesem zugänglichen Namen. Playwright wartet, bis er klickbar ist.
+- **Zeile 7:** `await expect(…).toHaveText('1')` prüft immer wieder, bis der Text stimmt, standardmäßig höchstens 5 Sekunden.
+
+Für die Zahl am Warenkorb gibt es keinen guten Namen. Darum trägt sie ein festes Test-Attribut:
+
+```html
+<a routerLink="/warenkorb">
+  Warenkorb <span data-testid="warenkorb-anzahl">{{ anzahl() }}</span>
+</a>
+```
+
+## Schritt 3: Elemente stabil finden
+
+Jetzt der ganze Bestellweg. Neu sind zwei Klicks und die Prüfung der Danke-Seite:
+
+<div className="code-num">
+
+```ts
+test('bestellt den Warenkorb', async ({ page }) => {
+  await page.goto('/produkte/42');
+  await page.getByRole('button', { name: 'In den Warenkorb' }).click();
+  await page.getByRole('link', { name: 'Warenkorb' }).click();         // neu
+  await page.getByRole('button', { name: 'Jetzt bestellen' }).click(); // neu
+  await expect(
+    page.getByRole('heading', { name: 'Danke für deine Bestellung' }),
+  ).toBeVisible();                                                     // neu
+});
+```
+
+</div>
+
+- **Zeile 4:** Den Namen vergleicht Playwright standardmäßig als Teilstring, ohne auf Groß- und Kleinschreibung zu achten. „Warenkorb 1“ passt also. Mit `exact: true` muss er genau stimmen.
+- **Zeile 6–8:** Die Überschrift erscheint erst, wenn der Server die Bestellung bestätigt hat. `toBeVisible()` wartet darauf.
+
+Ein **Locator** beschreibt, wie Playwright ein Element findet. Er sucht bei jeder Aktion neu im aktuellen DOM. Passen mehrere Elemente, bricht die Aktion mit einem Fehler ab, statt still das erste zu nehmen. Ob der Test einen Umbau übersteht, entscheidet die Beschreibung:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="hängt an CSS-Klassen und Aufbau: bricht beim nächsten Redesign"
+  goodNote="hängt an dem, was Nutzer sehen, oder an einem festen Test-Attribut"
+  bad={`page.locator('.btn-primary')
+page.locator('header > a > span.badge')`}
+  good={`page.getByRole('button', { name: 'Jetzt bestellen' })
+page.getByTestId('warenkorb-anzahl')`}
+/>
+
+Playwright empfiehlt Locators nach dem, was Nutzer wahrnehmen, allen voran `getByRole`. Von CSS und XPath rät es ab, weil sich das DOM oft ändert. `data-testid` ist ein fester Vertrag zwischen App und Test, wenn es keinen guten Namen gibt. Die Attribute `_ngcontent-…` von Angular taugen nie als Haken, sie hängen an einem Hash.
+
+Nebeneffekt: Ein Button ohne [zugänglichen Namen](/accessibility/screenreader-accessibility-tree/#name-und-beschreibung) fällt mit `getByRole` sofort auf.
+
+<Stufe nr={2} />
+
+## Was bei einem E2E-Test passiert
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 300" role="img" aria-labelledby="nge2e-flow-title">
+    <title id="nge2e-flow-title">{"Aufbau eines E2E-Tests. 1: Der Test-Prozess in Node, Playwright mit bestellung.spec.ts, klickt und liest das DOM. 2: Der Browser führt 3: die Angular-App aus, gestartet mit ng serve. Playwright wartet auf das DOM, nicht auf Angular. Die App schickt Requests an /api/bestellungen. Sie landen entweder bei page.route, einem Mock im Test: schnell und gleichbleibend. Oder beim echten Backend: langsamer, und die Daten ändern sich."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="352" height="44" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="22" fontSize="11.5" fontWeight="700">{"1 Test-Prozess (Node)"}</text>
+      <text x="14" y="39" fontSize="10.5" fontFamily="ui-monospace, monospace">{"Playwright · bestellung.spec.ts"}</text>
+
+      <path d="M120 48 L120 74" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#nge2e-a)" />
+      <text x="130" y="65" fontSize="10.5" fill="#c21366" fontWeight="700">{"klickt, liest das DOM"}</text>
+
+      <rect x="4" y="76" width="352" height="118" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="14" y="94" fontSize="11.5" fontWeight="700">{"2 Browser"}</text>
+      <rect x="16" y="102" width="328" height="46" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="26" y="120" fontSize="11.5" fontWeight="700">{"3 Angular-App"}</text>
+      <text x="26" y="137" fontSize="10.5" fontFamily="ui-monospace, monospace">{"ng serve · Routing, Provider, HTTP"}</text>
+      <text x="14" y="168" fontSize="10.5">{"Playwright wartet auf das DOM,"}</text>
+      <text x="14" y="183" fontSize="10.5">{"nicht auf Angular."}</text>
+
+      <path d="M180 194 L180 214" stroke="#4a3a55" strokeWidth="1.4" />
+      <text x="190" y="210" fontSize="10.5" fontFamily="ui-monospace, monospace">{"/api/bestellungen"}</text>
+      <path d="M89 220 L271 220" stroke="#4a3a55" strokeWidth="1.4" fill="none" />
+      <path d="M180 214 L180 220" stroke="#4a3a55" strokeWidth="1.4" />
+      <path d="M89 220 L89 236" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#nge2e-a)" />
+      <path d="M271 220 L271 236" stroke="#a8380b" strokeWidth="1.4" markerEnd="url(#nge2e-a)" />
+
+      <rect x="4" y="238" width="170" height="58" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="12" y="256" fontSize="11" fontWeight="700" fontFamily="ui-monospace, monospace">{"page.route()"}</text>
+      <text x="12" y="272" fontSize="10.5">{"Mock im Test"}</text>
+      <text x="12" y="287" fontSize="10.5">{"schnell, gleichbleibend"}</text>
+
+      <rect x="186" y="238" width="170" height="58" rx="8" fill="#fdf0d5" stroke="#a8380b" />
+      <text x="194" y="256" fontSize="11" fontWeight="700">{"echtes Backend"}</text>
+      <text x="194" y="272" fontSize="10.5">{"langsamer"}</text>
+      <text x="194" y="287" fontSize="10.5">{"Daten ändern sich"}</text>
+    </g>
+    <defs>
+      <marker id="nge2e-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Drei Beteiligte: Test, Browser mit App, Server oder Mock.</figcaption>
+</figure>
+
+Wichtig: **Playwright kennt Angular nicht.** Es sieht nur das DOM. Ob Angular gerade rendert oder ein Request läuft, weiß es nicht. Darum wartet es an zwei Stellen selbst:
+
+| Merkmal | Aktion wie `click()`, `fill()` | Web-First-Assertion `await expect(…)` |
+|---|---|---|
+| wartet auf | genau ein Element, sichtbar, stabil, aktiviert, nimmt Klicks an | dass die Bedingung gilt |
+| wie | prüft vor der Aktion, bis alles passt | prüft immer wieder |
+| Grenze | kein eigenes Limit, nur der Test-Timeout (Standard 30 s) | Expect-Timeout (Standard 5 s) |
+
+Nicht gewartet wird bei Methoden, die nur einmal lesen: `isVisible()` oder `textContent()` liefern sofort den aktuellen Zustand.
+
+## Warum E2E-Tests flackern
+
+Ein Test **flackert** (flaky), wenn er ohne Codeänderung mal grün und mal rot ist. Meist liegt es am Timing: Der Server antwortet mal nach 0,4 s, mal nach 2 s, und auf dem CI-Server langsamer als am Laptop. Ein Test, der eine feste Zeit wartet und dann einmal prüft, rät:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <WartenPlayground />
+</div>
+
+Die Playwright-Doku markiert `page.waitForTimeout()` als „Discouraged“: Tests, die auf Zeit warten, flackern von Natur aus. Weitere häufige Ursachen:
+
+- **Geteilter Zustand:** Test B verlässt sich auf den Warenkorb, den Test A gefüllt hat. Läuft B allein, ist er rot.
+- **Wechselnde Daten:** Produkt 42 ist im Testsystem plötzlich ausverkauft.
+- **Fremde Dienste:** Zahlung, Karten, Tracking. Playwright rät, nur zu testen, was du kontrollierst, und den Rest zu mocken.
+
+<Stufe nr={3} />
+
+## Schritt 4: Den Server mocken
+
+Den Fehlerfall „Server antwortet mit 500“ kannst du beim echten Server nicht bestellen. `page.route()` fängt Requests im Browser ab und antwortet selbst. Den Weg bis zum Warenkorb lagert eine Hilfsfunktion aus, weil ihn jeder Test braucht:
+
+<div className="code-num">
+
+```ts
+async function zumWarenkorb(page: Page) {
+  await page.goto('/produkte/42');
+  await page.getByRole('button', { name: 'In den Warenkorb' }).click();
+  await page.getByRole('link', { name: 'Warenkorb' }).click();
+}
+
+test('zeigt einen Fehler, wenn die Bestellung scheitert', async ({ page }) => {
+  await page.route('**/api/bestellungen', (route) =>
+    route.fulfill({ status: 500, json: { fehler: 'Lager nicht erreichbar' } }),
+  );
+  await zumWarenkorb(page);
+  await page.getByRole('button', { name: 'Jetzt bestellen' }).click();
+  await expect(page.getByRole('alert')).toContainText('Bestellung fehlgeschlagen');
+});
+```
+
+</div>
+
+- **Zeile 1–5:** Jeder Test baut seinen Zustand selbst auf. So läuft er auch allein und in beliebiger Reihenfolge.
+- **Zeile 8:** Das Muster passt auf jede URL, die auf `/api/bestellungen` endet. Die Route gilt nur in diesem Test. Sie steht **vor** dem ersten Seitenaufruf, denn Requests, die vorher losgehen, laufen am Mock vorbei.
+- **Zeile 9:** `fulfill()` antwortet, ohne dass der Request den Server erreicht. In der App kommt eine echte Antwort mit Status 500 an, also eine `HttpErrorResponse`, siehe [HttpClient](/angular/httpclient/#wann-ein-request-als-fehler-endet).
+- **Zeile 13:** `getByRole('alert')` findet die Meldung, weil sie `role="alert"` hat. `toContainText` wartet, bis der Text erscheint.
+
+| Merkmal | Mock mit `page.route()` | echter Server (Testsystem) |
+|---|---|---|
+| prüft | Oberfläche und Ablauf | auch Schnittstelle und Daten |
+| Fehlerfälle | jeder, auf Knopfdruck | schwer herzustellen |
+| Tempo | schnell, gleichbleibend | langsamer, schwankt |
+| Gefahr | Mock passt nicht mehr zur echten API | rot wegen kaputter Testdaten |
+
+Ein häufiger Mittelweg: wenige Tests des Hauptwegs gegen ein echtes Testsystem, Fehlerfälle mit Mock.
+
+## Schritt 5: Was gehört in welchen Test?
+
+Jeder E2E-Test startet einen Browser und klickt durch echte Seiten. Darum prüft er nur, was nur er prüfen kann:
+
+| Prüfung | Testart | Warum |
+|---|---|---|
+| Versand ab 50 € frei, auch bei genau 50 € | Unit, reine Funktion | viele Fälle, Millisekunden |
+| Badge zeigt die Anzahl aus dem Store | Komponente mit TestBed | Template und Signals, Store als Fake |
+| Service schickt den richtigen POST | HTTP-Test | siehe [HTTP, Router, Forms und Mocks testen](/angular/http-router-tests/) |
+| Produkt → Warenkorb → Bestellung | E2E | Routing, Provider, Server, Browser zusammen |
+
+Faustregel: **E2E für die wichtigsten Wege der Nutzer** wie Login, Bestellen und Bezahlen, nicht für jede Verzweigung. Ein roter E2E-Test sagt „der Weg ist kaputt“, aber selten, wo. Das zeigen die Tests darunter.
+
+## Schritt 6: Testbare Architektur
+
+Ob sich die Versandregel als schneller Unit-Test prüfen lässt, entscheidet der Code:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Regel in der Komponente: nur mit TestBed und Fake-Store prüfbar"
+  goodNote="Regel als reine Funktion, die Komponente verbindet nur"
+  bad={`export class WarenkorbSeite {
+  private store = inject(WarenkorbStore);
+  versand = computed(() => (this.store.summe() > 50 ? 0 : 4.95));
+}`}
+  good={`// versandkosten.ts
+export function versandkosten(summe: number) {
+  if (summe > 50) {
+    return 0;
+  }
+  return 4.95;
+}
+
+// warenkorb-seite.ts
+versand = computed(() => versandkosten(this.store.summe()));`}
+/>
+
+Die Funktion testest du ohne Angular, mit beliebig vielen Werten. Daraus folgen drei Regeln:
+
+- **Dünne Komponenten:** Sie lesen Signals, rufen Methoden auf und zeigen an. Regeln und Berechnungen liegen in reinen Funktionen oder Services.
+- **Abhängigkeiten per `inject()`:** So tauscht TestBed sie gegen Fakes, siehe [Der Store kommt als Fake](/angular/testing-grundlagen/#schritt-3-der-store-kommt-als-fake).
+- **Feste Haken für E2E:** zugängliche Namen und, wo nötig, `data-testid`.
+
+Wie du Features und Schichten schneidest, zeigt [Architektur-Grundlagen](/angular/architektur-grundlagen/).
+
+## Schritt 7: Coverage messen
+
+**Coverage** (Testabdeckung) misst, welche Teile des Codes beim Testen liefen. Für die Unit-Tests mit Vitest brauchst du dazu ein Paket:
+
+<div className="code-num">
+
+```bash
+npm install --save-dev @vitest/coverage-v8
+ng test --no-watch --coverage
+```
+
+</div>
+
+- **Zeile 2:** Der Bericht landet im Ordner `coverage/`. Die Datei `index.html` darin zeigt ihn im Browser.
+
+Dauerhaft und mit Mindestwerten geht es in `angular.json`:
+
+<div className="code-num">
+
+```json
+"test": {
+  "builder": "@angular/build:unit-test",
+  "options": {
+    "coverage": true,
+    "coverageThresholds": { "statements": 80, "branches": 80, "functions": 80, "lines": 80 }
+  }
+}
+```
+
+</div>
+
+- **Zeile 4:** Coverage läuft bei jedem `ng test` mit.
+- **Zeile 5:** Liegt ein Wert darunter, schlägt der Befehl fehl, etwa in der CI. 80 ist der Beispielwert der Doku, keine Regel.
+
+Gemessen werden Anweisungen (statements), Zweige (branches, etwa beide Seiten eines `if`), Funktionen und Zeilen. **Was Coverage nicht sagt:** ob ein Test etwas prüft. Sie zählt, was lief, nicht, ob das Ergebnis stimmt. Die Funktion aus Schritt 6 hat einen Fehler: „ab 50 €“ heißt `>=`, nicht `>`.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <CoveragePlayground />
+</div>
+
+Coverage hilft also, **Lücken zu finden**: Welcher Zweig lief nie? Ein Qualitätsbeweis ist sie nicht. Eine hohe Zielzahl verleitet sogar zu Tests ohne `expect`, die nur Zeilen ausführen.
+
+## Playwright oder Cypress?
+
+Beide sind verbreitet, beide haben ein Angular-Schematic. Die wichtigsten Unterschiede:
+
+| Merkmal | Playwright | Cypress |
+|---|---|---|
+| Einrichten | `ng add playwright-ng-schematics` | `ng add @cypress/schematic` |
+| Test-Code | `async`/`await`, steuert den Browser von außen | Befehlsketten ohne `await`, läuft im Browser neben der App |
+| Elemente finden | `getByRole`, `getByTestId` | laut Best Practices `data-cy`-Attribute |
+| Server mocken | `page.route()` | `cy.intercept()` |
+| Warten | Aktionen und Assertions warten selbst | Abfragen und Assertions wiederholen sich bis zum Timeout |
+
+Ein Projekt mit funktionierenden Cypress-Tests muss nicht wechseln. Die Regeln dieser Lektion gelten für beide: stabile Locators, kein festes Warten, Server gezielt mocken. Auch die Cypress-Doku nennt `cy.wait(Number)` ein Anti-Pattern.
+
+## Typische Fehler
+
+### Raten statt warten
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="feste Zeit, dann einmal lesen: langsam und flaky"
+  goodNote="prüft wiederholt, bis die Meldung da ist (Standard bis 5 s)"
+  bad={`await page.waitForTimeout(2000);
+expect(await page.getByText('Danke').isVisible()).toBe(true);`}
+  good={`await expect(page.getByText('Danke')).toBeVisible();`}
+/>
+
+**Warum falsch:** `isVisible()` liest einmal, die Wartezeit davor ist geraten. **Folge:** Ist der Server langsamer als die 2 Sekunden, ist der Test rot, obwohl die App stimmt. Ist er schneller, verschenkt jeder Lauf Zeit. **Warum die Korrektur geht:** Die Web-First-Assertion wartet genau so lange wie nötig.
+
+### Tests, die aufeinander aufbauen
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Test 2 erwartet den Warenkorb aus Test 1"
+  goodNote="jeder Test baut seinen Zustand selbst auf"
+  bad={`test('legt in den Warenkorb', async ({ page }) => { /* … */ });
+test('bestellt', async ({ page }) => {
+  await page.goto('/warenkorb'); // leer!
+});`}
+  good={`test('bestellt', async ({ page }) => {
+  await zumWarenkorb(page);
+});`}
+/>
+
+**Warum falsch:** Jeder Test hat einen eigenen Browser-Kontext, der Warenkorb aus Test 1 ist in Test 2 nicht da. **Folge:** Test 2 ist rot, oder er hängt an der Reihenfolge und bricht, sobald Tests einzeln laufen. **Warum die Korrektur geht:** Die Hilfsfunktion stellt den Zustand in jedem Test her.
+
+<Stufe nr={4} />
+
+## Fortgeschritten
+
+- **Retries und Traces:** Standardmäßig wiederholt Playwright fehlgeschlagene Tests nicht. Mit `retries` in `playwright.config.ts` tut es das, ein Test, der erst im Retry grün wird, heißt im Bericht **flaky**. Retries verstecken die Ursache, sie beheben sie nicht. Für Fehler in der CI empfiehlt Playwright den Trace Viewer, aufgezeichnet beim ersten Retry.
+- **Klassisch: Protractor und Testability.** Protractor brauchte die `Testability`-API der App, um auf Angular zu warten. Für Standalone-Apps liefert sie `provideProtractorTestingSupport()` (stabil), siehe [Bootstrap](/angular/bootstrap-standalone/). Alte Protractor-Tests schreibt man neu, etwa mit Playwright.
+- **Barrierefreiheit mitprüfen:** `@axe-core/playwright` prüft geladene Seiten im E2E-Test, siehe [axe in End-to-End-Tests](/accessibility/testen/#axe-im-browser-und-in-end-to-end-tests).

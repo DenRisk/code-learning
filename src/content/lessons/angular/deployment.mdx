@@ -1,0 +1,740 @@
+---
+title: 'Deployment, Routing-Fallbacks, Caching und Service Worker'
+navTitle: Deployment
+topic: angular
+group: build
+summary: 'Eine Angular-App auf einen Server bringen, Schritt für Schritt an der Ausleih-App einer Stadtbibliothek: bauen und hochladen, `ng deploy`, Deep Links mit dem Fallback auf `index.html`, ein Unterordner mit `baseHref`, die richtigen Cache-Header, SSR auf einem Node-Server und der Angular Service Worker mit Update-Hinweis über `SwUpdate`. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Deployment, SPA-Fallback, baseHref, Caching, Service Worker]
+cheatsheet:
+  - 'Hochgeladen wird bei CSR der Inhalt von `dist/<projekt>/browser/`. `ng build` nutzt standardmäßig die Configuration `production`. `ng deploy` startet den `deploy`-Builder, den ein Paket per `ng add` einträgt.'
+  - 'Interview: Ein Klick auf `routerLink` fragt den Server nicht. Ein Reload oder geteilter Link schon. Der Server muss für Pfade ohne Datei die `index.html` liefern (Fallback), sonst kommt 404, bevor Angular startet.'
+  - 'Fallback nur für Seiten, nicht für Dateien: Eine fehlende `chunk-….js` soll 404 liefern, nicht HTML mit Status 200.'
+  - 'Unterordner: `ng build --base-href /bibliothek/`, mit Schrägstrich am Ende. Der Fallback zeigt dann auf `/bibliothek/index.html`. `deployUrl` nur in Sonderfällen, die Doku rät zu `<base href>`.'
+  - 'Interview: Gehashte Dateien (`main-….js`, `chunk-….js`, `styles-….css`) dürfen ein Jahr im Cache bleiben. `index.html` bekommt `no-cache`, sonst sehen Nutzer nach dem Deploy die alte Version.'
+  - 'SSR (`outputMode: ''server''`): `browser/` und `server/` kopieren, `node dist/<projekt>/server/server.mjs` starten. Nur vorgerendert und statisch: Fallback auf `index.csr.html`.'
+  - 'Interview: Der Angular Service Worker liefert die App als eine Version aus dem Cache. Nach einem Deploy kommt v2 erst beim nächsten Laden. `SwUpdate.versionUpdates` meldet `VERSION_READY`, dann Hinweis zeigen und neu laden, statt `activateUpdate()` blind zu nutzen.'
+notes:
+  - point: 'Ohne SSR lädst du den **Inhalt** von `dist/<projekt>/browser/` auf einen Webserver oder ein CDN.'
+    explain: '`ng build` nutzt standardmäßig die Configuration `production`. Der Server muss danach nur Dateien ausliefern. Die Bundles tragen einen Hash im Namen, Dateien aus `public/` wie `favicon.ico` nicht.'
+    code:
+      lang: text
+      code: |
+        dist/bibliothek/
+          browser/          ← das hier hochladen
+            index.html
+            main-7F3A….js
+            chunk-AB12….js  Lazy Route /konto
+            favicon.ico     aus public/, ohne Hash
+  - point: '`ng deploy` startet den `deploy`-Builder des Projekts. Den trägt ein Paket per `ng add` in `angular.json` ein.'
+    explain: 'Angular bringt selbst keinen Upload mit. Ohne so ein Paket gibt es nichts auszuführen. Die Doku nennt etwa `@angular/fire` (Firebase Hosting), `@netlify-builder/deploy` und `angular-cli-ghpages` (GitHub Pages).'
+    code:
+      lang: bash
+      code: |
+        ng add @angular/fire  # trägt den deploy-Builder ein
+        ng deploy             # baut und lädt hoch
+  - point: 'Ein Klick auf `routerLink` fragt den Server nicht. Ein Reload, Lesezeichen oder geteilter Link schon.'
+    explain: 'Beim Reload auf `/medien/42` sucht der Server eine Datei mit diesem Pfad. Es gibt aber nur `index.html` und die Bundles. Ohne Regel antwortet er mit 404, und Angular startet nie.'
+    code:
+      lang: text
+      code: |
+        Klick:  URL ändert sich, kein Request für die Seite
+        Reload: GET /medien/42 → keine Datei → 404
+  - point: 'Der **Fallback** liefert für Pfade ohne Datei die `index.html` mit Status 200. Dann startet die App, der Router liest die URL.'
+    explain: '`$uri` ist der angefragte Pfad. `try_files` bei nginx nimmt die Datei, sonst den Ordner, sonst intern die letzte Angabe. Die URL bleibt `/medien/42`. Eine Weiterleitung (301/302) auf `/` wäre falsch: Dann weiß der Router nicht mehr, was gemeint war.'
+    code:
+      lang: text
+      code: |
+        server {
+          root /var/www/bibliothek;
+          location / {
+            try_files $uri $uri/ /index.html;
+          }
+        }
+  - point: 'Fallback nur für Seiten: Eine fehlende Datei soll 404 liefern, nicht HTML mit Status 200.'
+    explain: 'Ein Tab von vor dem Deploy lädt einen alten Lazy-Chunk, den es nicht mehr gibt. Mit Fallback für alles bekommt er HTML und lehnt es als Skript ab, die Meldung führt in die Irre. Eine eigene `location` für Pfade mit Dateiendung gibt ein klares 404, sie hat bei nginx Vorrang vor `location /`.'
+    code:
+      lang: text
+      code: |
+        location / {
+          try_files $uri $uri/ /index.html;
+        }
+        location ~ \.[a-zA-Z0-9]+$ {
+          try_files $uri =404;
+        }
+  - point: 'Im Unterordner: `ng build --base-href /bibliothek/`, **mit** Schrägstrich am Ende. Der Fallback zeigt in den Unterordner.'
+    explain: 'Der Browser löst relative URLs wie `main-7F3A.js` gegen `<base href>` auf. Ohne Schrägstrich gilt `/bibliothek` als Datei in `/`, die Bundles kämen aus `/` und liefern 404. Die Seite bleibt weiß.'
+    code:
+      lang: text
+      code: |
+        ng build --base-href /bibliothek/
+
+        location /bibliothek/ {
+          try_files $uri $uri/ /bibliothek/index.html;
+        }
+  - point: '`deployUrl` ist für Sonderfälle. Die Doku rät, wo möglich `<base href>` zu nehmen.'
+    explain: '`deployUrl` ändert nur, woher `index.html` und Stylesheets die Dateien laden, etwa von einem anderen Server. Laut Deployment-Guide wird der Wert beim Build fest eingebaut.'
+  - point: 'Gehashte Dateien dürfen ein Jahr in den Cache, `index.html` bekommt `no-cache`.'
+    explain: 'In `production` schreibt `ng build` Hashes in die Namen (`outputHashing: ''all''`). Neuer Inhalt heißt also anders. `index.html` behält ihren Namen und zeigt auf die aktuellen Bundles, lange gecacht startet der Browser weiter die alte App. Die Header setzt der Host, nicht Angular.'
+    code:
+      lang: text
+      code: |
+        main-….js, chunk-….js, styles-….css
+          Cache-Control: max-age=31536000, immutable
+        index.html, Dateien aus public/
+          Cache-Control: no-cache
+  - point: 'SSR (`outputMode: ''server''`): `browser/` und `server/` kopieren und `server.mjs` mit Node starten.'
+    explain: 'Der Node-Server beantwortet alle Seitenanfragen selbst, eine Fallback-Regel brauchst du dort nicht. Ist die App statisch (`outputMode: ''static''`) und vorgerendert, zeigt der Fallback laut Guide auf `index.csr.html`. Denn `index.html` ist dann schon die fertige Startseite.'
+    code:
+      lang: bash
+      code: |
+        node dist/bibliothek/server/server.mjs
+  - point: '`ng add @angular/pwa` richtet den Angular Service Worker ein. `provideServiceWorker` ist stabil.'
+    explain: '`ngsw-worker.js` erzeugt der Build. Mit `enabled: !isDevMode()` ist der Worker in der Entwicklung aus. Standard ist `registerWhenStable:30000`: registrieren, sobald die App stabil ist, spätestens nach 30 Sekunden. Außer auf `localhost` braucht ein Service Worker HTTPS.'
+    code:
+      lang: ts
+      code: |
+        provideServiceWorker('ngsw-worker.js', {
+          enabled: !isDevMode(),
+          registrationStrategy: 'registerWhenStable:30000',
+        }),
+  - point: 'Der Worker cacht die App als **eine Version**. Nach einem Deploy kommt v2 erst beim nächsten Laden.'
+    explain: 'Beim Öffnen oder Neuladen liefert er die installierte Version und prüft `ngsw.json`, das Manifest mit dem Hash jeder Datei. Findet er eine neue Version, lädt er sie im Hintergrund. Ein laufender Tab behält alle Dateien seiner Version, damit HTML, Bundles und Lazy-Chunks zusammenpassen.'
+    code:
+      lang: text
+      code: |
+        Deploy v2   Tab läuft weiter mit v1
+        Laden 1     v1 aus dem Cache, v2 im Hintergrund
+        Laden 2     v2
+  - point: '`SwUpdate.versionUpdates` meldet `VERSION_READY`. Dann Hinweis zeigen und nach Bestätigung neu laden.'
+    explain: 'Der Code steht in einem Service mit injiziertem `swUpdate`, `filter` kommt aus RxJS. `neueVersion` ist ein Signal, das im Template den Hinweis zeigt, `neuLaden()` lädt die Seite neu. `isEnabled` ist `false`, wenn der Worker aus ist, dann wird nichts abonniert. `activateUpdate()` sollst du laut API-Referenz meist nicht nutzen, sonst passen geladene Teile und neue Lazy-Chunks nicht zusammen. `SwUpdate` ist stabil.'
+    code:
+      lang: ts
+      code: |
+        if (!this.swUpdate.isEnabled) return;
+        this.swUpdate.versionUpdates
+          .pipe(filter((e) => e.type === 'VERSION_READY'))
+          .subscribe(() => this.neueVersion.set(true));
+
+        neuLaden() { document.location.reload(); }
+terms:
+  - { term: 'Deployment', definition: 'Die gebaute App auf einen Server oder Host bringen, sodass Nutzer sie aufrufen können.' }
+  - { term: 'SPA-Fallback (Rewrite)', definition: 'Server-Regel: Gibt es zu einem Pfad keine Datei, liefert der Server die `index.html` mit Status 200. Dann startet die App und der Router übernimmt.' }
+  - { term: 'Deep Link', definition: 'Ein Link direkt auf eine Unterseite wie `/medien/42`, etwa als Lesezeichen oder geteilter Link.' }
+  - { term: 'Base href', definition: 'Das Element `<base href>` in der `index.html`. Es legt fest, unter welchem Pfad die App liegt. Relative URLs und der Router richten sich danach.' }
+  - { term: 'Content Hash', definition: 'Ein Kürzel aus dem Dateiinhalt im Dateinamen, etwa `main-7F3A….js`. Neuer Inhalt bekommt einen neuen Namen, darum darf die Datei lange im Cache bleiben.' }
+  - { term: 'Service Worker', definition: 'Ein Skript, das der Browser zwischen App und Netz schaltet. Der Angular Service Worker (`ngsw-worker.js`) speichert die App als Version und liefert sie aus dem Cache.' }
+  - { term: 'ngsw.json', definition: 'Das Manifest, das der Build aus `ngsw-config.json` erzeugt. Es listet alle Dateien einer Version mit Hash. Ändert es sich, gibt es eine neue Version.' }
+related:
+  - angular/router-grundlagen
+  - angular/ssr-grundlagen
+  - angular/compiler-build
+  - angular/build-konfiguration
+  - angular/bundle-listen
+  - performance/cache-busting
+  - performance/http-caching
+  - performance/service-worker-cache
+interview:
+  - question: 'Ein Klick auf „Medium 42“ funktioniert, aber nach einem Reload auf `/medien/42` zeigt der Server 404. Warum?'
+    level: leicht
+    kind: Zusammenhang
+    short: |
+      Beim Klick auf `routerLink` ändert der Router nur die URL im Browser, es geht kein Request für eine Seite an den Server. Beim Reload fragt der Browser den Server nach `/medien/42`. Diese Datei gibt es nicht, nur `index.html`. Der Server braucht deshalb eine Fallback-Regel, die für Seitenpfade die `index.html` liefert. Dann startet die App und der Router liest die URL.
+    detail: |
+      Laut Deployment-Guide muss der Server für Pfade, zu denen er keine Datei hat, die Host-Seite liefern. Wie das geht, hängt vom Host ab: bei nginx `try_files`, bei Firebase Hosting `rewrites`, bei Netlify eine Zeile in `_redirects`.
+
+      Der Fehler fällt lokal oft nicht auf, weil man beim Testen auf der Startseite beginnt und dann klickt.
+    pitfalls:
+      - 'Den Fehler im Router zu suchen. Angular startet bei 404 gar nicht.'
+      - 'Den Fallback als Weiterleitung (301/302) auf `/` zu bauen. Dann geht die URL `/medien/42` verloren.'
+  - question: 'Welche Cache-Header gibst du `index.html` und welche `main-….js`? Warum unterschiedlich?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Die gehashten Bundles wie `main-….js` bekommen eine lange Cache-Dauer, etwa ein Jahr und `immutable`. Ändert sich der Inhalt, ändert sich der Name, der Cache kann also nie veralten. `index.html` hat keinen Hash und zeigt auf die aktuellen Bundles. Sie bekommt `no-cache`: Der Browser fragt jedes Mal nach, ob es eine neue gibt.
+    detail: |
+      Die Hashes kommen aus `outputHashing: 'all'`, das neue Projekte in der Configuration `production` setzen. Die Header setzt nicht Angular, sondern der Host. Dateien aus `public/` haben keinen Hash und brauchen deshalb ebenfalls eine kurze Dauer oder `no-cache`.
+    pitfalls:
+      - 'Alles pauschal ein Jahr zu cachen. Dann bleibt die alte `index.html` und damit die alte App beim Nutzer.'
+  - question: 'Was ist hier falsch? Nach jedem Deploy melden Nutzer mit offenem Tab, dass ein Bereich nicht mehr lädt. Die Konsole sagt, statt JavaScript sei HTML gekommen.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: text
+      code: |
+        location / {
+          try_files $uri /index.html;
+        }
+    short: |
+      Die Regel liefert für jeden fehlenden Pfad die `index.html`, auch für Dateien. Der offene Tab lädt nach dem Deploy einen alten Lazy-Chunk, den es nicht mehr gibt. Statt 404 kommt HTML mit Status 200, und der Browser lehnt es als Skript ab. Besser: Fallback nur für Pfade ohne Dateiendung, für Dateien ein ehrliches 404. Und alte Chunks eine Weile auf dem Server lassen.
+    detail: |
+      Mit einer zweiten `location` für Pfade mit Endung (`try_files $uri =404;`) bleibt der Fallback auf Seiten beschränkt. Der Angular Service Worker macht es genauso: Seine Standardregeln für Navigationen schließen Pfade mit Punkt aus.
+
+      Den Ladefehler selbst behebt das nicht. Er wird aber eindeutig und lässt sich abfangen. Alte Dateien zu behalten erklärt [Cache Busting](/performance/cache-busting/#alte-dateien-eine-weile-behalten).
+    pitfalls:
+      - 'Den Fehler im Code der Lazy Route zu suchen.'
+  - question: 'Die App hat einen Service Worker. Du deployst v2, ein Nutzer lädt die Seite einmal neu. Welche Version sieht er?'
+    level: mittel
+    kind: Vorhersage
+    short: |
+      Noch v1. Der Service Worker liefert die installierte Version aus seinem Cache und prüft dabei `ngsw.json`. Findet er v2, lädt er sie im Hintergrund. Erst beim nächsten Laden kommt v2. In der App meldet `SwUpdate.versionUpdates` dazwischen `VERSION_READY`.
+    detail: |
+      So beschreibt es der Getting-Started-Guide: Das erste Laden nach der Änderung zeigt den alten Text, das zweite den neuen. Der Grund ist die Versionstreue: Eine laufende App behält alle Dateien einer Version, damit HTML, Bundles und Lazy-Chunks zusammenpassen.
+    pitfalls:
+      - 'Zu glauben, ein Reload hole immer den neuesten Stand vom Server.'
+  - question: 'Wie rollst du Updates bei einer App mit Service Worker aus, damit Nutzer nicht wochenlang auf alten Versionen bleiben?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Ich abonniere `SwUpdate.versionUpdates` und filtere `VERSION_READY`. Dann zeige ich einen Hinweis „Neue Version, neu laden?“ und rufe nach Bestätigung `document.location.reload()` auf. Für Tabs, die lange offen bleiben, prüfe ich zusätzlich regelmäßig mit `checkForUpdate()`, aber erst, wenn die App stabil ist. `activateUpdate()` ohne Reload nutze ich nicht, weil Lazy-Chunks dann aus verschiedenen Versionen kommen können.
+    detail: |
+      Die Doku empfiehlt, den Nutzer vor dem Neuladen zu fragen. Laut API-Referenz sollst du `activateUpdate()` in den meisten Fällen nicht nutzen, sondern die Seite neu laden. Für kaputte Zustände gibt es `SwUpdate.unrecoverable`, auch dort hilft nur ein Reload.
+    pitfalls:
+      - 'Ohne Rückfrage neu zu laden. Ein halb ausgefülltes Formular ist dann weg.'
+      - '`SwUpdate` zu nutzen, ohne `isEnabled` zu prüfen. In der Entwicklung ist der Worker meist aus.'
+exercises:
+  - title: 'Vorhersage: Was liefert der Server?'
+    task: |
+      Auf dem Server liegen nur `index.html` und `main-7F3A.js`. Die Regel lautet `try_files $uri /index.html;`. Was bekommt der Browser für `/medien/42`, für `/main-7F3A.js` und für den alten `/chunk-AB12.js`?
+    goal: 'Du nennst Status und Inhalt für alle drei Anfragen.'
+    hint: 'try_files nimmt die Datei, wenn es sie gibt, sonst die letzte Angabe.'
+    solution:
+      lang: text
+      code: |
+        /medien/42      → 200, index.html  (gut: Router übernimmt)
+        /main-7F3A.js   → 200, JavaScript  (Datei vorhanden)
+        /chunk-AB12.js  → 200, index.html  (schlecht: HTML statt JS)
+    explanation: |
+      `try_files` liefert die Datei, wenn sie existiert, sonst die `index.html`. Für die Seite ist das richtig. Für die fehlende Datei ist es falsch: Der Browser bekommt HTML mit Status 200 und lehnt es als Skript ab. Eine eigene `location` mit `try_files $uri =404;` für Pfade mit Endung macht daraus ein klares 404.
+  - title: 'Fehler finden: App im Unterordner'
+    task: |
+      Die App soll unter `https://stadt.example/bibliothek/` laufen. Die Startseite bleibt weiß, im Netzwerk-Tab kommt `/main-7F3A.js` mit 404. Ein Reload auf `/bibliothek/medien/42` zeigt ebenfalls nichts. Finde beide Fehler.
+    start:
+      lang: text
+      code: |
+        # Build
+        ng build --base-href /bibliothek
+
+        # nginx
+        location /bibliothek/ {
+          try_files $uri $uri/ /index.html;
+        }
+    goal: 'Bundles laden aus `/bibliothek/`, und Deep Links starten die App.'
+    hint: 'Wie löst der Browser `main-7F3A.js` gegen `/bibliothek` ohne Schrägstrich auf? Und wo liegt die index.html?'
+    solution:
+      lang: text
+      code: |
+        ng build --base-href /bibliothek/
+
+        location /bibliothek/ {
+          try_files $uri $uri/ /bibliothek/index.html;
+        }
+    explanation: |
+      Ohne Schrägstrich am Ende gilt `/bibliothek` als Datei. Relative URLs wie `main-7F3A.js` werden dann gegen `/` aufgelöst, also `/main-7F3A.js`. Mit `/bibliothek/` ergibt sich `/bibliothek/main-7F3A.js`. Der Fallback muss auf die `index.html` im Unterordner zeigen. `/index.html` gibt es auf diesem Server nicht oder es ist eine andere Seite.
+  - title: 'Code vervollständigen: Update-Hinweis'
+    task: |
+      Ergänze den Service so, dass `neueVersion()` `true` wird, sobald eine neue Version bereitliegt, und `neuLaden()` die Seite neu lädt. In der Entwicklung (kein Service Worker) soll nichts passieren.
+    start:
+      lang: ts
+      code: |
+        @Injectable({ providedIn: 'root' })
+        export class UpdateHinweis {
+          private swUpdate = inject(SwUpdate);
+          readonly neueVersion = signal(false);
+
+          constructor() {
+            // ___
+          }
+
+          neuLaden() {
+            // ___
+          }
+        }
+    goal: 'Nur `VERSION_READY` setzt das Signal, ohne aktiven Worker wird nichts abonniert.'
+    hint: 'Welche Eigenschaft von `SwUpdate` sagt, ob der Worker aktiv ist? Welches Observable meldet Versionen?'
+    solution:
+      lang: ts
+      code: |
+        constructor() {
+          if (!this.swUpdate.isEnabled) return;
+          this.swUpdate.versionUpdates
+            .pipe(filter((e) => e.type === 'VERSION_READY'))
+            .subscribe(() => this.neueVersion.set(true));
+        }
+
+        neuLaden() {
+          document.location.reload();
+        }
+    explanation: |
+      `isEnabled` ist `false`, wenn der Browser keinen Service Worker kann oder er mit `enabled: !isDevMode()` ausgeschaltet ist. `versionUpdates` meldet mehrere Ereignisse, nur `VERSION_READY` heißt: v2 ist geladen und bereit. Ein Reload lädt dann die neue Version mit allen Dateien. Der Service lebt so lange wie die App, darum braucht das Abo hier kein eigenes Ende.
+quiz:
+  - question: 'Die App läuft schon. Der Nutzer klickt auf einen `routerLink` nach `/medien/42`. Was fragt der Browser beim Server an?'
+    kind: Vorhersage
+    options:
+      - 'Die Seite `/medien/42`, der Server muss den Fallback liefern.'
+      - 'Keine Seite. Der Router ändert die URL und baut die Ansicht im Browser.'
+      - 'Die `index.html` erneut.'
+      - 'Nur `ngsw.json`.'
+    answer: 1
+    explanation: |
+      Innerhalb der App navigiert der Router ohne Seitenanfrage. Höchstens Daten oder ein Lazy-Chunk werden geladen. Den Fallback braucht nur der erste Aufruf einer Adresse: Reload, Lesezeichen oder geteilter Link.
+  - question: 'Welche Dateien aus `dist/bibliothek/browser/` dürfen ein Jahr im Cache bleiben? (mehrere richtig)'
+    options:
+      - '`main-7F3A.js`'
+      - '`styles-2C9D.css`'
+      - '`index.html`'
+      - '`favicon.ico` aus `public/`'
+    answer: [0, 1]
+    explanation: |
+      Nur Dateien mit Hash im Namen. Ändert sich ihr Inhalt, ändert sich der Name. `index.html` und Dateien aus `public/` behalten ihren Namen, ein langer Cache würde alte Inhalte festhalten.
+  - question: 'Warum bleibt die Seite weiß?'
+    kind: Fehlersuche
+    code:
+      lang: html
+      code: |
+        <!-- App liegt unter /bibliothek/ -->
+        <base href="/bibliothek">
+        <script src="main-7F3A.js" type="module"></script>
+    options:
+      - 'Ohne Schrägstrich am Ende lädt der Browser `/main-7F3A.js` statt `/bibliothek/main-7F3A.js`.'
+      - '`<base href>` ist in Angular 22 entfernt.'
+      - 'Module-Skripte ignorieren `<base href>`.'
+      - 'Der Router braucht `withHashLocation()`.'
+    answer: 0
+    explanation: |
+      Relative URLs werden gegen die Basis aufgelöst. `/bibliothek` gilt als Datei im Ordner `/`, also landet `main-7F3A.js` bei `/main-7F3A.js`. Richtig ist `ng build --base-href /bibliothek/`.
+  - question: 'Die App hat den Angular Service Worker. Nach dem Deploy von v2 lädt ein Nutzer einmal neu. Was sieht er?'
+    kind: Vorhersage
+    options:
+      - 'v2, weil der Reload am Cache vorbeigeht.'
+      - 'v1. Der Worker lädt v2 im Hintergrund, es kommt beim nächsten Laden.'
+      - 'Eine Mischung: neue `index.html`, alte Bundles.'
+      - 'Einen Fehler, bis der Worker neu registriert ist.'
+    answer: 1
+    explanation: |
+      Der Worker liefert die installierte Version vollständig aus dem Cache und prüft dabei `ngsw.json`. Eine Mischung verhindert er gerade: Alle Dateien einer Version wechseln zusammen. Die erste Antwort stimmt ohne Service Worker, wenn `index.html` `no-cache` hat.
+  - question: '`deployUrl` ist der empfohlene Weg, eine App in einem Unterordner zu betreiben.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Laut Deployment-Guide wird `--deploy-url` beim Build fest eingebaut, die Doku rät, wo möglich `<base href>` zu nutzen. `deployUrl` ist für Sonderfälle, etwa wenn die Dateien auf einem anderen Server liegen als die Seite.
+  - question: 'Was macht `ng deploy`?'
+    options:
+      - 'Es lädt `dist/` per FTP auf den Server aus `angular.json`.'
+      - 'Es startet den `deploy`-Builder des Projekts. Den trägt ein Paket wie `@angular/fire` per `ng add` ein.'
+      - 'Es baut eine Docker-Datei.'
+      - 'Es startet den SSR-Server.'
+    answer: 1
+    explanation: |
+      Angular bringt selbst keinen Upload mit. `ng deploy` ruft den Builder auf, der unter `deploy` in `angular.json` steht. Ohne so ein Paket gibt es nichts auszuführen.
+sources:
+  - { title: 'Angular: Deployment', url: 'https://angular.dev/tools/cli/deployment' }
+  - { title: 'Angular CLI: ng build (Optionen)', url: 'https://angular.dev/cli/build' }
+  - { title: 'Angular: Service worker overview', url: 'https://angular.dev/ecosystem/service-workers' }
+  - { title: 'Angular: Getting started with service workers', url: 'https://angular.dev/ecosystem/service-workers/getting-started' }
+  - { title: 'Angular: Service worker configuration file', url: 'https://angular.dev/ecosystem/service-workers/config' }
+  - { title: 'Angular: Communicating with the service worker', url: 'https://angular.dev/ecosystem/service-workers/communications' }
+  - { title: 'Angular: Service worker devops', url: 'https://angular.dev/ecosystem/service-workers/devops' }
+  - { title: 'Angular: SwUpdate (API)', url: 'https://angular.dev/api/service-worker/SwUpdate' }
+  - { title: 'Angular: provideServiceWorker (API)', url: 'https://angular.dev/api/service-worker/provideServiceWorker' }
+  - { title: 'Angular: withHashLocation (API)', url: 'https://angular.dev/api/router/withHashLocation' }
+  - { title: 'Angular-CLI-Quelltext 22.3.x: ngsw-config.json.template', url: 'https://github.com/angular/angular-cli/blob/22.3.x/packages/schematics/angular/service-worker/files/ngsw-config.json.template' }
+  - { title: 'Angular-Quelltext 22.3.x: service-worker/src/provider.ts (registrationStrategy)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/service-worker/src/provider.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: service-worker/worker/src/driver.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/service-worker/worker/src/driver.ts' }
+  - { title: 'nginx: try_files und location', url: 'https://nginx.org/en/docs/http/ngx_http_core_module.html#try_files' }
+  - { title: 'Firebase Hosting: rewrites', url: 'https://firebase.google.com/docs/hosting/full-config' }
+  - { title: 'Netlify: Rewrites für Single Page Apps', url: 'https://docs.netlify.com/manage/routing/redirects/rewrites-proxies/' }
+  - { title: 'MDN: Cache-Control', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { FallbackPlayground, SwUpdatePlayground } from '@/components/react/demos/angular/DeploymentPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Mit `ng serve` läuft alles. Dann lädst du die App auf einen Server, und drei Dinge gehen schief: Ein geteilter Link liefert 404, in einem Unterordner bleibt die Seite weiß, und nach einem Update sehen manche Nutzer tagelang die alte Version. Diese Lektion zeigt, woher das kommt und wie du es einstellst.
+
+Das Beispiel ist die **Ausleih-App einer Stadtbibliothek**: Katalog, Detailseite `/medien/42` und ein Bereich `/konto` als Lazy Route. Sie beginnt auf einem einfachen Webserver und bekommt am Ende einen Service Worker.
+
+Was `ng build` erzeugt und warum die Dateien einen Hash im Namen tragen, erklärt [Der Build mit ng build](/angular/compiler-build/#der-build-mit-ng-build). Configurations und Umgebungen stehen in [Build, Konfigurationen und Umgebungen](/angular/build-konfiguration/).
+
+## Schritt 1: Bauen und hochladen
+
+```bash
+ng build
+```
+
+`ng build` nutzt laut Deployment-Guide standardmäßig die Configuration `production`. Das Ergebnis liegt in `dist/bibliothek/`:
+
+```text
+dist/bibliothek/
+  browser/           ← das hier hochladen
+    index.html
+    main-7F3A….js    (Hash gekürzt)
+    chunk-AB12….js   Lazy Route /konto
+    styles-2C9D….css
+    favicon.ico      aus public/, ohne Hash
+  3rdpartylicenses.txt
+```
+
+Für eine App ohne SSR kopierst du den **Inhalt** von `browser/` auf den Webserver oder ein CDN. Mehr braucht es nicht, der Server muss nur Dateien ausliefern.
+
+**Mit `ng deploy`** geht beides in einem Schritt. Angular bringt selbst keinen Upload mit: Der Befehl startet den `deploy`-Builder, den ein Paket per `ng add` in `angular.json` einträgt. Die Doku nennt etwa `@angular/fire` (Firebase Hosting), `@netlify-builder/deploy` und `angular-cli-ghpages` (GitHub Pages).
+
+```bash
+ng add @angular/fire   # trägt den deploy-Builder ein
+ng deploy              # baut und lädt hoch
+```
+
+## Schritt 2: Deep Links brauchen einen Fallback
+
+Die Startseite klappt, ein Klick auf „Medium 42“ auch. Aber ein Reload auf `/medien/42` zeigt die 404-Seite des Servers. Der Grund: Klick und Reload laufen völlig verschieden.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Klick auf routerLink</span></p>
+
+```text
+URL ändert sich im Browser
+kein Request für eine Seite
+Router baut /medien/42
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Reload, Lesezeichen, Link</span></p>
+
+```text
+Browser: GET /medien/42
+Server sucht die Datei: keine da
+ohne Regel: 404, Angular startet nie
+```
+
+</div>
+</div>
+
+Beim Klick bleibt alles im Browser (siehe [Deep Links brauchen den Server](/angular/router-grundlagen/#deep-links-brauchen-den-server)). Beim Reload fragt der Browser den **Server**, und der kennt nur Dateien. Laut Deployment-Guide muss er deshalb für Pfade ohne Datei die `index.html` liefern. Das heißt **Fallback** oder Rewrite. Bei nginx:
+
+<div className="code-num">
+
+```text
+server {
+  root /var/www/bibliothek;   # Inhalt von dist/bibliothek/browser
+  location / {
+    try_files $uri $uri/ /index.html;
+  }
+}
+```
+
+</div>
+
+- **Zeile 2:** Hier liegt, was du aus `browser/` hochgeladen hast.
+- **Zeile 4:** `try_files` prüft laut nginx-Doku der Reihe nach: Gibt es die Datei? Gibt es den Ordner? Wenn nicht, liefert es intern die letzte Angabe aus. Die URL im Browser bleibt `/medien/42`, der Status ist 200.
+
+Andere Hosts haben eine eigene Schreibweise für dieselbe Idee:
+
+| Host | Fallback | Vorhandene Dateien |
+|---|---|---|
+| nginx | `try_files $uri $uri/ /index.html;` | haben Vorrang |
+| Firebase Hosting | `"rewrites": [{ "source": "**", "destination": "/index.html" }]` | haben laut Doku Vorrang |
+| Netlify | `/*  /index.html  200` in `_redirects` | haben laut Doku Vorrang |
+
+Eine Weiterleitung (301/302) auf `/` wäre falsch: Dann ist `/medien/42` aus der URL verschwunden, und der Router weiß nicht mehr, was gemeint war.
+
+<Stufe nr={2} />
+
+## Was bei einem Deep Link passiert
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 256" role="img" aria-labelledby="ngdpl-flow-title">
+    <title id="ngdpl-flow-title">{"Ablauf eines Deep Links. 1: Der Browser fragt den Server nach /medien/42. 2: Der Server prüft, ob es diese Datei gibt; es gibt nur index.html und die Bundles. Ohne Fallback antwortet er mit 404 und Angular startet nie. Mit Fallback liefert er index.html mit Status 200, die URL bleibt gleich. 3: Angular startet, der Router liest /medien/42 und zeigt Medium 42. Ein Klick auf routerLink schickt dagegen keine Seitenanfrage an den Server."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="352" height="38" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="12" y="20" fontSize="11.5" fontWeight="700">{"1 Browser fragt den Server"}</text>
+      <text x="12" y="35" fontSize="10.5" fontFamily="ui-monospace, monospace">{"GET /medien/42"}</text>
+
+      <path d="M180 42 L180 62" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngdpl-a)" />
+
+      <rect x="4" y="64" width="352" height="38" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="12" y="80" fontSize="11.5" fontWeight="700">{"2 Server: Gibt es die Datei?"}</text>
+      <text x="12" y="95" fontSize="10.5">{"Es gibt nur index.html und die Bundles."}</text>
+
+      <path d="M90 102 L90 124" stroke="#a8380b" strokeWidth="1.4" markerEnd="url(#ngdpl-a)" />
+      <path d="M270 102 L270 124" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#ngdpl-a)" />
+
+      <rect x="4" y="126" width="170" height="52" rx="8" fill="#fbe3ee" stroke="#a8380b" />
+      <text x="12" y="142" fontSize="11" fontWeight="700">{"ohne Fallback"}</text>
+      <text x="12" y="157" fontSize="10.5" fontFamily="ui-monospace, monospace">{"404"}</text>
+      <text x="12" y="171" fontSize="10.5">{"Angular startet nie"}</text>
+
+      <rect x="186" y="126" width="170" height="52" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="194" y="142" fontSize="11" fontWeight="700">{"mit Fallback"}</text>
+      <text x="194" y="157" fontSize="10.5" fontFamily="ui-monospace, monospace">{"200 index.html"}</text>
+      <text x="194" y="171" fontSize="10.5">{"URL bleibt /medien/42"}</text>
+
+      <path d="M270 178 L270 198" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#ngdpl-a)" />
+
+      <rect x="186" y="200" width="170" height="52" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="194" y="216" fontSize="11" fontWeight="700">{"3 Angular startet"}</text>
+      <text x="194" y="231" fontSize="10.5">{"Router liest die URL"}</text>
+      <text x="194" y="245" fontSize="10.5">{"zeigt Medium 42"}</text>
+
+      <text x="8" y="212" fontSize="10.5" fill="#4a3a55">{"Klick auf routerLink:"}</text>
+      <text x="8" y="227" fontSize="10.5" fill="#4a3a55">{"keine Seitenanfrage,"}</text>
+      <text x="8" y="242" fontSize="10.5" fill="#4a3a55">{"der Router macht es allein"}</text>
+    </g>
+    <defs>
+      <marker id="ngdpl-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Der Fallback greift nur, wenn es keine Datei gibt. Bundles liefert der Server direkt.</figcaption>
+</figure>
+
+Wer macht was?
+
+| Aufgabe | Wer |
+|---|---|
+| Datei ausliefern oder `index.html` als Fallback | Server, deine Regel |
+| App starten, URL lesen, Route anzeigen | Angular, Router |
+| 404-Seite für unbekannte Routen | Angular, Route `**` |
+
+Für echte Tippfehler wie `/gibts-nicht` brauchst du laut Guide keine Server-Regel: Die Wildcard-Route der App zeigt dann ihre eigene 404-Seite.
+
+Probier im Modell aus, was der Server bei welcher Regel liefert. Achte auf den gelöschten Chunk:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <FallbackPlayground />
+</div>
+
+## Schritt 3: Die App in einem Unterordner
+
+Die Stadt will die App unter `https://stadt.example/bibliothek/` betreiben. Dafür gibt es die Build-Option `baseHref`:
+
+<div className="code-num">
+
+```bash
+ng build --base-href /bibliothek/
+# → in index.html: <base href="/bibliothek/">
+```
+
+</div>
+
+- **Zeile 1:** Laut CLI-Referenz die „Base url“ der App. Dasselbe geht dauerhaft als `"baseHref"` in der Configuration in `angular.json`. Der **Schrägstrich am Ende** ist Pflicht.
+- **Zeile 2:** Der Browser löst relative URLs wie `main-7F3A.js` gegen diese Basis auf, der Router baut seine Links darauf auf. Ohne Schrägstrich gilt `/bibliothek` als Datei, die Bundles kämen dann aus `/`.
+
+Der Fallback muss jetzt auf die `index.html` **im Unterordner** zeigen:
+
+```text
+location /bibliothek/ {
+  try_files $uri $uri/ /bibliothek/index.html;
+}
+```
+
+**Und `deployUrl`?** Die Option ändert nur, woher `index.html` und Stylesheets die Dateien laden, etwa von einem anderen Server. Laut Guide wird sie beim Build fest eingebaut, die Doku rät: wo möglich `<base href>` nehmen.
+
+## Was der Browser cachen darf
+
+Nach dem Deploy soll jeder Nutzer die neue Version bekommen, ohne dass die Bundles jedes Mal neu geladen werden. Das klappt, weil `ng build` in `production` Hashes in die Dateinamen schreibt (`outputHashing: 'all'`):
+
+| Datei | Hash im Namen? | Cache-Control |
+|---|---|---|
+| `main-….js`, `chunk-….js`, `styles-….css`, `media/…` | ja | `max-age=31536000, immutable` |
+| `index.html` | nein | `no-cache` |
+| Dateien aus `public/`, etwa `favicon.ico` | nein | `no-cache` oder kurz |
+
+Neuer Inhalt bekommt einen neuen Namen. Darum darf ein Bundle ein Jahr im Cache liegen. `index.html` dagegen zeigt auf die **aktuellen** Namen. Mit `no-cache` fragt der Browser jedes Mal nach und bekommt bei unveränderter Datei nur eine kleine 304-Antwort.
+
+Die Header setzt nicht Angular, sondern dein Host. Die Grundlagen stehen in [HTTP-Caching](/performance/http-caching/) und [Cache Busting](/performance/cache-busting/).
+
+<Stufe nr={3} />
+
+## Schritt 4: Mit SSR auf einem Node-Server
+
+Rendert die Bibliothek ihren Katalog auf dem Server ([Angular SSR](/angular/ssr-grundlagen/)), entstehen zwei Ordner. Laut Deployment-Guide gilt dann:
+
+```bash
+# outputMode: 'server' → beide Ordner kopieren, dann:
+node dist/bibliothek/server/server.mjs
+```
+
+Der Node-Server beantwortet alle Seitenanfragen selbst, eine Fallback-Regel brauchst du dort nicht. Läuft keine Route zur Laufzeit auf dem Server, reicht `outputMode: 'static'` und ein statischer Host. Ist dabei vorgerendert, ist `index.html` schon die fertige Startseite. Laut Guide zeigt der Fallback dann auf **`index.csr.html`**, die leere Hülle für alle anderen Pfade.
+
+## Schritt 5: Ein Service Worker für Offline und schnelle Starts
+
+Leser sollen den Katalog auch in der U-Bahn öffnen können. Dafür gibt es den **Angular Service Worker** (Paket `@angular/service-worker`):
+
+```bash
+ng add @angular/pwa
+```
+
+Laut Guide installiert das das Paket, schaltet den Build dafür ein, legt `ngsw-config.json`, `manifest.webmanifest` und Icons an und registriert den Worker:
+
+<div className="code-num">
+
+```ts
+// app.config.ts
+import { isDevMode } from '@angular/core';
+import { provideServiceWorker } from '@angular/service-worker';
+
+export const appConfig: ApplicationConfig = {
+  providers: [
+    provideRouter(routes),
+    provideServiceWorker('ngsw-worker.js', {
+      enabled: !isDevMode(),
+      registrationStrategy: 'registerWhenStable:30000',
+    }),
+  ],
+};
+```
+
+</div>
+
+- **Zeile 8:** `provideServiceWorker` ist **stabil**. `ngsw-worker.js` erzeugt der Build.
+- **Zeile 9:** In der Entwicklung ist der Worker aus. Zum Testen baust du und lieferst `dist/bibliothek/browser` mit einem einfachen Server aus. Außer auf `localhost` braucht ein Service Worker HTTPS.
+- **Zeile 10:** Der Standard: registrieren, sobald die App stabil ist, spätestens nach 30 Sekunden. So bremst der Worker den Start nicht.
+
+Was gecacht wird, steht in `ngsw-config.json`. Die Vorlage der CLI (22.3.x), gekürzt:
+
+```json
+{
+  "index": "/index.html",
+  "assetGroups": [
+    { "name": "app", "installMode": "prefetch",
+      "resources": { "files": ["/favicon.ico", "/index.csr.html", "/index.html",
+        "/manifest.webmanifest", "/*.css", "/*.js"] } },
+    { "name": "assets", "installMode": "lazy", "updateMode": "prefetch",
+      "resources": { "files": ["/**/*.(svg|…|woff2)"] } }
+  ]
+}
+```
+
+`prefetch` lädt die App-Dateien sofort, `lazy` Bilder und Fonts erst bei Bedarf. Der Build macht daraus `ngsw.json` mit dem Hash jeder Datei. API-Daten cachst du mit `dataGroups`, die Strategien erklärt [Service Worker und Caching-Strategien](/performance/service-worker-cache/#in-angular-react-und-nextjs).
+
+**Deep Links mit Worker:** Navigationen beantwortet der Worker mit der gecachten `index.html`. Pfade mit Punkt (Dateien) zählen laut Doku standardmäßig nicht als Navigation. Der Server-Fallback bleibt trotzdem nötig: Beim ersten Besuch gibt es noch keinen Worker.
+
+## Schritt 6: Updates erkennen mit SwUpdate
+
+Laut Doku wird die App **als eine Einheit** gecacht: Ein laufender Tab behält alle Dateien seiner Version. Beim Öffnen oder Neuladen prüft der Worker `ngsw.json`. Findet er eine neue Version, lädt er sie im Hintergrund und liefert sie **beim nächsten Laden** aus.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <SwUpdatePlayground />
+</div>
+
+Damit Leser nicht auf v1 hängen bleiben, zeigt die App einen Hinweis:
+
+<div className="code-num">
+
+```ts
+@Injectable({ providedIn: 'root' })
+export class UpdateHinweis {
+  private swUpdate = inject(SwUpdate);
+  readonly neueVersion = signal(false);
+
+  constructor() {
+    if (!this.swUpdate.isEnabled) return;
+    this.swUpdate.versionUpdates
+      .pipe(filter((e) => e.type === 'VERSION_READY'))
+      .subscribe(() => this.neueVersion.set(true));
+  }
+
+  neuLaden() {
+    document.location.reload();
+  }
+}
+```
+
+</div>
+
+- **Zeile 7:** `isEnabled` ist `false`, wenn der Browser keinen Service Worker kann oder er ausgeschaltet ist. `SwUpdate` ist **stabil**.
+- **Zeile 8 bis 10:** `versionUpdates` meldet mehrere Ereignisse. `VERSION_READY` heißt: Die neue Version ist geladen. Das Ereignis enthält `currentVersion` und `latestVersion`, je mit `hash`.
+- **Zeile 14:** Die Doku empfiehlt, den Nutzer zu fragen und dann neu zu laden.
+
+```html
+@if (update.neueVersion()) {
+  <p>Neue Version da. <button (click)="update.neuLaden()">Neu laden</button></p>
+}
+```
+
+Bleibt ein Tab tagelang offen, prüft er nur beim Laden. Für solche Apps zeigt die Doku ein Polling mit `checkForUpdate()`, das erst startet, wenn `ApplicationRef.isStable` `true` gemeldet hat.
+
+## Welcher Weg wann?
+
+| Weg | Passt für | Server braucht |
+|---|---|---|
+| statischer Host, nur CSR | interne Tools, Apps hinter Login | Fallback auf `index.html` |
+| statisch mit Prerendering | Seiten, die gefunden werden sollen | Fallback auf `index.csr.html` |
+| SSR, `outputMode: 'server'` | Inhalte pro Anfrage | Node, `server.mjs` |
+| plus Service Worker | offline, schneller Wiederstart | HTTPS, Update-Hinweis |
+| `withHashLocation()` | Host ohne Rewrite-Regeln | nichts, URLs mit `#/medien/42` |
+
+`withHashLocation()` (stabil) legt die Route hinter das `#`. Der Browser schickt diesen Teil nie an den Server, darum braucht es keinen Fallback. Der Preis sind unschöne URLs, und Server-Rendering pro Route geht so nicht.
+
+## Typische Fehler
+
+### Fallback auch für Dateien
+
+<CodeCompare
+  lang="text"
+  stacked
+  badNote="fehlender Chunk → HTML mit Status 200, der Browser lehnt es als Skript ab"
+  goodNote="Pfade mit Endung: Datei oder ehrliches 404"
+  bad={`location / {
+  try_files $uri /index.html;
+}`}
+  good={`location / {
+  try_files $uri $uri/ /index.html;
+}
+location ~ \\.[a-zA-Z0-9]+$ {
+  try_files $uri =404;
+}`}
+/>
+
+**Warum falsch:** Ein Tab von vor dem Deploy lädt beim Öffnen von `/konto` einen alten Chunk, den es nicht mehr gibt. **Folge:** Der Server schickt HTML mit Status 200, die Meldung in der Konsole führt in die Irre. **Warum die Korrektur geht:** Die zweite `location` greift für alles mit Dateiendung, eine Regex-`location` hat bei nginx Vorrang vor `location /`. Routen mit Punkt im Pfad bräuchten dann eine Ausnahme. Alte Chunks eine Weile zu behalten, erklärt [Alte Dateien eine Weile behalten](/performance/cache-busting/#alte-dateien-eine-weile-behalten).
+
+### index.html lange gecacht
+
+<CodeCompare
+  lang="text"
+  stacked
+  badNote="alte index.html zeigt ein Jahr lang auf die alten Bundles"
+  goodNote="index.html prüfen, gehashte Dateien lange cachen"
+  bad={`index.html       Cache-Control: max-age=31536000`}
+  good={`index.html       Cache-Control: no-cache
+main-7F3A….js    Cache-Control: max-age=31536000, immutable`}
+/>
+
+**Warum falsch:** `index.html` hat keinen Hash, ihr Name bleibt gleich. **Folge:** Der Browser fragt nicht nach und startet weiter die alte App, egal wie oft du deployst. **Warum die Korrektur geht:** Mit `no-cache` holt der Browser die neue `index.html`, und die zeigt auf die neuen Namen.
+
+### Unterordner ohne Schrägstrich
+
+<CodeCompare
+  lang="bash"
+  stacked
+  badNote="Bundles kommen aus /main-….js → 404, Seite bleibt weiß"
+  goodNote="Basis endet mit /, Fallback zeigt in den Unterordner"
+  bad={`ng build --base-href /bibliothek`}
+  good={`ng build --base-href /bibliothek/`}
+/>
+
+**Warum falsch:** Relative URLs werden gegen den Ordner der Basis aufgelöst, und `/bibliothek` liegt in `/`. **Folge:** Alle Bundles laden ins Leere. **Warum die Korrektur geht:** Mit `/` am Ende ist `/bibliothek/` der Ordner.
+
+Und beim Service Worker: `activateUpdate()` ohne Reload. Laut API-Referenz sollst du in den meisten Fällen stattdessen neu laden. Sonst passen bereits geladene Teile und neue Lazy-Chunks nicht zusammen.
+
+<Stufe nr={4} />
+
+## Fortgeschritten: Wenn der Service Worker klemmt
+
+<Deeper title="Notbremse, Integrität und Diagnose">
+- **Dateien nach dem Build nicht mehr ändern.** Der Worker prüft jede Datei gegen den Hash in `ngsw.json`. Passt er nicht, lädt er sie mit einem Cache-Bust-Parameter neu. Passt er wieder nicht, gilt die ganze Version als ungültig, und der Worker geht ins Netz. Wer etwa Umgebungswerte nach dem Build per Skript ersetzt, löst genau das aus. `SwUpdate.unrecoverable` meldet kaputte Zustände, helfen kann dann nur ein Reload.
+- **Notbremse:** Liefert der Server für `ngsw.json` ein 404, löscht der Worker laut Devops-Guide seine Caches und meldet sich ab. Alternativ lieferst du `safety-worker.js` unter der alten Worker-URL aus. Einzelne Requests umgehen den Worker mit dem Header oder Query-Parameter `ngsw-bypass`.
+- **Diagnose:** Unter `/ngsw/state` zeigt der Worker Version, Zustand (`NORMAL`, `EXISTING_CLIENTS_ONLY`, `SAFE_MODE`) und die letzte Update-Prüfung. Interna, Stand Angular 22.3: `ngsw.json` holt der Worker mit einem Cache-Bust-Parameter, ein Cache-Header für diese Datei hält Updates also nicht auf.
+</Deeper>

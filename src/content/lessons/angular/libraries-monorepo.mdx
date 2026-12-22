@@ -1,0 +1,729 @@
+---
+title: 'Libraries, Monorepos, Nx und Micro Frontends'
+navTitle: Libraries und Monorepo
+topic: angular
+group: architektur
+summary: 'Code zwischen Apps teilen, Schritt für Schritt am Workspace shop mit Storefront und Backoffice: eine Library mit ng generate library, die Public API, bauen vor dem Nutzen, das Angular Package Format, Peer Dependencies, ein Secondary Entry Point, Nx mit Affected, Cache und Grenzen per Tags, Micro Frontends mit Native Federation und wann welcher Schnitt passt. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Library, Monorepo, Angular Package Format, Nx, Micro Frontends]
+cheatsheet:
+  - 'Eine **Library** ist ein Projekt im Workspace, das Code für andere Projekte bereitstellt. `ng generate library ui-kit` legt sie unter `projects/` an. Was `public-api.ts` exportiert, ist öffentlich, alles andere bleibt intern.'
+  - 'Eine Library lässt sich erst nutzen, wenn sie gebaut ist: `ng build ui-kit`. Der Pfad in `tsconfig.json` zeigt auf `dist/ui-kit`, Apps importieren über den Namen `''ui-kit''`.'
+  - 'Interview: Der Builder `@angular/build:library` erzeugt das **Angular Package Format**: flacher ES2022-Code (FESM2022), gebündelte Typen, `package.json` mit `exports`, Code im Modus `partial`. Der ng-packagr-Builder ist deprecated seit v22.3.'
+  - '`@angular/*` gehört in `peerDependencies`. Sonst bekommt die App laut angular.dev womöglich ein anderes Angular-Modul als die Library.'
+  - 'Ein **Secondary Entry Point** wie `ui-kit/charts` (`ng generate entry-point`, neu in v22.3) trennt Teile ab, die nicht jede App braucht, so wie `@angular/common/http`.'
+  - 'Interview: **Nx** kennt den Projektgraphen. `nx affected` führt nur betroffene Aufgaben aus, der Cache stellt unveränderte Ergebnisse wieder her, `@nx/enforce-module-boundaries` verbietet Imports über Tags.'
+  - 'Interview: **Micro Frontends** (Module Federation, Native Federation) laden getrennt gebaute Teile zur Laufzeit. Sie lösen ein Organisationsproblem: Teams, die getrennt ausliefern müssen. Sonst reicht eine Library im Monorepo.'
+notes:
+  - point: 'Eine **Library** ist ein Projekt im Workspace, das keine App ist, sondern Code für andere Projekte bereitstellt.'
+    explain: '`ng generate library ui-kit` legt sie unter `projects/ui-kit/` an und trägt sie in `angular.json` ein. Laut angular.dev wird alles öffentlich, was `public-api.ts` exportiert. Was dort fehlt, bleibt intern.'
+    code:
+      lang: ts
+      code: |
+        // ng generate library ui-kit
+        // projects/ui-kit/src/public-api.ts
+        export * from './lib/price-tag';
+  - point: 'Ohne Library bleiben nur Kopien oder relative Imports quer durch den Workspace. Beides geht auf Dauer schief.'
+    explain: 'Eine kopierte `PriceTag` läuft auseinander, sobald nur eine Kopie einen Fix bekommt. Ein relativer Import bindet `admin` (die Backoffice-App) an die innere Ordnerstruktur der Storefront: Ein umbenannter Ordner bricht das Backoffice.'
+    code:
+      lang: ts
+      code: |
+        // admin hängt an der Struktur der Storefront
+        import { PriceTag } from
+          '../../../../storefront/src/app/shared/price-tag';
+  - point: 'Eine Library lässt sich erst nutzen, wenn sie gebaut ist: erst `ng build ui-kit`, dann `ng serve admin`.'
+    explain: 'Das CLI trägt beim Anlegen einen Pfad in die `tsconfig.json` ein, der auf `dist/ui-kit` zeigt, nicht auf den Quellcode. Während der Arbeit an der Library baut `ng build ui-kit --watch` bei jeder Änderung neu.'
+    code:
+      lang: json
+      code: |
+        "paths": {
+          "ui-kit": ["./dist/ui-kit"]
+        }
+  - point: 'Für die App sieht die eigene Library aus wie jedes npm-Paket: ein Name, eine öffentliche API, gebauter Code.'
+    explain: 'Der Unterschied liegt nur im Weg: `@angular/common` kommt aus `node_modules`, `ui-kit` über den Pfad in `tsconfig.json` aus `dist/`. Darum lässt sich die Library später ohne Änderung an den Apps auf npm veröffentlichen.'
+    code:
+      lang: ts
+      code: |
+        import { CurrencyPipe } from '@angular/common';
+        // aufgelöst über node_modules
+        import { PriceTag } from 'ui-kit';
+        // aufgelöst über tsconfig paths → dist/
+  - point: '`@angular/build:library` erzeugt das **Angular Package Format** (APF). Zur Laufzeit gibt es keine Library mehr.'
+    explain: 'Das Paket enthält flachen ES2022-Code je Einstiegspunkt (FESM2022), gebündelte Typen und eine `package.json` mit `exports`. Der Code liegt im Modus `partial` vor, stabil über Angular-Versionen. Der Build der App übersetzt ihn fertig (der Linker), und `PriceTag` steckt im App-Bundle wie jede eigene Komponente.'
+    code:
+      lang: text
+      code: |
+        ng build ui-kit  → @angular/build:library
+        dist/ui-kit:
+          fesm2022/     flacher ES2022-Code
+          .d.ts         gebündelte Typen
+          package.json  mit exports
+        ng build admin → Linker: partial → vollständig
+  - point: '`@angular/*` gehört in `peerDependencies`, nicht in `dependencies`.'
+    explain: 'Die Library bringt Angular nicht selbst mit, die App stellt es bereit. Steht Angular in `dependencies`, bekommt die App laut angular.dev womöglich ein anderes Angular-Modul als die Library und kann brechen.'
+    code:
+      lang: json
+      code: |
+        {
+          "name": "ui-kit",
+          "peerDependencies": {
+            "@angular/common": "^22.3.0",
+            "@angular/core": "^22.3.0"
+          }
+        }
+  - point: 'Ein **Secondary Entry Point** wie `ui-kit/charts` ist ein eigener Importpfad unter demselben Paket.'
+    explain: '`ng generate entry-point charts --project ui-kit` ist neu in v22.3 und trägt den Pfad in `exports` ein. So wie `@angular/common/http` trennt er Teile ab, die nicht jede App braucht: Die Storefront bekommt nichts vom schweren `SalesChart`, das Backoffice kann ihn in einer Lazy Route laden.'
+    code:
+      lang: json
+      code: |
+        "exports": {
+          ".": "./src/public-api.ts",
+          "./charts": "./charts/src/public-api.ts"
+        }
+  - point: '**Nx** kennt den Projektgraphen: `nx affected` führt nur betroffene Aufgaben aus, der Cache stellt Ergebnisse wieder her.'
+    explain: 'Beispiel: `admin` nutzt `ui-kit` und `orders`, `storefront` nur `ui-kit`, beide Libraries nutzen `format`. `-t build test` nennt die Aufgaben. Affected vergleicht per Git den Branch mit `main`. Betroffen ist das geänderte Projekt und jedes, das es direkt oder indirekt importiert. Vor einer Aufgabe berechnet Nx einen Hash aus ihren Inputs. Gibt es ihn schon, kommen Ergebnis und Konsolenausgabe aus dem Cache.'
+    code:
+      lang: text
+      code: |
+        nx affected -t build test
+
+        orders geändert → orders, admin
+        format geändert → alle 5 Projekte
+  - point: 'Grenzen im Monorepo setzt Nx mit **Tags** und der ESLint-Regel `@nx/enforce-module-boundaries` durch.'
+    explain: 'Jedes Projekt bekommt Tags in seiner `project.json`. Ein Import, den die Liste des Quell-Tags nicht erlaubt, ist ein Lint-Fehler. So kann `ui-kit` (`type:ui`) nicht `orders` (`type:data-access`) importieren. Laut nx.dev dürfen Projekte ohne Tag von keinem anderen Projekt abhängen, sobald die Regel aktiv ist. `sourceTag` ist das Tag des importierenden Projekts.'
+    code:
+      lang: ts
+      code: |
+        depConstraints: [
+          { sourceTag: 'type:ui',
+            onlyDependOnLibsWithTags:
+              ['type:ui', 'type:util'] },
+          { sourceTag: 'type:util',
+            onlyDependOnLibsWithTags: ['type:util'] },
+        ],
+  - point: '**Micro Frontends** werden getrennt gebaut und ausgeliefert. Eine Shell lädt die Remotes erst zur Laufzeit.'
+    explain: 'Das Denkmodell stammt aus Module Federation (webpack). In Angular-CLI-Projekten lief das klassisch über die webpack-Builder, die seit v22 deprecated sind. Native Federation, ein Community-Paket, nutzt ES-Module und Import Maps und arbeitet mit dem Application-Builder. Für den Router ist es eine normale Lazy Route. `''returns''` ist der Name des Remotes, `''./Component''` das, was es freigibt.'
+    code:
+      lang: ts
+      code: |
+        {
+          path: 'retouren',
+          loadComponent: () =>
+            loadRemoteModule('returns', './Component')
+              .then((m) => m.ReturnsPage),
+        }
+  - point: 'Micro Frontends lösen ein Organisationsproblem: Teams, die getrennt ausliefern müssen. Sonst reicht eine Library.'
+    explain: 'Sie kosten viel: geteilte Angular-Versionen zur Laufzeit, mehrere Deployments, Fehler erst im Browser. Langsame Builds löst ein Monorepo-Werkzeug mit Affected und Cache. Der einfachste Schnitt, der reicht, gewinnt.'
+    code:
+      lang: text
+      code: |
+        nur eine App            → Ordner
+        mehrere Apps, ein Repo  → Library
+        verschiedene Repos      → npm-Paket
+        getrennte Releases      → Micro Frontend
+  - point: 'Ein Deep Import wie `ui-kit/src/lib/price-tag` umgeht die Public API und bricht bei jedem Umbau der Library.'
+    explain: 'Der Pfad zeigt auf Quellcode statt auf das gebaute Paket, interne Dateien werden zur heimlichen API. Richtig ist der Import über den Paketnamen. Verschiebt das UI-Team eine Datei, passt es nur den Export in `public-api.ts` an.'
+    code:
+      lang: ts
+      code: |
+        // falsch
+        import { PriceTag } from 'ui-kit/src/lib/price-tag';
+        // richtig
+        import { PriceTag } from 'ui-kit';
+terms:
+  - { term: 'Library', definition: 'Ein Projekt im Angular-Workspace, das keine App ist, sondern Komponenten, Services oder Funktionen für andere Projekte bereitstellt.' }
+  - { term: 'Monorepo', definition: 'Ein Repository mit mehreren Apps und Libraries. Sie teilen sich Werkzeuge und Abhängigkeiten und werden zusammen versioniert.' }
+  - { term: 'Public API', definition: 'Alles, was `public-api.ts` exportiert. Nur diese Teile dürfen andere Projekte importieren, der Rest bleibt intern und darf sich ändern.' }
+  - { term: 'Angular Package Format (APF)', definition: 'Die Angular-eigene Vorgabe für den Aufbau eines npm-Pakets: FESM2022-Code je Einstiegspunkt, gebündelte Typen, `package.json` mit `exports`, Code im Modus `partial`.' }
+  - { term: 'Secondary Entry Point', definition: 'Ein zusätzlicher Importpfad unter demselben Paket, etwa `ui-kit/charts` oder `@angular/common/http`. Bestimmt, wie fein Code geladen werden kann.' }
+  - { term: 'Peer Dependency', definition: 'Ein Paket, das die Library voraussetzt, aber nicht selbst mitbringt. Die App stellt es bereit, so nutzen beide dasselbe Angular.' }
+  - { term: 'Affected', definition: 'Nx-Funktion: Sie ermittelt per Git und Projektgraph, welche Aufgaben von einer Änderung betroffen sind, und führt nur diese aus.' }
+  - { term: 'Module Boundaries', definition: 'Regeln, welches Projekt welches importieren darf. In Nx über Tags und die ESLint-Regel `@nx/enforce-module-boundaries`.' }
+  - { term: 'Micro Frontend', definition: 'Ein Teil der Oberfläche, der getrennt gebaut und ausgeliefert wird. Eine Shell (Host) lädt ihn zur Laufzeit als Remote.' }
+related:
+  - angular/angular-ueberblick
+  - angular/architektur-grundlagen
+  - angular/design-patterns
+  - angular/compiler-build
+  - angular/bundle-listen
+  - angular/ui-bibliothek
+  - angular/router-grundlagen
+  - typescript/declaration-files
+interview:
+  - question: 'Was ist eine Angular Library, und wie nutzt eine App sie im selben Workspace?'
+    level: leicht
+    kind: Definition
+    short: |
+      Eine Library ist ein Projekt im Workspace, das keine App ist, sondern Code bereitstellt. Ich lege sie mit `ng generate library ui-kit` an. Was `public-api.ts` exportiert, ist öffentlich. Die App importiert über den Paketnamen `ui-kit`. Vorher muss die Library mit `ng build ui-kit` gebaut sein, weil der Pfad in `tsconfig.json` auf `dist/ui-kit` zeigt.
+    detail: |
+      Für die App sieht die Library aus wie ein npm-Paket: ein Name, eine öffentliche API, gebauter Code im Angular Package Format. Darum lässt sie sich später auch auf npm veröffentlichen, ohne die Imports der Apps zu ändern.
+
+      Während der Arbeit baut `ng build ui-kit --watch` bei jeder Änderung neu.
+    pitfalls:
+      - 'Zu erwarten, dass `ng serve` die Library automatisch mitbaut. Laut angular.dev lässt sich eine Library erst nutzen, wenn sie gebaut ist.'
+      - 'Quellcode-Pfade wie `ui-kit/src/lib/...` zu importieren. Das umgeht die Public API.'
+  - question: 'Was ist hier falsch? Die package.json einer Library im Workspace.'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: json
+      code: |
+        {
+          "name": "ui-kit",
+          "dependencies": {
+            "@angular/core": "^22.3.0",
+            "@angular/common": "^22.3.0"
+          }
+        }
+    short: |
+      Angular steht in `dependencies`. Damit bringt die Library ihre eigene Angular-Version mit, und die App bekommt laut angular.dev womöglich ein anderes Angular-Modul als die Library. Das kann die App brechen. Richtig ist `peerDependencies`: Die Library setzt Angular voraus, die App stellt es bereit.
+    detail: |
+      Laut angular.dev sollen Libraries alle `@angular/*`-Pakete als Peer Dependencies angeben. So bekommen alle Teile genau dasselbe Modul. Das gilt für jedes Paket, das es zur Laufzeit nur einmal geben darf.
+    pitfalls:
+      - 'Zu glauben, `dependencies` sei „sicherer“, weil die Library dann alles mitbringt.'
+  - question: 'Was ist das Angular Package Format, und warum veröffentlichen Libraries im Modus partial?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Das APF ist die Angular-eigene Vorgabe, wie ein npm-Paket aufgebaut ist: flacher ES2022-Code je Einstiegspunkt (FESM2022), gebündelte Typen und eine `package.json` mit `exports`. Der Code ist nur teilweise übersetzt (partial). Das ist stabil über Angular-Versionen, und der Build der App übersetzt ihn fertig.
+    detail: |
+      Seit v22.3 baut der Builder `@angular/build:library` dieses Format, der ng-packagr-Builder ist deprecated. Flache Dateien und `"sideEffects": false` helfen Bundlern laut APF-Guide beim Tree Shaking.
+
+      Einstiegspunkte wie `@angular/common/http` bestimmen, wie fein Code geladen werden kann. Darum veröffentlicht Angular Material einen Einstiegspunkt je Komponente.
+    pitfalls:
+      - 'Zu glauben, eine Library werde zur Laufzeit als eigenes Paket geladen. Sie landet beim Build im Bundle der App.'
+  - question: 'Im Workspace importiert admin die Libraries ui-kit und orders, storefront nur ui-kit. Beide Libraries importieren format. Dein Branch ändert nur orders. Was führt nx affected aus?'
+    level: mittel
+    kind: Vorhersage
+    short: |
+      Die Aufgaben von `orders` und von `admin`, weil `admin` die Library importiert. `storefront`, `ui-kit` und `format` bleiben außen vor. Betroffen ist, wer die geänderte Library direkt oder indirekt importiert, nicht, wen sie importiert.
+    detail: |
+      Nx vergleicht per Git den Branch mit `main` und nutzt den Projektgraphen. Laut nx.dev wählt Nx in neuen Workspaces ab Version 24 einzelne Aufgaben über ihre Inputs, etwa `^production` für die Quellen der Abhängigkeiten. Bis Nx 23 lief jede Aufgabe des Projekts und aller abhängigen Projekte. Für dieses Beispiel ist das Ergebnis dasselbe.
+
+      Hätte sich `format` geändert, wären alle fünf Projekte betroffen.
+    pitfalls:
+      - 'Die Pfeile in die falsche Richtung zu lesen und `format` als betroffen zu nennen.'
+  - question: 'Ein Team schlägt Micro Frontends vor. Wie entscheidest du?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Ich frage zuerst, welches Problem gelöst werden soll. Micro Frontends lohnen sich, wenn Teams ihre Teile unabhängig bauen und ausliefern müssen. Geht es um geteilten Code oder langsame Builds, reicht eine Library im Monorepo mit einem Werkzeug wie Nx. Micro Frontends kosten viel: geteilte Versionen zur Laufzeit, mehrere Deployments, Fehler, die sich erst im Browser zeigen.
+    detail: |
+      Eine Library wird beim Build eingebunden, ein Micro Frontend zur Laufzeit. Das Denkmodell kommt aus Module Federation (webpack). In Angular-CLI-Projekten lief Module Federation klassisch über die webpack-Builder, die seit v22 deprecated sind. Native Federation, ein Community-Paket, nutzt ES-Module und Import Maps und arbeitet mit dem Application-Builder.
+
+      Shell und Remotes teilen sich Angular. Passen die Versionen nicht, braucht es laut README von Native Federation eine Strategie, etwa eine passende Version nachladen oder einen Fehler werfen.
+    pitfalls:
+      - 'Micro Frontends als Mittel gegen langsame Builds zu sehen.'
+      - 'Zu vergessen, dass ein einheitliches Design über alle Remotes trotzdem gepflegt werden muss.'
+exercises:
+  - title: 'Entscheiden: Welcher Schnitt passt?'
+    difficulty: Grundlagen
+    task: |
+      Wähle für jede Lage: Ordner in der App, Library im Monorepo, npm-Paket oder Micro Frontend.
+
+      1. Eine Hilfsfunktion, die nur die Storefront nutzt
+      2. Die `PriceTag`, die Storefront und Backoffice im selben Repository brauchen
+      3. Ein Design-System, das auch Apps in anderen Repositories der Firma nutzen
+      4. Der Bereich „Retouren“, den ein eigenes Team mit eigenem Release-Takt ausliefern muss
+    goal: 'Du ordnest jede Lage zu und begründest sie mit Teilen und Ausliefern.'
+    hint: 'Wer braucht den Code? Muss er getrennt ausgeliefert werden?'
+    solution:
+      lang: text
+      code: |
+        1. Ordner in der App (nur eine App)
+        2. Library im Monorepo (mehrere Apps, ein Repo)
+        3. npm-Paket (Apps in verschiedenen Repos)
+        4. Micro Frontend (getrennte Releases)
+    explanation: |
+      Der einfachste Schnitt gewinnt, solange er reicht. Ein Ordner kostet nichts. Eine Library teilt Code beim Build, die Apps werden zusammen gebaut. Ein npm-Paket erreicht andere Repositories, braucht aber Versionen und Changelog. Nur Fall 4 verlangt getrenntes Ausliefern, und genau dafür sind Micro Frontends da.
+  - title: 'Fehler finden: Das Backoffice bricht nach dem Umbau'
+    difficulty: Fortgeschritten
+    task: |
+      Das UI-Team hat `price-tag.ts` in den Ordner `lib/prices/` verschoben. Danach baut `admin` nicht mehr. Außerdem gibt es Ärger mit zwei Angular-Versionen. Finde beide Fehler und korrigiere sie.
+    start:
+      lang: ts
+      code: |
+        // projects/admin/src/app/orders/order-row.ts
+        import { PriceTag } from 'ui-kit/src/lib/price-tag';
+
+        // projects/ui-kit/package.json
+        // "dependencies": { "@angular/core": "^22.3.0" }
+    goal: '`admin` übersteht Umbauten in der Library, und App und Library nutzen dasselbe Angular.'
+    hint: 'Was darf eine App von einer Library sehen? Wer soll Angular bereitstellen?'
+    solution:
+      lang: ts
+      code: |
+        // projects/admin/src/app/orders/order-row.ts
+        import { PriceTag } from 'ui-kit';
+
+        // projects/ui-kit/src/public-api.ts
+        export * from './lib/prices/price-tag';
+
+        // projects/ui-kit/package.json
+        // "peerDependencies": { "@angular/core": "^22.3.0" }
+    explanation: |
+      Fehler 1: Der Deep Import greift in die Ordnerstruktur der Library. Jeder Umbau dort bricht fremde Apps. Der Import über `ui-kit` geht durch `public-api.ts`. Verschiebt das UI-Team eine Datei, passt es nur diesen Export an. Fehler 2: Angular in `dependencies` bringt eine eigene Kopie mit. Als Peer Dependency nutzt die Library das Angular der App.
+  - title: 'Bauen: Eine Regel für Feature-Libraries'
+    difficulty: Herausforderung
+    task: |
+      Der Workspace bekommt Feature-Libraries mit dem Tag `type:feature`, etwa die Bestellübersicht. Sie dürfen UI, Datenzugriff und Hilfsfunktionen benutzen. Keine andere Library darf eine Feature-Library importieren, nur Apps. Ergänze die Regel.
+    start:
+      lang: ts
+      code: |
+        depConstraints: [
+          { sourceTag: 'type:app', onlyDependOnLibsWithTags: ['*'] },
+          { sourceTag: 'type:ui', onlyDependOnLibsWithTags: ['type:ui', 'type:util'] },
+          { sourceTag: 'type:data-access', onlyDependOnLibsWithTags: ['type:data-access', 'type:util'] },
+          { sourceTag: 'type:util', onlyDependOnLibsWithTags: ['type:util'] },
+          // type:feature = ?
+        ],
+    goal: 'Feature-Libraries importieren ui, data-access und util. ui, data-access und util können keine Feature-Library importieren.'
+    hint: 'Jede Regel beschreibt nur, was ein Tag importieren darf. Steht `type:feature` in keiner Liste, darf niemand außer Apps es importieren.'
+    solution:
+      lang: ts
+      code: |
+        depConstraints: [
+          { sourceTag: 'type:app', onlyDependOnLibsWithTags: ['*'] },
+          {
+            sourceTag: 'type:feature',
+            onlyDependOnLibsWithTags: ['type:ui', 'type:data-access', 'type:util'],
+          },
+          { sourceTag: 'type:ui', onlyDependOnLibsWithTags: ['type:ui', 'type:util'] },
+          { sourceTag: 'type:data-access', onlyDependOnLibsWithTags: ['type:data-access', 'type:util'] },
+          { sourceTag: 'type:util', onlyDependOnLibsWithTags: ['type:util'] },
+        ],
+    explanation: |
+      Die neue Regel erlaubt `type:feature` drei Tags. Die übrigen Regeln bleiben, wie sie sind: In ihren Listen fehlt `type:feature`, also meldet `@nx/enforce-module-boundaries` jeden solchen Import als Fehler. Apps dürfen wegen `*` weiter alles. So entsteht eine Richtung: App → Feature → UI und Datenzugriff → Hilfsfunktionen. Ob Features einander importieren dürfen, ist eine Entscheidung des Teams. Hier ist es verboten.
+quiz:
+  - question: 'Nach einem frischen Clone startet jemand `ng serve admin`, ohne vorher etwas anderes zu bauen. `admin` importiert aus `ui-kit`. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Das CLI baut `ui-kit` automatisch mit'
+      - 'Der Import lässt sich nicht auflösen, weil `dist/ui-kit` noch nicht existiert'
+      - 'Die App nutzt den Quellcode aus `projects/ui-kit/src`'
+      - 'Die App startet, nur `PriceTag` bleibt leer'
+    answer: 1
+    explanation: |
+      Der Pfad in `tsconfig.json` zeigt auf `dist/ui-kit`. Laut angular.dev lässt sich eine Library erst nutzen, wenn sie gebaut ist. Also erst `ng build ui-kit`, dann `ng serve admin`. Das Missverständnis hinter den anderen Antworten: Die App kenne den Quellcode der Library. Sie kennt nur das gebaute Paket.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        // projects/storefront/src/app/cart/cart-line.ts
+        import { PriceTag } from '../../../../ui-kit/src/lib/price-tag';
+    options:
+      - 'Nichts, relative Pfade sind im Monorepo üblich'
+      - 'Der Import umgeht die Public API und bricht bei jedem Umbau in der Library'
+      - '`PriceTag` muss über `@angular/core` importiert werden'
+      - 'Libraries lassen sich nur mit `import()` laden'
+    answer: 1
+    explanation: |
+      Der Pfad greift in die Ordnerstruktur von `ui-kit`. Interne Dateien werden so zur heimlichen API. Richtig ist `import { PriceTag } from ''ui-kit''`: Dann zählt nur, was `public-api.ts` exportiert. `import()` ist für Lazy Loading da, nicht Pflicht für Libraries.
+  - question: 'Was enthält ein Paket im Angular Package Format? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - 'Flachen ES2022-Code je Einstiegspunkt (FESM2022)'
+      - 'Gebündelte Typen (`.d.ts`)'
+      - 'Eine `package.json` mit `exports`'
+      - 'Eine eigene Kopie von `@angular/core`'
+    answer: [0, 1, 2]
+    explanation: |
+      So beschreibt es der APF-Guide. Der Code liegt im Modus `partial` vor, der App-Build übersetzt ihn fertig. Angular selbst bringt das Paket nicht mit: `@angular/*` steht in `peerDependencies`, die App stellt es bereit.
+  - question: 'Für `type:ui` gilt `onlyDependOnLibsWithTags: [''type:ui'', ''type:util'']`. `ui-kit` (`type:ui`) importiert `OrdersApi` aus `orders` (`type:data-access`). Was meldet `@nx/enforce-module-boundaries`?'
+    kind: Vorhersage
+    options:
+      - 'Nichts, Libraries dürfen sich gegenseitig importieren'
+      - 'Einen Lint-Fehler, weil `type:data-access` nicht in der Liste steht'
+      - 'Eine Warnung zur Laufzeit im Browser'
+      - 'Einen Fehler nur, wenn `orders` kein Tag hat'
+    answer: 1
+    explanation: |
+      Die Regel prüft beim Linten jeden Import gegen die Liste des Quell-Tags. `type:data-access` fehlt, also ist der Import ein Fehler. Zur Laufzeit prüft Nx nichts. Ein Projekt ohne Tag würde es nicht besser machen: Laut nx.dev dürfen Projekte ohne Tag von keinem anderen Projekt abhängen.
+  - question: 'Was unterscheidet ein Micro Frontend grundsätzlich von einer Library im Monorepo?'
+    options:
+      - 'Ein Micro Frontend kann keine Angular-Komponenten enthalten'
+      - 'Die Library wird beim Build eingebunden, das Micro Frontend erst zur Laufzeit geladen'
+      - 'Eine Library braucht immer ein eigenes Repository'
+      - 'Micro Frontends sind schneller, weil sie kleiner sind'
+    answer: 1
+    explanation: |
+      Die Library landet beim Build im Bundle der App, also muss die App für jede Änderung neu gebaut werden. Ein Remote wird getrennt gebaut und ausgeliefert, die Shell lädt es zur Laufzeit, etwa mit `loadRemoteModule()`. Schneller sind Micro Frontends nicht automatisch: Sie bringen eigene Ladewege und geteilte Versionen mit.
+  - question: 'Richtig oder falsch? Ist `@nx/enforce-module-boundaries` aktiv, darf ein Projekt ohne Tags jedes andere Projekt importieren.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Laut nx.dev können Projekte ohne Tags von keinem anderen Projekt abhängen, außer eine Regel erlaubt mit `*` ausdrücklich alle Tags. Ein vergessenes Tag fällt also sofort beim Linten auf.
+sources:
+  - { title: 'Angular: Creating libraries', url: 'https://angular.dev/tools/libraries/creating-libraries' }
+  - { title: 'Angular: Angular Package Format', url: 'https://angular.dev/tools/libraries/angular-package-format' }
+  - { title: 'Angular CLI: CHANGELOG 22.3.0 (library-Builder, ng-packagr deprecated, entry-point)', url: 'https://github.com/angular/angular-cli/blob/22.3.x/CHANGELOG.md' }
+  - { title: 'Angular: Build system migration (webpack-Builder deprecated)', url: 'https://angular.dev/tools/cli/build-system-migration' }
+  - { title: 'Nx: Enforce module boundaries', url: 'https://nx.dev/docs/features/enforce-module-boundaries' }
+  - { title: 'Nx: Affected', url: 'https://nx.dev/docs/features/ci-features/affected' }
+  - { title: 'Nx: Cache task results', url: 'https://nx.dev/docs/features/cache-task-results' }
+  - { title: 'webpack: Module Federation', url: 'https://webpack.js.org/concepts/module-federation/' }
+  - { title: 'Native Federation for Angular (README)', url: 'https://www.npmjs.com/package/@angular-architects/native-federation' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { AffectedPlayground, GrenzenPlayground } from '@/components/react/demos/angular/LibrariesMonorepoPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Eine **Library** ist ein Angular-Projekt, das keine App ist, sondern Code für andere Projekte bereitstellt: Komponenten, Services, Hilfsfunktionen. Ein **Monorepo** ist ein Repository, in dem mehrere Apps und Libraries zusammen liegen. **Micro Frontends** gehen einen Schritt weiter: Teile der Oberfläche werden getrennt gebaut und erst im Browser zusammengesetzt.
+
+Das Beispiel ist der Workspace `shop` aus [Angular, CLI und Workspace](/angular/angular-ueberblick/): eine App `storefront` für Kunden und eine App `admin` für das Backoffice. Beide zeigen Preise an. Am Anfang hat jedes Team seine eigene Komponente `PriceTag`.
+
+## Wie ginge es ohne?
+
+Der naheliegende Weg: Das Admin-Team kopiert die Datei aus der Storefront. Nach drei Monaten zeigt der Shop „1.299,00 €“ und das Backoffice „€1,299.00“, weil nur eine Kopie den Fix bekommen hat.
+
+Der zweite naive Weg ist ein relativer Import quer durch den Workspace:
+
+```ts
+// projects/admin/src/app/orders/order-row.ts
+import { PriceTag } from '../../../../storefront/src/app/shared/price-tag';
+```
+
+Das funktioniert, aber `admin` hängt jetzt an der inneren Ordnerstruktur der Storefront. Benennt dort jemand einen Ordner um, bricht das Backoffice. Und niemand sieht, welche Dateien der Storefront andere Projekte benutzen dürfen.
+
+## Schritt 1: Eine Library anlegen
+
+```bash
+ng generate library ui-kit
+```
+
+Das CLI legt `projects/ui-kit/` an und trägt das Projekt in `angular.json` ein. Die `PriceTag` zieht dorthin um:
+
+<div className="code-num">
+
+```ts
+// projects/ui-kit/src/lib/price-tag.ts
+@Component({
+  selector: 'ui-price-tag',
+  imports: [CurrencyPipe],
+  template: `<span>{{ amount() | currency: 'EUR' }}</span>`,
+})
+export class PriceTag {
+  readonly amount = input.required<number>();
+}
+
+// projects/ui-kit/src/public-api.ts
+export * from './lib/price-tag';
+```
+
+</div>
+
+- **Zeile 1–9:** Eine ganz normale Standalone-Komponente. In einer Library ändert sich am Komponenten-Code nichts.
+- **Zeile 12:** `public-api.ts` ist die **öffentliche API** (Public API) der Library. Laut angular.dev wird alles öffentlich, was diese Datei exportiert. Was hier fehlt, bleibt intern.
+
+## Schritt 2: Beide Apps nutzen die Library
+
+Laut angular.dev gilt: **Eine Library lässt sich erst nutzen, wenn sie gebaut ist.** Das CLI hat beim Anlegen einen Pfad in die `tsconfig.json` des Workspaces eingetragen, der auf die Build-Ausgabe zeigt:
+
+<div className="code-num">
+
+```json
+"paths": {
+  "ui-kit": ["./dist/ui-kit"]
+}
+```
+
+</div>
+
+- **Zeile 2:** Ein Import von `'ui-kit'` wird zu `dist/ui-kit` aufgelöst, nicht zum Quellcode. Darum kommt zuerst `ng build ui-kit`, danach `ng serve admin`. Während der Arbeit an der Library baut `ng build ui-kit --watch` bei jeder Änderung neu.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>npm-Paket</span></p>
+
+```ts
+import { CurrencyPipe } from '@angular/common';
+// aufgelöst über node_modules
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>eigene Library</span></p>
+
+```ts
+import { PriceTag } from 'ui-kit';
+// aufgelöst über tsconfig paths → dist/
+```
+
+</div>
+</div>
+
+Für die App sieht die eigene Library aus wie jedes Paket: ein Name, eine öffentliche API, gebauter Code. Der Unterschied liegt nur im Weg dorthin. `@angular/common` kommt aus `node_modules`, `ui-kit` über den Pfad in `tsconfig.json` aus `dist/`. Deshalb kannst du die Library später ohne Änderung an den Apps auch auf npm veröffentlichen.
+
+<Stufe nr={2} />
+
+## Was beim Bauen passiert
+
+`ng build ui-kit` nutzt den Builder `@angular/build:library`. Er erzeugt das **Angular Package Format** (APF): laut angular.dev eine Angular-eigene Vorgabe, wie ein npm-Paket aufgebaut ist.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 250" role="img" aria-labelledby="ngmr-build-title">
+    <title id="ngmr-build-title">{"Build-Weg einer Library. Erstens: Der Quellcode in projects/ui-kit/src. Zweitens: ng build ui-kit mit dem Builder @angular/build:library übersetzt im Modus partial und bündelt. Drittens: In dist/ui-kit liegen fesm2022 mit ES2022-Code, gebündelte Typen (.d.ts) und eine package.json mit exports. Viertens: ng build admin liest dist/ui-kit, der Linker macht aus dem Partial-Code vollständigen Code, und alles landet im App-Bundle."}</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#1e1226">
+      <rect x="4" y="4" width="352" height="40" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="21" fontWeight="700">{"1 Quellcode"}</text>
+      <text x="14" y="36" fontFamily="ui-monospace, monospace" fontSize="10.5">{"projects/ui-kit/src  (TS, Templates)"}</text>
+
+      <rect x="4" y="62" width="352" height="44" rx="8" fill="#fdf0d5" stroke="#b26a00" strokeWidth="1.5" />
+      <text x="14" y="79" fontWeight="700">{"2 ng build ui-kit"}</text>
+      <text x="14" y="96" fontSize="10.5">{"@angular/build:library · Modus partial · bündeln"}</text>
+
+      <rect x="4" y="124" width="352" height="58" rx="8" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="14" y="141" fontWeight="700">{"3 dist/ui-kit (APF)"}</text>
+      <text x="14" y="157" fontFamily="ui-monospace, monospace" fontSize="10.5">{"fesm2022/  ES2022-Code, flach"}</text>
+      <text x="14" y="173" fontFamily="ui-monospace, monospace" fontSize="10.5">{".d.ts-Typen · package.json mit exports"}</text>
+
+      <rect x="4" y="200" width="352" height="46" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="217" fontWeight="700">{"4 ng build admin"}</text>
+      <text x="14" y="234" fontSize="10.5">{"Linker: partial → vollständig · App-Bundle"}</text>
+
+      <g stroke="#1e1226" strokeWidth="1.4" markerEnd="url(#ngmr-arr)">
+        <path d="M180 44 L180 58" />
+        <path d="M180 106 L180 120" />
+        <path d="M180 182 L180 196" />
+      </g>
+    </g>
+    <defs>
+      <marker id="ngmr-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#1e1226" /></marker>
+    </defs>
+  </svg>
+  <figcaption>Vereinfacht. Die Ordnernamen in dist/ können je nach Version abweichen.</figcaption>
+</figure>
+
+Laut APF-Guide enthält das Paket:
+
+| Teil | Was es ist | Wozu |
+|---|---|---|
+| FESM2022 | Code jedes Einstiegspunkts als **eine** flache ES2022-Datei | Bundler können ungenutzten Code leichter weglassen (Tree Shaking) |
+| `.d.ts` | gebündelte Typen | Typprüfung und Autovervollständigung in der App |
+| `package.json` mit `exports` | Zuordnung von Importpfad zu Datei | Bundler und Node finden `ui-kit` und `ui-kit/charts` |
+| Partial-Code | halb übersetzte Templates | stabil über Angular-Versionen, der App-Build übersetzt fertig |
+
+**Build und Laufzeit:** Alles davon passiert zur Build-Zeit. Zur Laufzeit gibt es keine „Library“ mehr: Der `PriceTag` steckt im Bundle von `admin` wie jede eigene Komponente. Warum Bibliotheken im Modus `partial` erscheinen, erklärt [Ivy, Locality und Bibliotheken](/angular/compiler-build/#ivy-locality-und-bibliotheken).
+
+**Peer Dependencies:** Die Library bringt Angular nicht selbst mit. Laut angular.dev gehören alle `@angular/*`-Pakete in `peerDependencies` (vereinfacht):
+
+```json
+{
+  "name": "ui-kit",
+  "peerDependencies": {
+    "@angular/common": "^22.3.0",
+    "@angular/core": "^22.3.0"
+  }
+}
+```
+
+So nutzen App und Library dieselbe Angular-Installation. Was passiert, wenn das fehlt, steht unter Typische Fehler.
+
+## Schritt 3: Ein zweiter Einstiegspunkt
+
+Das Backoffice braucht ein Umsatzdiagramm `SalesChart` mit einer schweren Chart-Bibliothek. Die Storefront braucht es nie. Ein **Secondary Entry Point** (zweiter Einstiegspunkt) trennt es ab: ein eigener Importpfad unter demselben Paket, so wie `@angular/common/http` unter `@angular/common`.
+
+```bash
+ng generate entry-point charts --project ui-kit
+```
+
+Der Befehl ist **neu in v22.3**. Laut angular.dev legt er `charts/src/public-api.ts` an und trägt den Pfad in die `package.json` der Library ein:
+
+<div className="code-num">
+
+```json
+"exports": {
+  ".": "./src/public-api.ts",
+  "./charts": "./charts/src/public-api.ts"
+}
+```
+
+</div>
+
+- **Zeile 2:** Der Haupteinstieg: `import { PriceTag } from 'ui-kit'`.
+- **Zeile 3:** Der neue Einstieg: `import { SalesChart } from 'ui-kit/charts'`. In `tsconfig.json` ergänzt das CLI beim ersten Mal den Pfad `"ui-kit/*"`.
+
+Laut APF-Guide bestimmen Einstiegspunkte, wie fein Code geladen werden kann. Die Storefront importiert nur `ui-kit` und bekommt nichts vom Diagramm. Im Backoffice kann eine [Lazy Route](/angular/bundle-listen/#schritt-2-den-admin-bereich-auslagern) `ui-kit/charts` laden, ohne den Start zu belasten. Angular Material arbeitet laut Guide genauso: ein Einstiegspunkt je Komponente.
+
+<Stufe nr={3} />
+
+## Schritt 4: Der Workspace wächst: Nx
+
+Ein Jahr später hat der Workspace zwei Apps und drei Libraries: `ui-kit`, `orders` (Datenzugriff auf Bestellungen) und `format` (Hilfsfunktionen für Preise und Daten). Jeder Pull Request baut und testet alles. Das dauert.
+
+**Nx** ist ein Werkzeug für Monorepos (nicht vom Angular-Team). Es kennt den **Projektgraphen**: welches Projekt welches importiert. Darauf bauen zwei Funktionen auf, laut nx.dev:
+
+- **Affected:** `nx affected -t build test` vergleicht per Git deinen Branch mit `main` und führt nur die Aufgaben aus, die von der Änderung betroffen sind. Eine Änderung an `ui-kit` erreicht auch die Apps, die es benutzen.
+- **Cache:** Vor einer Aufgabe berechnet Nx einen Hash aus ihren Inputs. Gibt es den Hash schon, stellt Nx die Ergebnisse und die Konsolenausgabe aus dem Cache wieder her, statt neu zu bauen. Standardmäßig liegt der Cache lokal.
+
+Probier aus, welche Projekte eine Änderung erreicht:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AffectedPlayground />
+</div>
+
+Die Kernaussage: Was betroffen ist, folgt den Pfeilen **rückwärts**, von der geänderten Library zu allen, die sie importieren. Eine Änderung in `format` ganz unten erreicht deshalb alles.
+
+## Schritt 5: Grenzen mit Tags
+
+Im Monorepo kann technisch jedes Projekt jedes importieren. Dann importiert irgendwann `ui-kit` den Datenzugriff aus `orders`, und die reine Anzeige-Library hängt plötzlich an HTTP. Nx setzt Regeln mit **Tags** durch: Jedes Projekt bekommt Etiketten in seiner `project.json`, eine ESLint-Regel prüft die Imports.
+
+<div className="code-num">
+
+```ts
+// eslint.config.mjs (Ausschnitt), Tags wie "type:ui" in project.json
+'@nx/enforce-module-boundaries': ['error', {
+  depConstraints: [
+    { sourceTag: 'type:app', onlyDependOnLibsWithTags: ['*'] },
+    { sourceTag: 'type:ui', onlyDependOnLibsWithTags: ['type:ui', 'type:util'] },
+    { sourceTag: 'type:data-access', onlyDependOnLibsWithTags: ['type:data-access', 'type:util'] },
+    { sourceTag: 'type:util', onlyDependOnLibsWithTags: ['type:util'] },
+  ],
+}],
+```
+
+</div>
+
+- **Zeile 2:** Die Regel `@nx/enforce-module-boundaries`. Ein verbotener Import ist ein Lint-Fehler, nicht erst ein Problem im Code-Review.
+- **Zeile 4:** Apps dürfen alles benutzen. `*` erlaubt laut nx.dev alle Tags.
+- **Zeile 5:** `ui-kit` (Tag `type:ui`) darf nur andere UI-Libraries und Hilfsfunktionen importieren, nicht `orders`.
+- **Zeile 7:** Ganz unten: `format` darf nur andere Hilfs-Libraries importieren.
+
+Laut nx.dev dürfen Projekte **ohne** Tag von keinem anderen Projekt abhängen, sobald die Regel aktiv ist. Die Namen der Tags wählst du selbst. Die Einteilung in feature, ui, data-access und util ist eine verbreitete Konvention, siehe [Feature-Architektur](/angular/architektur-grundlagen/).
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <GrenzenPlayground />
+</div>
+
+## Schritt 6: Micro Frontends
+
+Jetzt soll ein drittes Team den Bereich „Retouren“ im Backoffice bauen und **unabhängig** ausliefern: eigenes Repository, eigener Release-Takt. Eine Library reicht dafür nicht. Sie wird beim Bauen der App eingebunden, also muss `admin` für jede Änderung neu gebaut und ausgeliefert werden.
+
+**Micro Frontends** lösen das zur Laufzeit. Eine **Shell** (Host) lädt **Remotes**, die getrennt gebaut und deployt werden. Das Denkmodell stammt aus **Module Federation**, einer Funktion von webpack. Laut webpack-Doku sollen mehrere getrennte Builds eine einzige Anwendung bilden.
+
+Für Angular gibt es zwei Wege:
+
+- **Module Federation** hängt am Bundler. In Angular-CLI-Projekten lief es klassisch über die webpack-Builder, und die sind seit v22 **deprecated**. Standard ist der esbuild-basierte Application-Builder.
+- **Native Federation** (`@angular-architects/native-federation`, ein Community-Paket) übernimmt laut README dasselbe Denkmodell, nutzt aber Web-Standards: ES-Module und Import Maps. Es arbeitet mit dem Application-Builder der CLI.
+
+<div className="code-num">
+
+```ts
+// projects/admin/src/app/app.routes.ts (Shell)
+import { loadRemoteModule } from '@angular-architects/native-federation';
+
+export const routes: Routes = [
+  {
+    path: 'retouren',
+    loadComponent: () =>
+      loadRemoteModule('returns', './Component').then((m) => m.ReturnsPage),
+  },
+];
+```
+
+</div>
+
+- **Zeile 6–8:** Für den Router ist es eine normale Lazy Route. Statt `import('./…')` holt `loadRemoteModule` den Code zur Laufzeit von einem anderen Server.
+- **Zeile 8:** `'returns'` ist der Name des Remotes, `'./Component'` das, was das Remote freigibt. Die Adresse steht in einem Manifest, das die Shell beim Start mit `initFederation()` liest.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 200" role="img" aria-labelledby="ngmr-mfe-title">
+    <title id="ngmr-mfe-title">{"Micro Frontends zur Laufzeit. Die Shell admin liest beim Start das Manifest und erzeugt eine Import Map. Navigiert man zu /retouren, lädt loadRemoteModule den Code des Remotes returns von dessen eigenem Server. Gemeinsame Pakete wie @angular/core werden nur einmal geladen und geteilt."}</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#1e1226">
+      <rect x="4" y="4" width="170" height="96" rx="8" fill="#fdf0d5" stroke="#b26a00" strokeWidth="1.5" />
+      <text x="14" y="22" fontWeight="700">{"Shell: admin"}</text>
+      <text x="14" y="40" fontSize="10.5">{"1 initFederation()"}</text>
+      <text x="26" y="56" fontSize="10.5">{"liest Manifest"}</text>
+      <text x="14" y="74" fontSize="10.5">{"2 /retouren →"}</text>
+      <text x="14" y="90" fontFamily="ui-monospace, monospace" fontSize="10">{"loadRemoteModule()"}</text>
+
+      <rect x="214" y="4" width="142" height="96" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="224" y="22" fontWeight="700">{"Remote: returns"}</text>
+      <text x="224" y="40" fontSize="10.5">{"eigener Build"}</text>
+      <text x="224" y="56" fontSize="10.5">{"eigener Server"}</text>
+      <text x="224" y="74" fontFamily="ui-monospace, monospace" fontSize="10">{"remoteEntry.json"}</text>
+
+      <path d="M176 60 L210 60" stroke="#0e5c4b" strokeWidth="1.6" markerEnd="url(#ngmr-arr2)" />
+      <text x="193" y="52" textAnchor="middle" fontSize="10" fill="#0e5c4b">{"lädt"}</text>
+
+      <rect x="4" y="130" width="352" height="64" rx="8" fill="#dff3e4" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="14" y="148" fontWeight="700">{"Geteilt (shared), nur einmal geladen"}</text>
+      <text x="14" y="166" fontFamily="ui-monospace, monospace" fontSize="10.5">{"@angular/core, @angular/router, rxjs …"}</text>
+      <text x="14" y="184" fontSize="10.5">{"Versionen müssen zusammenpassen"}</text>
+      <g stroke="#0e5c4b" strokeWidth="1.3" strokeDasharray="4 3">
+        <path d="M89 100 L89 128" />
+        <path d="M285 100 L285 128" />
+      </g>
+    </g>
+    <defs>
+      <marker id="ngmr-arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0e5c4b" /></marker>
+    </defs>
+  </svg>
+  <figcaption>Modell nach dem README von Native Federation, vereinfacht.</figcaption>
+</figure>
+
+Der Preis ist hoch: Shell und Remotes teilen sich Angular zur Laufzeit. Laut README braucht es Strategien, wenn Versionen nicht zusammenpassen, etwa eine passende Version nachladen oder einen Fehler werfen. Dazu kommen getrennte Deployments, Tests über Teamgrenzen und ein gemeinsames Design, das trotzdem jemand pflegen muss.
+
+## Welcher Schnitt wann?
+
+| Merkmal | Ordner in einer App | Library im Monorepo | npm-Paket | Micro Frontend |
+|---|---|---|---|---|
+| Teilen zwischen Apps | nein | ja, beim Build | ja, über Versionen | ja, zur Laufzeit |
+| Unabhängig ausliefern | nein | nein | Paket ja, Apps bauen neu | ja |
+| Aufwand | keiner | gering | Versionierung, Changelog | hoch: Laufzeit, Versionen, Deployments |
+| Passt, wenn | nur eine App | mehrere Apps, ein Repo | Apps in verschiedenen Repos | Teams müssen getrennt releasen |
+
+Für das Shop-Beispiel reicht eine Library im Monorepo für fast alles. Micro Frontends lösen ein **Organisationsproblem** (getrennte Teams, getrennte Releases), kein technisches. Ohne dieses Problem sind sie zu viel.
+
+## Typische Fehler
+
+### Deep Import an der Public API vorbei
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="greift in die Ordnerstruktur der Library: bricht beim Umbau, umgeht public-api.ts"
+  goodNote="nur, was public-api.ts exportiert, über den Paketnamen"
+  bad={`import { PriceTag } from 'ui-kit/src/lib/price-tag';
+// oder: '../../../../ui-kit/src/lib/price-tag'`}
+  good={`import { PriceTag } from 'ui-kit';`}
+/>
+
+**Warum falsch:** Der Pfad zeigt auf Quellcode statt auf das gebaute Paket. **Folge:** Interne Dateien werden zur heimlichen API, und ein Umbenennen in der Library bricht fremde Apps. **Richtig:** Was andere brauchen, exportiert `public-api.ts`. Der Import läuft über den Namen.
+
+### Angular in `dependencies` statt `peerDependencies`
+
+<CodeCompare
+  lang="json"
+  stacked
+  badNote="die Library bringt ihre eigene Angular-Kopie mit"
+  goodNote="die Library nutzt das Angular der App"
+  bad={`"dependencies": { "@angular/core": "^22.3.0" }`}
+  good={`"peerDependencies": { "@angular/core": "^22.3.0" }`}
+/>
+
+**Warum falsch:** Laut angular.dev bekommt die App dann womöglich ein anderes Angular-Modul als die Library. **Folge:** Laut Guide kann die App dann brechen. **Richtig:** `@angular/*` immer als Peer Dependency.
+
+### Micro Frontends gegen langsame Builds
+
+Ein Team teilt eine App in fünf Remotes, weil der Build zu lange dauert. **Folge:** fünf Deployments, geteilte Versionen, die zusammenpassen müssen, und Fehler, die sich erst zur Laufzeit zeigen. **Richtig:** Langsame Builds löst ein Monorepo-Werkzeug mit Affected und Cache. Micro Frontends erst, wenn Teams wirklich getrennt ausliefern müssen.
+
+<Stufe nr={4} />
+
+## Fortgeschritten
+
+<Deeper title="ng-packagr, npm link und Affected im Detail">
+- **Klassisch: ng-packagr.** Bis v22.2 legte `ng generate library` Libraries für `ng-packagr` an, konfiguriert über `ng-package.json`. Laut CLI-Changelog ist der Builder `@angular/build:ng-packagr` **deprecated seit v22.3**. Ersatz ist `@angular/build:library`, eine Migration `use-library-builder` stellt um.
+- **Library außerhalb des Workspaces testen:** Laut angular.dev mit `npm link`. Die App braucht dann `preserveSymlinks: true` in den Build-Optionen. Im Monorepo ist das laut Guide meist unnötig.
+- **Affected genauer:** Laut nx.dev wählt Nx in neuen Workspaces ab Version 24 einzelne Aufgaben über ihre Inputs aus, etwa `^production` für die Quellen der Abhängigkeiten. Bis Nx 23 lief bei einer Änderung jede Aufgabe des Projekts und aller abhängigen Projekte. `nx graph --affected` zeigt die betroffenen Projekte.
+</Deeper>

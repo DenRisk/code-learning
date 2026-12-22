@@ -157,7 +157,9 @@ export interface Lesson {
 const plainText = (md: string) =>
   md
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/[`*_]/g, '')
+    .replace(/[`*]/g, '')
+    // _betont_ ist Hervorhebung, LOCALE_ID bleibt ein Name
+    .replace(/(^|[^\p{L}\p{N}_])_{1,2}(?=\S)(.+?)(?<=\S)_{1,2}(?![\p{L}\p{N}_])/gu, '$1$2')
     .trim();
 
 /** Überschriften aus dem MDX-Text. Ids wie rehype-slug: github-slugger über alle Überschriften. */

@@ -1,0 +1,828 @@
+---
+title: 'Best Practices und Antipatterns'
+navTitle: Best Practices
+topic: angular
+group: praxis
+summary: 'Eine Checkliste fürs Code-Review in Angular 22, an einer Bestellliste aus einem älteren Projekt: vier Fragen fürs Review, moderne Bausteine (Standalone, inject()), State in Signals, schlanke Templates mit @for und computed(), warum Angular 22 auf Meldungen wartet, RxJS-Ketten statt subscribe im subscribe, Typen statt any, typisierte Formulare, Lazy Routes und @defer, kein bypass, Tests nach der Pyramide und Regeln, die man übertreiben kann. Jeder Punkt mit Falsch-richtig-Paar und Link zur ausführlichen Lektion. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Best Practices, Antipatterns, Code-Review, Style Guide]
+cheatsheet:
+  - 'Vier Fragen fürs Review: Ist der Code modern? Erfährt Angular von jeder Änderung? Lädt und rechnet die App nur das Nötige? Bleiben die Schutznetze an (Typen, Sanitizer, Tests)?'
+  - 'Interview: Angular 22 ist zoneless (seit v21) und OnPush ist Standard (seit v22). Ein Feld, das ein `subscribe()` oder ein Timer setzt, und ein mit `push()` geändertes Array melden nichts. Die Anzeige bleibt alt. State gehört in Signals, Änderungen mit neuen Referenzen.'
+  - 'Modern: kein `standalone: true` (Standard), nur die Pipes und Direktiven importieren, die das Template nutzt, statt `CommonModule`, `inject()` statt Konstruktor-Injection, `input()`/`output()`, `@if`/`@for` mit `track item.id`.'
+  - 'Logik aus dem Template in die Klasse: Abgeleitetes als `computed()`, nicht als Methode oder Getter im Template. Ein `effect()`, der in ein zweites Signal kopiert, ist auch ein Antipattern.'
+  - 'Interview: Kein `subscribe` im `subscribe`. Eine Kette mit `switchMap` (oder dem passenden *Map-Operator) und am Ende `toSignal()` bricht alte Requests ab und räumt selbst auf.'
+  - 'Schutznetze anlassen: `unknown` statt `any`, typisierte Formulare statt `Untyped…`, kein `bypassSecurityTrust…` für Nutzereingaben, viele Unit-Tests und wenige E2E-Tests für die wichtigsten Wege.'
+  - 'Weniger laden: Features hinter Lazy Routes (`loadComponent`, `loadChildren`), große Teile unter dem sichtbaren Bereich mit `@defer`.'
+notes:
+  - point: 'Ein Code-Review in Angular 22 stellt vier Fragen: Modern? Erfährt Angular jede Änderung? Nur das Nötige? Schutznetze an?'
+    explain: 'Die Fragen 2 und 4 betreffen die Korrektheit, die Fragen 1 und 3 vor allem Lesbarkeit und Tempo. Ein Review soll trennen, was ein Fehler ist und was nur veralteter Stil, der funktioniert.'
+    code:
+      lang: text
+      code: |
+        1 Modern?        Standalone, inject(), @for
+        2 Informiert?    Signals, neue Referenzen
+        3 Das Nötige?    computed(), Lazy Routes, @defer
+        4 Schutznetze?   Typen, kein bypass, Tests
+  - point: 'Modern heißt: kein `standalone: true`, nur die Pipes importieren, die das Template nutzt, und `inject()` statt Konstruktor.'
+    explain: 'Standalone ist seit v19 Standard. `CommonModule` holt viele Direktiven und Pipes, gebraucht wird hier nur `CurrencyPipe`. Der Style Guide empfiehlt `inject()`, weil es besser lesbar und besser typisiert ist. Inputs und Outputs schreibst du mit `input()` und `output()`.'
+    code:
+      lang: ts
+      code: |
+        // alt
+        @Component({ standalone: true,
+          imports: [CommonModule], … })
+        constructor(private http: HttpClient) {}
+
+        // neu
+        @Component({ imports: [CurrencyPipe], … })
+        private readonly http = inject(HttpClient);
+  - point: 'Ein Feld, das ein `subscribe()` setzt, meldet nichts. In einer neuen Angular-22-App bleibt die Liste leer.'
+    explain: 'Seit v21 ist eine neue App zoneless, seit v22 ist OnPush Standard: Niemand plant nach dem Callback einen Lauf. `toSignal()` schreibt jeden Wert in ein Signal und meldet sich selbst ab. `http` ist der per `inject()` geholte `HttpClient`, `Order` der Typ einer Bestellung.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Feld, keine Benachrichtigung
+        orders: Order[] = [];
+
+        // richtig: Signal
+        readonly orders = toSignal(
+          this.http.get<Order[]>('/api/orders'),
+          { initialValue: [] });
+  - point: 'Logik gehört nicht ins Template: Abgeleitete Werte werden ein `computed()`, Listen laufen mit `@for` und `track o.id`.'
+    explain: 'Eine Methode wie `total(o)` im Template rechnet bei jeder Prüfung der Komponente für jede Zeile neu, `computed()` nur, wenn sich `orders()` ändert. `orderTotal()` ist eine reine Funktion in einer eigenen Datei. `*ngFor` ist deprecated seit v20, `track $index` passt nur für Listen, die sich nie ändern.'
+    code:
+      lang: ts
+      code: |
+        readonly rows = computed(() =>
+          this.orders().map((o) =>
+            ({ id: o.id, total: orderTotal(o) })));
+
+        // Template:
+        // @for (o of rows(); track o.id) {
+        //   <li>{{ o.total | currency: 'EUR' }}</li>
+        // }
+  - point: 'Angular benachrichtigen Events im Template und Signals mit neuem Wert. Felder in Callbacks und `push()` tun es nicht.'
+    explain: 'Ein Signal vergleicht per `Object.is`: Nur ein neuer Wert gilt als Änderung. `push()` ändert das Array, das schon im Signal `_orders` steckt, das Signal meldet nichts. `update()` mit einem neuen Array benachrichtigt alle Leser. `order` ist die neue Bestellung, `list` das alte Array.'
+    code:
+      lang: ts
+      code: |
+        // falsch: dasselbe Array
+        this._orders().push(order);
+
+        // richtig: neues Array
+        this._orders.update((list) => [...list, order]);
+  - point: 'Kein `subscribe` im `subscribe`: Eine Kette mit `switchMap` und `toSignal()` bricht alte Requests ab und räumt auf.'
+    explain: 'Verschachtelt läuft jeder innere Request bis zum Ende. Kommt die alte Antwort nach der neuen, zeigt die Seite die alte, und kein Abo wird beendet. `selectedId` ist das Signal mit der gewählten Bestellung, `api.details(id)` lädt deren Details, `toObservable()` macht aus dem Signal ein Observable. Brauchst du doch ein `subscribe()`, dann mit `takeUntilDestroyed()`.'
+    code:
+      lang: ts
+      code: |
+        readonly details = toSignal(
+          toObservable(this.selectedId).pipe(
+            switchMap((id) => this.api.details(id))));
+  - point: '`any` schaltet die Typprüfung ab und steckt an. Nimm Interfaces, bei unklarem Typ `unknown`.'
+    explain: 'Ein Tippfehler wie `i.prise` fällt mit `any` erst zur Laufzeit auf, als `NaN`. Mit dem Interface bricht er den Build. Formulare baust du typisiert, etwa mit `NonNullableFormBuilder` statt `UntypedFormGroup`. Für neue Formulare empfiehlt angular.dev Signal Forms, stabil seit v22.'
+    code:
+      lang: ts
+      code: |
+        // mit any wäre i.prise erst zur Laufzeit NaN
+        interface Order {
+          id: number;
+          items: { price: number; qty: number }[];
+        }
+        export function orderTotal(o: Order): number {
+          return o.items.reduce(
+            (s, i) => s + i.price * i.qty, 0);
+        }
+  - point: 'Weniger laden: Features hinter `loadComponent`, große Teile einer Seite mit `@defer`.'
+    explain: 'Mit `loadComponent` kommt die Seite in einen eigenen Chunk, geladen beim ersten Besuch der Route. `@defer` lädt große Teile später, etwa ein Umsatzdiagramm unter der Liste. Was beim ersten Laden sichtbar ist, verzögerst du laut angular.dev nicht.'
+    code:
+      lang: ts
+      code: |
+        {
+          path: 'orders',
+          loadComponent: () => import('./orders/order-list')
+            .then((m) => m.OrderList),
+        }
+        // @defer (on viewport) { <app-sales-chart /> }
+  - point: '`bypassSecurityTrust…` prüft nichts, es schaltet die Prüfung ab. Für Nutzereingaben reicht das Binding.'
+    explain: 'Bindest du an `[innerHTML]`, bereinigt Angular den Wert: `<b>` bleibt, Skripte fliegen raus. `order()` ist die Bestellung mit der Notiz der Kundin, `sanitizer` der Sanitizer-Service von Angular. Bypass nur für Werte, die dein Code bestimmt.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Nutzereingabe für sicher erklärt
+        note = computed(() => this.sanitizer
+          .bypassSecurityTrustHtml(this.order().note));
+
+        // richtig, im Template:
+        // <p [innerHTML]="order().note"></p>
+  - point: 'Testpyramide: viele Unit-Tests, weniger Komponententests, wenige E2E-Tests für die wichtigsten Wege.'
+    explain: 'Rechenregeln wie `orderTotal()` testest du als reine Funktion ohne Angular, in Millisekunden und mit beliebig vielen Fällen. Ein E2E-Test startet einen Browser. Er bleibt für Wege wie „Bestellung aufgeben“.'
+    code:
+      lang: ts
+      code: |
+        it('summiert Preis mal Menge', () => {
+          expect(orderTotal({ id: 1,
+            items: [{ price: 21, qty: 2 }] })).toBe(42);
+        });
+  - point: '„Signals überall“ heißt nicht, Werte per `effect()` in ein zweites Signal zu kopieren. Abgeleitetes ist ein `computed()`.'
+    explain: 'Mit dem Effect gibt es zwei Signals für einen Wert, eins davon kurz veraltet, und Angular verarbeitet einen zusätzlichen Schreibvorgang. `orders()` ist das Signal mit den Bestellungen. `computed()` rechnet beim Lesen und hat keinen Zwischenzustand.'
+    code:
+      lang: ts
+      code: |
+        // falsch
+        readonly count = signal(0);
+        constructor() {
+          effect(() =>
+            this.count.set(this.orders().length));
+        }
+
+        // richtig
+        readonly count = computed(
+          () => this.orders().length);
+  - point: 'Standardwerte nicht hinschreiben: `standalone: true` und `OnPush` sind in Angular 22 Standard.'
+    explain: 'Die Best-Practices-Regeln auf angular.dev sagen ausdrücklich, beides nicht zu setzen. Schreib nur Abweichungen wie `ChangeDetectionStrategy.Eager`. Der Style Guide empfiehlt außerdem `protected` für Felder, die nur das Template liest, und `readonly` für Inputs, Outputs und Queries.'
+    code:
+      lang: ts
+      code: |
+        @Component({
+          standalone: true, // Standard seit v19
+          changeDetection:
+            ChangeDetectionStrategy.OnPush, // seit v22
+          …
+        })
+        // beides weglassen
+terms:
+  - { term: 'Best Practice', definition: 'Eine Regel, die sich in vielen Projekten bewährt hat. Für Angular nennt sie vor allem der Style Guide auf angular.dev.' }
+  - { term: 'Antipattern', definition: 'Ein verbreiteter Lösungsweg, der funktioniert oder zu funktionieren scheint, aber Fehler, Wartungsaufwand oder Kosten verursacht.' }
+  - { term: 'Benachrichtigung', definition: 'Das Signal an Angular, dass sich etwas geändert hat: ein Event im Template, ein geändertes Signal, `markForCheck()` oder `setInput()`. Ohne Benachrichtigung rendert eine zoneless App nichts neu.' }
+  - { term: 'Neue Referenz', definition: 'Ein neues Array oder Objekt statt einer Änderung am alten. Signals vergleichen per `Object.is`: Nur eine neue Referenz gilt als Änderung.' }
+  - { term: 'Testpyramide', definition: 'Faustregel für die Verteilung von Tests: viele schnelle Unit-Tests, weniger Komponententests, wenige E2E-Tests im echten Browser.' }
+related:
+  - angular/change-detection
+  - angular/zone-zoneless
+  - angular/signals-grundlagen
+  - angular/signals-und-rxjs
+  - angular/higher-order-mapping
+  - angular/control-flow
+  - angular/di-grundlagen
+  - angular/bootstrap-standalone
+  - angular/reactive-forms
+  - angular/router-grundlagen
+  - angular/defer-views
+  - angular/angular-security
+  - angular/testing-grundlagen
+  - angular/migrationen
+  - typescript/besondere-typen
+interview:
+  - question: 'Welche Best Practices gelten für eine neue Komponente in Angular 22?'
+    level: leicht
+    kind: Definition
+    short: |
+      Standalone ohne `standalone: true`, weil das Standard ist. In `imports` nur, was das Template nutzt. Abhängigkeiten mit `inject()`, Inputs und Outputs mit `input()` und `output()`, State in Signals, Abgeleitetes mit `computed()`, im Template `@if` und `@for` mit `track item.id`. OnPush ist Standard, die App ist zoneless.
+    detail: |
+      Die Regeln stehen im Style Guide und in den Best Practices auf angular.dev. Der Style Guide empfiehlt `inject()` statt Konstruktor-Injection, wenig Logik im Template, `protected` für Felder, die nur das Template liest, `readonly` für Inputs, Outputs und Queries und `class`- und `style`-Bindings statt `NgClass` und `NgStyle`.
+
+      Viele dieser Regeln sind Stil. Zwei betreffen die Korrektheit: State in Signals und Änderungen mit neuen Referenzen. Sonst erfährt Angular nichts von der Änderung.
+    pitfalls:
+      - '`changeDetection: ChangeDetectionStrategy.OnPush` und `standalone: true` von Hand zu setzen. Beides ist in v22 Standard.'
+      - '`NgClass` für deprecated zu halten. Es ist stabil, der Style Guide empfiehlt nur die eingebauten Bindings.'
+  - question: 'Was ist hier falsch? In einer neuen Angular-22-App bleibt die Liste leer.'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        export class OrderList implements OnInit {
+          orders: Order[] = [];
+          private readonly http = inject(HttpClient);
+          ngOnInit() {
+            this.http.get<Order[]>('/api/orders')
+              .subscribe((o) => (this.orders = o));
+          }
+        }
+    short: |
+      Zeile 6 setzt ein normales Feld. Ein Feld meldet keine Änderung. Die App ist zoneless und die Komponente OnPush, also plant niemand einen neuen Lauf, und das Template zeigt weiter die leere Liste. Richtig ist ein Signal: `orders = toSignal(this.http.get<Order[]>('/api/orders'), { initialValue: [] })`.
+    detail: |
+      Mit Zone.js lief nach jedem HTTP-Callback eine Change Detection, darum fiel der Fehler früher nicht auf. Ohne Zone.js braucht Angular eine Benachrichtigung: ein Event im Template, ein geändertes Signal, `markForCheck()` (das macht auch die `async`-Pipe) oder `setInput()`.
+
+      `toSignal()` abonniert, schreibt jeden Wert in ein Signal und meldet sich beim Zerstören der Komponente selbst ab.
+    pitfalls:
+      - '`ChangeDetectionStrategy.Eager` als Reparatur. Das ändert nur, welche Komponenten geprüft werden, nicht, ob überhaupt ein Lauf startet.'
+      - '`detectChanges()` nach jedem subscribe. Das versteckt den Fehler, statt den State reaktiv zu machen.'
+  - question: 'Warum soll Logik nicht im Template stehen? Reicht nicht eine Methode wie `total(o)`?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Eine Methode im Template läuft bei jeder Prüfung der Komponente neu, für jede Zeile. Ein `computed()` merkt sich das Ergebnis und rechnet nur, wenn sich ein gelesenes Signal ändert. Dazu ist Logik in der Klasse leichter zu testen und zu lesen. Der Style Guide empfiehlt, komplexe Logik ins TypeScript zu ziehen, oft als `computed()`.
+    detail: |
+      Einfache Ausdrücke wie `@if (user().isAdmin)` sind in Ordnung. Wird ein Ausdruck lang oder rechnet er, gehört er in die Klasse. Werte pro Zeile lassen sich als `computed()` über die ganze Liste oder als reine Pipe berechnen. Ein Getter ist ebenfalls eine Methode: Im Template fehlen nur die Klammern.
+    pitfalls:
+      - 'Einen Getter für günstig zu halten, weil er wie ein Feld aussieht.'
+  - question: 'Du übernimmst eine große App voller klassischer Muster. Wie gehst du vor?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Zuerst Fehler, dann Stil. Fehler sind State, den Angular nicht mitbekommt, `subscribe` im `subscribe`, fehlendes Aufräumen und `bypassSecurityTrust…` auf Nutzereingaben. Stil wie `*ngFor`, Konstruktor-Injection und `@Input()` stelle ich mit den Migrationen der CLI Schritt für Schritt um, jeweils mit Tests als Netz.
+    detail: |
+      Klassische APIs wie `@Input()`, Konstruktor-Injection und NgModules funktionieren weiter. `*ngIf` und `*ngFor` sind deprecated seit v20, aber noch vorhanden. Es gibt also keinen Grund, alles auf einmal umzubauen.
+
+      Sinnvoll ist eine Reihenfolge: Tests für die wichtigsten Wege, dann die Fehler, dann eine Migration nach der anderen, jede als eigener, kleiner Commit. Welche Migrationen es gibt, zeigt die Lektion zu Updates und Migrationen.
+    pitfalls:
+      - 'Alles in einem großen Umbau zu ändern. Fehler und Stiländerungen lassen sich dann nicht mehr trennen.'
+      - 'Klassische APIs für entfernt zu halten. Die meisten sind nur nicht mehr der empfohlene Weg.'
+  - question: 'Nach dem Umstieg auf zoneless bleibt eine Anzeige stehen. Wo suchst du?'
+    level: mittel
+    kind: Debugging
+    short: |
+      Nach Stellen, die State ändern, ohne Angular zu benachrichtigen: Felder, die in `subscribe()`, `setTimeout()` oder Callbacks einer Bibliothek gesetzt werden, und Arrays oder Objekte, die mit `push()` oder einer Zuweisung verändert werden. Die Lösung ist ein Signal mit neuem Wert.
+    detail: |
+      Zone.js hat früher nach solchen Callbacks automatisch einen Lauf gestartet. Zoneless startet Angular einen Lauf nur nach einer Benachrichtigung. Mit OnPush prüft dieser Lauf außerdem nur markierte Komponenten. Ein geändertes Signal markiert genau die Komponenten, deren Template es liest.
+    pitfalls:
+      - 'Den Fehler mit `provideZoneChangeDetection()` zu verstecken, statt den State auf Signals umzustellen.'
+exercises:
+  - title: 'Review: Antipatterns finden'
+    difficulty: Grundlagen
+    task: |
+      Finde in dieser Komponente mindestens vier Stellen, die nicht den Empfehlungen für Angular 22 entsprechen. Nenne für jede den Ersatz.
+    start:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-order-badge',
+          standalone: true,
+          imports: [CommonModule],
+          template: `<span *ngIf="count() > 0">{{ count() }}</span>`,
+        })
+        export class OrderBadge {
+          constructor(private store: OrderStore) {}
+          count() {
+            return this.store.orders().filter((o: any) => o.open).length;
+          }
+        }
+    goal: 'Du findest mindestens vier Stellen und nennst je einen Ersatz.'
+    hint: 'Sieh dir Decorator, Template, Konstruktor und die Methode an.'
+    solution:
+      lang: ts
+      code: |
+        @Component({
+          selector: 'app-order-badge',
+          template: `@if (count() > 0) { <span>{{ count() }}</span> }`,
+        })
+        export class OrderBadge {
+          private readonly store = inject(OrderStore);
+          protected readonly count = computed(
+            () => this.store.orders().filter((o) => o.open).length);
+        }
+    explanation: |
+      `standalone: true` ist Standard und fällt weg. `CommonModule` ist unnötig, `@if` braucht keinen Import. `*ngIf` ist deprecated seit v20. `inject()` ersetzt die Konstruktor-Injection. `count()` war eine Methode, die bei jeder Prüfung filtert, jetzt ist es ein `computed()`. Das `any` fällt weg, weil `orders()` typisiert ist.
+  - title: 'Fehler beheben: Neue Bestellungen erscheinen nicht'
+    difficulty: Fortgeschritten
+    task: |
+      Klickt man „Neu“, wird die Bestellung angelegt, aber die Liste und der Zähler ändern sich nicht. Die App ist zoneless. Korrigiere `add()`.
+    start:
+      lang: ts
+      code: |
+        export class OrderStore {
+          private readonly _orders = signal<Order[]>([]);
+          readonly orders = this._orders.asReadonly();
+          readonly count = computed(() => this._orders().length);
+
+          add(order: Order) {
+            this._orders().push(order);
+          }
+        }
+    goal: 'Liste und Zähler zeigen die neue Bestellung sofort.'
+    hint: 'Wann gilt ein Signal-Wert als geändert?'
+    solution:
+      lang: ts
+      code: |
+        add(order: Order) {
+          this._orders.update((list) => [...list, order]);
+        }
+    explanation: |
+      `push()` ändert das Array, das schon im Signal steckt. Das Signal selbst wird nicht gesetzt und meldet nichts, also rechnet `count` nicht neu und Angular rendert nichts. `update()` setzt ein neues Array. Signals vergleichen per `Object.is`, die neue Referenz gilt als Änderung und benachrichtigt alle Leser.
+  - title: 'Umbauen: Details ohne Verschachtelung'
+    difficulty: Herausforderung
+    task: |
+      Wählt man eine Bestellung, lädt die Seite deren Details. Bei schnellem Wechsel erscheinen manchmal die Details der vorigen Bestellung. Baue den Code ohne verschachteltes `subscribe` um. Die Details sollen ein Signal sein.
+    start:
+      lang: ts
+      code: |
+        export class OrderDetails {
+          private readonly api = inject(OrderApi);
+          readonly selectedId = input.required<number>();
+          protected readonly details = signal<Details | null>(null);
+
+          constructor() {
+            toObservable(this.selectedId).subscribe((id) =>
+              this.api.details(id).subscribe((d) => this.details.set(d)));
+          }
+        }
+    goal: 'Ein neuer Wert bricht den alten Request ab, und beim Zerstören der Komponente wird alles abgemeldet.'
+    hint: 'Ein *Map-Operator für „nur das Neueste zählt“ und `toSignal()` am Ende.'
+    solution:
+      lang: ts
+      code: |
+        export class OrderDetails {
+          private readonly api = inject(OrderApi);
+          readonly selectedId = input.required<number>();
+          protected readonly details = toSignal(
+            toObservable(this.selectedId).pipe(
+              switchMap((id) => this.api.details(id))),
+            { initialValue: null });
+        }
+    explanation: |
+      `switchMap` meldet das innere Observable des alten Requests ab, sobald eine neue ID kommt. Eine späte Antwort für die alte Bestellung kommt nicht mehr an. `toSignal()` abonniert die ganze Kette und meldet sie beim Zerstören der Komponente ab. Im alten Code lief jeder Request bis zum Ende, und keines der beiden Abos wurde beendet.
+quiz:
+  - question: 'Neue Angular-22-App, Standardeinstellungen. Was zeigt das Template nach der Antwort des Servers?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        export class OrderList {
+          orders: Order[] = [];
+          constructor() {
+            inject(HttpClient).get<Order[]>('/api/orders')
+              .subscribe((o) => (this.orders = o));
+          }
+        }
+        // Template: {{ orders.length }} Bestellungen
+    options:
+      - '0 Bestellungen'
+      - 'Die Zahl vom Server'
+      - 'Einen Fehler NG0100'
+      - 'Erst 0, nach einer Sekunde die Zahl vom Server'
+    answer: 0
+    explanation: |
+      0 Bestellungen. Das Feld wird gesetzt, aber nichts benachrichtigt Angular: Die App ist zoneless, die Komponente OnPush. Das Missverständnis hinter „die Zahl vom Server“: Mit Zone.js lief nach dem Callback automatisch eine Change Detection, in v22 standardmäßig nicht mehr. Erst ein späteres Event im Template würde die Zahl zeigen.
+  - question: 'Was ist hier falsch? Die Liste lässt sich sortieren, jede Zeile hat ein Eingabefeld für eine Notiz.'
+    kind: Fehlersuche
+    code:
+      lang: html
+      code: |
+        @for (o of sortedOrders(); track $index) {
+          <li>{{ o.id }} <input placeholder="Notiz" /></li>
+        }
+    options:
+      - 'Nichts, `$index` ist der empfohlene Schlüssel'
+      - 'Nach dem Sortieren stehen Notizen bei der falschen Bestellung, `track o.id` wäre richtig'
+      - '`@for` braucht einen Import'
+      - '`track` ist bei `@for` optional'
+    answer: 1
+    explanation: |
+      Mit `track $index` ist die Position der Schlüssel. Nach dem Sortieren behält Angular die Zeile an Position 0 samt Eingabefeld und tauscht nur den Text. Die Notiz bleibt stehen, die Bestellung wandert. `$index` passt laut angular.dev nur für Listen, die sich nie ändern. `track` ist bei `@for` Pflicht, ein Import ist nicht nötig.
+  - question: 'Welche Empfehlung steht NICHT im Style Guide von angular.dev?'
+    options:
+      - '`inject()` statt Konstruktor-Injection'
+      - '`protected` für Felder, die nur das Template liest'
+      - '`NgClass` statt `[class]`-Bindings'
+      - 'Event-Handler nach dem benennen, was sie tun'
+    answer: 2
+    explanation: |
+      Umgekehrt: Der Style Guide empfiehlt `[class]`- und `[style]`-Bindings statt `NgClass` und `NgStyle`. Die anderen drei stehen dort so. Wer `NgClass` für deprecated hält, irrt auch: Es ist stabil, nur nicht mehr empfohlen.
+  - question: 'Welche Änderungen benachrichtigen Angular in einer zoneless App? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - '`this.orders.set([...list])` auf ein Signal, das das Template liest'
+      - '`this.orders().push(order)`'
+      - 'Ein `(click)` im Template'
+      - '`this.count = 5` in einem `setTimeout()`'
+    answer: [0, 2]
+    explanation: |
+      Ein Signal mit neuem Wert und ein Event im Template benachrichtigen Angular. `push()` ändert das Array im Signal, aber nicht das Signal selbst. Ein Feld in einem Timer meldet nichts. Beides funktionierte mit Zone.js scheinbar, weil nach jedem Callback ein Lauf startete.
+  - question: 'Eine Kundin darf ihre Notiz mit `<b>` formatieren. Welche Anzeige ist richtig?'
+    options:
+      - '`[innerHTML]="bypassSecurityTrustHtml(order().note)"`'
+      - '`[innerHTML]="order().note"`'
+      - '`el.nativeElement.innerHTML = order().note`'
+      - 'Notizen sind sicher, alle drei sind gleich'
+    answer: 1
+    explanation: |
+      Bindet man an `[innerHTML]`, bereinigt Angular den Wert: `<b>` bleibt, Skripte und Event-Handler fliegen raus. `bypassSecurityTrust…` schaltet genau diese Prüfung ab. Direkter DOM-Zugriff über `nativeElement` umgeht Angular ganz. Eine Notiz ist Nutzereingabe, also nie sicher.
+  - question: 'Wo testest du am besten, dass `orderTotal()` Mengen und Preise richtig summiert, mit zwölf Fällen?'
+    options:
+      - 'In einem E2E-Test pro Fall'
+      - 'In einem Unit-Test der reinen Funktion'
+      - 'Gar nicht, das zeigt die Oberfläche'
+      - 'In einem Komponententest mit TestBed pro Fall'
+    answer: 1
+    explanation: |
+      Eine reine Funktion testest du ohne Angular, in Millisekunden, mit beliebig vielen Fällen. E2E-Tests sind langsam und gehören zu den wichtigsten Wegen der Nutzer. Ein Komponententest pro Rechenfall prüft unnötig auch das Template. Darum steht `orderTotal()` in der Lektion als eigene Funktion außerhalb der Komponente.
+sources:
+  - { title: 'Angular: Style Guide', url: 'https://angular.dev/style-guide' }
+  - { title: 'Angular: Build with AI (Best-Practices-Regeln für Angular 22)', url: 'https://angular.dev/ai/develop-with-ai' }
+  - { title: 'Angular: Signals', url: 'https://angular.dev/guide/signals' }
+  - { title: 'Angular: Zoneless', url: 'https://angular.dev/guide/zoneless' }
+  - { title: 'Angular: RxJS interop (toSignal)', url: 'https://angular.dev/ecosystem/rxjs-interop' }
+  - { title: 'Angular: Control flow', url: 'https://angular.dev/guide/templates/control-flow' }
+  - { title: 'Angular: Typed forms', url: 'https://angular.dev/guide/forms/typed-forms' }
+  - { title: 'Angular: Route loading strategies', url: 'https://angular.dev/guide/routing/loading-strategies' }
+  - { title: 'Angular: Deferrable views', url: 'https://angular.dev/guide/templates/defer' }
+  - { title: 'Angular: Security', url: 'https://angular.dev/best-practices/security' }
+  - { title: 'Angular: Testing', url: 'https://angular.dev/guide/testing' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Stufe from '@/components/site/Stufe';
+import { ReviewPlayground } from '@/components/react/demos/angular/AngularBestPracticesPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Diese Lektion ist eine **Checkliste fürs Code-Review**. Sie sammelt, was der [Style Guide](https://angular.dev/style-guide) und die Best Practices auf angular.dev für Angular 22 empfehlen, und die Antipatterns, die in älterem Code oft vorkommen. Ein **Antipattern** ist ein verbreiteter Weg, der funktioniert oder zu funktionieren scheint, aber Fehler oder Aufwand verursacht. Jeder Punkt bekommt ein Falsch-richtig-Paar und einen Link zur Lektion, die ihn erklärt.
+
+Das Beispiel ist eine **Bestellliste** in einem Shop. Eine Kollegin kopiert sie aus einem älteren Projekt in eine neue Angular-22-App. Dort bleibt die Liste leer. Vereinfacht:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-order-list',
+  standalone: true,
+  imports: [CommonModule],
+  template: `<li *ngFor="let o of orders">{{ total(o) | currency: 'EUR' }}</li>`,
+})
+export class OrderList implements OnInit {
+  orders: any[] = [];
+  constructor(private http: HttpClient) {}
+  ngOnInit() {
+    this.http.get<any[]>('/api/orders').subscribe((o) => (this.orders = o));
+  }
+  total(o: any) {
+    return o.items.reduce((sum: number, i: any) => sum + i.price * i.qty, 0);
+  }
+}
+```
+
+</div>
+
+- **Zeile 3–4:** `standalone: true` ist seit v19 Standard. `CommonModule` holt viele Direktiven und Pipes, gebraucht wird nur `CurrencyPipe`.
+- **Zeile 5:** `*ngFor` ist deprecated seit v20. `total(o)` rechnet bei jeder Prüfung der Komponente für jede Zeile neu.
+- **Zeile 8 und 13:** `any` schaltet die Typprüfung ab.
+- **Zeile 9:** Konstruktor-Injection ist der klassische Weg.
+- **Zeile 11:** Der eigentliche Fehler. `subscribe()` setzt ein normales Feld, und ein Feld meldet keine Änderung. In Angular 22 ist die App zoneless und die Komponente OnPush: Niemand plant einen neuen Lauf, die Liste bleibt leer.
+
+Nur Zeile 11 ist ein Fehler. Der Rest ist veralteter Stil, der funktioniert. Diesen Unterschied soll ein Review sehen.
+
+## Vier Fragen fürs Review
+
+Die Punkte der Lektion lassen sich vier Fragen zuordnen. Die Fragen 2 und 4 betreffen die Korrektheit, die Fragen 1 und 3 vor allem Lesbarkeit und Tempo.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 236" role="img" aria-labelledby="ngbp-map-title">
+    <title id="ngbp-map-title">{"Vier Fragen fürs Review. 1: Ist der Code modern? Standalone, inject(), input() und output(), @if und @for. 2: Erfährt Angular von jeder Änderung? Signals, neue Referenzen, RxJS-Ketten. 3: Lädt und rechnet die App nur das Nötige? computed() statt Template-Logik, track, Lazy Routes, @defer. 4: Bleiben die Schutznetze an? Typen statt any, kein bypass, Tests nach der Pyramide. Fragen 2 und 4 betreffen die Korrektheit."}</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11" fill="#1e1226">
+      <rect x="4" y="4" width="172" height="108" rx="10" fill="#ffffff" stroke="#8c7799" strokeWidth="1.5" />
+      <text x="14" y="23" fontWeight="700">{"1 Modern?"}</text>
+      <text x="14" y="45">{"Standalone, inject()"}</text>
+      <text x="14" y="63">{"input(), output()"}</text>
+      <text x="14" y="81">{"@if, @for"}</text>
+      <text x="14" y="102" fontSize="10" fill="#5c4a66">{"Stil"}</text>
+
+      <rect x="184" y="4" width="172" height="108" rx="10" fill="#fde4e1" stroke="#a8380b" strokeWidth="1.5" />
+      <text x="194" y="23" fontWeight="700">{"2 Angular informiert?"}</text>
+      <text x="194" y="45">{"State in Signals"}</text>
+      <text x="194" y="63">{"neue Referenzen"}</text>
+      <text x="194" y="81">{"RxJS-Ketten"}</text>
+      <text x="194" y="102" fontSize="10" fill="#a8380b" fontWeight="700">{"Korrektheit"}</text>
+
+      <rect x="4" y="122" width="172" height="108" rx="10" fill="#ffffff" stroke="#8c7799" strokeWidth="1.5" />
+      <text x="14" y="141" fontWeight="700">{"3 Nur das Nötige?"}</text>
+      <text x="14" y="163">{"computed(), track"}</text>
+      <text x="14" y="181">{"Lazy Routes"}</text>
+      <text x="14" y="199">{"@defer"}</text>
+      <text x="14" y="220" fontSize="10" fill="#5c4a66">{"Tempo"}</text>
+
+      <rect x="184" y="122" width="172" height="108" rx="10" fill="#fde4e1" stroke="#a8380b" strokeWidth="1.5" />
+      <text x="194" y="141" fontWeight="700">{"4 Schutznetze an?"}</text>
+      <text x="194" y="163">{"Typen statt any"}</text>
+      <text x="194" y="181">{"kein bypass"}</text>
+      <text x="194" y="199">{"Testpyramide"}</text>
+      <text x="194" y="220" fontSize="10" fill="#a8380b" fontWeight="700">{"Korrektheit"}</text>
+    </g>
+  </svg>
+  <figcaption>Rot: Fragen, bei denen ein Nein meist einen Fehler bedeutet.</figcaption>
+</figure>
+
+## Schritt 1: Moderne Bausteine
+
+Der Decorator und die Abhängigkeiten. Beides läuft auch alt, ist aber mehr Code als nötig.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="klassisch: Standardwert wiederholt, ganzes Modul, Konstruktor"
+  goodNote="nur die Pipe, die das Template nutzt, inject() als Feld"
+  bad={`@Component({ standalone: true, imports: [CommonModule], … })
+export class OrderList {
+  constructor(private http: HttpClient) {}
+}`}
+  good={`@Component({ imports: [CurrencyPipe], … })
+export class OrderList {
+  private readonly http = inject(HttpClient);
+}`}
+/>
+
+Der Style Guide empfiehlt `inject()` statt Konstruktor-Injection: besser lesbar und besser typisiert. Funktionale Guards, Resolver und Interceptors haben ohnehin keinen Konstruktor. Details: [inject() oder Konstruktor-Injection](/angular/di-grundlagen/#inject-oder-konstruktor-injection), [Standalone Components](/angular/bootstrap-standalone/#standalone-components). Inputs und Outputs schreibst du ebenso modern mit `input()` und `output()` statt `@Input()` und `@Output()`, siehe [Inputs und Outputs](/angular/inputs-outputs/).
+
+## Schritt 2: State in Signals
+
+Jetzt der Fehler aus Zeile 11. Die Bestellungen werden ein Signal:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Feld aus subscribe: keine Benachrichtigung, kein Abmelden"
+  goodNote="Signal: Angular erfährt jeden Wert, toSignal meldet sich selbst ab"
+  bad={`orders: Order[] = [];
+ngOnInit() {
+  this.http.get<Order[]>('/api/orders').subscribe((o) => (this.orders = o));
+}`}
+  good={`protected readonly orders = toSignal(
+  this.http.get<Order[]>('/api/orders'),
+  { initialValue: [] },
+);`}
+/>
+
+`toSignal()` abonniert das Observable und schreibt jeden Wert in ein Signal. Liest das Template `orders()`, wird es bei jedem neuen Wert neu gerendert. Ebenso gut passt [`httpResource()`](/angular/resource/), das Laden und Fehler gleich mitliefert. Wie die Brücke funktioniert: [toSignal() statt subscribe()](/angular/signals-und-rxjs/#schritt-3-tosignal-statt-subscribe). Wohin welcher State gehört: [State-Grundlagen](/angular/state-grundlagen/).
+
+## Schritt 3: Ein schlankes Template
+
+Im Template stehen noch `*ngFor` und die Methode `total(o)`. Der Style Guide rät, komplexe Logik ins TypeScript zu ziehen, oft als `computed()`.
+
+<CodeCompare
+  stacked
+  badNote="deprecated, ohne Schlüssel, Methode rechnet bei jeder Prüfung"
+  goodNote="eingebauter Control Flow, Schlüssel ist die ID, Wert aus computed()"
+  bad={`<li *ngFor="let o of orders()">
+  {{ total(o) | currency: 'EUR' }}
+</li>`}
+  good={`@for (o of rows(); track o.id) {
+  <li>{{ o.total | currency: 'EUR' }}</li>
+}`}
+/>
+
+Dazu in der Klasse ein abgeleiteter Wert. Er rechnet nur, wenn sich `orders()` ändert:
+
+```ts
+protected readonly rows = computed(() =>
+  this.orders().map((o) => ({ id: o.id, total: orderTotal(o) })));
+```
+
+`track o.id` sagt Angular, welche Zeile zu welcher Bestellung gehört. `track $index` passt nur für Listen, die sich nie ändern. Mehr in [@for und track](/angular/control-flow/#for-und-track) und [Ein Getter statt computed()](/angular/angular-performance/#ein-getter-statt-computed). Für Klassen und Styles gilt dasselbe Prinzip: `[class.active]` statt `NgClass`, siehe [Klassen und Styles](/angular/template-bindings/#klassen-und-styles).
+
+<Stufe nr={2} />
+
+## Was dahinter passiert: Angular wartet auf Meldungen
+
+Warum war Zeile 11 nur in der neuen App ein Fehler? Seit v21 ist eine neue App **zoneless**, seit v22 ist **OnPush** Standard. Zone.js hat früher nach jedem Callback eine Change Detection gestartet. Jetzt startet Angular einen Lauf nur nach einer **Benachrichtigung**, und OnPush prüft dann nur markierte Komponenten.
+
+| Änderung | benachrichtigt Angular? | Folge |
+|---|---|---|
+| Event im Template, z. B. `(click)` | ja | Komponente wird geprüft |
+| Signal mit neuem Wert (`set`, `update`) | ja, für jedes Template, das es liest | genau diese Komponenten werden gerendert |
+| Feld in `subscribe()` oder `setTimeout()` gesetzt | nein | Anzeige bleibt alt |
+| Array im Signal mit `push()` geändert | nein, gleiche Referenz | Anzeige bleibt alt |
+
+Die letzte Zeile ist der zweite typische Fehler. Ein Signal vergleicht per `Object.is`: Nur ein neuer Wert gilt als Änderung.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="dasselbe Array: das Signal meldet nichts"
+  goodNote="neues Array: Leser werden benachrichtigt"
+  bad={`add(order: Order) {
+  this._orders().push(order);
+}`}
+  good={`add(order: Order) {
+  this._orders.update((list) => [...list, order]);
+}`}
+/>
+
+Ausführlich: [Change Detection](/angular/change-detection/#schritt-5-onpush-und-inputs-mutation-oder-neue-referenz), [Zone.js und Zoneless](/angular/zone-zoneless/), [Gleichheit bei Signals](/angular/signals-grundlagen/#gleichheit-wann-ein-signal-bescheid-gibt).
+
+## RxJS: Ketten statt Verschachtelung
+
+Die Liste bekommt eine Detailansicht. Wählt man eine Bestellung, lädt die Seite deren Details. Der erste Gedanke ist ein `subscribe` im `subscribe`:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="kein Abbruch, alte Antwort kann gewinnen, nichts wird abgemeldet"
+  goodNote="switchMap bricht den alten Request ab, toSignal räumt auf"
+  bad={`toObservable(this.selectedId).subscribe((id) =>
+  this.api.details(id).subscribe((d) => this.details.set(d)));`}
+  good={`protected readonly details = toSignal(
+  toObservable(this.selectedId).pipe(
+    switchMap((id) => this.api.details(id))),
+);`}
+/>
+
+**Warum falsch:** Jeder innere Request läuft bis zum Ende. Kommt die Antwort für die erste Bestellung nach der für die zweite, zeigt die Seite die erste. Keines der Abos wird beendet. **Richtig:** eine Kette mit dem passenden Operator. `switchMap` passt zum Laden („nur das Neueste zählt“). Zum Speichern passen andere, siehe [subscribe im subscribe](/angular/higher-order-mapping/#schritt-1-suchen-der-naive-weg). Brauchst du doch ein `subscribe()`, dann mit `takeUntilDestroyed()`, siehe [Fehler und Aufräumen](/angular/rxjs-fehler-cleanup/).
+
+<Stufe nr={3} />
+
+## Schritt 4: Die überarbeitete Bestellliste
+
+Alle Korrekturen zusammen:
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-order-list',
+  imports: [CurrencyPipe],
+  template: `
+    @for (o of rows(); track o.id) {
+      <li>{{ o.total | currency: 'EUR' }}</li>
+    } @empty {
+      <li>Keine Bestellungen</li>
+    }
+  `,
+})
+export class OrderList {
+  private readonly http = inject(HttpClient);
+  protected readonly orders = toSignal(
+    this.http.get<Order[]>('/api/orders'), { initialValue: [] });
+  protected readonly rows = computed(() =>
+    this.orders().map((o) => ({ id: o.id, total: orderTotal(o) })));
+}
+```
+
+</div>
+
+- **Zeile 3:** Nur die Pipe, die das Template nutzt. `@for` braucht keinen Import.
+- **Zeile 5:** `track o.id`: Zeilen bleiben beim Umsortieren an ihrer Bestellung.
+- **Zeile 7:** `@empty` zeigt etwas, solange die Liste leer ist.
+- **Zeile 14–15:** `protected`, weil nur das Template es liest (Style Guide). `readonly`, weil es nie neu zugewiesen wird.
+- **Zeile 17:** `orderTotal()` ist eine reine Funktion in einer eigenen Datei. So lässt sie sich ohne Angular testen.
+
+Probier die vier Stellen im Modell aus:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ReviewPlayground />
+</div>
+
+## Typen nicht abschalten
+
+`any` schaltet die Prüfung ab, und es steckt an: Alles, was aus einem `any` gelesen wird, ist wieder `any`. Die Best Practices auf angular.dev sagen: `any` vermeiden, `unknown` nehmen, wenn der Typ unklar ist.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Tippfehler prise fällt erst zur Laufzeit auf: NaN"
+  goodNote="Tippfehler bricht den Build"
+  bad={`total(o: any) {
+  return o.items.reduce((s: number, i: any) => s + i.prise * i.qty, 0);
+}`}
+  good={`interface Order { id: number; items: { price: number; qty: number }[] }
+
+export function orderTotal(o: Order): number {
+  return o.items.reduce((s, i) => s + i.price * i.qty, 0);
+}`}
+/>
+
+Dasselbe gilt für Formulare. Die Bestellliste bekommt ein Suchfeld:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="untypisiert: jeder Wert ist any"
+  goodNote="typisiert: search ist FormControl<string>"
+  bad={`filter = new UntypedFormGroup({ search: new UntypedFormControl('') });`}
+  good={`filter = inject(NonNullableFormBuilder).group({ search: [''] });`}
+/>
+
+Für neue Formulare empfiehlt angular.dev [Signal Forms](/angular/signal-forms/), stabil seit v22. Mehr: [Typen und nonNullable](/angular/reactive-forms/#schritt-3-typen-und-nonnullable), [any und unknown](/typescript/besondere-typen/#any-und-unknown-im-vergleich).
+
+## Weniger laden: Lazy Routes und @defer
+
+Ein Feature, das nicht jeder öffnet, gehört nicht ins erste Bundle.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="statischer Import: die Seite landet im Haupt-Bundle"
+  goodNote="eigener Chunk, geladen beim ersten Besuch der Route"
+  bad={`import { OrderList } from './orders/order-list';
+{ path: 'orders', component: OrderList }`}
+  good={`{
+  path: 'orders',
+  loadComponent: () => import('./orders/order-list').then((m) => m.OrderList),
+}`}
+/>
+
+Innerhalb einer Seite lädt `@defer` große Teile später, etwa ein Umsatzdiagramm unter der Liste:
+
+```html
+@defer (on viewport) {
+  <app-sales-chart />
+} @placeholder {
+  <p>Umsatzdiagramm</p>
+}
+```
+
+Was beim ersten Laden sichtbar ist, verzögerst du laut angular.dev nicht: Es erschiene später, und die Seite verschöbe sich. Mehr: [Lazy Loading](/angular/router-grundlagen/#schritt-7-lazy-loading), [@defer](/angular/defer-views/), [Bundle-Größe](/angular/bundle-listen/).
+
+## Schutz anlassen: kein bypass
+
+Kundinnen dürfen ihre Notiz mit `<b>` formatieren.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="erklärt Nutzereingabe für sicher: Skripte bleiben drin"
+  goodNote="Angular bereinigt den Wert, <b> bleibt, Skripte fliegen raus"
+  bad={`note = computed(() =>
+  this.sanitizer.bypassSecurityTrustHtml(this.order().note));
+// Template: <p [innerHTML]="note()"></p>`}
+  good={`// Template, ohne eigenen Code:
+<p [innerHTML]="order().note"></p>`}
+/>
+
+`bypassSecurityTrust…` prüft nichts, es schaltet die Prüfung ab. Nimm es nur für Werte, die dein Code bestimmt. Ebenso gefährlich ist direkter DOM-Zugriff über `nativeElement.innerHTML`. Mehr: [bypass auf die ganze Eingabe](/angular/angular-security/#bypass-auf-die-ganze-eingabe).
+
+## Testen nach der Pyramide
+
+Viele schnelle Unit-Tests, weniger Komponententests, wenige E2E-Tests für die wichtigsten Wege. Rechenregeln gehören nach unten:
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Browser starten, um eine Summe zu prüfen: langsam, pro Fall ein Test"
+  goodNote="reine Funktion: Millisekunden, beliebig viele Fälle"
+  bad={`test('Summe', async ({ page }) => {
+  await page.goto('/orders');
+  await expect(page.getByText('42,00 €')).toBeVisible();
+});`}
+  good={`it('summiert Preis mal Menge', () => {
+  expect(orderTotal({ id: 1, items: [{ price: 21, qty: 2 }] })).toBe(42);
+});`}
+/>
+
+Der E2E-Test bleibt für den Weg „Bestellung aufgeben“. Mehr: [Welcher Test wofür?](/angular/testing-grundlagen/#welcher-test-wofür), [Was gehört in welchen Test?](/angular/e2e-tests/#schritt-5-was-gehört-in-welchen-test).
+
+## Checkliste fürs Review
+
+| Antipattern | Besser | Lektion |
+|---|---|---|
+| Feld aus `subscribe()` oder Timer | Signal, `toSignal()`, `httpResource()` | [Signals und RxJS](/angular/signals-und-rxjs/) |
+| `push()` auf Array im Signal | `update()` mit neuem Array | [Signals](/angular/signals-grundlagen/) |
+| `subscribe` im `subscribe` | Kette mit `switchMap` & Co. | [Higher-Order-Mapping](/angular/higher-order-mapping/) |
+| `subscribe()` ohne Abmelden | `toSignal()`, `takeUntilDestroyed()` | [Aufräumen](/angular/rxjs-fehler-cleanup/) |
+| `effect()` kopiert in ein Signal | `computed()`, `linkedSignal()` | [Effects](/angular/effects-linked-signal/) |
+| Methode oder Getter im Template | `computed()`, reine Pipe | [Performance](/angular/angular-performance/) |
+| `*ngIf`, `*ngFor` | `@if`, `@for` mit `track item.id` | [Control Flow](/angular/control-flow/) |
+| Konstruktor-Injection | `inject()` | [DI](/angular/di-grundlagen/) |
+| `@Input()`, `@Output()` | `input()`, `output()`, `model()` | [Inputs und Outputs](/angular/inputs-outputs/) |
+| `@HostBinding`, `@HostListener` | `host`-Objekt im Decorator | [Host Bindings](/angular/host-bindings/#das-host-objekt) |
+| `any`, `Untyped…`-Forms | Interfaces, `unknown`, typisierte Forms | [Reactive Forms](/angular/reactive-forms/) |
+| alles im Haupt-Bundle | `loadComponent`, `@defer` | [Lazy Loading](/angular/router-grundlagen/#schritt-7-lazy-loading) |
+| `bypassSecurityTrust…` auf Eingaben | Binding, Angular bereinigt | [Security](/angular/angular-security/) |
+| Ordner nach Typ (`components/`) | Ordner nach Feature | [Architektur](/angular/architektur-grundlagen/#schritt-1-ordner-nach-feature) |
+
+## Typische Fehler: Regeln übertreiben
+
+### Ein Effect kopiert, statt zu rechnen
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="zwei Signals für einen Wert, eins kurz veraltet"
+  goodNote="ein abgeleiteter Wert, nie veraltet"
+  bad={`readonly count = signal(0);
+constructor() {
+  effect(() => this.count.set(this.orders().length));
+}`}
+  good={`readonly count = computed(() => this.orders().length);`}
+/>
+
+**Warum falsch:** „Signals überall“ heißt nicht, jeden Wert in ein eigenes Signal zu legen. **Folge:** `count` zeigt nach einer Änderung kurz die alte Zahl, und Angular verarbeitet einen zusätzlichen Schreibvorgang. **Richtig:** Abgeleitetes mit `computed()`. Es rechnet beim Lesen und hat keinen Zwischenzustand. Mehr: [Ein Effect kopiert einen Wert](/angular/effects-linked-signal/#ein-effect-kopiert-einen-wert).
+
+### Standardwerte noch einmal hinschreiben
+
+```ts
+@Component({
+  standalone: true, // Standard seit v19
+  changeDetection: ChangeDetectionStrategy.OnPush, // Standard seit v22
+  …
+})
+```
+
+**Warum falsch:** Beides ist in Angular 22 der Standard. Die Best-Practices-Regeln auf angular.dev sagen ausdrücklich, beides nicht zu setzen. **Folge:** mehr Code, der nichts tut. Eine echte Abweichung wie `ChangeDetectionStrategy.Eager` fällt zwischen lauter Standardwerten weniger auf. **Richtig:** weglassen und nur Abweichungen schreiben.
+
+<Stufe nr={4} />
+
+## Fortgeschritten: kleine Regeln aus dem Style Guide
+
+| Regel | Beispiel |
+|---|---|
+| `protected` für Felder, die nur das Template liest | `protected readonly rows = computed(…)` |
+| `readonly` für Inputs, Outputs, Queries und `model()` | `readonly selectedId = input.required<number>()` |
+| Event-Handler nach der Aktion benennen | `saveOrder()` statt `handleClick()` |
+| Lifecycle-Hooks kurz halten, Interfaces wie `OnInit` implementieren | `ngOnInit() { this.loadDrafts(); }` |
+| Dateinamen mit Bindestrich, Tests mit `.spec.ts` | `order-list.ts`, `order-list.spec.ts` |
+
+Bestehenden Code stellen Migrationen der CLI Schritt für Schritt um, zum Beispiel auf `inject()` oder den eingebauten Control Flow. Welche es gibt: [Updates und Migrationen](/angular/migrationen/).
