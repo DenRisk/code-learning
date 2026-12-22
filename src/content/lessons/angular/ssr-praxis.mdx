@@ -1,0 +1,767 @@
+---
+title: 'SSR-taugliche Services: Plattform, TransferState und typische Fehler'
+navTitle: SSR in der Praxis
+topic: angular
+group: ssr
+summary: 'Code schreiben, der auf dem Server und im Browser läuft, Schritt für Schritt an der Termine-Seite einer Smart-City-App: Browser-Code mit afterNextRender, isPlatformBrowser oder eigenen Providern abgrenzen, Antworten mit dem Transfer Cache von HttpClient nur einmal laden, eigene Daten mit TransferState übergeben, REQUEST und RESPONSE_INIT nutzen und Timer richtig starten. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [SSR, TransferState, Transfer Cache, afterNextRender, isPlatformBrowser, REQUEST]
+cheatsheet:
+  - 'Mit SSR läuft die App zweimal: erst auf dem Server (Node.js), dann im Browser. Konstruktor und Lifecycle-Hooks laufen auf beiden Seiten. Auf dem Server gibt es kein `window`, kein `document` und nicht den Speicher des Besuchers.'
+  - 'Interview: Browser-Code beim Start gehört in `afterNextRender`: Er läuft nur im Browser, nach dem Rendern. `isPlatformBrowser` nie für `@if` im Template, das stört die Hydration. Verhält sich ein ganzer Service anders, nimm eigene Provider in `app.config.server.ts`.'
+  - 'Interview: Der Transfer Cache von HttpClient ist mit `provideClientHydration()` an. Der Server legt Antworten von GET, HEAD und QUERY ins HTML, der Browser nutzt sie beim Start statt neu zu laden, bis die App stabil ist.'
+  - 'Standardmäßig nicht im Cache: POST, Requests mit `Authorization`-, `Proxy-Authorization`- oder `Cookie`-Header oder mit Zugangsdaten, `Cache-Control` mit `no-store`, `no-cache` oder `private` und Antworten mit `Set-Cookie`. Der Grund: Der Cache steht im HTML.'
+  - 'Daten ohne HttpClient (SDK, Promise): `TransferState` mit `makeStateKey<T>()`. Der Server ruft `set()`, der Browser `get()`. Nur JSON-Werte kommen unverändert an. `PendingTasks.run()` lässt den Server auf die Daten warten.'
+  - '`REQUEST`, `RESPONSE_INIT` und `REQUEST_CONTEXT` sind im Browser, beim Build und beim Prerendering `null`. Prüf das immer. Mit `RESPONSE_INIT` setzt der Server etwa Status 404.'
+  - 'Timer starten in `afterNextRender` und enden mit `DestroyRef.onDestroy()`. Mit Zone.js hält ein `setInterval` beim Start die App instabil (NG0506 nach 10 Sekunden), dort zusätzlich `runOutsideAngular`.'
+notes:
+  - point: 'Mit SSR läuft die App **zweimal**: erst auf dem Server in Node.js, dann im Browser, der das HTML übernimmt.'
+    explain: 'Konstruktor und Lifecycle-Hooks wie `ngOnInit` laufen auf beiden Seiten. Auf dem Server gibt es laut Guide kein `window`, kein `document`, kein `navigator` und kein `location`. Den Speicher des Besuchers (`localStorage`) gibt es dort auch nicht.'
+    code:
+      lang: text
+      code: |
+        Code                     Server   Browser
+        Konstruktor, ngOnInit    ja       ja
+        afterNextRender          nein     ja
+        (click)-Handler          nein     ja
+        HttpClient-GET (Start)   ja       aus dem Cache
+  - point: '`localStorage` im Konstruktor lässt das Server-Rendering scheitern. Browser-Code beim Start gehört in `afterNextRender`.'
+    explain: '`afterNextRender` läuft nur im Browser, einmal nach dem nächsten Rendern, auf dem Server wird er übersprungen. Server und Browser rendern so zuerst dasselbe HTML, danach setzt das Signal den gemerkten Stadtteil. Das passt zur Hydration.'
+    code:
+      lang: ts
+      code: |
+        stadtteil = signal<string | null>(null);
+
+        constructor() {
+          afterNextRender(() => {
+            this.stadtteil.set(
+              localStorage.getItem('stadtteil'));
+          });
+        }
+  - point: 'Event-Handler laufen nur im Browser. Dort ist `localStorage` sicher.'
+    explain: 'Auf dem Server klickt niemand. Code, der erst durch eine Aktion des Nutzers startet, braucht deshalb keine Prüfung der Plattform.'
+    code:
+      lang: ts
+      code: |
+        merken(s: string) {
+          localStorage.setItem('stadtteil', s);
+        }
+  - point: '`isPlatformBrowser` nie für `@if` im Template. Für ganze Services, die sich unterscheiden, gibt es eigene Provider je Plattform.'
+    explain: 'Mit `@if (isBrowser)` rendern Server und Browser unterschiedliches HTML. Das führt laut Guide zu Hydration-Fehlern und Layout-Sprüngen. Der Guide empfiehlt eigene Provider statt Abfragen zur Laufzeit: Komponenten injizieren eine abstrakte Klasse und wissen nicht, wo sie laufen.'
+    code:
+      lang: ts
+      code: |
+        export abstract class Tracking {
+          abstract seiteGesehen(pfad: string): void;
+        }
+        // app.config.ts
+        { provide: Tracking, useClass: BrowserTracking }
+        // app.config.server.ts
+        { provide: Tracking, useClass: ServerTracking }
+  - point: 'Der **Transfer Cache** von HttpClient legt Antworten des Servers ins HTML. Der Browser nutzt sie beim Start, statt neu zu laden.'
+    explain: 'Er gehört zu `provideClientHydration()` und ist dort standardmäßig an. Ohne ihn ginge jeder GET beim Start zweimal raus, einmal auf dem Server, einmal im Browser. Laut Guide nutzt HttpClient den Cache nicht mehr, sobald die App stabil ist.'
+    code:
+      lang: ts
+      code: |
+        // app.config.ts
+        providers: [provideClientHydration()],
+
+        // Server lädt, Browser nimmt Antwort aus HTML
+        termine = toSignal(
+          inject(TermineApi).liste(), { initialValue: [] });
+  - point: 'Standardmäßig speichert der Cache nur GET, HEAD und QUERY ohne Auth- oder Cookie-Header und ohne Zugangsdaten.'
+    explain: 'POST, Requests mit `Authorization`-, `Proxy-Authorization`- oder `Cookie`-Header, `Cache-Control` mit `no-store`, `no-cache` oder `private` und Antworten mit `Set-Cookie` bleiben draußen. Der Grund: Der Cache steht im HTML. Wird das HTML gecacht, sähen sonst andere Besucher persönliche Daten.'
+    code:
+      lang: text
+      code: |
+        GET /api/termine            im HTML
+        GET mit Authorization       lädt im Browser neu
+        POST /api/suche             lädt im Browser neu
+  - point: 'Relative URLs in HttpClient gehen auch auf dem Server. Ein direktes `fetch()` mit relativer URL nicht.'
+    explain: 'Auf dem Server macht Angular aus `/api/termine` eine absolute URL mit Protokoll, Host und Port der aktuellen Anfrage. Ein `fetch()` geht an HttpClient vorbei: Node kann die relative URL nicht auflösen, und einen Transfer Cache gibt es auch nicht.'
+    code:
+      lang: ts
+      code: |
+        // geht auf Server und Browser
+        this.http.get<Termin[]>('/api/termine');
+        // Server: Fehler, kein Cache
+        fetch('/api/termine');
+  - point: 'Daten ohne HttpClient übergibst du mit **TransferState**: Der Server ruft `set()`, der Browser `get()`.'
+    explain: '`makeStateKey<T>()` baut einen typisierten Schlüssel, der auf beiden Seiten gleich sein muss. Die Werte gehen als JSON ins HTML: Nur Strings, Zahlen, Booleans, `null` und einfache Objekte kommen unverändert an. `PendingTasks.run()` hält die App instabil, bis das Wetter da ist, so wartet der Server mit dem HTML.'
+    code:
+      lang: ts
+      code: |
+        const WETTER =
+          makeStateKey<Wetter | null>('wetter');
+
+        sdk = inject(WetterSdk);
+        state = inject(TransferState);
+        tasks = inject(PendingTasks);
+        wetter = signal(this.state.get(WETTER, null));
+
+        // im Konstruktor:
+        if (this.wetter()) return;  // Browser: schon da
+        this.tasks.run(async () => {
+          const w = await this.sdk.vorhersage('2027-06-21');
+          this.wetter.set(w);
+          this.state.set(WETTER, w);  // Server: ins HTML
+        });
+  - point: '`REQUEST` und `RESPONSE_INIT` sind im Browser, beim Build und beim Prerendering `null`. Prüf das immer.'
+    explain: '`REQUEST` ist die aktuelle Anfrage mit URL, Headern und Cookies. Über `RESPONSE_INIT` setzt der Server Status und Header der Antwort, etwa 404 für einen unbekannten Termin. Ohne die Prüfung wirft der Code im Browser.'
+    code:
+      lang: ts
+      code: |
+        const response = inject(RESPONSE_INIT);
+        if (response) {
+          response.status = 404; // nur beim SSR
+        }
+  - point: 'Timer startest du in `afterNextRender` und beendest sie mit `DestroyRef.onDestroy()`.'
+    explain: 'Im Konstruktor liefe das Intervall auch auf dem Server, wo niemand die Zahl sieht. Mit Zone.js zählt es als offene Aufgabe: Die App wird nie stabil, im Browser meldet Angular nach 10 Sekunden NG0506. Dort startest du es zusätzlich mit `runOutsideAngular`. Ohne `clearInterval` läuft es nach dem Verlassen der Seite weiter.'
+    code:
+      lang: ts
+      code: |
+        const destroyRef = inject(DestroyRef);
+        afterNextRender(() => {
+          const id = setInterval(
+            () => this.ladePlaetze(), 30_000);
+          destroyRef.onDestroy(() => clearInterval(id));
+        });
+  - point: 'Persönliche Daten gehören nicht in den Transfer Cache. Lass `includeRequestsWithAuthHeaders` weg.'
+    explain: 'Der Cache steht im HTML. Mit der Option landen auch Antworten auf Requests mit `Authorization`-Header dort. Cacht ein CDN das HTML, sehen andere Besucher fremde Daten. Laut Guide ist die Option nur sinnvoll, wenn der Auth-Header die Antwort nicht verändert. Dasselbe gilt für alles, was du mit `TransferState` ablegst.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Antworten mit Token landen im HTML
+        provideClientHydration(
+          withHttpTransferCacheOptions({
+            includeRequestsWithAuthHeaders: true,
+          }),
+        )
+        // richtig: Standard, ohne Option
+        provideClientHydration()
+terms:
+  - { term: 'SSR (Server-Side Rendering)', definition: 'Der Server führt die App aus und schickt fertiges HTML. Danach startet dieselbe App im Browser und übernimmt das HTML.' }
+  - { term: 'Transfer Cache', definition: 'Zwischenspeicher von HttpClient für SSR: Antworten des Servers stehen im HTML, der Browser nutzt sie beim Start statt neu zu laden. Teil von `provideClientHydration()`.' }
+  - { term: 'TransferState', definition: 'Schlüssel-Wert-Speicher, der Daten vom Server an den Browser übergibt. Die Werte gehen als JSON ins HTML. Schlüssel baust du mit `makeStateKey<T>()`.' }
+  - { term: 'Stabil (stable)', definition: 'Die App hat keine offene Arbeit mehr, etwa keine laufenden Requests und keine offenen Pending Tasks. Erst dann schickt der Server das HTML, und erst dann hydriert der Browser.' }
+  - { term: 'PLATFORM_ID', definition: 'Token, das sagt, auf welcher Plattform die App läuft. `isPlatformBrowser(inject(PLATFORM_ID))` liefert im Browser `true`.' }
+  - { term: 'REQUEST / RESPONSE_INIT', definition: 'Tokens für die aktuelle Anfrage (`Request`) und die Optionen der Antwort (`ResponseInit`). Nur beim Server-Rendering gesetzt, sonst `null`.' }
+  - { term: 'Hydration', definition: 'Der Browser übernimmt das HTML vom Server, statt es neu zu bauen. Dafür muss es zu dem passen, was die App im Browser rendern würde.' }
+related:
+  - angular/ssr-grundlagen
+  - angular/hydration
+  - angular/httpclient
+  - angular/render-hooks-cleanup
+  - angular/zone-zoneless
+  - angular/resource
+  - angular/provider-arten
+  - performance/csr-ssr-ssg
+interview:
+  - question: 'Ein Service liest im Konstruktor `localStorage`. Ohne SSR läuft alles, mit SSR nicht. Warum, und wie behebst du es?'
+    level: leicht
+    kind: Zusammenhang
+    short: |
+      Mit SSR läuft der Konstruktor zuerst auf dem Server in Node.js. Dort gibt es den Speicher des Besuchers nicht, also scheitert das Rendern. Ich verschiebe den Zugriff in `afterNextRender`. Das läuft nur im Browser, nach dem Rendern. Steckt der Zugriff in einem Klick-Handler, ist er ohnehin sicher.
+    detail: |
+      Laut SSR-Guide gibt es auf dem Server kein `window`, `document`, `navigator` oder `location`. Konstruktor und Lifecycle-Hooks laufen auf beiden Seiten, Render-Hooks werden auf dem Server übersprungen.
+
+      Wichtig für die Hydration: Server und Browser rendern zuerst dasselbe HTML. Den gelesenen Wert setzt erst `afterNextRender`, danach aktualisiert Angular die Ansicht.
+    pitfalls:
+      - 'Zu glauben, `ngOnInit` laufe nur im Browser. Nur Render-Hooks und Event-Handler tun das.'
+      - 'Den Fehler mit `typeof window` zu umgehen und dann im Template unterschiedliches HTML zu rendern.'
+  - question: 'afterNextRender, isPlatformBrowser oder eigene Provider: Wann nimmst du was?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      Startcode, der DOM oder Browser-APIs braucht, kommt in `afterNextRender`. Verhält sich ein ganzer Service je nach Plattform anders, etwa Tracking, schreibe ich zwei Klassen und registriere sie in `app.config.ts` und `app.config.server.ts`. `isPlatformBrowser` nehme ich nur für kleine Abfragen in Services, nie für `@if` im Template.
+    detail: |
+      Der SSR-Guide empfiehlt Provider je Plattform statt Abfragen zur Laufzeit. Die Komponenten injizieren eine abstrakte Klasse und kennen die Plattform nicht. Das ist leichter zu testen und hält Browser-Code aus dem Server-Lauf.
+
+      `isPlatformBrowser` ist stabil, aber im Template führt es zu anderem HTML auf Server und Browser. Laut Guide gibt das Hydration-Fehler und Layout-Sprünge.
+    pitfalls:
+      - '`@if (isBrowser)` für Inhalte zu nutzen, die man im Browser sofort sehen soll.'
+  - question: 'Was macht der Transfer Cache von HttpClient, und welche Requests speichert er standardmäßig nicht?'
+    level: mittel
+    kind: Definition
+    short: |
+      Der Server merkt sich die Antworten von HttpClient und schreibt sie ins HTML. Im Browser beantwortet HttpClient dieselben Requests beim Start aus diesem Speicher, ohne Netzwerk, bis die App stabil ist. Standardmäßig speichert er nur GET, HEAD und QUERY ohne `Authorization`-, `Proxy-Authorization`- oder `Cookie`-Header und ohne Zugangsdaten. Antworten mit `Cache-Control: no-store`, `no-cache` oder `private` oder mit `Set-Cookie` bleiben draußen.
+    detail: |
+      Er gehört zu `provideClientHydration()` und ist dort an. `withNoHttpTransferCache()` schaltet ihn ab, dann läuft jeder Request zweimal. `withHttpTransferCacheOptions()` ändert die Regeln, `transferCache: false` nimmt einen einzelnen Request aus.
+
+      Die strengen Regeln haben einen Grund: Der Inhalt steht im HTML, und HTML wird oft gecacht.
+    pitfalls:
+      - 'Zu glauben, der Cache gelte die ganze Sitzung. Nach dem Start geht jeder Request wieder ins Netz.'
+  - question: 'Was ist hier falsch? Die Seite „Meine Anmeldungen“ wird auf dem Server gerendert, das HTML liegt hinter einem CDN.'
+    level: schwer
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        provideClientHydration(
+          withHttpTransferCacheOptions({ includeRequestsWithAuthHeaders: true }),
+        )
+        // im Service:
+        this.http.get('/api/meine-anmeldungen', { headers: { Authorization: token } });
+    short: |
+      Mit der Option landen auch Antworten auf Requests mit `Authorization`-Header im HTML. Die Anmeldungen eines Nutzers stehen dann im Quelltext der Seite. Cacht das CDN dieses HTML, bekommen andere Besucher fremde Daten. Ich lasse die Option weg. Dann lädt der Browser diese Daten selbst, mit dem Token des Nutzers.
+    detail: |
+      Laut Guide ist `includeRequestsWithAuthHeaders` standardmäßig aus und nur sinnvoll, wenn der Auth-Header die Antwort nicht verändert. Für persönliche Daten ist das nie der Fall.
+
+      Dieselbe Gefahr gibt es bei `TransferState`: Alles, was du mit `set()` ablegst, steht im HTML.
+    pitfalls:
+      - 'Nur auf die Zahl der Requests zu schauen und den Inhalt des HTML zu vergessen.'
+  - question: 'Die Seite lädt Daten über ein Hersteller-SDK mit Promise, nicht über HttpClient. Wie verhinderst du, dass der Browser sie beim Start noch einmal lädt?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Der Transfer Cache gilt nur für HttpClient. Ich übergebe die Daten selbst mit `TransferState`: Schlüssel mit `makeStateKey<T>()`, der Server legt den Wert mit `set()` ab, der Browser liest ihn mit `get()` und lädt nur, wenn nichts da ist. Damit der Server auf das SDK wartet, starte ich den Aufruf mit `PendingTasks.run()`.
+    detail: |
+      Ohne `PendingTasks` weiß Angular nichts vom Promise, die App gilt zu früh als stabil, und das HTML geht ohne Daten raus.
+
+      Die Werte gehen als JSON ins HTML. Ein `Date` kommt als String an, Klasseninstanzen verlieren ihre Methoden. Für `resource()` gibt es seit v22 die Option `id`, die dasselbe erledigt.
+    pitfalls:
+      - 'Den Schlüssel auf Server und Browser verschieden zu benennen.'
+      - 'Persönliche Daten in `TransferState` zu legen.'
+exercises:
+  - title: 'Vorhersage: Wie viele Requests im Browser?'
+    task: |
+      Die Seite wird auf dem Server gerendert, `provideClientHydration()` ist aktiv. Beim Start laufen diese drei Requests. Welche gehen im Browser noch einmal ins Netz?
+    start:
+      lang: ts
+      code: |
+        // A
+        this.http.get<Termin[]>('/api/termine');
+        // B
+        this.http.get('/api/anmeldungen', { headers: { Authorization: token } });
+        // C
+        this.http.post('/api/suche', { stadtteil: 'Mitte' });
+    goal: 'Du nennst für A, B und C „aus dem Cache“ oder „neu“ und begründest es.'
+    hint: 'Welche Methoden speichert der Cache standardmäßig? Was gilt für Auth-Header?'
+    solution:
+      lang: text
+      code: |
+        A: aus dem Cache, kein Request im Browser
+        B: neu (Authorization-Header)
+        C: neu (POST nur mit includePostRequests)
+    explanation: |
+      Standardmäßig speichert der Transfer Cache nur GET, HEAD und QUERY ohne `Authorization`-, `Proxy-Authorization`- oder `Cookie`-Header. A erfüllt das. B hat einen Auth-Header und wird nicht ins HTML geschrieben. C ist ein POST, den der Cache nur mit `includePostRequests: true` speichert. Das ist gewollt: Alles im Cache steht für jeden lesbar im HTML.
+  - title: 'Fehler finden: Live-Plätze auf dem Server'
+    task: |
+      Die Komponente zeigt freie Plätze und lädt alle 30 Sekunden neu. Beim Server-Rendering gibt es einen Fehler, und nach dem Verlassen der Seite lädt sie weiter. Repariere sie.
+    start:
+      lang: ts
+      code: |
+        export class PlaetzeAnzeige {
+          frei = signal<number | null>(null);
+
+          constructor() {
+            const zuletzt = localStorage.getItem('frei');
+            this.frei.set(zuletzt ? Number(zuletzt) : null);
+            setInterval(() => this.ladePlaetze(), 30_000);
+          }
+        }
+    goal: 'Kein Browser-Code mehr im Server-Lauf, und das Intervall endet mit der Komponente.'
+    hint: 'Welcher Hook läuft nur im Browser? Wer räumt beim Zerstören auf?'
+    solution:
+      lang: ts
+      code: |
+        export class PlaetzeAnzeige {
+          frei = signal<number | null>(null);
+
+          constructor() {
+            const destroyRef = inject(DestroyRef);
+            afterNextRender(() => {
+              const zuletzt = localStorage.getItem('frei');
+              this.frei.set(zuletzt ? Number(zuletzt) : null);
+              const id = setInterval(() => this.ladePlaetze(), 30_000);
+              destroyRef.onDestroy(() => clearInterval(id));
+            });
+          }
+        }
+    explanation: |
+      Der Konstruktor läuft auch auf dem Server, dort fehlt `localStorage`. `afterNextRender` läuft nur im Browser, nach dem Rendern. Server und Browser rendern damit zuerst dasselbe HTML. `DestroyRef` holst du im Konstruktor, weil `inject()` dort im Injection Context läuft. `onDestroy` beendet das Intervall, wenn die Komponente zerstört wird. Mit Zone.js hält ein Intervall die App instabil, dort startest du es zusätzlich mit `runOutsideAngular`.
+  - title: 'Code vervollständigen: Wetter mit TransferState'
+    task: |
+      `WetterBox` lädt das Wetter über ein SDK mit Promise. Ergänze die Lücken so, dass der Server das Wetter lädt und ins HTML legt, der Browser es von dort übernimmt und nur lädt, wenn nichts da ist.
+    start:
+      lang: ts
+      code: |
+        const WETTER = makeStateKey<Wetter | null>('wetter');
+
+        export class WetterBox {
+          private sdk = inject(WetterSdk);
+          private state = inject(TransferState);
+          private tasks = inject(PendingTasks);
+          wetter = signal<Wetter | null>(/* ___ */);
+
+          constructor() {
+            if (this.wetter()) return;
+            this.tasks.run(async () => {
+              const w = await this.sdk.vorhersage('2027-06-21');
+              this.wetter.set(w);
+              // ___
+            });
+          }
+        }
+    goal: 'Der Browser startet mit dem Wert vom Server und ruft das SDK dann nicht auf.'
+    hint: '`TransferState` hat `get(key, defaultValue)` und `set(key, value)`.'
+    solution:
+      lang: ts
+      code: |
+        wetter = signal<Wetter | null>(this.state.get(WETTER, null));
+        // ...
+        this.state.set(WETTER, w);
+    explanation: |
+      Auf dem Server liefert `get()` noch den Standardwert `null`, also lädt er und legt das Ergebnis mit `set()` ab. Angular schreibt den Speicher als JSON ins HTML. Im Browser liefert `get()` diesen Wert, `if (this.wetter()) return;` überspringt das SDK. `PendingTasks.run()` sorgt dafür, dass der Server mit dem HTML wartet, bis das Wetter da ist.
+quiz:
+  - question: 'Welcher Code läuft beim Server-Rendering? (mehrere richtig)'
+    kind: Vorhersage
+    options:
+      - 'der Konstruktor der Komponente'
+      - '`ngOnInit`'
+      - 'ein Callback in `afterNextRender`'
+      - 'ein `(click)`-Handler'
+    answer: [0, 1]
+    explanation: |
+      Konstruktor und Lifecycle-Hooks laufen auf Server und Browser. Render-Hooks wie `afterNextRender` überspringt der Server laut Guide. Ein Klick-Handler läuft nie auf dem Server, weil dort niemand klickt.
+  - question: 'Welche Antwort legt der Transfer Cache standardmäßig ins HTML?'
+    options:
+      - '`GET /api/termine` ohne besondere Header'
+      - '`GET /api/profil` mit `Authorization`-Header'
+      - '`POST /api/suche`'
+      - '`GET /api/plaetze`, Antwort mit `Cache-Control: no-store`'
+    answer: 0
+    explanation: |
+      Standardmäßig speichert der Cache nur GET, HEAD und QUERY ohne Auth- oder Cookie-Header. POST braucht `includePostRequests`, Auth-Header `includeRequestsWithAuthHeaders`. `no-store` verbietet das Speichern ausdrücklich. Die strengen Regeln schützen, weil der Cache im HTML steht.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        export class Sprache {
+          private request = inject(REQUEST);
+          readonly sprache = this.request.headers.get('accept-language');
+        }
+    options:
+      - '`REQUEST` ist im Browser und beim Prerendering `null`, `headers` wirft dort einen Fehler.'
+      - '`REQUEST` gibt es nur in Interceptors.'
+      - 'Header-Namen müssen großgeschrieben sein.'
+      - '`inject()` geht nicht in Feldern.'
+    answer: 0
+    explanation: |
+      Laut API ist `REQUEST` beim Build, im Browser, beim Prerendering (SSG) und bei der Route-Extraktion in der Entwicklung `null`. Mindestens `this.request?.headers` ist nötig. Rendert die Seite etwas aus diesem Wert, sieht der Browser `null` und rendert anders. Den Wert übergibst du dann besser mit `TransferState`.
+  - question: 'Der Browser nutzt den Transfer Cache für alle GET-Requests, solange die Seite offen ist.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Laut Guide nutzt HttpClient den Cache im Browser nicht mehr, sobald die App stabil ist. Er ist für den Start gedacht. Ein späteres „Neu laden“ geht ins Netz.
+  - question: 'Eine App mit Zone.js startet im Konstruktor der Startseite `setInterval(..., 30_000)`. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Nichts Besonderes, Intervalle sind für Angular unsichtbar.'
+      - 'Die App wird nie stabil. Im Browser meldet Angular nach 10 Sekunden NG0506.'
+      - 'Angular bricht das Intervall beim Server-Rendering automatisch ab.'
+      - 'Der Compiler meldet einen Fehler.'
+    answer: 1
+    explanation: |
+      Mit Zone.js zählt ein Intervall als offene Aufgabe. Laut Fehlerseite meldet die Hydration NG0506, wenn die App nach 10 Sekunden nicht stabil ist. Abhilfe laut Fehlerseite: den Timer mit `runOutsideAngular` außerhalb der Zone starten. Zoneless sieht Angular das Intervall nicht, auf dem Server ist es trotzdem nutzlos.
+  - question: 'Der Server legt mit `TransferState` ein Objekt `{ datum: new Date() }` ab. Was liest der Browser?'
+    kind: Vorhersage
+    options:
+      - 'Ein Objekt mit einem `Date` in `datum`'
+      - 'Ein Objekt mit einem String in `datum`'
+      - '`null`, weil `Date` nicht erlaubt ist'
+      - 'Einen Fehler beim Lesen'
+    answer: 1
+    explanation: |
+      TransferState schreibt die Werte als JSON ins HTML. Laut API kommen nur Booleans, Zahlen, Strings, `null` und einfache Objekte unverändert an. `JSON.stringify` macht aus einem `Date` einen String, und `JSON.parse` macht daraus kein `Date` zurück.
+sources:
+  - { title: 'Angular: Server-side and hybrid rendering (browserfähiger Code, Tokens, HTTP-Cache)', url: 'https://angular.dev/guide/ssr' }
+  - { title: 'Angular: Hydration (Stabilität, Einschränkungen)', url: 'https://angular.dev/guide/hydration' }
+  - { title: 'Angular: NG0506 Application remains unstable', url: 'https://angular.dev/errors/NG0506' }
+  - { title: 'Angular: TransferState (API)', url: 'https://angular.dev/api/core/TransferState' }
+  - { title: 'Angular: makeStateKey (API)', url: 'https://angular.dev/api/core/makeStateKey' }
+  - { title: 'Angular: REQUEST (API)', url: 'https://angular.dev/api/core/REQUEST' }
+  - { title: 'Angular: RESPONSE_INIT (API)', url: 'https://angular.dev/api/core/RESPONSE_INIT' }
+  - { title: 'Angular: isPlatformBrowser (API)', url: 'https://angular.dev/api/common/isPlatformBrowser' }
+  - { title: 'Angular: withHttpTransferCacheOptions (API)', url: 'https://angular.dev/api/platform-browser/withHttpTransferCacheOptions' }
+  - { title: 'Angular: HttpTransferCacheOptions (API)', url: 'https://angular.dev/api/common/http/HttpTransferCacheOptions' }
+  - { title: 'Angular: HTTP_TRANSFER_CACHE_ORIGIN_MAP (API)', url: 'https://angular.dev/api/common/http/HTTP_TRANSFER_CACHE_ORIGIN_MAP' }
+  - { title: 'Angular-Quelltext 22.3.x: platform-server http.ts (relative URLs auf dem Server)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/platform-server/src/http.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: platform-browser hydration.ts (Transfer Cache standardmäßig an)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/platform-browser/src/hydration.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: core transfer_state.ts (Serialisierung)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/transfer_state.ts' }
+  - { title: 'Node.js: localStorage (Globals)', url: 'https://nodejs.org/api/globals.html#localstorage' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { WoLaeuftPlayground, TransferCachePlayground } from '@/components/react/demos/angular/SsrPraxisPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Mit Server-Rendering (SSR) läuft deine App **zweimal**: erst auf dem Server, der daraus HTML macht, dann im Browser, der dieselbe App startet und das HTML übernimmt. Wie du SSR einrichtest und Render Modes wählst, steht in [Angular SSR](/angular/ssr-grundlagen/). Hier geht es darum, Komponenten und Services so zu schreiben, dass sie auf **beiden** Seiten funktionieren.
+
+Das Beispiel ist die **Termine-Seite einer Smart-City-App**: Sie zeigt Stadtfeste und Märkte, merkt sich den Lieblings-Stadtteil und meldet live, wie viele Plätze frei sind. Erst stürzt sie auf dem Server ab, am Ende lädt sie jede Antwort nur einmal.
+
+**Wie ginge es ohne?** Ohne SSR läuft alles im Browser, `window`, `document` und `localStorage` sind immer da. Mit SSR läuft derselbe Code zuerst in Node.js. Dort gibt es laut SSR-Guide kein `window`, kein `document`, kein `navigator` und kein `location`.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 236" role="img" aria-labelledby="ngsp-flow-title">
+    <title id="ngsp-flow-title">{"Ein Code, zwei Läufe. 1: Auf dem Server in Node.js laufen Konstruktor, ngOnInit und HttpClient; es gibt kein window und nicht den Speicher des Besuchers. Der Server schickt HTML plus Transfer State. 2: Im Browser startet dieselbe App, Konstruktor und ngOnInit laufen noch einmal, der GET kommt aus dem Cache. 3: Nur im Browser laufen afterNextRender, Klicks und Timer."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="352" height="58" rx="8" fill="#fdf0d5" stroke="#a8380b" />
+      <text x="12" y="21" fontSize="11.5" fontWeight="700">{"1 Server (Node.js)"}</text>
+      <text x="12" y="37" fontSize="10.5">{"Konstruktor, ngOnInit, HttpClient-GET"}</text>
+      <text x="12" y="53" fontSize="10.5" fill="#a8380b">{"kein window, kein Speicher des Besuchers"}</text>
+
+      <path d="M60 62 L60 92" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngsp-a)" />
+      <text x="70" y="81" fontSize="10.5" fontWeight="700" fill="#4a3a55">{"HTML + Transfer State"}</text>
+
+      <rect x="4" y="94" width="352" height="58" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="12" y="111" fontSize="11.5" fontWeight="700">{"2 Browser: dieselbe App startet"}</text>
+      <text x="12" y="127" fontSize="10.5">{"Konstruktor, ngOnInit noch einmal"}</text>
+      <text x="12" y="143" fontSize="10.5" fill="#0e5c4b">{"GET aus dem Cache statt neu laden"}</text>
+
+      <path d="M60 152 L60 182" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngsp-a)" />
+      <text x="70" y="171" fontSize="10.5" fill="#4a3a55">{"zusätzlich nur im Browser"}</text>
+
+      <rect x="4" y="184" width="352" height="48" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="12" y="201" fontSize="11.5" fontWeight="700">{"3 Nur im Browser"}</text>
+      <text x="12" y="219" fontSize="10.5">{"afterNextRender, Klicks, Timer"}</text>
+    </g>
+    <defs>
+      <marker id="ngsp-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Alles, was beim Aufbau der Seite läuft, läuft zweimal.</figcaption>
+</figure>
+
+## Schritt 1: Die Seite stürzt auf dem Server ab
+
+Die Seite merkt sich den Lieblings-Stadtteil im `localStorage` und liest ihn beim Start (vereinfacht):
+
+<div className="code-num">
+
+```ts
+@Component({
+  selector: 'app-termine',
+  template: `<h1>Termine in {{ stadtteil() ?? 'allen Stadtteilen' }}</h1>`,
+})
+export class TermineSeite {
+  stadtteil = signal<string | null>(null);
+
+  constructor() {
+    // läuft auf dem Server UND im Browser
+    this.stadtteil.set(localStorage.getItem('stadtteil'));
+  }
+}
+```
+
+</div>
+
+- **Zeile 8:** Der Konstruktor läuft beim Server-Rendering genauso wie im Browser.
+- **Zeile 10:** Auf dem Server gibt es den Speicher des Besuchers nicht. Je nach Node-Version fehlt `localStorage` ganz, oder der Zugriff wirft einen Fehler. Und wo Node einen hat, teilen ihn sich laut Node-Doku alle Anfragen. **Folge:** Das Server-Rendering scheitert, obwohl die Seite im Browser allein lief.
+
+Die Lösung: Browser-Code kommt dorthin, wo er nur im Browser läuft.
+
+<div className="code-num">
+
+```ts
+export class TermineSeite {
+  stadtteil = signal<string | null>(null);
+
+  constructor() {
+    afterNextRender(() => {                       // neu
+      this.stadtteil.set(localStorage.getItem('stadtteil'));
+    });
+  }
+}
+```
+
+</div>
+
+- **Zeile 5:** `afterNextRender` läuft laut Guide nur im Browser, einmal nach dem nächsten Rendern. Der Server überspringt ihn. Status: **stabil**.
+- **Zeile 6:** Das Signal ändert sich, Angular zeigt „Termine in Mitte“. Server und Browser rendern zuerst dasselbe HTML („allen Stadtteilen“), erst danach kommt der Wert dazu. Genau das braucht die [Hydration](/angular/hydration/).
+
+Render-Hooks, ihre Phasen und das Aufräumen erklärt [Render-Hooks und Cleanup](/angular/render-hooks-cleanup/).
+
+## Schritt 2: Termine laden, aber nur einmal
+
+Die Termine kommen wie gewohnt über [HttpClient](/angular/httpclient/):
+
+<div className="code-num">
+
+```ts
+@Injectable({ providedIn: 'root' })
+export class TermineApi {
+  private http = inject(HttpClient);
+
+  liste() {
+    return this.http.get<Termin[]>('/api/termine');
+  }
+}
+
+// in TermineSeite
+termine = toSignal(inject(TermineApi).liste(), { initialValue: [] });
+```
+
+</div>
+
+- **Zeile 6:** Eine relative URL. Auf dem Server macht Angular daraus eine absolute URL mit Protokoll, Host und Port der aktuellen Anfrage (Quelltext `platform-server`, Stand 22.3).
+- **Zeile 11:** `toSignal()` abonniert auf dem Server **und** im Browser. Ohne Hilfe ginge der GET zweimal raus, und der Browser zeigte kurz wieder eine leere Liste.
+
+Die Hilfe heißt **Transfer Cache** (Zwischenspeicher für die Übergabe). Auf dem Server merkt sich HttpClient die Antwort, Angular schreibt sie ins HTML. Im Browser beantwortet HttpClient denselben GET aus diesem Speicher, ohne Request. Du musst dafür nichts tun: Der Cache gehört zu `provideClientHydration()` und ist dort standardmäßig an.
+
+```ts
+// app.config.ts
+providers: [provideClientHydration()],
+```
+
+<Stufe nr={2} />
+
+## Was wo läuft
+
+| Code | Server | Browser |
+|---|---|---|
+| Konstruktor, `ngOnInit` und andere Lifecycle-Hooks | ja | ja |
+| Template rendern | ja, zu HTML | ja, übernimmt das HTML (Hydration) |
+| `afterNextRender`, `afterEveryRender` | nein, übersprungen | ja |
+| Event-Handler wie `(click)` | nein, niemand klickt | ja |
+| HttpClient-GET beim Start | ja, Antwort in den Cache | aus dem Cache, bis die App stabil ist |
+
+Merksatz: Nur Render-Hooks und Ereignisse sind reiner Browser-Code. Alles andere muss auf beiden Seiten funktionieren.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <WoLaeuftPlayground />
+</div>
+
+## Der Weg der Daten
+
+Der Server rendert und wartet, bis die App **stabil** ist: keine laufenden Requests, keine offenen Aufgaben. Erst dann schreibt er HTML und Cache in die Antwort. `HttpClient` und der Router melden ihre Arbeit selbst. Ein Promise aus einem fremden SDK kennt Angular nicht, dafür gibt es [PendingTasks](/angular/zone-zoneless/#schritt-5-wann-ist-die-app-fertig-pendingtasks).
+
+Im Browser gilt der Cache nur beim Start. Laut Guide nutzt HttpClient ihn nicht mehr, sobald die App stabil ist. Ein späteres „Neu laden“ geht also ins Netz.
+
+Was der Cache standardmäßig speichert, regelt der SSR-Guide streng:
+
+- **Ja:** `GET`, `HEAD` und `QUERY` ohne `Authorization`-, `Proxy-Authorization`- oder `Cookie`-Header und ohne mitgeschickte Zugangsdaten (`withCredentials`).
+- **Nein:** `POST`, Requests oder Antworten mit `Cache-Control: no-store`, `no-cache` oder `private`, Antworten mit `Set-Cookie`.
+
+Der Grund: Der Cache steht **im HTML**. Wird das HTML gecacht, etwa von einem CDN, bekäme jeder Besucher dieselben Antworten.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TransferCachePlayground />
+</div>
+
+<Deeper title="Interna, Stand Angular 22.3">
+- Der Speicher heißt `TransferState`. Er steht als JSON in einem `<script>` mit der id `ng-state` (`APP_ID` plus `-state`, `ng` ist der Standard).
+- Beim Serialisieren ersetzt Angular `<` und `/` durch Unicode-Escapes. So kann der Text das Script-Tag nicht beenden.
+- `withNoHttpTransferCache()` schaltet den Cache ab. Laut Quelltext laufen Requests dann „effektiv zweimal“.
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 3: Browser-Code richtig abgrenzen
+
+Für Code, der nur im Browser laufen darf, gibt es drei Werkzeuge:
+
+| Merkmal | `afterNextRender` | `isPlatformBrowser` | Provider je Plattform |
+|---|---|---|---|
+| Gut für | Startcode mit DOM oder Browser-APIs | kleine Abfrage in einem Service | ganzer Service verhält sich anders |
+| Entscheidet | gar nicht, läuft nur im Browser | zur Laufzeit, bei jedem Aufruf | einmal beim Start, per DI |
+| Risiko | keins für die Hydration | mit `@if` im Template: anderes HTML, Hydration-Fehler | zwei Klassen pflegen |
+
+Der SSR-Guide empfiehlt für größere Unterschiede **eigene Provider** statt Abfragen zur Laufzeit. Die Termine-Seite meldet Seitenaufrufe an einen Analyse-Dienst, der nur im Browser funktioniert:
+
+<div className="code-num">
+
+```ts
+export abstract class Tracking {
+  abstract seiteGesehen(pfad: string): void;
+}
+
+// app.config.ts: im Browser an den Analyse-Dienst
+{ provide: Tracking, useClass: BrowserTracking }
+// app.config.server.ts: auf dem Server nur ins Log
+{ provide: Tracking, useClass: ServerTracking }
+```
+
+</div>
+
+- **Zeile 1:** Die abstrakte Klasse ist das Token. Komponenten injizieren `Tracking` und wissen nicht, wo sie laufen.
+- **Zeile 6 und 8:** Der Guide zeigt genau diese Aufteilung. Die Server-Konfiguration gilt nur beim Server-Rendering. Wie `useClass` funktioniert, steht in [Provider-Arten](/angular/provider-arten/).
+
+`isPlatformBrowser(inject(PLATFORM_ID))` (**stabil**) bleibt für kleine Fälle. Warum es im Template schadet, zeigt [SSR: isPlatformBrowser oder Render-Hook?](/angular/render-hooks-cleanup/#ssr-isplatformbrowser-oder-render-hook).
+
+## Schritt 4: Wetter vom SDK mit TransferState
+
+Neben jedem Termin steht die Wettervorhersage. Sie kommt aus dem SDK eines Wetterdienstes, als Promise, nicht über HttpClient. Der Transfer Cache hilft hier nicht. Den Speicher dahinter kannst du aber selbst nutzen:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>HttpClient, automatisch</span></p>
+
+```ts
+// Transfer Cache übergibt die Antwort
+this.http.get<Termin[]>('/api/termine');
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>TransferState, von Hand</span></p>
+
+```ts
+// Server: set(), Browser: get()
+const WETTER = makeStateKey<Wetter | null>('wetter');
+```
+
+</div>
+</div>
+
+Beide schreiben in denselben Speicher im HTML. Der Unterschied: HttpClient kennt Request und Antwort und erledigt alles selbst. Beim SDK sagst du, was übergeben wird und wann.
+
+<div className="code-num">
+
+```ts
+const WETTER = makeStateKey<Wetter | null>('wetter');
+
+export class WetterBox {
+  private sdk = inject(WetterSdk);
+  private state = inject(TransferState);
+  private tasks = inject(PendingTasks);
+  wetter = signal<Wetter | null>(this.state.get(WETTER, null));
+
+  constructor() {
+    if (this.wetter()) return;              // Browser: schon da
+    this.tasks.run(async () => {
+      const w = await this.sdk.vorhersage('2027-06-21');
+      this.wetter.set(w);
+      this.state.set(WETTER, w);            // Server: ins HTML
+    });
+  }
+}
+```
+
+</div>
+
+- **Zeile 1:** `makeStateKey` baut einen typisierten Schlüssel. Der Text muss auf Server und Browser gleich und in der App eindeutig sein. Status: **stabil**.
+- **Zeile 7:** Im Browser liefert `get()` den Wert aus dem HTML. Auf dem Server gibt es ihn noch nicht, dann gilt der Standardwert `null`. `TransferState` ist **stabil**.
+- **Zeile 11:** `run()` hält die App instabil, bis die Funktion fertig ist. So wartet der Server mit dem HTML auf das Wetter.
+- **Zeile 14:** `set()` legt den Wert ab, Angular schreibt ihn beim Serialisieren ins HTML.
+
+Die Werte gehen als **JSON** ins HTML. Laut API kommen nur Booleans, Zahlen, Strings, `null` und einfache Objekte unverändert an. Ein `Date` wird zum String. Für `resource()` erledigt seit v22 die Option `id` dasselbe, siehe [SSR: Daten vom Server übernehmen](/angular/resource/#ssr-daten-vom-server-übernehmen).
+
+## Schritt 5: Anfrage und Antwort lesen
+
+Ruft jemand einen Termin auf, den es nicht gibt, soll der Server Status 404 schicken statt 200. Dafür gibt es Tokens aus `@angular/core` (alle **stabil**):
+
+| Token | Inhalt | `null` wann? |
+|---|---|---|
+| `REQUEST` | die aktuelle Anfrage (`Request`): URL, Header, Cookies | beim Build, im Browser, beim Prerendering (SSG), bei der Route-Extraktion in der Entwicklung |
+| `RESPONSE_INIT` | Optionen der Antwort (`ResponseInit`): Status, Header | genauso |
+| `REQUEST_CONTEXT` | eigene Zusatzdaten, die dein Server an `handle()` übergibt | genauso |
+| `DOCUMENT` | das Dokument, auf dem Server Angulars eigenes | nie |
+
+<div className="code-num">
+
+```ts
+export class TerminNichtGefunden {
+  constructor() {
+    const response = inject(RESPONSE_INIT);
+    if (response) {
+      response.status = 404;   // nur beim Server-Rendering
+    }
+  }
+}
+```
+
+</div>
+
+- **Zeile 3:** Der Typ ist `ResponseInit | null`.
+- **Zeile 4:** Ohne diese Prüfung wirft der Code im Browser und beim Prerendering.
+- **Zeile 5:** Suchmaschinen sehen 404. Der Guide nennt genau das: Status und Header abhängig von der Anfrage setzen.
+
+Vorsicht beim Rendern von Werten aus `REQUEST`, etwa der Sprache aus `Accept-Language`: Im Browser ist der Token `null`, die App rendert dort anders als auf dem Server. Übergib solche Werte mit `TransferState`.
+
+## Schritt 6: Live-Plätze per Timer
+
+Die Seite soll alle 30 Sekunden die freien Plätze neu laden.
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="läuft auch auf dem Server und endet nie"
+  goodNote="nur im Browser, endet mit der Komponente"
+  bad={`constructor() {
+  setInterval(() => this.ladePlaetze(), 30_000);
+}`}
+  good={`constructor() {
+  const destroyRef = inject(DestroyRef);
+  afterNextRender(() => {
+    const id = setInterval(() => this.ladePlaetze(), 30_000);
+    destroyRef.onDestroy(() => clearInterval(id));
+  });
+}`}
+/>
+
+**Warum falsch:** Der Konstruktor läuft auch auf dem Server, wo niemand die Zahl sieht. Mit Zone.js (klassisch, seit v21 nicht mehr Standard) zählt ein Intervall als offene Aufgabe. **Folge:** Die App wird nie stabil, und im Browser meldet Angular nach 10 Sekunden **NG0506**. Zoneless sieht Angular das Intervall zwar nicht, aber ohne `clearInterval` läuft es nach dem Verlassen der Seite weiter. **Warum die Korrektur geht:** `afterNextRender` startet den Timer nur im Browser, `DestroyRef` beendet ihn mit der Komponente. Mit Zone.js startest du ihn zusätzlich mit `runOutsideAngular`, siehe [Zone.js und zoneless](/angular/zone-zoneless/#schritt-5-wann-ist-die-app-fertig-pendingtasks).
+
+## Typische Fehler
+
+### Persönliche Daten im HTML
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Antworten mit Token landen im HTML, auch fremde Anmeldungen"
+  goodNote="Standard: Requests mit Auth-Header bleiben draußen"
+  bad={`provideClientHydration(
+  withHttpTransferCacheOptions({ includeRequestsWithAuthHeaders: true }),
+)`}
+  good={`provideClientHydration()`}
+/>
+
+**Warum falsch:** „Meine Anmeldungen“ lädt mit `Authorization`-Header. Mit der Option steht die Antwort im HTML. **Folge:** Cacht ein CDN dieses HTML, sehen andere Besucher fremde Daten. **Richtig:** Option weglassen. Laut Guide ist sie nur sinnvoll, wenn der Auth-Header die Antwort nicht verändert. Dasselbe gilt für alles, was du per `TransferState` ablegst.
+
+### fetch() an HttpClient vorbei
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="Server: relative URL ohne Basis, kein Transfer Cache"
+  goodNote="HttpClient: absolute URL auf dem Server, Antwort im HTML"
+  bad={`liste() {
+  return fetch('/api/termine').then((r) => r.json());
+}`}
+  good={`liste() {
+  return this.http.get<Termin[]>('/api/termine');
+}`}
+/>
+
+**Warum falsch:** Node.js kann `/api/termine` ohne Basis-URL nicht auflösen, und Angular sieht den Request nicht. **Folge:** Der Server rendert ohne Termine, der Browser lädt sie danach. **Warum die Korrektur geht:** HttpClient ergänzt auf dem Server Protokoll, Host und Port und legt die Antwort in den Transfer Cache.
+
+<Stufe nr={4} />
+
+## Den Transfer Cache feinsteuern
+
+```ts
+provideClientHydration(
+  withHttpTransferCacheOptions({
+    includePostRequests: true,   // nur für lesende POSTs, z. B. GraphQL
+    filter: (req) => !req.url.includes('/api/plaetze'),
+  }),
+),
+// einzelner Request ohne Cache
+this.http.get('/api/plaetze', { transferCache: false });
+```
+
+- **Optionen** (`withHttpTransferCacheOptions`, **stabil**): `filter`, `includeHeaders` (standardmäßig keine Header der Antwort), `includePostRequests`, `includeRequestsWithAuthHeaders`, `includeRequestsWithCredentials`, `includeNonCacheableRequests`. Ohne Angabe gelten die strengen Regeln von oben.
+- **Andere Origin auf dem Server:** Ruft der Server die API intern unter einer anderen Adresse auf als der Browser, passen die Einträge nicht zusammen. `HTTP_TRANSFER_CACHE_ORIGIN_MAP` (**stabil**) ordnet sie zu. Der Token gehört nur in die Server-Konfiguration, im Browser wirft Angular sonst einen Fehler.
+- **Große Antworten:** Mit dem Standard-Backend `fetch` ist jede Antwort beim Server-Rendering auf 1 MB begrenzt, darüber kommt NG02825. `maxResponseBodySize` in `provideServerRendering` hebt die Grenze an. Laut Guide so klein wie möglich, denn mehr Speicher heißt mehr Angriffsfläche.

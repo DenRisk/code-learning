@@ -1,0 +1,874 @@
+---
+title: 'Authentifizierung, Tokens, XSRF und die Grenzen von Guards'
+navTitle: Authentifizierung
+topic: angular
+group: security
+summary: 'Anmelden in einer Angular-App, Schritt für Schritt an einem Kundenportal der Stadtwerke: Sitzung im HttpOnly-Cookie statt Token im localStorage, warum Cookies CSRF ermöglichen und wie der eingebaute XSRF-Schutz von HttpClient mit dem Server zusammenarbeitet, Guards nur für die Oberfläche, sauber abmelden, und wenn die API doch Tokens verlangt: Token im Speicher, Interceptor und ein gemeinsamer Refresh. OAuth und OIDC als Konzept. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Authentifizierung, HttpOnly, XSRF, CSRF, withXsrfConfiguration, Refresh-Token, BFF, Guards]
+cheatsheet:
+  - 'Interview: Authentifizierung fragt „Wer bist du?“, Autorisierung „Was darfst du?“. Beides entscheidet der Server bei jedem Request. Die Angular-App zeigt nur an, was der Server erlaubt.'
+  - 'Tokens nicht in `localStorage` oder `sessionStorage`: Jedes Skript der Seite kann sie lesen, auch eins aus einer XSS-Lücke. Besser: Sitzung im `HttpOnly`-Cookie, Tokens beim Server (BFF). Muss der Browser einen Token halten, dann nur im Speicher.'
+  - 'Interview: Cookies gehen automatisch mit, darum gibt es CSRF. HttpClient liest das Cookie `XSRF-TOKEN` und setzt den Header `X-XSRF-TOKEN`, aber nur bei ändernden Methoden an die eigene Origin, nicht bei GET und HEAD.'
+  - 'Der XSRF-Schutz ist nur die halbe Lösung: Der Server muss das lesbare Cookie setzen und bei jedem ändernden Request Header und Cookie vergleichen. Andere Namen per `withXsrfConfiguration({ cookieName, headerName })`.'
+  - 'Interview: Guards sind keine Sicherheit. Jeder kann den Code im Browser ändern oder die API direkt aufrufen. Der Server antwortet mit 401 (nicht angemeldet) oder 403 (keine Rechte).'
+  - 'Abmelden heißt: Sitzung am Server beenden, Nutzer und Token im Speicher leeren und alle Daten verwerfen, die an der Person hängen, auch wenn der Logout-Request scheitert.'
+  - 'Refresh bei 401: einen Refresh starten, den alle wartenden Requests teilen (`shareReplay(1)`), dann mit neuem Token wiederholen. Den Refresh-Request selbst nie in den Refresh schicken.'
+notes:
+  - point: '**Authentifizierung** klärt, wer jemand ist, **Autorisierung**, was die Person darf. Verbindlich prüft beides der Server.'
+    explain: 'Er prüft bei jedem Request. Die Angular-App kennt nur das Ergebnis, etwa Name und Rolle, und blendet damit Seiten und Knöpfe ein oder aus. Ohne Anmeldung antwortet der Server mit 401, ohne Rechte mit 403.'
+    code:
+      lang: text
+      code: |
+        401  nicht (mehr) angemeldet
+             → Nutzer leeren, zum Login
+        403  angemeldet, aber keine Rechte
+             → Hinweis zeigen, nicht abmelden
+  - point: 'Tokens gehören nicht in den `localStorage`: Jedes Skript der Seite kann ihn lesen, auch eins aus einer XSS-Lücke.'
+    explain: 'Ein eingeschleustes Skript schickt den Token an einen fremden Server, und der Angreifer arbeitet dort mit dem Konto weiter. `sessionStorage` ist nicht sicherer, er lebt nur kürzer. Ein Token in der URL ist noch schlechter, er landet in Verlauf und Logs.'
+    code:
+      lang: ts
+      code: |
+        // naiv: jedes Skript kann ihn lesen
+        tap(({ token }) =>
+          localStorage.setItem('token', token)),
+  - point: 'Besser hält der Browser die Sitzung in einem **`HttpOnly`-Cookie**. Die App merkt sich nur, wer angemeldet ist.'
+    explain: '`HttpOnly` versteckt das Cookie vor JavaScript, `Secure` schickt es nur über HTTPS, `SameSite` schränkt den Versand bei fremden Seiten ein. Bei derselben Origin hängt der Browser das Cookie selbst an. Liegt die API woanders, brauchst du `withCredentials: true` und CORS.'
+    code:
+      lang: ts
+      code: |
+        // Server: Set-Cookie: session=a3f9…;
+        //   Secure; HttpOnly; SameSite=Lax
+        readonly nutzer = signal<Nutzer | null>(null);
+        anmelden(zugang: Zugang) {
+          return this.http.post<void>('/api/login', zugang)
+            .pipe(
+              switchMap(() =>
+                this.http.get<Nutzer>('/api/me')),
+              tap((n) => this.nutzer.set(n)));
+        }
+  - point: 'Ein **BFF** (Backend for Frontend) hält die Tokens beim Server. Der Browser bekommt nur ein Cookie, das kein Skript lesen kann.'
+    explain: 'Der BFF prüft die Sitzung und spricht mit der Fach-API per `Authorization: Bearer …`. RFC 10017 nennt ihn das sicherste Muster für Browser-Apps. Ein `HttpOnly`-Cookie macht XSS nicht harmlos: Ein Skript kann weiter Requests mit der Sitzung schicken, das Geheimnis aber nicht mitnehmen.'
+    code:
+      lang: text
+      code: |
+        Browser   Cookie: session=… (HttpOnly)
+           ↓
+        BFF       prüft Sitzung, hält Tokens
+           ↓      Authorization: Bearer …
+        Fach-API  prüft Token und Rechte
+  - point: 'Ohne Einschränkung durch `SameSite` gehen Cookies mit, auch bei Requests, die eine fremde Seite auslöst. Das heißt **CSRF**, bei Angular XSRF.'
+    explain: '`SameSite=Lax` oder `Strict` ist die erste Schranke. Sie schützt aber nicht vor einer anderen Subdomain derselben Website, und manche Apps brauchen `SameSite=None`. Darum bringt HttpClient eine zweite Schranke mit.'
+    code:
+      lang: text
+      code: |
+        boese.example schickt ein Formular an
+        POST /api/zaehlerstaende des Portals
+        → Browser hängt session=… an
+  - point: 'HttpClient liest das Cookie `XSRF-TOKEN` und schickt den Wert im Header `X-XSRF-TOKEN` mit. Eine fremde Seite kann das nicht.'
+    explain: 'Cookies einer Website kann nur Code dieser Website lesen. Die fremde Seite löst den Request zwar aus, kann den Header aber nicht bauen. Darum muss das XSRF-Cookie lesbar sein, also ohne `HttpOnly`.'
+    code:
+      lang: text
+      code: |
+        Portal:  Cookie: session, XSRF-TOKEN=k9f2
+                 X-XSRF-TOKEN: k9f2   → 201
+        fremd:   Cookie: session, XSRF-TOKEN=k9f2
+                 kein Header          → 403
+  - point: 'Den Header gibt es nur bei ändernden Methoden an die eigene Origin, nicht bei GET und HEAD.'
+    explain: 'Bei einer absoluten URL an eine andere Origin, auch einer anderen Subdomain, bleibt der Request unverändert, damit das Token nicht an fremde Server geht. Fehlt das Cookie, geht der Request ohne Header raus. Einen selbst gesetzten Header überschreibt HttpClient nicht.'
+    code:
+      lang: ts
+      code: |
+        http.get('/api/zaehlerstaende');      // nein
+        http.post('/api/zaehlerstaende', s);  // ja
+        http.post(
+          'https://api.stadtwerke.example/z', s);
+        // nein: andere Origin
+  - point: 'Der XSRF-Schutz ist nur die halbe Lösung: Ohne Prüfung im Server ist er wirkungslos.'
+    explain: 'Der Server setzt `XSRF-TOKEN` beim Laden der Seite oder beim ersten GET, an die Sitzung gebunden. Bei jedem ändernden Request vergleicht er Header und Cookie. Andere Namen stellst du mit `withXsrfConfiguration` ein (**stabil**), `withNoXsrfProtection()` schaltet den Schutz ab.'
+    code:
+      lang: ts
+      code: |
+        provideHttpClient(
+          withXsrfConfiguration({
+            cookieName: 'PORTAL-XSRF',
+            headerName: 'X-PORTAL-XSRF',
+          }),
+        ),
+  - point: '**Guards sind keine Sicherheit.** Sie ersparen nur einen Klick ins Leere.'
+    explain: 'Der Code läuft im Browser der Person, sie kann ihn ändern oder die API direkt aufrufen. Nach einem Reload ist das Signal leer, das Cookie aber noch da, darum fragt der Guard erst `GET /api/me`. `inject()` steht vor dem `await`.'
+    code:
+      lang: ts
+      code: |
+        export const kundeGuard: CanActivateFn =
+          async () => {
+            const auth = inject(AuthService);
+            const router = inject(Router);
+            await auth.ladeNutzer(); // GET /api/me
+            return auth.angemeldet()
+              || router.parseUrl('/login');
+          };
+  - point: 'Abmelden mit `finalize`: Der Browser räumt auch auf, wenn der Logout-Request scheitert.'
+    explain: '`tap` liefe nur bei Erfolg, ohne Netz bliebe die Person angemeldet. Alles, was an der Person hängt, muss weg. Eine `httpResource()`, deren Request-Funktion ohne Nutzer `undefined` liefert, verwirft ihren Wert von selbst.'
+    code:
+      lang: ts
+      code: |
+        abmelden() {
+          return this.http.post<void>('/api/logout', null)
+            .pipe(finalize(() => this.sitzungBeenden()));
+        }
+        sitzungBeenden() {
+          this.nutzer.set(null);
+          this.router.navigate(['/login']);
+        }
+  - point: 'Verlangt die API Tokens, hält die App einen kurzlebigen Access-Token **nur im Speicher**.'
+    explain: 'Nach einem Reload ist er weg, ein Refresh holt den nächsten. Ein Interceptor hängt ihn an. Fremde Adressen und `/api/auth/` (Login, Refresh, Logout) bekommen keinen Token.'
+    code:
+      lang: ts
+      code: |
+        readonly token = signal<string | null>(null);
+
+        // im authInterceptor
+        if (!req.url.startsWith('/api/')
+          || req.url.startsWith('/api/auth/')) {
+          return next(req);
+        }
+        return next(mitToken(req, auth.token()));
+  - point: 'Bei 401 startet **ein** Refresh, den alle wartenden Requests teilen. Danach wiederholt jeder sich mit neuem Token.'
+    explain: 'Rotiert der Server Refresh-Tokens, scheitern parallele Refreshs, und die Person fliegt raus. `shareReplay(1)` teilt den einen Request. Läuft der Refresh-Request selbst durch die 401-Logik, entsteht eine Endlosschleife.'
+    code:
+      lang: ts
+      code: |
+        this.laufend ??= this.http
+          .post<{ token: string }>(
+            '/api/auth/refresh', null)
+          .pipe(
+            map((r) => r.token),
+            tap((t) => this.token.set(t)),
+            finalize(() => (this.laufend = null)),
+            shareReplay(1),
+          );
+terms:
+  - { term: 'Authentifizierung', definition: 'Prüfen, wer jemand ist, etwa per Passwort oder über einen Identity Provider. Ergebnis ist eine Sitzung oder ein Token.' }
+  - { term: 'Autorisierung', definition: 'Prüfen, was eine angemeldete Person darf, etwa Zählerstände nur des eigenen Vertrags ändern. Passiert bei jedem Request auf dem Server.' }
+  - { term: 'HttpOnly-Cookie', definition: 'Cookie, das JavaScript nicht lesen kann. Der Browser schickt es nur an den Server. Gut für Sitzungs-IDs.' }
+  - { term: 'CSRF / XSRF', definition: 'Cross-Site Request Forgery: Eine fremde Seite löst einen Request an deine App aus, und der Browser hängt dein Cookie an. Angular schreibt XSRF.' }
+  - { term: 'XSRF-Token', definition: 'Zufallswert, den der Server in ein lesbares Cookie legt. Die App schickt ihn als Header zurück. Eine fremde Seite kann das Cookie nicht lesen und den Header nicht setzen.' }
+  - { term: 'Access-Token / Refresh-Token', definition: 'Ein Access-Token berechtigt kurz für API-Aufrufe (meist im Header `Authorization: Bearer …`). Mit einem Refresh-Token holt man einen neuen Access-Token, ohne neu anzumelden.' }
+  - { term: 'BFF (Backend for Frontend)', definition: 'Ein Server nur für deine Oberfläche. Er führt den Login durch, hält die Tokens und spricht mit dem Browser nur über ein Sitzungs-Cookie.' }
+related:
+  - angular/interceptors
+  - angular/guards-resolver
+  - angular/httpclient
+  - angular/state-strategie
+  - angular/angular-security
+  - angular/directives
+  - javascript/browser-storage
+  - javascript/dom-manipulation
+interview:
+  - question: 'Was ist der Unterschied zwischen Authentifizierung und Autorisierung, und wo prüft eine Angular-App das?'
+    level: leicht
+    kind: Definition
+    short: |
+      Authentifizierung klärt, wer jemand ist, Autorisierung, was diese Person darf. Verbindlich prüft beides der Server, bei jedem Request. Die Angular-App kennt nur das Ergebnis, etwa `nutzer()` mit Rolle, und blendet damit Seiten und Knöpfe ein oder aus. Das ist Bedienkomfort, keine Sicherheit.
+    detail: |
+      Der Code der App läuft im Browser der Person. Sie kann ihn in den DevTools ändern oder die API direkt aufrufen. Darum antwortet der Server ohne Anmeldung mit 401 und ohne Rechte mit 403. Die angular.dev-Doku zu Guards sagt ausdrücklich, dass man sich nie allein auf Guards im Client verlassen soll.
+    pitfalls:
+      - 'Einen Guard oder eine `*appHasRole`-Direktive für Zugriffsschutz zu halten.'
+  - question: 'Wie funktioniert der eingebaute XSRF-Schutz von HttpClient, und was muss der Server dafür tun?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Der Server legt einen Zufallswert in ein lesbares Cookie `XSRF-TOKEN`. HttpClient liest es bei ändernden Requests an die eigene Origin und schickt den Wert im Header `X-XSRF-TOKEN` mit. Der Server vergleicht Header und Cookie und lehnt ab, wenn eins fehlt oder sie nicht passen. Eine fremde Seite kann das Cookie nicht lesen und darum den Header nicht setzen.
+    detail: |
+      Angular erledigt nur die Hälfte im Client. Der Server muss das Cookie beim Laden der Seite oder beim ersten GET setzen und es an die Sitzung binden, laut Guide etwa als Digest des Session-Cookies mit Salt. GET und HEAD bekommen keinen Header, ebenso Requests an absolute URLs einer anderen Origin. Gibt es kein Cookie, geht der Request ohne Header raus. Namen ändert man mit `withXsrfConfiguration`, abschalten geht mit `withNoXsrfProtection()`.
+    pitfalls:
+      - 'Zu glauben, Angular schütze allein. Ohne Prüfung im Server ist der Header wirkungslos.'
+      - 'Das XSRF-Cookie `HttpOnly` zu setzen. Dann kann HttpClient es nicht lesen.'
+  - question: 'Was ist hier falsch? Der Server meldet 403, XSRF-Token fehlt.'
+    level: mittel
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        // Portal läuft auf https://portal.stadtwerke.example
+        melden(stand: Zaehlerstand) {
+          return this.http.post(
+            'https://api.stadtwerke.example/zaehlerstaende', stand);
+        }
+    short: |
+      Die URL zeigt auf eine andere Origin. HttpClient setzt den XSRF-Header nur für relative URLs und die eigene Origin, damit das Token nie an fremde Server geht. Außerdem schickt der Browser ohne `withCredentials: true` keine Cookies an eine andere Origin. Am einfachsten liegt die API unter derselben Origin, etwa hinter einem Reverse Proxy unter `/api/`.
+    detail: |
+      Im Quelltext von 22.3 vergleicht der Interceptor die Origin der Seite mit der Origin der Request-URL. Weichen sie ab, reicht er den Request unverändert weiter. Eine andere Subdomain ist eine andere Origin.
+    pitfalls:
+      - 'Den Fehler im Backend zu suchen, obwohl der Header gar nicht gesendet wird.'
+  - question: 'Wo speicherst du in einer Angular-SPA die Anmeldung, und warum?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Am liebsten gar keinen Token im Browser: Ein BFF macht den Login, hält die Tokens und gibt dem Browser nur ein `HttpOnly`-Cookie mit `Secure` und `SameSite`. Dann brauche ich XSRF-Schutz, den HttpClient mitbringt. Muss der Browser einen Access-Token halten, dann kurzlebig und nur im Speicher, etwa in einem Signal, nie im `localStorage`.
+    detail: |
+      `localStorage` kann jedes Skript der Seite lesen, ein XSS-Angreifer kann den Token also stehlen und woanders benutzen. Ein `HttpOnly`-Cookie verhindert XSS nicht, aber den Diebstahl des Geheimnisses. Die IETF-Empfehlung für Browser-Apps (RFC 10017) beschreibt BFF als sicherstes Muster und empfiehlt es für Anwendungen mit persönlichen Daten. Ein Token im Speicher ist nach einem Reload weg, darum braucht es einen Refresh oder `GET /api/me` beim Start.
+    pitfalls:
+      - 'Zu glauben, `sessionStorage` sei sicherer. Er lebt nur kürzer.'
+      - 'Zu glauben, ein `HttpOnly`-Cookie mache XSS harmlos. Ein eingeschleustes Skript kann trotzdem Requests mit der Sitzung schicken.'
+  - question: 'Drei Requests bekommen gleichzeitig 401, weil der Access-Token abgelaufen ist. Was soll passieren?'
+    level: schwer
+    kind: Codeanalyse
+    short: |
+      Genau ein Refresh. Der erste 401 startet ihn, die anderen hängen sich an dasselbe Observable, im Service etwa mit `this.laufend ??= …pipe(shareReplay(1))`. Kommt der neue Token, wiederholt jeder Request sich selbst mit `next(klon)`. Scheitert der Refresh, wird einmal abgemeldet, und alle drei bekommen den Fehler.
+    detail: |
+      Ohne Teilen schickt jeder Request seinen eigenen Refresh. Rotiert der Server Refresh-Tokens, ist nach dem ersten Refresh der alte ungültig, und die anderen scheitern. Die Nutzerin wird abgemeldet, obwohl der Refresh geklappt hat. Der Refresh-Request darf außerdem nicht selbst durch die 401-Logik laufen, sonst entsteht eine Schleife. Das ist ein gängiger Aufbau, keine fertige Angular-API.
+    pitfalls:
+      - '`inject()` im `catchError` aufzurufen. Dort gibt es keinen Injection Context mehr.'
+exercises:
+  - title: 'Vorhersage: Bekommt der Request den XSRF-Header?'
+    task: |
+      Das Portal läuft auf `https://portal.stadtwerke.example`, das Cookie `XSRF-TOKEN` ist gesetzt. Welche dieser Requests bekommen den Header `X-XSRF-TOKEN`?
+    start:
+      lang: ts
+      code: |
+        http.get('/api/zaehlerstaende');                         // A
+        http.post('/api/zaehlerstaende', stand);                 // B
+        http.delete('https://portal.stadtwerke.example/api/zaehlerstaende/7'); // C
+        http.post('https://api.stadtwerke.example/zaehlerstaende', stand);     // D
+    goal: 'Du nennst für jede Zeile ja oder nein mit Grund.'
+    hint: 'Zwei Fragen pro Zeile: Ändert die Methode etwas? Ist es dieselbe Origin?'
+    solution:
+      lang: text
+      code: |
+        A  nein  GET ändert nichts
+        B  ja    POST, relative URL = eigene Origin
+        C  ja    DELETE, absolute URL, aber eigene Origin
+        D  nein  andere Origin (Subdomain api.)
+    explanation: |
+      HttpClient überspringt GET und HEAD. Bei allen anderen Methoden vergleicht er die Origin der URL mit der Origin der Seite. Eine relative URL gehört immer zur eigenen Origin, eine absolute nur, wenn Schema, Host und Port gleich sind. Darum bekommt C den Header, D nicht.
+  - title: 'Fehler finden: Der Refresh hört nicht auf'
+    task: |
+      Läuft die Sitzung ganz ab, schickt die App endlos `POST /api/auth/refresh`. Finde den Fehler und korrigiere den Interceptor.
+    start:
+      lang: ts
+      code: |
+        export const authInterceptor: HttpInterceptorFn = (req, next) => {
+          const auth = inject(AuthService);
+          if (!req.url.startsWith('/api/')) return next(req);
+          return next(mitToken(req, auth.token())).pipe(
+            catchError((err: unknown) => {
+              if (err instanceof HttpErrorResponse && err.status === 401) {
+                return auth.erneuern().pipe(
+                  switchMap((t) => next(mitToken(req, t))));
+              }
+              return throwError(() => err);
+            }),
+          );
+        };
+    goal: 'Ein 401 des Refresh-Requests endet mit Abmelden statt mit einem neuen Refresh.'
+    hint: 'Über welchen Weg schickt `auth.erneuern()` seinen eigenen Request?'
+    solution:
+      lang: ts
+      code: |
+        export const authInterceptor: HttpInterceptorFn = (req, next) => {
+          const auth = inject(AuthService);
+          if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth/')) {
+            return next(req); // Login, Refresh, Logout: kein Token, kein Refresh
+          }
+          return next(mitToken(req, auth.token())).pipe(
+            catchError((err: unknown) => {
+              if (err instanceof HttpErrorResponse && err.status === 401) {
+                return auth.erneuern().pipe(
+                  switchMap((t) => next(mitToken(req, t))));
+              }
+              return throwError(() => err);
+            }),
+          );
+        };
+    explanation: |
+      `erneuern()` nutzt `HttpClient`, sein Request läuft also auch durch diesen Interceptor. Antwortet der Server mit 401, startet der Interceptor einen neuen Refresh, der wieder 401 bekommt. Nimmt man `/api/auth/` aus, landet der 401 des Refresh im `catchError` von `erneuern()`. Dort wird abgemeldet. Statt der URL-Prüfung ginge auch ein `HttpContextToken`.
+  - title: 'Bauen: Ein Refresh für alle'
+    task: |
+      Ergänze `erneuern()` so, dass gleichzeitige Aufrufe genau einen Refresh-Request teilen. Nach dem Ende soll der nächste Aufruf wieder einen neuen Request starten.
+    start:
+      lang: ts
+      code: |
+        private laufend: Observable<string> | null = null;
+
+        erneuern(): Observable<string> {
+          // ___
+          return this.http.post<{ token: string }>('/api/auth/refresh', null).pipe(
+            map((r) => r.token),
+            tap((t) => this.token.set(t)),
+          );
+        }
+    goal: 'Drei Aufrufe nacheinander, während der Request läuft: ein Request, drei Mal derselbe Token.'
+    hint: 'Ein kaltes Observable startet pro Abo einen Request. Welcher Operator teilt ein Abo und spielt den letzten Wert nach?'
+    solution:
+      lang: ts
+      code: |
+        erneuern(): Observable<string> {
+          this.laufend ??= this.http
+            .post<{ token: string }>('/api/auth/refresh', null)
+            .pipe(
+              map((r) => r.token),
+              tap((t) => this.token.set(t)),
+              finalize(() => (this.laufend = null)),
+              shareReplay(1),
+            );
+          return this.laufend;
+        }
+    explanation: |
+      `??=` baut das Observable nur, wenn gerade keins läuft. `shareReplay(1)` sorgt dafür, dass alle Abonnenten an einem einzigen Request hängen und den Token auch bekommen, wenn sie spät kommen. `finalize` steht vor `shareReplay` und läuft, wenn der Request fertig ist oder scheitert. Dann startet der nächste Aufruf wieder frisch.
+quiz:
+  - question: 'Das Portal ruft `POST /api/zaehlerstaende` auf, aber das Cookie `XSRF-TOKEN` fehlt. Was macht HttpClient?'
+    kind: Vorhersage
+    options:
+      - 'Er wirft einen Fehler, bevor der Request rausgeht.'
+      - 'Er schickt den Request ohne Header `X-XSRF-TOKEN`.'
+      - 'Er holt das Cookie mit einem GET nach.'
+      - 'Er setzt einen leeren Header.'
+    answer: 1
+    explanation: |
+      Ohne Token fügt der Interceptor keinen Header hinzu, der Request geht unverändert raus. Ein Server mit XSRF-Prüfung lehnt ihn dann ab. Darum muss der Server das Cookie beim Laden der Seite oder beim ersten GET setzen. Von selbst holt Angular nichts nach.
+  - question: 'Welche Requests bekommen standardmäßig den Header `X-XSRF-TOKEN`, wenn das Cookie da ist? (mehrere richtig)'
+    options:
+      - '`PUT /api/vertrag`'
+      - '`GET /api/rechnungen`'
+      - '`DELETE /api/zaehlerstaende/7`'
+      - '`POST` an eine andere Origin'
+    answer: [0, 2]
+    explanation: |
+      Der Header geht nur bei ändernden Methoden an die eigene Origin mit. GET und HEAD ändern laut Guide nichts und brauchen keinen CSRF-Schutz. Bei einer anderen Origin lässt HttpClient den Request unverändert, damit das Token nicht an fremde Server geht.
+  - question: 'Ein `canActivate`-Guard schützt `/verwaltung`. Damit sind die Daten unter `/api/verwaltung` geschützt.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Der Guard entscheidet nur, ob der Router die Seite anzeigt. Wer die API direkt aufruft oder den Code im Browser ändert, umgeht ihn. Der Server muss jeden Request prüfen und mit 401 oder 403 antworten.
+  - question: 'Was verhindert ein `HttpOnly`-Cookie für die Sitzung?'
+    options:
+      - 'Dass ein eingeschleustes Skript die Sitzungs-ID liest und an einen fremden Server schickt.'
+      - 'Jede Art von XSS.'
+      - 'Dass eine fremde Seite Requests mit dem Cookie auslöst.'
+      - 'Dass das Cookie über HTTP statt HTTPS geht.'
+    answer: 0
+    explanation: |
+      `HttpOnly` macht das Cookie für JavaScript unsichtbar. Ein Skript aus einer XSS-Lücke kann aber weiter Requests mit der Sitzung schicken, XSS bleibt also gefährlich. Gegen Requests fremder Seiten helfen `SameSite` und das XSRF-Token, gegen HTTP das Attribut `Secure`.
+  - question: 'Warum endet diese App in einer Endlosschleife, wenn die Sitzung abgelaufen ist?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        // authInterceptor für alle Requests unter /api/
+        if (err.status === 401) {
+          return auth.erneuern().pipe(          // POST /api/auth/refresh
+            switchMap((t) => next(mitToken(req, t))));
+        }
+    options:
+      - '`switchMap` wiederholt den Request endlos.'
+      - 'Der Refresh-Request läuft selbst durch den Interceptor und löst bei 401 einen neuen Refresh aus.'
+      - '`erneuern()` gibt ein heißes Observable zurück.'
+      - 'Der Header `Authorization` wird nicht geklont.'
+    answer: 1
+    explanation: |
+      `erneuern()` nutzt `HttpClient`, also läuft auch der Refresh durch den Interceptor. Bekommt er 401, startet der nächste Refresh. Lösung: `/api/auth/` im Interceptor ausnehmen oder den Request mit einem `HttpContextToken` markieren.
+  - question: 'Die Kundin ist angemeldet (Sitzung im `HttpOnly`-Cookie) und lädt die Seite neu. Was liefert `auth.nutzer()` direkt nach dem Start?'
+    kind: Vorhersage
+    options:
+      - 'Den Nutzer, Angular liest ihn aus dem Cookie.'
+      - '`null`, bis die App `GET /api/me` geschickt und die Antwort gespeichert hat.'
+      - 'Einen Fehler, weil das Signal keinen Startwert hat.'
+      - 'Den Nutzer aus dem `localStorage`.'
+    answer: 1
+    explanation: |
+      Signale leben nur im Speicher, nach einem Reload sind sie leer. JavaScript kann das `HttpOnly`-Cookie nicht lesen. Der Browser schickt es aber mit `GET /api/me` mit, und der Server antwortet mit dem Nutzer. Darum wartet der Guard auf `ladeNutzer()`.
+sources:
+  - { title: 'Angular: Security, XSRF-Schutz in HttpClient', url: 'https://angular.dev/best-practices/security' }
+  - { title: 'Angular: withXsrfConfiguration (API)', url: 'https://angular.dev/api/common/http/withXsrfConfiguration' }
+  - { title: 'Angular: withNoXsrfProtection (API)', url: 'https://angular.dev/api/common/http/withNoXsrfProtection' }
+  - { title: 'Angular: HttpXsrfTokenExtractor (API)', url: 'https://angular.dev/api/common/http/HttpXsrfTokenExtractor' }
+  - { title: 'Angular: HttpClientXsrfModule (API, deprecated)', url: 'https://angular.dev/api/common/http/HttpClientXsrfModule' }
+  - { title: 'Angular: Route Guards (Hinweis zu Zugriffsschutz)', url: 'https://angular.dev/guide/routing/route-guards' }
+  - { title: 'Angular-Quelltext 22.3.x: xsrf.ts (Methoden, Origin-Vergleich, Standardnamen)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/common/http/src/xsrf.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: provider.ts (withXsrfConfiguration, withNoXsrfProtection)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/common/http/src/provider.ts' }
+  - { title: 'IETF: OAuth 2.0 for Browser-Based Applications (RFC 10017)', url: 'https://www.rfc-editor.org/rfc/rfc10017.html' }
+  - { title: 'OWASP: Cross-Site Request Forgery Prevention Cheat Sheet', url: 'https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html' }
+  - { title: 'MDN: Set-Cookie (HttpOnly, Secure, SameSite)', url: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { XsrfPlayground, RefreshPlayground } from '@/components/react/demos/angular/AuthPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Eine App mit Konto muss bei jedem Request beweisen, wer gerade klickt. **Authentifizierung** (authentication) klärt, wer jemand ist. **Autorisierung** (authorization) klärt, was diese Person darf. Verbindlich prüft beides der Server. Die Angular-App muss den Beweis sicher aufbewahren, mitschicken und am Ende wegwerfen.
+
+Das Beispiel dieser Lektion ist das **Kundenportal der Stadtwerke**: Kundinnen melden Zählerstände und sehen ihre Rechnungen, Mitarbeiter haben einen Bereich `/verwaltung`. Erst meldet sich jemand an, am Ende erneuert die App sogar Tokens im Hintergrund.
+
+## Wie ginge es ohne?
+
+Der naheliegende Weg: Der Server gibt beim Login einen Token zurück, die App legt ihn in den `localStorage` und hängt ihn an jeden Request.
+
+```ts
+anmelden(zugang: Zugang) {
+  return this.http.post<{ token: string }>('/api/login', zugang).pipe(
+    tap(({ token }) => localStorage.setItem('token', token)), // jedes Skript kann ihn lesen
+  );
+}
+```
+
+Das funktioniert, hat aber einen Haken: Den `localStorage` kann **jedes** Skript der Seite lesen, auch eins aus einer XSS-Lücke. Es schickt den Token an einen fremden Server, und der Angreifer arbeitet dort mit deinem Konto weiter. Die Details stehen in [Browser-Speicher](/javascript/browser-storage/#sicherheit-was-nicht-in-den-speicher-gehört). Ein Token in der URL ist noch schlechter, denn er landet in Verlauf und Logs.
+
+## Schritt 1: Anmelden mit einem Sitzungs-Cookie
+
+Besser hält der Browser ein Geheimnis, das JavaScript gar nicht sehen kann. Der Server antwortet auf den Login mit einem Cookie:
+
+```text
+POST /api/login   →   204 No Content
+Set-Cookie: session=a3f9…; Path=/; Secure; HttpOnly; SameSite=Lax
+```
+
+`HttpOnly` versteckt das Cookie vor JavaScript, `Secure` schickt es nur über HTTPS, `SameSite` schränkt den Versand bei fremden Seiten ein. Die App merkt sich nur, **wer** angemeldet ist:
+
+<div className="code-num">
+
+```ts
+export interface Nutzer { name: string; rolle: 'kunde' | 'mitarbeiter' }
+
+@Injectable({ providedIn: 'root' })
+export class AuthService {
+  private http = inject(HttpClient);
+  readonly nutzer = signal<Nutzer | null>(null);
+  readonly angemeldet = computed(() => this.nutzer() !== null);
+
+  anmelden(zugang: { email: string; passwort: string }) {
+    return this.http.post<void>('/api/login', zugang).pipe(
+      switchMap(() => this.http.get<Nutzer>('/api/me')),
+      tap((n) => this.nutzer.set(n)),
+    );
+  }
+}
+```
+
+</div>
+
+- **Zeile 6:** Im Signal steht nur Anzeigewissen: Name und Rolle. Kein Geheimnis, das ein Angreifer stehlen könnte.
+- **Zeile 10:** Die Antwort setzt das Cookie. Angular sieht es nie, der Browser verwaltet es.
+- **Zeile 11:** Bei `/api/me` hängt der Browser das Cookie von selbst an, weil die API unter derselben Origin liegt. Liegt sie woanders, brauchst du `withCredentials: true`, und der Server muss es per CORS erlauben.
+
+Im Vergleich zum Token aus [Interceptors](/angular/interceptors/):
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Token im Header</span></p>
+
+```ts
+// Interceptor hängt ihn an
+req.clone({
+  setHeaders: { Authorization: `Bearer ${t}` },
+});
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>Sitzung im Cookie</span></p>
+
+```ts
+// nichts zu tun: der Browser
+// schickt session=… von selbst
+this.http.get<Nutzer>('/api/me');
+```
+
+</div>
+</div>
+
+Beide beweisen dem Server, wer fragt. Der Token muss in JavaScript liegen, damit ein Interceptor ihn anhängen kann. Das Cookie hängt der Browser an, darum kann es für Skripte unsichtbar sein. Wer Tokens trotzdem braucht, etwa für eine fremde API, lässt sie oft beim Server: Ein **BFF** (Backend for Frontend) hält die Tokens und spricht mit dem Browser nur über das Cookie.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 236" role="img" aria-labelledby="ngau-bff-title">
+    <title id="ngau-bff-title">{"Backend for Frontend. Oben der Browser mit der Angular-App, sie kennt nur nutzer() und kein Geheimnis. Pfeil nach unten: Cookie session, HttpOnly. In der Mitte der Portal-Server als BFF, er prüft die Sitzung und hält die Tokens. Pfeil nach unten: Authorization Bearer Token. Unten die Fach-API, sie prüft Token und Rechte."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="352" height="44" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="22" fontSize="12" fontWeight="700">{"Browser: Angular-App"}</text>
+      <text x="14" y="39" fontSize="10.5">{"kennt nur nutzer(), kein Geheimnis"}</text>
+
+      <path d="M60 48 L60 90" stroke="#c21366" strokeWidth="1.6" markerEnd="url(#ngau-a)" />
+      <text x="72" y="66" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#c21366" fontWeight="700">{"Cookie: session=…"}</text>
+      <text x="72" y="81" fontSize="10.5" fill="#4a3a55">{"HttpOnly, für JavaScript unsichtbar"}</text>
+
+      <rect x="4" y="92" width="352" height="44" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="14" y="110" fontSize="12" fontWeight="700">{"Portal-Server (BFF)"}</text>
+      <text x="14" y="127" fontSize="10.5">{"prüft die Sitzung, hält und erneuert Tokens"}</text>
+
+      <path d="M60 136 L60 178" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngau-a)" />
+      <text x="72" y="154" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#4a3a55" fontWeight="700">{"Authorization: Bearer …"}</text>
+      <text x="72" y="169" fontSize="10.5" fill="#4a3a55">{"Token verlässt den Server nie"}</text>
+
+      <rect x="4" y="180" width="352" height="44" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="14" y="198" fontSize="12" fontWeight="700">{"Fach-API"}</text>
+      <text x="14" y="215" fontSize="10.5">{"prüft Token und Rechte bei jedem Request"}</text>
+    </g>
+    <defs>
+      <marker id="ngau-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Mit BFF liegt im Browser kein Token, nur ein Cookie, das kein Skript lesen kann.</figcaption>
+</figure>
+
+Ein `HttpOnly`-Cookie macht XSS nicht harmlos: Ein eingeschleustes Skript kann weiter Requests mit der Sitzung schicken. Es kann das Geheimnis aber nicht mitnehmen. Wie Angular XSS verhindert, steht in [Sicherheitsmodell](/angular/angular-security/).
+
+<Stufe nr={2} />
+
+## Das neue Risiko: Cookies gehen immer mit
+
+Ohne Einschränkung durch `SameSite` hängt der Browser Cookies an **jeden** Request an ihre Website, egal welche Seite den Request auslöst. Eine fremde Seite `boese.example` kann ein unsichtbares Formular an `/api/zaehlerstaende` des Portals schicken, und das Session-Cookie geht mit. Das heißt **Cross-Site Request Forgery** (CSRF, bei Angular XSRF).
+
+`SameSite=Lax` oder `Strict` ist die erste Schranke: Dann geht das Cookie bei solchen Requests von fremden Websites nicht mit. Es schützt aber nicht vor einer anderen Subdomain derselben Website, und manche Apps brauchen `SameSite=None`. Darum gibt es eine zweite Schranke, die HttpClient schon eingebaut hat.
+
+## Wie HttpClient XSRF abwehrt
+
+Das Verfahren braucht zwei Cookies und einen Header:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 262" role="img" aria-labelledby="ngau-xsrf-title">
+    <title id="ngau-xsrf-title">{"XSRF-Schutz. Der Server setzt zwei Cookies: session, HttpOnly, und XSRF-TOKEN gleich k9f2, lesbar. Links das Portal: POST an /api, der Browser hängt beide Cookies an, HttpClient liest XSRF-TOKEN und setzt den Header X-XSRF-TOKEN k9f2. Der Server vergleicht, beide gleich, 201. Rechts eine fremde Seite: POST an das Portal, der Browser hängt die Cookies an, aber die Seite kann das Cookie nicht lesen, also fehlt der Header. Der Server lehnt mit 403 ab."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="352" height="42" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="14" y="21" fontSize="11.5" fontWeight="700">{"Server setzt beim ersten GET"}</text>
+      <text x="14" y="38" fontSize="10.5" fontFamily="ui-monospace, monospace">{"session (HttpOnly) · XSRF-TOKEN=k9f2 (lesbar)"}</text>
+
+      <path d="M90 46 L90 62" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngau-b)" />
+      <path d="M270 46 L270 62" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#ngau-b)" />
+
+      <rect x="4" y="64" width="172" height="134" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="12" y="81" fontSize="11.5" fontWeight="700">{"Portal (eigene Origin)"}</text>
+      <text x="12" y="99" fontSize="10.5" fontFamily="ui-monospace, monospace">{"POST /api/zaehlerstaende"}</text>
+      <text x="12" y="117" fontSize="10.5">{"Browser: beide Cookies"}</text>
+      <text x="12" y="135" fontSize="10.5">{"HttpClient liest das Cookie"}</text>
+      <text x="12" y="153" fontSize="10.5">{"und setzt den Header:"}</text>
+      <text x="12" y="171" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#c21366" fontWeight="700">{"X-XSRF-TOKEN: k9f2"}</text>
+
+      <rect x="184" y="64" width="172" height="134" rx="8" fill="#ffffff" stroke="#1e1226" strokeDasharray="4 3" />
+      <text x="192" y="81" fontSize="11.5" fontWeight="700">{"Fremde Seite"}</text>
+      <text x="192" y="99" fontSize="10.5" fontFamily="ui-monospace, monospace">{"POST an das Portal"}</text>
+      <text x="192" y="117" fontSize="10.5">{"Browser: beide Cookies"}</text>
+      <text x="192" y="135" fontSize="10.5">{"kann das Cookie nicht"}</text>
+      <text x="192" y="153" fontSize="10.5">{"lesen, also:"}</text>
+      <text x="192" y="171" fontSize="10.5" fontFamily="ui-monospace, monospace" fill="#a8380b" fontWeight="700">{"kein Header"}</text>
+
+      <path d="M90 198 L90 214" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#ngau-b)" />
+      <path d="M270 198 L270 214" stroke="#a8380b" strokeWidth="1.4" markerEnd="url(#ngau-b)" />
+
+      <rect x="4" y="216" width="172" height="40" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="12" y="232" fontSize="10.5" fontWeight="700">{"Server: Header = Cookie"}</text>
+      <text x="12" y="248" fontSize="10.5" fontFamily="ui-monospace, monospace">{"201 Created"}</text>
+
+      <rect x="184" y="216" width="172" height="40" rx="8" fill="#fbe3ee" stroke="#a8380b" />
+      <text x="192" y="232" fontSize="10.5" fontWeight="700">{"Server: Header fehlt"}</text>
+      <text x="192" y="248" fontSize="10.5" fontFamily="ui-monospace, monospace">{"403 abgelehnt"}</text>
+    </g>
+    <defs>
+      <marker id="ngau-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Cookies hängt der Browser an jeden Request. Den Header kann nur Code der eigenen Origin setzen.</figcaption>
+</figure>
+
+Der Trick: Cookies einer Website kann nur Code dieser Website lesen (Same-Origin-Policy). Die fremde Seite kann den Request zwar auslösen, aber den passenden Header nicht bauen. Das XSRF-Cookie **muss** deshalb lesbar sein, also ohne `HttpOnly`. Allein nützt es niemandem.
+
+Die Arbeit ist geteilt:
+
+| Wer | Aufgabe |
+|---|---|
+| Server | setzt `XSRF-TOKEN` beim Laden der Seite oder beim ersten GET, an die Sitzung gebunden (laut Guide etwa ein Digest des Session-Cookies mit Salt) |
+| HttpClient | liest das Cookie und setzt `X-XSRF-TOKEN`, ohne dass du etwas tust |
+| Server | vergleicht bei jedem ändernden Request Header und Cookie, lehnt ab, wenn eins fehlt |
+
+Laut Guide ist der Schutz ohne die Prüfung im Server wirkungslos. Wann HttpClient den Header setzt, steht im Quelltext von Angular 22.3:
+
+| Request | Header `X-XSRF-TOKEN`? |
+|---|---|
+| `GET`, `HEAD` | nein, sie sollen nichts ändern |
+| `POST`, `PUT`, `PATCH`, `DELETE` an eine relative URL oder die eigene Origin | ja, wenn das Cookie da ist |
+| absolute URL an eine andere Origin (auch andere Subdomain) | nein, das Token soll nicht an fremde Server |
+| Cookie fehlt | nein, der Request geht trotzdem raus |
+| Header schon selbst gesetzt | bleibt, wird nicht überschrieben |
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <XsrfPlayground />
+</div>
+
+<Deeper title="Interna, Stand Angular 22.3">
+- Die Logik steckt in `xsrfInterceptorFn`. `provideHttpClient()` registriert ihn immer, und auch das ohne Provider injizierte `HttpClient` hat ihn.
+- Gelesen wird über `HttpXsrfTokenExtractor` (**stabil**), standardmäßig aus `document.cookie`. Beim Server-Rendering liefert er `null`, dort gibt es also keinen Header.
+- Neben GET und HEAD überspringt der Quelltext auch die Methode `QUERY`.
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 2: Zählerstand melden
+
+Die Kundin meldet einen Zählerstand. Für den POST tust du in Angular nichts Besonderes, HttpClient setzt den XSRF-Header selbst:
+
+```ts
+melden(stand: { zaehler: string; wert: number }) {
+  return this.http.post<Zaehlerstand>('/api/zaehlerstaende', stand); // + X-XSRF-TOKEN
+}
+```
+
+Erwartet dein Backend andere Namen, sagst du es HttpClient. Laut Guide sollten mehrere Apps unter derselben Domain je einen eigenen Cookie-Namen haben:
+
+<div className="code-num">
+
+```ts
+// app.config.ts
+providers: [
+  provideHttpClient(
+    withXsrfConfiguration({
+      cookieName: 'PORTAL-XSRF',
+      headerName: 'X-PORTAL-XSRF',
+    }),
+  ),
+],
+```
+
+</div>
+
+- **Zeile 4:** `withXsrfConfiguration` ist **stabil**. Beide Namen sind optional, Standard sind `XSRF-TOKEN` und `X-XSRF-TOKEN`.
+- `withNoXsrfProtection()` schaltet den Schutz ab, etwa wenn die API nur Tokens im Header und keine Cookies kennt. Beide Features zusammen meldet Angular im Dev-Modus als Konfigurationsfehler.
+
+## Schritt 3: Guards für die Oberfläche
+
+Nach einem Reload ist das Signal `nutzer` leer, das Cookie aber noch da. Der Guard fragt darum erst den Server:
+
+<div className="code-num">
+
+```ts
+// auth.service.ts, neu
+async ladeNutzer() {
+  if (this.nutzer()) return;
+  try {
+    this.nutzer.set(await firstValueFrom(this.http.get<Nutzer>('/api/me')));
+  } catch {
+    this.nutzer.set(null); // 401: nicht angemeldet
+  }
+}
+
+// auth.guard.ts
+export const kundeGuard: CanActivateFn = async () => {
+  const auth = inject(AuthService);
+  const router = inject(Router);
+  await auth.ladeNutzer();
+  return auth.angemeldet() || router.parseUrl('/login');
+};
+```
+
+</div>
+
+- **Zeile 5:** Der Browser schickt das Cookie mit. Nur der Server kann sagen, ob die Sitzung noch gilt.
+- **Zeile 15:** `inject()` steht vor dem `await`, danach gibt es keinen Injection Context mehr. Wie Guards ablaufen, steht in [Guards und Resolver](/angular/guards-resolver/).
+
+Der Guard spart der Kundin einen Klick ins Leere. **Schützen** kann er nichts. Der Code läuft in ihrem Browser, sie kann ihn ändern. Und die API lässt sich ganz ohne App aufrufen:
+
+```bash
+curl -X DELETE https://portal.stadtwerke.example/api/zaehlerstaende/7 \
+  -H 'Cookie: session=a3f9…'
+```
+
+Die angular.dev-Doku zu Guards warnt ausdrücklich davor, sich allein auf Guards im Client zu verlassen. Der Server prüft bei jedem Request, ob die Sitzung gilt und ob **diese** Person **diesen** Zählerstand löschen darf:
+
+| Status | Bedeutung | Reaktion der App |
+|---|---|---|
+| 401 | nicht (mehr) angemeldet | Nutzer leeren, zum Login, siehe [401 in einem Interceptor](/angular/interceptors/#schritt-3-401-an-einer-stelle-behandeln) |
+| 403 | angemeldet, aber keine Rechte | Hinweis zeigen, nicht abmelden |
+
+Dasselbe gilt für Knöpfe, die eine [Direktive wie `*appHasRole`](/angular/directives/#nur-oberfläche-keine-sicherheit) ausblendet.
+
+## Schritt 4: Abmelden und Zustand leeren
+
+Abmelden ist mehr als ein Signal auf `null`. Die Sitzung endet am Server, und alles, was an der Person hängt, muss weg:
+
+<div className="code-num">
+
+```ts
+private router = inject(Router);
+
+abmelden() {
+  return this.http.post<void>('/api/logout', null).pipe(
+    finalize(() => this.sitzungBeenden()),
+  );
+}
+
+sitzungBeenden() {
+  this.nutzer.set(null);
+  this.router.navigate(['/login']);
+}
+```
+
+</div>
+
+- **Zeile 4:** Ein POST mit Cookie, also bekommt auch er den XSRF-Header. Der Server löscht die Sitzung und das Cookie.
+- **Zeile 5:** `finalize` läuft auch, wenn der Request scheitert. Ohne Netz ist die Person im Browser trotzdem abgemeldet.
+- **Zeile 10:** Daten, die von `nutzer()` abhängen, verschwinden mit. Eine `httpResource()`, deren Request-Funktion ohne Nutzer `undefined` liefert, verwirft ihren Wert, siehe [Cache und Invalidierung](/angular/state-strategie/#schritt-4-cache-und-invalidierung). Stores mit eigenem Zustand brauchen hier ein eigenes Zurücksetzen.
+
+## Schritt 5: Wenn die API Tokens verlangt
+
+Die Abrechnungs-API eines anderen Teams nimmt nur `Authorization: Bearer …`. Ein BFF wäre die sauberste Lösung. Gibt es keinen, hält die App einen **kurzlebigen Access-Token**, aber nur im Speicher:
+
+```ts
+// auth.service.ts, neu
+readonly token = signal<string | null>(null); // nie in localStorage
+// sitzungBeenden() leert ihn mit: this.token.set(null);
+```
+
+Nach einem Reload ist er weg. Den nächsten holt die App mit einem Refresh: `POST /api/auth/refresh` liest ein `HttpOnly`-Cookie mit dem Refresh-Token und liefert einen neuen Access-Token. Auch das ist ein POST mit Cookie, HttpClient schützt ihn also mit XSRF-Header.
+
+Den Token hängt ein Interceptor an, wie in [Interceptors, Schritt 2](/angular/interceptors/#schritt-2-den-token-anhängen):
+
+<div className="code-num">
+
+```ts
+const mitToken = (req: HttpRequest<unknown>, t: string | null) =>
+  t ? req.clone({ setHeaders: { Authorization: `Bearer ${t}` } }) : req;
+
+export const authInterceptor: HttpInterceptorFn = (req, next) => {
+  const auth = inject(AuthService);
+  if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth/')) {
+    return next(req);
+  }
+  return next(mitToken(req, auth.token()));
+};
+```
+
+</div>
+
+- **Zeile 6:** Fremde Adressen bekommen keinen Token. `/api/auth/` (Login, Refresh, Logout) auch nicht, das wird im nächsten Schritt wichtig.
+
+## Schritt 6: Erneuern, einmal für alle
+
+Der Access-Token läuft ab, und das Dashboard schickt gerade drei Requests. Alle drei bekommen 401. Startet jeder seinen eigenen Refresh, gibt es drei. Rotiert der Server Refresh-Tokens (jeder gilt nur einmal), scheitern zwei davon, und die Kundin fliegt raus. Darum teilen sich alle **einen** Refresh:
+
+<div className="code-num">
+
+```ts
+private laufend: Observable<string> | null = null;
+
+erneuern(): Observable<string> {
+  this.laufend ??= this.http
+    .post<{ token: string }>('/api/auth/refresh', null)
+    .pipe(
+      map((r) => r.token),
+      tap((t) => this.token.set(t)),
+      catchError((err) => { this.sitzungBeenden(); return throwError(() => err); }),
+      finalize(() => (this.laufend = null)),
+      shareReplay(1),
+    );
+  return this.laufend;
+}
+```
+
+</div>
+
+- **Zeile 4:** `??=` baut den Request nur, wenn keiner läuft. Alle anderen bekommen dasselbe Observable.
+- **Zeile 9:** Scheitert der Refresh, ist die Sitzung wirklich vorbei: einmal abmelden.
+- **Zeile 11:** `shareReplay(1)` teilt das eine Abo, also den einen Request, und gibt späten Abonnenten den Token nach. `finalize` davor räumt auf, wenn der Request fertig ist.
+
+Im Interceptor ersetzt das die letzte Zeile:
+
+<div className="code-num">
+
+```ts
+return next(mitToken(req, auth.token())).pipe(
+  catchError((err: unknown) => {
+    if (err instanceof HttpErrorResponse && err.status === 401) {
+      return auth.erneuern().pipe(switchMap((t) => next(mitToken(req, t))));
+    }
+    return throwError(() => err);
+  }),
+);
+```
+
+</div>
+
+- **Zeile 4:** Mit dem neuen Token schickt der Interceptor den ursprünglichen Request noch einmal über `next()`. `auth` kommt aus dem `inject()` oben, im `catchError` gäbe es keinen Injection Context mehr.
+
+Das ist ein gängiges Muster, keine fertige Angular-API. Probier aus, was Teilen ändert:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <RefreshPlayground />
+</div>
+
+## Cookie, BFF oder Token im Browser?
+
+| Merkmal | Sitzungs-Cookie | BFF mit Cookie | Token im Speicher |
+|---|---|---|---|
+| Geheimnis für Skripte lesbar | nein | nein | ja, solange die Seite lebt |
+| CSRF-Schutz nötig | ja | ja | nein, kein Cookie für die API |
+| Fremde APIs mit Token | nein | ja, über den BFF | ja, direkt |
+| Nach Reload | Cookie bleibt | Cookie bleibt | Token weg, Refresh nötig |
+| Aufwand | gering | ein Server mehr | Interceptor und Refresh |
+
+Für eine App mit eigener API reicht das einfache Sitzungs-Cookie. Die IETF-Empfehlung für Browser-Apps (RFC 10017) nennt den BFF das sicherste Muster und empfiehlt ihn für Anwendungen mit persönlichen Daten.
+
+## Typische Fehler
+
+### Abmelden nur bei Erfolg
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="scheitert der Request, bleibt die Person im Browser angemeldet"
+  goodNote="finalize räumt bei Erfolg und bei Fehler auf"
+  bad={`return this.http.post('/api/logout', null).pipe(
+  tap(() => this.nutzer.set(null)),
+);`}
+  good={`return this.http.post('/api/logout', null).pipe(
+  finalize(() => this.sitzungBeenden()),
+);`}
+/>
+
+**Warum falsch:** `tap` läuft nur bei Erfolg. **Folge:** Ohne Netz oder bei 500 sieht die nächste Person am selben Rechner das Konto. **Warum die Korrektur geht:** `finalize` läuft bei `complete` und bei `error`.
+
+### Der Refresh landet im Refresh
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="der 401 des Refresh startet den nächsten Refresh, endlos"
+  goodNote="Login, Refresh und Logout laufen am Token-Code vorbei"
+  bad={`if (!req.url.startsWith('/api/')) return next(req);`}
+  good={`if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth/')) {
+  return next(req);
+}`}
+/>
+
+**Warum falsch:** `erneuern()` nutzt `HttpClient`, sein Request läuft also durch denselben Interceptor. **Folge:** Ist die Sitzung abgelaufen, folgt Refresh auf Refresh. **Warum die Korrektur geht:** Der 401 des Refresh erreicht jetzt `catchError` in `erneuern()`, und dort wird abgemeldet. Ein [`HttpContextToken`](/angular/interceptors/#schritt-5-ausnahmen-mit-httpcontext) ginge auch.
+
+### XSRF-Header fehlt bei einer anderen Origin
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="andere Origin: kein XSRF-Header, ohne withCredentials auch keine Cookies"
+  goodNote="dieselbe Origin, etwa per Reverse Proxy unter /api/"
+  bad={`this.http.post('https://api.stadtwerke.example/zaehlerstaende', stand);`}
+  good={`this.http.post('/api/zaehlerstaende', stand);`}
+/>
+
+**Warum falsch:** HttpClient setzt den Header nur für die eigene Origin, und `api.` ist eine andere. **Folge:** Der Server antwortet mit 403. **Warum die Korrektur geht:** Unter derselben Origin schickt der Browser die Cookies mit, und HttpClient setzt den Header.
+
+<Stufe nr={4} />
+
+## OAuth, OIDC und klassische APIs
+
+- **OAuth 2.0 und OpenID Connect:** Melden sich Nutzer über einen Identity Provider an (Firmenkonto, Bürgerkonto), läuft das als Authorization Code Flow mit PKCE. RFC 10017 empfiehlt ihn für Browser-Apps und rät vom älteren Implicit Flow ab, der Tokens in der URL zurückgab. Den Ablauf übernimmt meist der BFF oder eine geprüfte Bibliothek, nicht eigener Code.
+- **Eigene Token-Quelle:** Kommt das XSRF-Token nicht aus einem Cookie, ersetzt du `HttpXsrfTokenExtractor` durch eine eigene Klasse mit `getToken()`. HttpClient ruft sie bei jedem Request auf.
+- **Klassisch:** `HttpClientXsrfModule.withOptions({ cookieName, headerName })` und `.disable()` in NgModules sind **deprecated**. Ersatz: `withXsrfConfiguration(...)` und `withNoXsrfProtection()` in `provideHttpClient()` (geprüft Dezember 2026, Angular 22.3).

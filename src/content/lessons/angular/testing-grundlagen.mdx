@@ -1,0 +1,743 @@
+---
+title: 'Testing in Angular: Vitest, TestBed und ComponentFixture'
+navTitle: Testing-Grundlagen
+topic: angular
+group: testing
+summary: 'Wie Unit-Tests in Angular 22 funktionieren. Schritt für Schritt an einem Lagerbestand-Badge im Shop: eine reine Funktion mit Vitest, die Komponente mit TestBed und ComponentFixture, Inputs mit setInput(), warum das DOM erst nach await whenStable() stimmt und was detectChanges() anders macht, ein Fake-Service über providers, Provider der Komponente mit overrideComponent, welcher Test wofür und typische Fehler. Dazu klassisch Karma und Jasmine. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Testing, Vitest, TestBed, ComponentFixture, whenStable]
+cheatsheet:
+  - '`ng test` startet in neuen Projekten seit v21 **Vitest** über den Builder `@angular/build:unit-test`, standardmäßig in Node mit jsdom. Karma mit Jasmine ist **klassisch** und wird laut angular.dev weiter unterstützt.'
+  - 'Reine Funktionen testest du ohne Angular: `describe`, `it`, `expect`. TestBed brauchst du erst, wenn DI oder ein Template im Spiel ist.'
+  - 'Interview: `TestBed` baut eine kleine Test-App mit eigenem Injector. `TestBed.createComponent()` liefert ein `ComponentFixture`: `componentInstance` (Klasse), `componentRef` (`setInput()`), `nativeElement` (DOM), `debugElement`.'
+  - 'Interview: TestBed ist in v22 standardmäßig zoneless. `createComponent()` und `setInput()` planen einen Lauf, er läuft nicht sofort. `await fixture.whenStable()` wartet darauf, wie in der App.'
+  - '`detectChanges()` erzwingt sofort einen Lauf samt zweiter Prüfrunde. Ändert sich ein Feld ohne Meldung, meldet TestBed NG0100. Neue Tests nehmen `whenStable()`.'
+  - 'Abhängigkeiten tauschen: `providers: [{ provide: StockStore, useValue: fake }]` im Testmodul, Instanz mit `TestBed.inject()`. Provider der Komponente ersetzt nur `overrideComponent(…, { set: { providers } })`.'
+  - 'TestBed erst konfigurieren, dann `inject()` oder `createComponent()`. Danach ist das Testmodul eingefroren.'
+notes:
+  - point: '`ng test` startet in neuen Projekten seit v21 **Vitest** über den Builder `@angular/build:unit-test`.'
+    explain: 'Vitest läuft in Node und bildet das DOM standardmäßig mit jsdom nach. Es findet `*.spec.ts` und `*.test.ts` und startet bei jeder Änderung neu. Karma mit Jasmine ist der klassische Weg und wird laut angular.dev weiter unterstützt.'
+    code:
+      lang: bash
+      code: |
+        ng test                        # Watch-Modus
+        ng test --no-watch --coverage  # einmal
+  - point: 'Eine reine Funktion testest du ohne Angular, nur mit `describe`, `it` und `expect`.'
+    explain: 'Die Regel für den Text des Badges steckt in `stockLabel()`. Sie braucht weder DI noch Template, darum ist ein direkter Vitest-Test kürzer und schneller. `describe`, `it` und `expect` sind global, weil das CLI `vitest/globals` in `tsconfig.spec.json` einträgt.'
+    code:
+      lang: ts
+      code: |
+        describe('stockLabel', () => {
+          it('warnt bis 5 Stück', () => {
+            expect(stockLabel(5))
+              .toBe('Nur noch 5 auf Lager');
+          });
+        });
+  - point: 'Testpyramide als Faustregel: viele schnelle Unit-Tests, weniger Komponententests mit TestBed, wenige E2E-Tests.'
+    explain: 'Je weiter oben ein Test steht, desto realistischer ist er, aber auch langsamer und anfälliger. Darum ziehst du Logik möglichst weit nach unten, etwa in reine Funktionen. E2E-Tests im echten Browser laufen mit Playwright oder Cypress.'
+    code:
+      lang: text
+      code: |
+        E2E          wenige   Playwright, Cypress
+        Komponenten           Vitest + TestBed
+        Unit         viele    Vitest direkt
+  - point: '`TestBed` baut eine kleine Test-App mit Injector. `createComponent()` liefert ein `ComponentFixture`.'
+    explain: '`configureTestingModule` legt fest, was die Test-App kennt, eine Standalone-Komponente steht unter `imports`. Das Fixture ist der Griff auf die Komponente: `componentInstance` ist die Klasse, `componentRef` setzt Inputs, `nativeElement` ist das DOM-Element.'
+    code:
+      lang: ts
+      code: |
+        beforeEach(() => {
+          TestBed.configureTestingModule({
+            imports: [StockBadge],
+          });
+        });
+        // im Test:
+        const fixture =
+          TestBed.createComponent(StockBadge);
+  - point: 'Inputs setzt du mit `fixture.componentRef.setInput()`, danach wartest du mit `await fixture.whenStable()`.'
+    explain: '`setInput()` setzt den Input so, wie es ein Eltern-Template täte. Ein `input()` lässt sich nicht von außen zuweisen. Geprüft wird das DOM über `nativeElement`, also das, was der Nutzer sieht.'
+    code:
+      lang: ts
+      code: |
+        it('zeigt den Bestand', async () => {
+          const fixture =
+            TestBed.createComponent(StockBadge);
+          fixture.componentRef.setInput('count', 3);
+          await fixture.whenStable();
+          expect(fixture.nativeElement.textContent)
+            .toContain('Nur noch 3 auf Lager');
+        });
+  - point: 'TestBed ist standardmäßig zoneless. `createComponent()` und `setInput()` planen einen Lauf, er läuft nicht sofort.'
+    explain: 'Das gilt laut Zoneless-Guide auch, wenn Zone.js über die polyfills geladen ist. Direkt nach `createComponent()` ist das DOM noch leer. `await fixture.whenStable()` wartet, bis keine Arbeit mehr offen ist, wie in der App.'
+    code:
+      lang: text
+      code: |
+        createComponent()  → DOM leer
+        setInput(...)      → Lauf geplant
+        await whenStable() → Lauf fertig, DOM aktuell
+  - point: '`detectChanges()` erzwingt sofort einen Lauf samt zweiter Prüfrunde. Der Zoneless-Guide rät, es zu meiden, wo es geht.'
+    explain: 'In bestehenden Tests ist `detectChanges()` in Ordnung, ein Umbau lohnt laut Guide meist nicht. Neue Tests nehmen `await fixture.whenStable()`. Die zweite Prüfrunde lässt sich mit `detectChanges(false)` abschalten.'
+    code:
+      lang: ts
+      code: |
+        await fixture.whenStable(); // neue Tests
+        fixture.detectChanges();    // erzwingt Lauf
+  - point: 'Ein normales Feld meldet keine Änderung: `whenStable()` lässt das DOM alt, `detectChanges()` endet mit NG0100.'
+    explain: 'Seit v22 ist OnPush Standard. Laut Zoneless-Guide prüft TestBed, ob die Komponente OnPush-tauglich ist. Der rote Test zeigt einen echten Fehler, denn in der App bliebe die Anzeige genauso alt. Richtig sind Signals oder Signal-Inputs.'
+    code:
+      lang: ts
+      code: |
+        // falsch: Komponente hat count = 3;
+        fixture.componentInstance.count = 0;
+        fixture.detectChanges(); // NG0100
+        // richtig: count = input.required<number>();
+        fixture.componentRef.setInput('count', 0);
+        await fixture.whenStable();
+  - point: 'Abhängigkeiten ersetzt du per `providers` im Testmodul und holst sie mit `TestBed.inject()` zurück.'
+    explain: 'Der Fake ersetzt den echten `StockStore`, der vom Server lädt. `vi.fn()` gibt einen festen Wert zurück und merkt sich jeden Aufruf. Entsteht der Fake in `beforeEach`, startet jeder Test ohne alte Aufrufe.'
+    code:
+      lang: ts
+      code: |
+        TestBed.configureTestingModule({
+          imports: [StockBadge],
+          providers: [{ provide: StockStore,
+            useValue: { countOf: vi.fn(() => 0) } }],
+        });
+        // nach dem Rendern:
+        expect(TestBed.inject(StockStore).countOf)
+          .toHaveBeenCalledWith('p-42');
+  - point: 'Steht ein Service in den `providers` der Komponente, ersetzt ihn nur `overrideComponent`.'
+    explain: 'Die Komponente fragt zuerst ihren eigenen Injector, ein Fake im Testmodul kommt dort nicht an. Nach dem Override bekommt sie den Fake. `TestBed.inject()` liefert aber eine andere Instanz, die der Komponente holst du mit `fixture.debugElement.injector.get()`.'
+    code:
+      lang: ts
+      code: |
+        const fake = { countOf: vi.fn(() => 0) };
+
+        TestBed.configureTestingModule({
+          imports: [StockBadge],
+        }).overrideComponent(StockBadge, {
+          set: { providers: [
+            { provide: StockStore, useValue: fake },
+          ] },
+        });
+  - point: 'Erst konfigurieren, dann `inject()` oder `createComponent()`. Danach ist das Testmodul eingefroren.'
+    explain: 'Wer zuerst etwas aus dem Injector holt oder eine Komponente erzeugt, baut das Testmodul. Ein späteres `configureTestingModule()` wirft „Cannot configure the test module when the test module has already been instantiated“. Die Konfiguration gehört darum in `beforeEach`.'
+    code:
+      lang: ts
+      code: |
+        // falsch
+        const f = TestBed.createComponent(StockBadge);
+        TestBed.configureTestingModule({ /* … */ });
+        // richtig
+        TestBed.configureTestingModule({ /* … */ });
+        const g = TestBed.createComponent(StockBadge);
+terms:
+  - { term: 'Unit-Test', definition: 'Ein automatischer Test für eine kleine Einheit, etwa eine Funktion, einen Service oder eine Komponente, ohne Server und echten Browser-Klick durch die App.' }
+  - { term: 'Vitest', definition: 'Test-Runner, der Tests findet, ausführt und das Ergebnis meldet. Seit v21 Standard bei `ng new`. Bringt `describe`, `it`, `expect` und Mock-Funktionen wie `vi.fn()` mit.' }
+  - { term: 'TestBed', definition: 'Angulars Werkzeug für Tests: baut eine kleine Test-App mit Injector, in der du Komponenten erzeugst und Services holst oder ersetzt.' }
+  - { term: 'ComponentFixture', definition: 'Der Griff des Tests auf eine erzeugte Komponente: Instanz, ComponentRef, DOM-Element und Methoden wie `whenStable()` und `detectChanges()`.' }
+  - { term: 'Fake (Test-Double)', definition: 'Ein Ersatzobjekt für eine Abhängigkeit, das feste, vorhersagbare Werte liefert. Mit `vi.fn()` merkt es sich zusätzlich, wie es aufgerufen wurde.' }
+  - { term: 'Stabil (stable)', definition: 'Die Test-App hat keine offene Arbeit mehr, etwa keinen geplanten Lauf. `whenStable()` wartet auf diesen Zustand.' }
+related:
+  - angular/komponenten-tests
+  - angular/async-tests
+  - angular/di-grundlagen
+  - angular/injector-hierarchie
+  - angular/zone-zoneless
+  - angular/cdref-fehler
+  - angular/inputs-outputs
+  - angular/angular-ueberblick
+  - angular/ui-bibliothek
+interview:
+  - question: 'Was ist TestBed, und was ist ein ComponentFixture?'
+    level: leicht
+    kind: Definition
+    short: |
+      `TestBed` baut für jeden Test eine kleine Angular-App mit eigenem Injector. Ich trage ein, welche Komponente ich brauche und welche Services ich ersetze. `TestBed.createComponent()` erzeugt die Komponente und gibt mir ein `ComponentFixture` zurück. Darüber komme ich an die Instanz, an `componentRef` für `setInput()`, an das DOM-Element und an `whenStable()`.
+    detail: |
+      `TestBed.inject()` holt Services aus demselben Injector. Nach dem ersten `inject()` oder `createComponent()` ist das Testmodul eingefroren, weitere Konfiguration wirft einen Fehler. Laut angular.dev räumt TestBed das Testmodul nach jedem Test ab, jeder Test startet frisch.
+    pitfalls:
+      - 'Zu glauben, `createComponent()` rendere sofort. Laut Guide läuft die Change Detection nicht synchron, das DOM ist direkt danach noch leer.'
+  - question: 'Wann nimmst du await fixture.whenStable(), wann fixture.detectChanges()?'
+    level: mittel
+    kind: Vergleich
+    short: |
+      In neuen Tests `await fixture.whenStable()`. TestBed läuft in v22 zoneless: Signals und `setInput()` planen einen Lauf, `whenStable()` wartet darauf. So verhält sich der Test wie die App. `detectChanges()` erzwingt sofort einen Lauf und ist in bestehenden Tests in Ordnung. Der Zoneless-Guide rät, es in neuen Tests zu meiden.
+    detail: |
+      `detectChanges()` führt zusätzlich eine zweite Prüfrunde aus. Findet sie einen gebundenen Wert, der sich ohne Meldung geändert hat, wirft TestBed NG0100. Mit `whenStable()` bleibt das DOM in so einem Fall einfach alt, der Test wird rot. Beides zeigt denselben Fehler: Die Komponente meldet ihre Änderung nicht.
+
+      Interna, Stand Angular 22.3: Zoneless hat ein Fixture `autoDetect` standardmäßig an. `autoDetectChanges(false)` wirft dann einen Fehler.
+    pitfalls:
+      - 'Alte Tests nur wegen zoneless von `detectChanges()` auf `whenStable()` umzubauen. Laut Guide lohnt das meist nicht.'
+  - question: 'Was ist hier falsch? Der Test schlägt mit einem Fehler fehl.'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        it('meldet ausverkauft', async () => {
+          const fixture = TestBed.createComponent(StockBadge);
+          TestBed.configureTestingModule({
+            providers: [{ provide: StockStore, useValue: fake }],
+          });
+          fixture.componentRef.setInput('productId', 'p-42');
+          await fixture.whenStable();
+        });
+    short: |
+      Das Testmodul wird nach `createComponent()` konfiguriert. `createComponent()` friert die Konfiguration ein, darum wirft `configureTestingModule()` den Fehler „Cannot configure the test module when the test module has already been instantiated“. Erst konfigurieren, am besten in `beforeEach`, dann erzeugen.
+    detail: |
+      Dasselbe gilt für `TestBed.inject()` und alle `override…`-Methoden: Wer zuerst etwas aus dem Injector holt, instanziiert das Testmodul. Die Fehlermeldung nennt genau diesen Grund.
+    pitfalls:
+      - 'Den Fehler mit `TestBed.resetTestingModule()` mitten im Test zu umgehen. Dann ist die schon erzeugte Komponente vom alten Modul.'
+  - question: 'Du ersetzt einen Service per providers im Testmodul, aber die Komponente nutzt weiter den echten. Woran liegt das?'
+    level: schwer
+    kind: Debugging
+    short: |
+      Wahrscheinlich steht der Service in den `providers` der Komponente selbst. Die Komponente fragt zuerst ihren eigenen Injector und findet dort den echten Service. Der Fake im Testmodul kommt nie an. Lösung: `TestBed.overrideComponent(Komponente, { set: { providers: [...] } })`.
+    detail: |
+      Das ist die normale Injector-Hierarchie: Der nächste Provider gewinnt. Nach dem Override bekommt die Komponente den Fake. `TestBed.inject()` liefert aber weiter die Instanz aus dem Test-Injector. Die Instanz der Komponente holst du mit `fixture.debugElement.injector.get(Service)`.
+    pitfalls:
+      - 'Im Test `TestBed.inject()` zu prüfen und daraus zu schließen, was die Komponente bekommt. Bei Komponenten-Providern sind das zwei Instanzen.'
+  - question: 'Welche Tests schreibst du für ein Feature, und womit?'
+    level: schwer
+    kind: Architektur
+    short: |
+      Logik ohne Angular, etwa Berechnungen, ziehe ich in reine Funktionen und teste sie direkt mit Vitest: schnell, viele Fälle. Komponenten teste ich mit TestBed und Fake-Services: Rendert sie das Richtige, reagiert sie auf Inputs? Wenige E2E-Tests mit Playwright oder Cypress prüfen die wichtigsten Wege durch die echte App.
+    detail: |
+      Das ist die Testpyramide als Faustregel: unten viele schnelle Unit-Tests, oben wenige langsame E2E-Tests. Je höher, desto realistischer, aber auch langsamer und anfälliger. Gute Testbarkeit entsteht im Code: Logik in Funktionen und Services, Abhängigkeiten per `inject()`, Zustand in Signals.
+    pitfalls:
+      - 'Alles über E2E abzudecken. Die Tests werden langsam, und ein Fehler zeigt nicht, wo er steckt.'
+      - 'In Komponententests echte HTTP-Services zu nutzen. Dann testest du den Server mit.'
+exercises:
+  - title: 'Vorhersagen: Grün oder rot?'
+    difficulty: Grundlagen
+    task: |
+      `StockBadge` zeigt `stockLabel(count())`, `count` ist ein `input.required<number>()`. Ist der Test grün oder rot? Begründe.
+    start:
+      lang: ts
+      code: |
+        it('zeigt den Bestand', () => {
+          const fixture = TestBed.createComponent(StockBadge);
+          fixture.componentRef.setInput('count', 3);
+          const el: HTMLElement = fixture.nativeElement;
+          expect(el.textContent).toContain('Nur noch 3 auf Lager');
+        });
+    goal: 'Du kannst sagen, wann das DOM im Test aktuell ist.'
+    hint: 'Läuft die Change Detection nach `createComponent()` und `setInput()` sofort?'
+    solution:
+      lang: ts
+      code: |
+        // rot: das DOM ist noch leer
+        it('zeigt den Bestand', async () => {
+          const fixture = TestBed.createComponent(StockBadge);
+          fixture.componentRef.setInput('count', 3);
+          await fixture.whenStable();
+          const el: HTMLElement = fixture.nativeElement;
+          expect(el.textContent).toContain('Nur noch 3 auf Lager');
+        });
+    explanation: |
+      Rot. `createComponent()` und `setInput()` planen nur einen Lauf. Der Test prüft synchron davor, das Template ist noch nicht gerendert. Mit `async` und `await fixture.whenStable()` läuft der geplante Lauf, danach steht der Text im DOM.
+  - title: 'Reparieren: Der Test ändert ein Feld'
+    difficulty: Fortgeschritten
+    task: |
+      Die alte Version von `StockBadge` hat ein normales Feld. Der Test endet mit NG0100. Bau Komponente und Test so um, dass der Test grün wird und die Komponente auch in der App richtig aktualisiert.
+    start:
+      lang: ts
+      code: |
+        export class StockBadge {
+          count = 3;
+          protected label() { return stockLabel(this.count); }
+        }
+
+        it('meldet ausverkauft', () => {
+          const fixture = TestBed.createComponent(StockBadge);
+          fixture.componentInstance.count = 0;
+          fixture.detectChanges();
+          expect(fixture.nativeElement.textContent).toContain('Ausverkauft');
+        });
+    goal: 'Die Komponente meldet Änderungen selbst, der Test wartet wie die App.'
+    hint: 'Ein Feld meldet keine Änderung. Was meldet eine?'
+    solution:
+      lang: ts
+      code: |
+        export class StockBadge {
+          readonly count = input.required<number>();
+          protected readonly label = computed(() => stockLabel(this.count()));
+        }
+
+        it('meldet ausverkauft', async () => {
+          const fixture = TestBed.createComponent(StockBadge);
+          fixture.componentRef.setInput('count', 0);
+          await fixture.whenStable();
+          expect(fixture.nativeElement.textContent).toContain('Ausverkauft');
+        });
+    explanation: |
+      In v22 ist OnPush Standard. Ein Feld, das sich ohne Meldung ändert, sieht Angular nicht. Die zweite Prüfrunde von `detectChanges()` findet den geänderten Wert und wirft NG0100. Das ist ein echter Fehler der Komponente, nicht des Tests. Mit einem Signal-Input meldet `setInput()` die Änderung, Angular plant einen Lauf, und `whenStable()` wartet darauf.
+  - title: 'Bauen: Ausverkauft mit Fake-Store'
+    difficulty: Herausforderung
+    task: |
+      `StockBadge` liest den Bestand über `inject(StockStore).countOf(productId())`. Der echte Store lädt vom Server. Schreib einen Test: Für `p-42` meldet der Store 0, das Badge zeigt „Ausverkauft“, und der Store wurde mit `p-42` gefragt.
+    start:
+      lang: ts
+      code: |
+        describe('StockBadge', () => {
+          beforeEach(() => {
+            // ?
+          });
+
+          it('meldet ausverkauft', async () => {
+            // ?
+          });
+        });
+    goal: 'Kein Request an den Server, Text und Aufruf werden geprüft.'
+    hint: '`useValue` mit einem Objekt, `countOf: vi.fn(() => 0)`. Den Fake holst du mit `TestBed.inject()` zurück.'
+    solution:
+      lang: ts
+      code: |
+        describe('StockBadge', () => {
+          beforeEach(() => {
+            TestBed.configureTestingModule({
+              imports: [StockBadge],
+              providers: [
+                { provide: StockStore, useValue: { countOf: vi.fn(() => 0) } },
+              ],
+            });
+          });
+
+          it('meldet ausverkauft', async () => {
+            const fixture = TestBed.createComponent(StockBadge);
+            fixture.componentRef.setInput('productId', 'p-42');
+            await fixture.whenStable();
+            expect(fixture.nativeElement.textContent).toContain('Ausverkauft');
+            expect(TestBed.inject(StockStore).countOf).toHaveBeenCalledWith('p-42');
+          });
+        });
+    explanation: |
+      Der Provider im Testmodul ersetzt den Root-Service. Weil das Objekt in `beforeEach` entsteht, hat jeder Test einen frischen Fake ohne alte Aufrufe. `TestBed.inject(StockStore)` liefert genau dieses Objekt zurück, `vi.fn()` hat sich den Aufruf gemerkt. Steht `StockStore` in den `providers` der Komponente, bräuchtest du stattdessen `overrideComponent`.
+quiz:
+  - question: 'Was steht direkt nach `TestBed.createComponent(StockBadge)` im DOM des Fixtures, ohne zu warten?'
+    kind: Vorhersage
+    options:
+      - 'Der fertige Text des Templates'
+      - 'Noch nichts aus dem Template, der Lauf ist nur geplant'
+      - 'Ein Fehler, weil das Fixture nicht bereit ist'
+      - 'Der Text erscheint nach dem nächsten `expect()`'
+    answer: 1
+    explanation: |
+      Laut Guide löst `createComponent()` die Change Detection nicht synchron aus. Das Template ist noch nicht gerendert, Bindings stehen erst nach dem Lauf im DOM. `await fixture.whenStable()` wartet darauf. Ein Fehler entsteht nicht, und `expect()` stößt keinen Lauf an.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        beforeEach(() => {
+          const store = TestBed.inject(StockStore);
+          TestBed.configureTestingModule({
+            providers: [{ provide: StockStore, useValue: fake }],
+          });
+        });
+    options:
+      - 'Nichts, die Reihenfolge ist egal'
+      - '`inject()` instanziiert das Testmodul, danach wirft `configureTestingModule()`'
+      - '`useValue` geht nur mit Klassen'
+      - '`TestBed.inject()` gibt es nur in Komponenten'
+    answer: 1
+    explanation: |
+      Das erste `inject()` oder `createComponent()` baut das Testmodul. Danach ist es eingefroren, `configureTestingModule()` wirft „Cannot configure the test module when the test module has already been instantiated“. Erst konfigurieren, dann holen. `useValue` nimmt jedes Objekt.
+  - question: 'Ein Test setzt `fixture.componentInstance.count = 0` (ein normales Feld) und ruft dann `await fixture.whenStable()` auf. Was passiert in v22?'
+    kind: Vorhersage
+    options:
+      - 'Das DOM zeigt den neuen Wert'
+      - 'Das DOM zeigt weiter den alten Wert, `whenStable()` ist sofort fertig'
+      - '`whenStable()` wartet endlos'
+      - 'Angular wandelt das Feld automatisch in ein Signal um'
+    answer: 1
+    explanation: |
+      Ein Feld meldet keine Änderung, also plant Angular keinen Lauf. `whenStable()` hat nichts abzuwarten und ist sofort fertig. Das DOM bleibt alt, der Test wird rot. In der App wäre es genauso: Der Test zeigt einen echten Fehler.
+  - question: 'Welche Aussagen stimmen für Angular 22.3? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - '`ng new` richtet Vitest als Test-Runner ein'
+      - 'TestBed nutzt standardmäßig zoneless, auch wenn Zone.js geladen ist'
+      - 'Karma wird nicht mehr unterstützt'
+      - '`compileComponents()` ist laut Guide nur bei `@defer`-Blöcken nötig'
+    answer: [0, 1, 3]
+    explanation: |
+      Vitest ist seit v21 Standard bei `ng new`. Laut Zoneless-Guide nutzt TestBed zoneless auch mit geladenem Zone.js. `compileComponents()` braucht es laut Komponenten-Guide nur bei `@defer`. Karma ist der klassische Weg und wird laut angular.dev weiter unterstützt.
+  - question: '`StockBadge` hat `providers: [StockStore]`. Der Test ersetzt `StockStore` per `providers` im Testmodul. Was bekommt die Komponente?'
+    kind: Vorhersage
+    options:
+      - 'Den Fake aus dem Testmodul'
+      - 'Den echten `StockStore` aus ihren eigenen providers'
+      - 'Einen Fehler wegen doppelter Provider'
+      - 'Beide, je nach Aufruf'
+    answer: 1
+    explanation: |
+      Die Komponente fragt zuerst ihren eigenen Injector. Dort steht der echte `StockStore`, der Fake im Testmodul kommt nicht an. Doppelte Provider auf verschiedenen Ebenen sind erlaubt. Den Provider der Komponente ersetzt `TestBed.overrideComponent(StockBadge, { set: { providers: [...] } })`.
+  - question: 'Wofür nimmst du keinen TestBed-Test?'
+    options:
+      - 'Eine reine Funktion `stockLabel(count)`'
+      - 'Eine Komponente, die einen Input anzeigt'
+      - 'Einen Service mit `inject()`-Feldern'
+      - 'Eine Komponente mit Fake-Service'
+    answer: 0
+    explanation: |
+      Eine reine Funktion braucht weder DI noch Template. Ein direkter Vitest-Test ist kürzer und schneller. Ein Service mit `inject()`-Feldern braucht einen Injection Context, ein `new` im Test endet mit NG0203. Komponenten brauchen TestBed für Template und DI.
+sources:
+  - { title: 'Angular: Testing (Überblick, Vitest, ng test)', url: 'https://angular.dev/guide/testing' }
+  - { title: 'Angular: Basics of testing components', url: 'https://angular.dev/guide/testing/components-basics' }
+  - { title: 'Angular: Component testing scenarios (whenStable, setInput, overrideComponent)', url: 'https://angular.dev/guide/testing/components-scenarios' }
+  - { title: 'Angular: Testing services', url: 'https://angular.dev/guide/testing/services' }
+  - { title: 'Angular: Zoneless (Abschnitt Testing)', url: 'https://angular.dev/guide/zoneless' }
+  - { title: 'Angular: ComponentFixture (API)', url: 'https://angular.dev/api/core/testing/ComponentFixture' }
+  - { title: 'Angular: TestBed (API)', url: 'https://angular.dev/api/core/testing/TestBed' }
+  - { title: 'Angular: Testing with Karma and Jasmine', url: 'https://angular.dev/guide/testing/karma' }
+  - { title: 'Angular: Migrating to Vitest', url: 'https://angular.dev/guide/testing/migrating-to-vitest' }
+  - { title: 'Angular-Quellcode: ComponentFixture (22.3.x)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/testing/src/fixture.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { DomAktuellPlayground, EchtOderFakePlayground } from '@/components/react/demos/angular/TestingGrundlagenPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Ein **Unit-Test** ist Code, der deinen Code prüft: Er ruft eine Funktion oder Komponente auf und vergleicht das Ergebnis mit einer Erwartung. Diese Lektion zeigt, wie das in Angular 22 geht: mit **Vitest** als Test-Runner, **TestBed** als kleiner Test-App und dem **ComponentFixture** als Griff auf eine Komponente.
+
+Das Beispiel ist ein **Lagerbestand-Badge** im Shop. Es zeigt „Auf Lager“, „Nur noch 3 auf Lager“ oder „Ausverkauft“. Ohne Tests prüfst du jede Änderung von Hand: App starten, Produkt suchen, Bestand im Backend ändern, nachsehen. Das dauert, und die Grenzfälle (genau 5, genau 0) vergisst man. Ein Test prüft sie bei jedem Speichern in Sekunden.
+
+## Welcher Test wofür?
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 170" role="img" aria-labelledby="ngtg-pyr-title">
+    <title id="ngtg-pyr-title">{"Testpyramide. Unten breit: viele Unit-Tests für Funktionen und Services, schnell. In der Mitte: Komponententests mit TestBed. Oben schmal: wenige E2E-Tests im echten Browser, langsam, aber am realistischsten."}</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#1e1226">
+      <path d="M150 8 L210 8 L240 56 L120 56 Z" fill="#fde4e1" stroke="#a8380b" />
+      <text x="180" y="36" textAnchor="middle" fontWeight="700">{"E2E"}</text>
+      <path d="M118 60 L242 60 L272 108 L88 108 Z" fill="#fdf0d5" stroke="#b26a00" />
+      <text x="180" y="82" textAnchor="middle" fontWeight="700">{"Komponenten"}</text>
+      <text x="180" y="98" textAnchor="middle" fontSize="10.5">{"TestBed"}</text>
+      <path d="M86 112 L274 112 L304 160 L56 160 Z" fill="#dff3ec" stroke="#0e5c4b" />
+      <text x="180" y="134" textAnchor="middle" fontWeight="700">{"Unit"}</text>
+      <text x="180" y="150" textAnchor="middle" fontSize="10.5">{"Funktionen, Services"}</text>
+      <path d="M34 14 L34 156" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngtg-arr)" />
+      <text x="24" y="85" textAnchor="middle" fontSize="10.5" transform="rotate(-90 24 85)">{"schneller, mehr Tests"}</text>
+      <path d="M330 156 L330 14" stroke="#1e1226" strokeWidth="1.3" markerEnd="url(#ngtg-arr)" />
+      <text x="320" y="85" textAnchor="middle" fontSize="10.5" transform="rotate(-90 320 85)">{"realistischer"}</text>
+    </g>
+    <defs>
+      <marker id="ngtg-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#1e1226" /></marker>
+    </defs>
+  </svg>
+  <figcaption>Testpyramide als Faustregel: unten viel, oben wenig.</figcaption>
+</figure>
+
+| Testart | Prüft | Werkzeug | Lektion |
+|---|---|---|---|
+| Unit ohne Angular | reine Funktionen, Berechnungen | Vitest direkt | diese |
+| Unit mit TestBed | Services mit DI, Komponenten mit Template | Vitest + TestBed | diese, [Komponenten testen](/angular/komponenten-tests/) |
+| E2E | ganze Abläufe im echten Browser | Playwright, Cypress | E2E-Tests (geplant) |
+
+Je weiter oben, desto realistischer, aber auch langsamer und anfälliger. Darum gilt: Logik möglichst weit nach unten ziehen.
+
+## Schritt 1: Eine reine Funktion
+
+Die Regel für den Text steckt in einer Funktion ohne Angular:
+
+```ts
+export function stockLabel(count: number): string {
+  if (count === 0) return 'Ausverkauft';
+  return count <= 5 ? `Nur noch ${count} auf Lager` : 'Auf Lager';
+}
+```
+
+Der Test liegt daneben in `stock-label.spec.ts`:
+
+<div className="code-num">
+
+```ts
+import { stockLabel } from './stock-label';
+
+describe('stockLabel', () => {
+  it('meldet ausverkauft bei 0', () => {
+    expect(stockLabel(0)).toBe('Ausverkauft');
+  });
+  it('warnt bis 5 Stück', () => {
+    expect(stockLabel(5)).toBe('Nur noch 5 auf Lager');
+  });
+});
+```
+
+</div>
+
+- **Zeile 3:** `describe` fasst Tests zu einer Gruppe zusammen. Es kommt nicht per Import: Das CLI trägt in `tsconfig.spec.json` die Typen `vitest/globals` ein, `describe`, `it` und `expect` sind global.
+- **Zeile 4:** `it` ist ein einzelner Test mit Namen. Der Name erscheint in der Ausgabe, wenn er fehlschlägt.
+- **Zeile 5:** `expect(wert).toBe(erwartet)` vergleicht. Stimmt es nicht, ist der Test rot.
+- **Zeile 7–8:** Der Grenzfall 5. Genau solche Fälle prüft man von Hand selten.
+
+`ng test` startet die Tests. In neuen Projekten läuft das seit v21 mit **Vitest** über den Builder `@angular/build:unit-test`. Laut Guide läuft Vitest in Node und bildet das DOM standardmäßig mit **jsdom** nach. `ng test` beobachtet die Dateien und startet bei jeder Änderung neu. Es findet `*.spec.ts` und `*.test.ts`. Mehr zum CLI steht in [Angular, CLI und Workspace](/angular/angular-ueberblick/#testen-und-linten-ng-test-und-ng-lint).
+
+```bash
+ng test                        # Watch-Modus
+ng test --no-watch --coverage  # einmal, mit Abdeckungsbericht
+```
+
+## Schritt 2: Die Komponente mit TestBed
+
+Jetzt das Badge selbst. Vorerst bekommt es den Bestand als Input:
+
+```ts
+@Component({
+  selector: 'app-stock-badge',
+  template: `<p class="badge">{{ label() }}</p>`,
+})
+export class StockBadge {
+  readonly count = input.required<number>();
+  protected readonly label = computed(() => stockLabel(this.count()));
+}
+```
+
+Eine Komponente braucht ein Template, Change Detection und DI. Das liefert **TestBed**: Es baut für den Test eine kleine Angular-App.
+
+<div className="code-num">
+
+```ts
+import { TestBed } from '@angular/core/testing';
+import { StockBadge } from './stock-badge';
+
+describe('StockBadge', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({ imports: [StockBadge] });
+  });
+
+  it('zeigt den knappen Bestand', async () => {
+    const fixture = TestBed.createComponent(StockBadge);
+    fixture.componentRef.setInput('count', 3);
+    await fixture.whenStable();
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.textContent).toContain('Nur noch 3 auf Lager');
+  });
+});
+```
+
+</div>
+
+- **Zeile 5–6:** `beforeEach` läuft vor jedem Test. `configureTestingModule` legt fest, was die Test-App kennt. Eine Standalone-Komponente steht unter `imports`.
+- **Zeile 10:** `createComponent()` erzeugt die Komponente in einem Element im DOM des Tests und gibt ein **ComponentFixture** zurück, den Griff des Tests auf die Komponente.
+- **Zeile 11:** `componentRef.setInput()` setzt den Input so, wie es ein Eltern-Template täte. Ein `input()` lässt sich nicht von außen zuweisen.
+- **Zeile 12:** `await fixture.whenStable()` wartet, bis Angular gerendert hat. Ohne diese Zeile ist das DOM noch leer, Stufe 2 erklärt, warum.
+- **Zeile 13–14:** `nativeElement` ist das echte DOM-Element der Komponente. Geprüft wird, was der Nutzer sieht, nicht ein Feld der Klasse.
+
+Die CLI-Vorlage ruft zusätzlich `await TestBed.compileComponents()` auf. Laut Komponenten-Guide ist das nur nötig, wenn die Komponente `@defer`-Blöcke hat. Es schadet aber nicht.
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>Eltern-Template</span></p>
+
+```html
+<app-stock-badge [count]="3" />
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>im Test</span></p>
+
+```ts
+fixture.componentRef.setInput('count', 3);
+await fixture.whenStable();
+```
+
+</div>
+</div>
+
+Beide setzen denselben Input, und beide Male rendert Angular danach in einem Lauf der Change Detection. Der Unterschied: In der App wartest du nie selbst. Im Test musst du warten, weil das `expect()` sonst vor dem Lauf prüft.
+
+<Stufe nr={2} />
+
+## Was TestBed und das Fixture sind
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 214" role="img" aria-labelledby="ngtg-fix-title">
+    <title id="ngtg-fix-title">{"TestBed baut eine Test-App mit einem Injector aus den Angaben von configureTestingModule. TestBed.inject() holt Services aus diesem Injector. TestBed.createComponent() liefert ein ComponentFixture. Es zeigt auf vier Dinge: componentInstance, die Instanz der Klasse; componentRef mit setInput(); nativeElement, das DOM-Element; debugElement mit Abfragen und dem Injector der Komponente."}</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="11.5" fill="#1e1226">
+      <rect x="4" y="4" width="352" height="54" rx="10" fill="#fdf0d5" stroke="#b26a00" strokeWidth="1.5" />
+      <text x="14" y="22" fontWeight="700">{"TestBed: Test-App mit Injector"}</text>
+      <text x="14" y="40" fontFamily="ui-monospace, monospace" fontSize="10.5">{"configureTestingModule({ imports, providers })"}</text>
+      <rect x="4" y="92" width="150" height="34" rx="8" fill="#ffffff" stroke="#0e5c4b" />
+      <text x="14" y="113" fontFamily="ui-monospace, monospace" fontSize="10.5">{"TestBed.inject(X)"}</text>
+      <rect x="176" y="92" width="180" height="34" rx="8" fill="#ffffff" stroke="#1e1226" strokeWidth="1.5" />
+      <text x="186" y="113" fontWeight="700">{"ComponentFixture"}</text>
+      <path d="M78 58 L78 88" stroke="#0e5c4b" strokeWidth="1.5" markerEnd="url(#ngtg-arr2)" />
+      <path d="M266 58 L266 88" stroke="#1e1226" strokeWidth="1.5" markerEnd="url(#ngtg-arr2)" />
+      <text x="260" y="78" textAnchor="end" fontSize="10.5">{"createComponent()"}</text>
+      <text x="84" y="78" fontSize="10.5">{"Service"}</text>
+      <g fontFamily="ui-monospace, monospace" fontSize="10.5">
+        <rect x="4" y="150" width="172" height="26" rx="6" fill="#ffffff" stroke="#8c7799" />
+        <text x="12" y="167">{"componentInstance: Klasse"}</text>
+        <rect x="184" y="150" width="172" height="26" rx="6" fill="#ffffff" stroke="#8c7799" />
+        <text x="192" y="167">{"componentRef: setInput()"}</text>
+        <rect x="4" y="184" width="172" height="26" rx="6" fill="#ffffff" stroke="#8c7799" />
+        <text x="12" y="201">{"nativeElement: DOM"}</text>
+        <rect x="184" y="184" width="172" height="26" rx="6" fill="#ffffff" stroke="#8c7799" />
+        <text x="192" y="201">{"debugElement: Abfragen"}</text>
+      </g>
+      <path d="M266 126 L266 146" stroke="#8c7799" strokeWidth="1.3" />
+      <path d="M90 146 L340 146" stroke="#8c7799" strokeWidth="1.3" />
+    </g>
+    <defs>
+      <marker id="ngtg-arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#1e1226" /></marker>
+    </defs>
+  </svg>
+  <figcaption>Ein TestBed pro Test, ein Fixture pro erzeugter Komponente.</figcaption>
+</figure>
+
+- **TestBed** ist die Test-App. Laut API räumt es das Testmodul nach jedem Test ab (`teardown.destroyAfterEach` ist standardmäßig `true`). Jeder Test startet frisch.
+- **ComponentFixture** (stabil) hält die Komponente. `componentInstance` ist die Klasse, `nativeElement` das DOM-Element. `debugElement` umhüllt es mit Abfragen und dem Injector der Komponente, dazu mehr in [Komponenten testen](/angular/komponenten-tests/).
+- **Reihenfolge:** Das erste `TestBed.inject()` oder `createComponent()` friert die Konfiguration ein. Danach wirft jedes `configureTestingModule()` oder `override…()` einen Fehler.
+
+## Wann das DOM aktuell ist
+
+TestBed nutzt laut Zoneless-Guide **standardmäßig zoneless**, auch wenn Zone.js über die polyfills geladen ist. Es gilt also dasselbe wie in der App: Angular rendert nur, wenn etwas eine Änderung **meldet**, etwa ein Signal oder `setInput()`. Dann plant es einen Lauf. Der läuft nicht sofort, sondern kurz danach. Grundlagen in [Zone.js und Zoneless](/angular/zone-zoneless/).
+
+1. **Vorher:** `createComponent()` erzeugt die Komponente. Laut Guide löst es die Change Detection nicht synchron aus. Das DOM ist leer.
+2. **Während:** `setInput('count', 3)` meldet eine Änderung, ein Lauf ist geplant. Prüft der Test jetzt, ist er rot.
+3. **Nachher:** `await fixture.whenStable()` wartet, bis keine Arbeit mehr offen ist. Der Lauf ist gelaufen, das DOM zeigt „Nur noch 3 auf Lager“.
+
+Es gibt zwei Wege, auf den Lauf zu kommen:
+
+| Merkmal | `await fixture.whenStable()` | `fixture.detectChanges()` |
+|---|---|---|
+| Was passiert | wartet auf geplante Läufe | erzwingt sofort einen Lauf |
+| Wie in der App? | ja | nein, ein Lauf, den die App vielleicht nie macht |
+| Zweite Prüfrunde | kein eigener Schritt | ja, standardmäßig (`detectChanges(false)` ohne) |
+| Feld ohne Meldung | DOM bleibt alt, Test rot | NG0100 |
+| Empfehlung | neue Tests | bestehende Tests, laut Guide kein Umbau nötig |
+
+Der Zoneless-Guide rät, `detectChanges()` zu meiden, wo es geht. Die zweite Prüfrunde erklärt [ChangeDetectorRef und ExpressionChanged-Fehler](/angular/cdref-fehler/). Probier beide Wege aus, auch mit einem normalen Feld statt `setInput()`:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <DomAktuellPlayground />
+</div>
+
+<Deeper title="Interna: autoDetect">
+
+Stand Angular 22.3 (Quellcode von `ComponentFixture`): Zoneless ist `autoDetect` eines Fixtures standardmäßig an. Darum plant schon `createComponent()` einen Lauf. `autoDetectChanges()` ohne Argument schaltet es ausdrücklich ein. Die Variante `autoDetectChanges(false)` ist **deprecated** und wirft zoneless einen Fehler.
+
+</Deeper>
+
+<Stufe nr={3} />
+
+## Schritt 3: Der Store kommt als Fake
+
+Im Shop kommt der Bestand nicht als Input, sondern aus einem Store, der ihn vom Server lädt (vereinfacht):
+
+```ts
+export class StockBadge {
+  private readonly store = inject(StockStore); // neu
+  readonly productId = input.required<string>();
+  protected readonly label = computed(() =>
+    stockLabel(this.store.countOf(this.productId())));
+}
+```
+
+Im Test soll kein Request an den Server gehen. Der Test ersetzt den Store durch einen **Fake** (Test-Double), ein Objekt mit festen Antworten:
+
+<div className="code-num">
+
+```ts
+beforeEach(() => {
+  TestBed.configureTestingModule({
+    imports: [StockBadge],
+    providers: [{ provide: StockStore, useValue: { countOf: vi.fn(() => 0) } }],
+  });
+});
+
+it('meldet ausverkauft', async () => {
+  const fixture = TestBed.createComponent(StockBadge);
+  fixture.componentRef.setInput('productId', 'p-42');
+  await fixture.whenStable();
+  expect(fixture.nativeElement.textContent).toContain('Ausverkauft');
+  expect(TestBed.inject(StockStore).countOf).toHaveBeenCalledWith('p-42');
+});
+```
+
+</div>
+
+- **Zeile 4:** Wer `StockStore` verlangt, bekommt das Objekt aus `useValue`. `StockBadge` ändert sich nicht, es fragt weiter nur nach `StockStore`.
+- **Zeile 4:** `vi.fn(() => 0)` ist eine Mock-Funktion von Vitest: Sie gibt 0 zurück und merkt sich jeden Aufruf. Weil das Objekt in `beforeEach` entsteht, startet jeder Test ohne alte Aufrufe.
+- **Zeile 13:** `TestBed.inject()` holt denselben Fake aus dem Test-Injector. `toHaveBeenCalledWith` prüft, mit welcher ID gefragt wurde.
+
+Laut Service-Guide liefert TestBed sonst die echten Abhängigkeiten. Ersetzen lohnt sich, wenn sie komplex, langsam oder unvorhersehbar sind, etwa HTTP. Services ohne Komponente testest du genauso, siehe [Services testen](/angular/di-grundlagen/#services-testen).
+
+## Schritt 4: Provider der Komponente überschreiben
+
+Ein Kollege trägt `providers: [StockStore]` in `@Component` ein, damit jedes Badge seinen eigenen Store hat. Der Test von Schritt 3 lädt plötzlich vom Server. Der Grund ist die [Injector-Hierarchie](/angular/injector-hierarchie/#komponenten-scope-zustand-pro-widget): Die Komponente fragt zuerst ihren eigenen Injector, und dort steht der echte Store.
+
+<div className="code-num">
+
+```ts
+const fake = { countOf: vi.fn(() => 0) };
+
+TestBed.configureTestingModule({ imports: [StockBadge] })
+  .overrideComponent(StockBadge, {
+    set: { providers: [{ provide: StockStore, useValue: fake }] },
+  });
+```
+
+</div>
+
+- **Zeile 4–5:** `overrideComponent` ersetzt die `providers` in den Metadaten der Komponente, `set` ersetzt die ganze Liste.
+- **Danach:** Die Komponente bekommt den Fake. `TestBed.inject(StockStore)` liefert aber den Store aus dem Test-Injector, eine andere Instanz. Prüf darum `fake` direkt oder hol die Instanz der Komponente mit `fixture.debugElement.injector.get(StockStore)`.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <EchtOderFakePlayground />
+</div>
+
+## Typische Fehler
+
+### Ein Feld statt eines Signals
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="das Feld meldet nichts: whenStable() lässt das DOM alt, detectChanges() wirft NG0100"
+  goodNote="setInput() meldet die Änderung, Angular plant einen Lauf, whenStable() wartet darauf"
+  bad={`// Komponente: count = 3;
+fixture.componentInstance.count = 0;
+fixture.detectChanges();`}
+  good={`// Komponente: count = input.required<number>();
+fixture.componentRef.setInput('count', 0);
+await fixture.whenStable();`}
+/>
+
+**Warum falsch:** Seit v22 ist OnPush Standard. Ein Feld ändert sich, ohne dass Angular davon erfährt. Laut Zoneless-Guide prüft TestBed, ob die Komponente OnPush-tauglich ist, und wirft dann NG0100. **Folge:** Der Test ist rot, und das zu Recht: In der App bliebe die Anzeige genauso alt. **Richtig:** Zustand in Signals oder Signal-Inputs, dann meldet die Komponente selbst.
+
+### Konfigurieren nach dem Erzeugen
+
+<CodeCompare
+  lang="ts"
+  stacked
+  badNote="createComponent() hat das Testmodul schon gebaut, configureTestingModule() wirft"
+  goodNote="erst konfigurieren, dann erzeugen"
+  bad={`const fixture = TestBed.createComponent(StockBadge);
+TestBed.configureTestingModule({ providers: [/* Fake */] });`}
+  good={`TestBed.configureTestingModule({ providers: [/* Fake */] });
+const fixture = TestBed.createComponent(StockBadge);`}
+/>
+
+**Folge:** „Cannot configure the test module when the test module has already been instantiated“. Dasselbe passiert, wenn `TestBed.inject()` vor der Konfiguration steht. **Richtig:** Konfiguration in `beforeEach`, alles andere im Test.
+
+### Prüfen, bevor gerendert ist
+
+`createComponent()`, dann sofort `expect()` auf das DOM: Das Template ist noch nicht gelaufen, der Text fehlt. **Folge:** ein roter Test, obwohl die Komponente stimmt. **Richtig:** Test als `async`, vor dem Prüfen `await fixture.whenStable()`.
+
+<Stufe nr={4} />
+
+## Fortgeschritten
+
+- **Klassisch: Karma und Jasmine.** Ältere Projekte testen im echten Browser mit Karma und Jasmine. Laut angular.dev wird Karma weiter unterstützt, neue Projekte bekommen es mit `ng new --test-runner=karma`. Statt `vi.fn()` heißt es dort `jasmine.createSpy()`, statt `vi.spyOn` `spyOn`. TestBed und Fixture sind dieselben. Für den Umstieg gibt es `ng g @schematics/angular:refactor-jasmine-vitest`, die Migration gilt laut Guide als **experimentell**.
+- **Zone-basierte Tests:** Mit `provideZoneChangeDetection()` in den `providers` testet TestBed mit Zone.js. `fakeAsync` und `tick()` brauchen Zone.js, zoneless nimmst du die Fake Timer von Vitest. Siehe [Tests mit fakeAsync und zoneless](/angular/zone-zoneless/#tests-fakeasync-und-zoneless) und [Asynchrone Tests](/angular/async-tests/).
+- **Echter Browser statt jsdom:** `ng test --browsers=chromium` startet die Tests im Browser-Modus von Vitest, dafür braucht es einen Provider wie `@vitest/browser-playwright`. Statt jsdom unterstützt Angular auch happy-dom.

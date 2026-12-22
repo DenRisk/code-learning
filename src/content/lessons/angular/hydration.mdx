@@ -1,0 +1,732 @@
+---
+title: 'Hydration, Incremental Hydration und Event Replay'
+navTitle: Hydration
+topic: angular
+group: ssr
+summary: 'Wie Angular das HTML vom Server übernimmt, statt es neu zu bauen. Schritt für Schritt an der Artikelseite eines Stadtmagazins: provideClientHydration() einschalten, was beim Abgleich mit dem DOM passiert, Klicks vor der Hydration mit Event Replay, Kommentare und Teilen-Leiste später hydrieren mit @defer (hydrate on …), ein Chart mit ngSkipHydration, die Fehler NG0500 bis NG0507 und welcher Weg wann passt. Geprüft Dezember 2026, Angular 22.3.'
+level: Fortgeschritten
+tags: [Hydration, Incremental Hydration, Event Replay, ngSkipHydration, provideClientHydration]
+cheatsheet:
+  - 'Hydration: Angular übernimmt den DOM aus dem Server-HTML, statt ihn zu löschen und neu zu bauen. Es geht die Komponenten durch, sucht für jeden Knoten den passenden vorhandenen und hängt die Listener an. Ohne Hydration kann die Seite flackern, LCP und CLS leiden.'
+  - 'Einschalten mit `provideClientHydration()` (stabil). `ng new --ssr` und `ng add @angular/ssr` tragen es ein. Es muss auch auf dem Server wirken, sonst NG0505.'
+  - 'Interview: Server- und Browser-DOM müssen gleich sein, samt Leerzeichen und Kommentaren. Ungültiges HTML (`<div>` in `<p>`) und DOM-Änderungen an Angular vorbei führen zu NG0500. Geprüft wird im Entwicklungsmodus.'
+  - 'Interview: Seit v22 ist **inkrementelle Hydration** Standard. `@defer (hydrate on viewport)` lässt einen Block vom Server rendern und erst beim Auslöser hydrieren. `hydrate never` lässt ihn statisch.'
+  - '**Event Replay** merkt sich Klicks vor der Hydration und spielt sie danach ab. Es ist mit der inkrementellen Hydration an. Mit `withNoIncrementalHydration()` brauchst du dafür `withEventReplay()`.'
+  - '`ngSkipHydration` nur auf dem Host einer Komponente (sonst NG0504): Sie wird verworfen und neu gebaut. Notlösung für DOM-Bibliotheken wie D3, kein Ersatz für eine Korrektur.'
+  - '`withIncrementalHydration()` ist deprecated seit v22.0 (Entfernung geplant in v24). Kein `@if` mit Browser-Weiche im Template: Das gibt Layout-Sprünge.'
+notes:
+  - point: '**Hydration:** Angular übernimmt den DOM aus dem Server-HTML, statt ihn zu löschen und neu zu bauen.'
+    explain: 'Derselbe Komponentencode läuft im Browser, aber Angular **sucht** für jeden Knoten aus dem Template den passenden vorhandenen, statt ihn zu erzeugen. Danach hängt es die Listener an. Ohne Hydration verwirft Angular den Server-DOM: Laut Guide kann das flackern und LCP und CLS verschlechtern.'
+    code:
+      lang: text
+      code: |
+        ohne: HTML sichtbar → DOM löschen
+              → alles neu bauen → Flackern
+        mit:  HTML sichtbar → Knoten übernehmen
+              → Listener anhängen
+  - point: 'Eingeschaltet wird Hydration mit `provideClientHydration()` in `app.config.ts`. Status: stabil (seit v17.0).'
+    explain: 'Hydration gibt es nur zusammen mit SSR. `ng new --ssr` und `ng add @angular/ssr` tragen die Zeile selbst ein. In v22 bringt der Aufruf den Abgleich mit dem DOM, den HTTP-Transfer-Cache und die inkrementelle Hydration mit.'
+    code:
+      lang: ts
+      code: |
+        export const appConfig: ApplicationConfig = {
+          providers: [
+            provideRouter(routes),
+            provideClientHydration(),
+          ],
+        };
+  - point: '`provideClientHydration()` muss auch auf dem Server wirken. Fehlt es dort, meldet der Browser **NG0505**.'
+    explain: 'Der Server schreibt die Infos für die Hydration ins HTML. Die CLI erzeugt `app.config.server.ts` mit `mergeApplicationConfig()`. So übernimmt der Server alle Provider aus `app.config.ts`, auch `provideClientHydration()`.'
+    code:
+      lang: ts
+      code: |
+        // app.config.server.ts
+        export const config = mergeApplicationConfig(
+          appConfig, serverConfig);
+  - point: 'Server- und Browser-DOM müssen gleich sein, samt Leerzeichen und Kommentaren. Sonst gibt es einen Mismatch wie **NG0500**.'
+    explain: 'Zwei häufige Ursachen: ungültiges HTML und DOM-Änderungen an Angular vorbei, etwa ein Skript, das per `prepend()` ein `<span>` einfügt. Die ausführliche Prüfung läuft im Entwicklungsmodus. Teste SSR darum auch mit `ng serve`.'
+    code:
+      lang: text
+      code: |
+        During hydration Angular expected <div>
+        but the node was not found.
+  - point: 'Ein `<div>` in einem `<p>` führt zu NG0500: Der Browser-Parser schließt das `<p>` vor dem `<div>`.'
+    explain: 'Der Server schreibt das HTML wie im Template. Im DOM steht das `<div>` danach neben dem `<p>`, Angular sucht es im `<p>` und findet es nicht. Ein `<span>` ist im `<p>` erlaubt. Dasselbe gilt für `<a>` in `<a>` und `<table>` ohne `<tbody>`.'
+    code:
+      lang: html
+      code: |
+        <!-- falsch: NG0500 -->
+        <p>{{ artikel().teaser }} <div>3 Min.</div></p>
+        <!-- richtig -->
+        <p>{{ artikel().teaser }} <span>3 Min.</span></p>
+  - point: '**Event Replay** merkt sich Klicks vor der Hydration und spielt sie danach ab. In v22 ist es mit der inkrementellen Hydration an.'
+    explain: 'Vor dem Ende der Hydration hängt kein Listener, die Seite sieht aber fertig aus. Event Replay erfasst Ereignisse, speichert sie im Event Contract und löst sie nach der Hydration erneut aus. Es baut auf JSAction auf.'
+    code:
+      lang: text
+      code: |
+        click vor der Hydration
+        → gemerkt (Event Contract)
+        → Hydration fertig, Listener hängt
+        → click nachgespielt → merken()
+  - point: 'Ohne inkrementelle Hydration ist auch Event Replay aus. Dann schaltet `withEventReplay()` es einzeln ein.'
+    explain: '`withNoIncrementalHydration()` ist stabil und neu in v22.0. `withEventReplay()` ist stabil. Mit der Standard-Konfiguration ist `withEventReplay()` überflüssig.'
+    code:
+      lang: ts
+      code: |
+        provideClientHydration(
+          withNoIncrementalHydration(),
+          withEventReplay(),
+        ),
+  - point: 'Inkrementelle Hydration: Mit `@defer (hydrate on …)` rendert der Server den Inhalt, hydriert wird er erst beim Auslöser.'
+    explain: 'Die Kommentare stehen weit unten und bekommen ihr JavaScript erst beim Scrollen. Den `@placeholder` zeigt Angular beim ersten Aufruf nicht, er wird aber für spätere Renderings im Browser gebraucht. Seit v22 ist die inkrementelle Hydration mit `provideClientHydration()` Standard.'
+    code:
+      lang: html
+      code: |
+        @defer (hydrate on viewport) {
+          <app-kommentare [artikelId]="artikel().id" />
+        } @placeholder {
+          <p>Kommentare</p>
+        }
+  - point: '`hydrate on interaction` hydriert beim ersten `click` oder `keydown`, `hydrate never` lässt einen Block statisches HTML.'
+    explain: 'Bei der Teilen-Leiste löst der Klick die Hydration aus, Event Replay spielt ihn danach ab. Die Fußzeile braucht keine Listener, ihre Links funktionieren trotzdem. Weitere Auslöser: `idle`, `hover`, `immediate`, `timer(500ms)`, `when` (nur beim obersten unhydrierten Block).'
+    code:
+      lang: html
+      code: |
+        @defer (hydrate on interaction) {
+          <app-teilen-leiste />
+        } @placeholder { <p>Teilen</p> }
+
+        @defer (hydrate never) {
+          <app-seiten-fuss />
+        } @placeholder { <footer>Impressum</footer> }
+  - point: 'Verschachtelte `hydrate`-Blöcke hydrieren von oben nach unten. `hydrate`-Auslöser gelten nur für den ersten Aufruf.'
+    explain: 'Komponenten hängen von ihren Eltern ab, darum hydriert Angular zuerst den äußersten unhydrierten Block. Bei `@defer (on idle; hydrate on interaction)` gilt beim ersten Aufruf `interaction`, bei späteren Renderings im Browser `on idle`.'
+    code:
+      lang: html
+      code: |
+        @defer (on idle; hydrate on interaction) {
+          <app-teilen-leiste />
+        }
+  - point: '`ngSkipHydration` nur auf dem Host einer Komponente: Sie wird verworfen und neu gebaut. Auf einem anderen Knoten gibt es **NG0504**.'
+    explain: 'Notlösung für Komponenten, die nicht hydrierbar sind, etwa ein Chart, dessen Bibliothek den DOM selbst ändert (der Guide nennt D3). Auf der Root-Komponente schaltet es die Hydration für die ganze App ab. Alternativ `host: { ngSkipHydration: ''true'' }` in der Komponente.'
+    code:
+      lang: html
+      code: |
+        <!-- falsch: NG0504 -->
+        <div ngSkipHydration><app-umfrage-chart /></div>
+        <!-- richtig -->
+        <app-umfrage-chart ngSkipHydration />
+  - point: 'Keine Browser-Weiche mit `@if` im Template, und `withIncrementalHydration()` ist deprecated seit v22.0.'
+    explain: '`@if (isBrowser)` mit `isPlatformBrowser()` rendert auf dem Server etwas anderes als im Browser. Laut Guide führt das zu Layout-Sprüngen. Browser-Code gehört in `afterNextRender`. `withIncrementalHydration()` soll in v24 entfernt werden, denn die inkrementelle Hydration ist mit `provideClientHydration()` ohnehin Standard.'
+    code:
+      lang: ts
+      code: |
+        // veraltet seit v22.0:
+        provideClientHydration(withIncrementalHydration())
+        // heute:
+        provideClientHydration()
+terms:
+  - { term: 'Hydration', definition: 'Angular übernimmt den server-gerenderten DOM im Browser, statt ihn neu zu bauen, und hängt die Event-Listener an. Erst danach ist die Seite bedienbar.' }
+  - { term: 'Hydration-Mismatch', definition: 'Ein Knoten im DOM passt nicht zu dem, was Angular laut Template erwartet. Im Entwicklungsmodus wirft Angular dann zum Beispiel NG0500.' }
+  - { term: 'Inkrementelle Hydration', definition: 'Blöcke in `@defer` mit `hydrate`-Auslöser rendert der Server mit Inhalt. Im Browser bleiben sie unhydriert, bis ihr Auslöser feuert. Seit v22 Standard.' }
+  - { term: 'Event Replay', definition: 'Angular hält Ereignisse wie `click` fest, die vor der Hydration passieren, und löst sie danach noch einmal aus. Baut auf JSAction auf.' }
+  - { term: 'ngSkipHydration', definition: 'Attribut auf dem Host einer Komponente. Angular gleicht diese Komponente nicht ab, sondern verwirft ihren Inhalt und rendert sie neu.' }
+  - { term: 'Stabil (App)', definition: 'Zustand, in dem keine Aufgaben wie Timer oder offene Promises mehr anstehen. Angular wartet darauf, bevor es nach der Hydration aufräumt.' }
+related:
+  - angular/defer-views
+  - angular/ssr-grundlagen
+  - angular/ssr-praxis
+  - angular/render-hooks-cleanup
+  - performance/hydration-streaming
+  - performance/csr-ssr-ssg
+  - performance/core-web-vitals
+interview:
+  - question: 'Was ist Hydration in Angular, und was bringt sie?'
+    level: leicht
+    kind: Definition
+    short: |
+      Bei SSR schickt der Server fertiges HTML. Hydration heißt: Angular startet im Browser, baut den DOM aber nicht neu, sondern übernimmt die vorhandenen Knoten und hängt nur die Listener an. Ohne Hydration würde Angular den Server-DOM löschen und neu rendern. Das flackert und verschlechtert LCP und CLS.
+    detail: |
+      Eingeschaltet wird sie mit `provideClientHydration()`, die CLI trägt das bei `ng add @angular/ssr` ein. In Angular 22 bringt der Aufruf den Abgleich des DOM, den HTTP-Transfer-Cache und die inkrementelle Hydration mit, und damit auch Event Replay.
+
+      Voraussetzung: Der DOM im Browser muss genau dem entsprechen, was Angular laut Template erwartet, sonst gibt es einen Mismatch-Fehler.
+    pitfalls:
+      - 'Zu glauben, Hydration mache die Seite früher bedienbar. Sie spart das Neu-Bauen, aber bis sie fertig ist, hängen keine Listener.'
+      - 'Hydration nur im Browser einzuschalten. Ohne `provideClientHydration()` auf dem Server fehlen die Infos im HTML (NG0505).'
+  - question: 'Was ist hier falsch? Mit SSR meldet die Konsole NG0500.'
+    level: mittel
+    kind: Codeanalyse
+    code:
+      lang: html
+      code: |
+        <p class="teaser">
+          {{ artikel().teaser }}
+          <div class="dauer">3 Min. Lesezeit</div>
+        </p>
+    short: |
+      Ein `<div>` darf nicht in einem `<p>` stehen. Der Server schreibt das HTML so hin, aber der Parser des Browsers schließt das `<p>` vor dem `<div>`. Im DOM steht das `<div>` dann neben dem `<p>`. Angular sucht es im `<p>`, findet es nicht und wirft NG0500. Lösung: `<span>` statt `<div>` oder das `<p>` durch ein `<div>` ersetzen.
+    detail: |
+      Hydration setzt voraus, dass der DOM im Browser genau der Struktur entspricht, die Angular rendert. Der Guide nennt ungültiges HTML als eine der häufigsten Ursachen, etwa `<div>` in `<p>`, `<a>` in `<a>` oder `<table>` ohne `<tbody>`.
+    pitfalls:
+      - 'Das Problem mit `ngSkipHydration` zu verdecken, statt das HTML zu korrigieren.'
+  - question: 'Ein Nutzer klickt auf „Merken“, bevor die Seite hydriert ist. Was passiert in Angular 22?'
+    level: mittel
+    kind: Zusammenhang
+    short: |
+      Mit der Standard-Konfiguration hält Event Replay den Klick fest. Nach der Hydration hängt der Listener, und Angular spielt den Klick ab. Der Nutzer muss nicht noch einmal klicken. Event Replay ist an, weil `provideClientHydration()` seit v22 die inkrementelle Hydration einschaltet, und die bringt Event Replay mit.
+    detail: |
+      Event Replay hat laut Guide drei Phasen: Ereignisse erfassen, im Event Contract speichern und nach der Hydration erneut auslösen. Es baut auf JSAction auf und unterstützt native Ereignisse wie `click`, `mouseover` und `focusin`.
+
+      Wer die inkrementelle Hydration mit `withNoIncrementalHydration()` abschaltet, verliert damit auch Event Replay und muss `withEventReplay()` angeben.
+    pitfalls:
+      - '`withEventReplay()` in v22 für Pflicht zu halten. Es ist nur nötig, wenn die inkrementelle Hydration aus ist.'
+  - question: 'Vorhersage: Die App nutzt `provideClientHydration(withNoIncrementalHydration())`. Ein Nutzer klickt vor der Hydration auf einen Button. Was passiert?'
+    level: schwer
+    kind: Vorhersage
+    short: |
+      Der Klick verpufft. Ohne inkrementelle Hydration ist auch Event Replay aus, und vor der Hydration hängt kein Listener. Nach der Hydration muss der Nutzer erneut klicken. Abhilfe: `provideClientHydration(withNoIncrementalHydration(), withEventReplay())`.
+    detail: |
+      Im Quelltext (22.3.x) schaltet die inkrementelle Hydration Event Replay für die ganze App mit ein. `withNoIncrementalHydration()` entfernt beides. `withEventReplay()` ist stabil und schaltet Event Replay einzeln ein.
+  - question: 'Wann nimmst du `@defer (hydrate on …)`, wann `hydrate never`, wann `ngSkipHydration`?'
+    level: schwer
+    kind: Architektur
+    short: |
+      `hydrate on …` für Teile, die interaktiv sind, aber nicht sofort: Kommentare unten auf der Seite mit `viewport`, eine Teilen-Leiste mit `interaction`. Der Server rendert den Inhalt, das JavaScript kommt erst beim Auslöser. `hydrate never` für Inhalt, der nie interaktiv wird, etwa eine Fußzeile. `ngSkipHydration` nur als Notlösung für Komponenten, die nicht hydrierbar sind, etwa weil eine Bibliothek den DOM selbst ändert. Sie wird neu gebaut.
+    detail: |
+      Bei `hydrate on …` und `hydrate never` bleibt das Server-HTML stehen, es wird nichts neu gebaut. `ngSkipHydration` verwirft den Inhalt und rendert die Komponente im Browser neu. Das kostet die Vorteile von SSR für diesen Teil. Auf der Root-Komponente schaltet es die Hydration für die ganze App ab.
+    pitfalls:
+      - '`hydrate never` mit `ngSkipHydration` zu verwechseln. Das eine lässt das HTML stehen, das andere baut neu.'
+      - '`hydrate when` tief verschachtelt einzusetzen. Es wirkt nur beim obersten unhydrierten Block.'
+exercises:
+  - title: 'Entscheiden: Was hydriert wann?'
+    difficulty: Grundlagen
+    task: |
+      Die Artikelseite hat diese Teile. Wähle für jeden: sofort hydrieren, `hydrate on viewport`, `hydrate on interaction` oder `hydrate never`.
+
+      1. Überschrift, Text und der Button „Merken“ ganz oben
+      2. Die Kommentare unter dem Artikel
+      3. Die Teilen-Leiste, die nur auf Klick reagiert
+      4. Die Fußzeile mit Impressum-Links
+    goal: 'Jeder Teil hat einen Auslöser, und du kannst ihn begründen.'
+    hint: 'Was sieht und braucht der Nutzer sofort? Was ist reiner Text mit Links?'
+    solution:
+      lang: text
+      code: |
+        1. sofort (kein @defer): sichtbar und gleich bedienbar
+        2. hydrate on viewport: erst nötig, wenn man hinscrollt
+        3. hydrate on interaction: der erste Klick hydriert
+        4. hydrate never: Links funktionieren ohne Angular
+    explanation: |
+      Was oben steht und bedienbar sein soll, hydriert Angular sofort. Die Kommentare rendert der Server trotzdem mit, sie bekommen ihr JavaScript aber erst beim Scrollen. Bei der Teilen-Leiste löst der Klick selbst die Hydration aus, und Event Replay spielt ihn danach ab. Die Fußzeile braucht keine Listener: Normale Links funktionieren auch im statischen HTML.
+  - title: 'Fehler finden: Zwei Hydration-Fehler'
+    difficulty: Fortgeschritten
+    task: |
+      Die Seite wirft beim Laden mit SSR erst NG0500 und nach einer schnellen Korrektur NG0504. Finde beide Ursachen und korrigiere das Template.
+    start:
+      lang: html
+      code: |
+        <article>
+          <h1>{{ artikel().titel }}</h1>
+          <p>Kurz: <div class="dauer">3 Min.</div></p>
+        </article>
+        <div ngSkipHydration>
+          <app-umfrage-chart />
+        </div>
+    goal: 'Gültiges HTML und `ngSkipHydration` an der richtigen Stelle.'
+    hint: 'Was macht der Browser-Parser mit einem `<div>` in einem `<p>`? Wo darf `ngSkipHydration` stehen?'
+    solution:
+      lang: html
+      code: |
+        <article>
+          <h1>{{ artikel().titel }}</h1>
+          <p>Kurz: <span class="dauer">3 Min.</span></p>
+        </article>
+        <app-umfrage-chart ngSkipHydration />
+    explanation: |
+      NG0500: Der Browser zieht das `<div>` aus dem `<p>` heraus. Angular findet den erwarteten Knoten nicht. Ein `<span>` ist im `<p>` erlaubt. NG0504: `ngSkipHydration` wirkt nur auf dem Host-Element einer Komponente, auf einem `<div>` wirft Angular einen Fehler. Auf `<app-umfrage-chart>` wird das Chart verworfen und neu gebaut, der Rest der Seite hydriert normal.
+  - title: 'Konfigurieren: Ohne inkrementelle Hydration, mit Event Replay'
+    difficulty: Herausforderung
+    task: |
+      Das Team will die inkrementelle Hydration vorerst abschalten. Frühe Klicks sollen trotzdem nicht verloren gehen. Außerdem nutzt die Seite i18n-Blöcke, die bisher nicht hydriert werden. Schreib den passenden Aufruf von `provideClientHydration()`.
+    start:
+      lang: ts
+      code: |
+        export const appConfig: ApplicationConfig = {
+          providers: [
+            provideRouter(routes),
+            provideClientHydration(/* ? */),
+          ],
+        };
+    goal: 'Keine inkrementelle Hydration, aber Event Replay und hydrierte i18n-Blöcke.'
+    hint: 'Event Replay kommt normalerweise mit der inkrementellen Hydration. Für i18n gibt es eine eigene Funktion.'
+    solution:
+      lang: ts
+      code: |
+        provideClientHydration(
+          withNoIncrementalHydration(),
+          withEventReplay(),
+          withI18nSupport(),
+        ),
+    explanation: |
+      `withNoIncrementalHydration()` schaltet die inkrementelle Hydration ab und damit auch das Event Replay, das sie mitbringt. `withEventReplay()` schaltet Event Replay einzeln wieder ein. Komponenten mit i18n-Blöcken überspringt Angular standardmäßig, `withI18nSupport()` hydriert auch sie. `withIncrementalHydration()` zusammen mit `withNoIncrementalHydration()` wäre ein Widerspruch, Angular wirft dann im Entwicklungsmodus einen Fehler.
+quiz:
+  - question: 'Was steht beim ersten Aufruf im HTML vom Server?'
+    kind: Vorhersage
+    code:
+      lang: html
+      code: |
+        @defer (hydrate on viewport) {
+          <app-kommentare />
+        } @placeholder {
+          <p>Kommentare</p>
+        }
+    options:
+      - 'Nur der Platzhalter „Kommentare“'
+      - 'Die gerenderten Kommentare'
+      - 'Gar nichts, der Block entsteht erst im Browser'
+      - 'Beides: Platzhalter und Kommentare'
+    answer: 1
+    explanation: |
+      Mit `hydrate`-Auslöser lädt der Server die Abhängigkeiten und rendert den Hauptinhalt. Im Browser bleibt er unhydriert, bis er in den sichtbaren Bereich kommt. Der Platzhalter wird nur bei späteren Renderings im Browser gebraucht. Das Missverständnis hinter „nur der Platzhalter“: So verhält sich `@defer` ohne `hydrate`-Auslöser beim Server-Rendering.
+  - question: 'Was ist hier falsch?'
+    kind: Fehlersuche
+    code:
+      lang: html
+      code: |
+        <section ngSkipHydration>
+          <app-umfrage-chart />
+        </section>
+    options:
+      - 'Nichts, das Chart wird übersprungen'
+      - '`ngSkipHydration` wirkt nur auf dem Host einer Komponente, hier gibt es NG0504'
+      - '`ngSkipHydration` braucht den Wert `true` im Template'
+      - '`<section>` darf keine Komponenten enthalten'
+    answer: 1
+    explanation: |
+      Laut Guide funktioniert `ngSkipHydration` nur auf Host-Knoten von Komponenten, auf anderen Knoten wirft Angular einen Fehler (NG0504). Richtig ist `<app-umfrage-chart ngSkipHydration />`. Ein Wert ist im Template nicht nötig, `true` braucht nur die Host-Bindung in `host: { ngSkipHydration: 'true' }`.
+  - question: 'Richtig oder falsch: In Angular 22 musst du `withIncrementalHydration()` angeben, damit `hydrate on …` wirkt.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Falsch. Seit v22.0 schaltet `provideClientHydration()` die inkrementelle Hydration selbst ein. `withIncrementalHydration()` ist deprecated, die Entfernung ist für v24 geplant. Abschalten geht mit `withNoIncrementalHydration()`.
+  - question: 'Was kann einen Hydration-Mismatch auslösen? (mehrere richtig)'
+    kind: Mehrfachauswahl
+    options:
+      - 'Eine Komponente fügt mit `appendChild()` selbst ein Element ein'
+      - 'Ein `<a>` steht in einem anderen `<a>`'
+      - 'Ein Signal ändert sich nach der Hydration'
+      - 'Eine Browser-Erweiterung ändert das HTML vor der Hydration'
+    answer: [0, 1, 3]
+    explanation: |
+      Direkte DOM-Änderungen an Angular vorbei, ungültiges HTML und fremde Änderungen durch Erweiterungen, CDNs oder Skripte bringen den DOM aus dem Takt. Ein Signal, das sich später ändert, ist normales Rendering: Angular aktualisiert dann den bereits übernommenen DOM.
+  - question: 'Zwei verschachtelte Blöcke haben `hydrate on interaction`. Der Nutzer klickt in den inneren Block. In welcher Reihenfolge hydriert Angular?'
+    kind: Reihenfolge
+    options:
+      - 'Nur den inneren Block'
+      - 'Erst den inneren, dann den äußeren'
+      - 'Erst den äußeren, dann den inneren'
+      - 'Beide gleichzeitig'
+    answer: 2
+    explanation: |
+      Hydration läuft von oben nach unten. Komponenten hängen von ihren Eltern ab, darum hydriert Angular zuerst den äußersten unhydrierten Block und danach den ausgelösten inneren. Der Klick wird anschließend per Event Replay abgespielt.
+  - question: 'Die Browser-Konfiguration enthält `provideClientHydration()`, die Server-Konfiguration nicht. Welcher Fehler erscheint?'
+    kind: Vorhersage
+    options:
+      - 'NG0500, ein Knoten passt nicht'
+      - 'NG0504, falscher Knoten für ngSkipHydration'
+      - 'NG0505, keine Hydration-Infos in der Server-Antwort'
+      - 'Keiner, Hydration braucht nur den Browser'
+    answer: 2
+    explanation: |
+      Der Server schreibt die Infos für die Hydration nur, wenn `provideClientHydration()` auch dort wirkt. Fehlen sie, meldet der Browser NG0505. Die CLI vermeidet das: `app.config.server.ts` übernimmt mit `mergeApplicationConfig()` die Provider aus `app.config.ts`.
+sources:
+  - { title: 'Angular: Hydration (Guide)', url: 'https://angular.dev/guide/hydration' }
+  - { title: 'Angular: Incremental Hydration (Guide)', url: 'https://angular.dev/guide/incremental-hydration' }
+  - { title: 'Angular: provideClientHydration (API, stabil seit v17.0)', url: 'https://angular.dev/api/platform-browser/provideClientHydration' }
+  - { title: 'Angular: withEventReplay (API, stabil)', url: 'https://angular.dev/api/platform-browser/withEventReplay' }
+  - { title: 'Angular: withNoIncrementalHydration (API, stabil seit v22.0)', url: 'https://angular.dev/api/platform-browser/withNoIncrementalHydration' }
+  - { title: 'Angular: withIncrementalHydration (API, deprecated seit v22.0)', url: 'https://angular.dev/api/platform-browser/withIncrementalHydration' }
+  - { title: 'Angular: withI18nSupport (API, stabil seit v20.0)', url: 'https://angular.dev/api/platform-browser/withI18nSupport' }
+  - { title: 'Angular: Fehlerliste (NG0500 bis NG0512)', url: 'https://angular.dev/errors' }
+  - { title: 'Angular: NG0505 No hydration info in server response', url: 'https://angular.dev/errors/NG0505' }
+  - { title: 'Angular: NG0507 HTML content was altered after SSR', url: 'https://angular.dev/errors/NG0507' }
+  - { title: 'Angular-Quelltext 22.3.x: platform-browser/src/hydration.ts', url: 'https://github.com/angular/angular/blob/22.3.x/packages/platform-browser/src/hydration.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: core/src/hydration/api.ts (Event Replay mit inkrementeller Hydration, 10 s bis NG0506)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/hydration/api.ts' }
+  - { title: 'Angular-Quelltext 22.3.x: core/src/hydration/error_handling.ts (Meldung zu NG0500)', url: 'https://github.com/angular/angular/blob/22.3.x/packages/core/src/hydration/error_handling.ts' }
+  - { title: 'Angular CLI 22.3.x: Server-Schematic (fügt provideClientHydration() ein)', url: 'https://github.com/angular/angular-cli/blob/22.3.x/packages/schematics/angular/server/index.ts' }
+---
+
+import CodeCompare from '@/components/site/CodeCompare';
+import Deeper from '@/components/site/Deeper';
+import Stufe from '@/components/site/Stufe';
+import { AbgleichPlayground, EventReplayPlayground } from '@/components/react/demos/angular/HydrationPlaygrounds';
+
+<Stufe nr={1} />
+
+## Worum es geht
+
+Bei Server-Side Rendering (SSR) schickt der Server fertiges HTML. Der Browser zeigt es sofort. Danach startet Angular im Browser, und die Frage ist: Was passiert mit dem HTML, das schon da ist? **Hydration** heißt: Angular übernimmt es, statt es neu zu bauen.
+
+Das Beispiel dieser Lektion ist die **Artikelseite eines Stadtmagazins**: Überschrift, Teaser, ein Button „Merken“, darunter Kommentare, eine Teilen-Leiste, ein Umfrage-Chart und die Fußzeile. Erst hydriert die ganze Seite auf einmal, am Ende hydriert jeder Teil zu seiner Zeit.
+
+**Wie ginge es ohne?** Ohne Hydration verwirft Angular den Server-DOM und rendert alles neu. Laut Guide kann das sichtbar flackern und LCP und CLS verschlechtern:
+
+<div className="pair-compare">
+<div>
+<p className="pair-label">Bekannt <span>ohne Hydration</span></p>
+
+```text
+Server-HTML kommt an → sichtbar
+Angular startet      → DOM löschen
+                     → alles neu bauen
+                     → Flackern, Sprünge
+```
+
+</div>
+<div>
+<p className="pair-label">Neu <span>mit Hydration</span></p>
+
+```text
+Server-HTML kommt an → sichtbar
+Angular startet      → Knoten übernehmen
+                     → Listener anhängen
+                     → nichts neu gebaut
+```
+
+</div>
+</div>
+
+In beiden Fällen läuft derselbe Komponentencode im Browser. Der Unterschied: Mit Hydration **erzeugt** Angular die DOM-Knoten nicht, es **sucht** für jeden Knoten aus dem Template den passenden vorhandenen. Wann sich SSR überhaupt lohnt, steht in [CSR, SSR und SSG](/performance/csr-ssr-ssg/).
+
+## Schritt 1: Hydration einschalten
+
+Hydration gibt es nur zusammen mit SSR. Wie du SSR einrichtest, zeigt [Angular SSR und Render Modes](/angular/ssr-grundlagen/). Eingeschaltet wird die Hydration in der App-Konfiguration:
+
+<div className="code-num">
+
+```ts
+// app.config.ts
+import { ApplicationConfig } from '@angular/core';
+import { provideRouter } from '@angular/router';
+import { provideClientHydration } from '@angular/platform-browser';
+import { routes } from './app.routes';
+
+export const appConfig: ApplicationConfig = {
+  providers: [
+    provideRouter(routes),
+    provideClientHydration(),
+  ],
+};
+```
+
+</div>
+
+- **Zeile 4:** Die Funktion kommt aus `@angular/platform-browser`. Status: **stabil** (seit v17.0).
+- **Zeile 10:** Ohne Argumente bringt sie in v22 drei Dinge mit: den Abgleich mit dem DOM, den HTTP-Transfer-Cache (siehe [SSR-taugliche Services](/angular/ssr-praxis/)) und die inkrementelle Hydration. `ng new --ssr` und `ng add @angular/ssr` tragen diese Zeile selbst ein.
+
+Die Hydration braucht Infos, die der Server ins HTML schreibt. Darum muss `provideClientHydration()` **auch auf dem Server** wirken. Die CLI erledigt das:
+
+<div className="code-num">
+
+```ts
+// app.config.server.ts (von der CLI erzeugt)
+const serverConfig: ApplicationConfig = {
+  providers: [provideServerRendering(withRoutes(serverRoutes))],
+};
+
+export const config = mergeApplicationConfig(appConfig, serverConfig);
+```
+
+</div>
+
+- **Zeile 6:** `mergeApplicationConfig()` übernimmt alle Provider aus `app.config.ts`, also auch `provideClientHydration()`. Fehlt der Aufruf auf dem Server, meldet der Browser NG0505.
+
+Ob es geklappt hat, zeigt die Konsole im Entwicklungsmodus (Zahlen als Beispiel):
+
+```text
+Angular hydrated 6 component(s) and 84 node(s), 0 component(s) were skipped.
+2 defer block(s) were configured to use incremental hydration. Learn more at …
+```
+
+Die Angular DevTools zeigen außerdem je Komponente, ob sie hydriert ist, und markieren Komponenten mit Fehlern.
+
+<Stufe nr={2} />
+
+## Was bei der Hydration passiert
+
+Angular rendert die Seite im Browser wie gewohnt, nur im **Übernahme-Modus**: Für jedes Element und jeden Textknoten aus dem Template nimmt es den passenden Knoten aus dem DOM, statt einen neuen zu erzeugen. Im Entwicklungsmodus prüft es dabei, ob Art und Tag stimmen.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 318" role="img" aria-labelledby="nghy-flow-title">
+    <title id="nghy-flow-title">{"Ablauf der Hydration. 1 Server: rendert die Seite und schreibt Hydration-Infos ins HTML. 2 Browser: zeigt das HTML, die Seite ist sichtbar, aber noch ohne Listener; Event Replay merkt sich Klicks. 3 Angular startet und geht die Komponenten durch: Passt der Knoten, übernimmt es ihn; passt er nicht, gibt es im Entwicklungsmodus einen Fehler wie NG0500. 4 Listener werden angehängt, gemerkte Klicks nachgespielt. 5 Sobald die App stabil ist, räumt Angular nicht übernommene Teile weg und meldet die Zahlen in der Konsole."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="352" height="44" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="12" y="22" fontSize="11.5" fontWeight="700">{"1 Server rendert"}</text>
+      <text x="12" y="39" fontSize="10.5">{"HTML plus Hydration-Infos"}</text>
+
+      <path d="M60 48 L60 64" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghy-a)" />
+
+      <rect x="4" y="66" width="352" height="44" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="12" y="84" fontSize="11.5" fontWeight="700">{"2 Browser zeigt das HTML"}</text>
+      <text x="12" y="101" fontSize="10.5">{"sichtbar, aber ohne Listener · Event Replay merkt Klicks"}</text>
+
+      <path d="M60 110 L60 126" stroke="#4a3a55" strokeWidth="1.4" markerEnd="url(#nghy-a)" />
+
+      <rect x="4" y="128" width="352" height="44" rx="8" fill="#efeaf1" stroke="#8c7799" />
+      <text x="12" y="146" fontSize="11.5" fontWeight="700">{"3 Angular geht die Komponenten durch"}</text>
+      <text x="12" y="163" fontSize="10.5">{"je Knoten: passt er zum Template?"}</text>
+
+      <path d="M60 172 L60 190" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#nghy-a)" />
+      <path d="M250 172 L250 190" stroke="#a8380b" strokeWidth="1.4" markerEnd="url(#nghy-a)" />
+
+      <rect x="4" y="192" width="170" height="40" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="12" y="208" fontSize="10.5" fontWeight="700">{"passt"}</text>
+      <text x="12" y="224" fontSize="10.5">{"Knoten übernehmen"}</text>
+
+      <rect x="182" y="192" width="174" height="40" rx="8" fill="#fbe3ee" stroke="#a8380b" />
+      <text x="190" y="208" fontSize="10.5" fontWeight="700">{"passt nicht"}</text>
+      <text x="190" y="224" fontSize="10.5">{"Fehler, z. B. NG0500"}</text>
+
+      <path d="M60 232 L60 248" stroke="#0e5c4b" strokeWidth="1.4" markerEnd="url(#nghy-a)" />
+
+      <rect x="4" y="250" width="352" height="30" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="12" y="269" fontSize="11" fontWeight="700">{"4 Listener anhängen, Klicks nachspielen"}</text>
+
+      <path d="M60 280 L60 286" stroke="#4a3a55" strokeWidth="1.4" />
+      <rect x="4" y="286" width="352" height="28" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="12" y="304" fontSize="11" fontWeight="700">{"5 App stabil: aufräumen, Zahlen in der Konsole"}</text>
+    </g>
+    <defs>
+      <marker id="nghy-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0 0 L10 5 L0 10 z" fill="#4a3a55" />
+      </marker>
+    </defs>
+  </svg>
+  <figcaption>Hydration übernimmt Knoten. Neu gebaut wird nur, was Angular ausdrücklich verwirft.</figcaption>
+</figure>
+
+| Aufgabe | Wer |
+|---|---|
+| HTML rendern, Hydration-Infos hineinschreiben | Server (Angular) |
+| Knoten suchen, prüfen, übernehmen, Listener anhängen | Browser (Angular) |
+| gültiges HTML schreiben, DOM nur über Angular ändern | du |
+| Fehler melden, wenn etwas nicht passt | Angular, im Entwicklungsmodus |
+
+Daraus folgt die wichtigste Regel: **Server- und Browser-DOM müssen gleich sein**, laut Guide samt Leerzeichen und Kommentarknoten. Zwei Dinge bringen sie oft durcheinander:
+
+1. **Ungültiges HTML.** Der Server schreibt `<p>Kurz: <div>3 Min.</div></p>`. Der Parser des Browsers schließt das `<p>` vor dem `<div>`. Angular sucht das `<div>` im `<p>` und findet es nicht.
+2. **DOM-Änderungen an Angular vorbei.** Ein Skript fügt per `prepend()` ein `<span>` ein. Angular erwartet an dieser Stelle die `<h1>` und kennt das `<span>` nicht.
+
+Probier beide Fälle aus, und schalte dann `ngSkipHydration` ein (Schalter „überspringen“):
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AbgleichPlayground />
+</div>
+
+Die Meldung zu NG0500 beschreibt den Fehler genau: `During hydration Angular expected <div> but the node was not found`, dazu den erwarteten DOM und Hinweise. Die ausführliche Prüfung läuft laut Quelltext nur im **Entwicklungsmodus**. Teste SSR darum auch mit `ng serve`, nicht erst im Produktions-Build.
+
+## Sichtbar, aber nicht bedienbar: Event Replay
+
+Zwischen „HTML ist da“ und „Hydration fertig“ liegt eine Lücke. Die Seite sieht fertig aus, aber an „Merken“ hängt noch kein Listener. Ohne Hilfe verpufft ein Klick in dieser Zeit.
+
+**Event Replay** schließt die Lücke in drei Phasen: Ereignisse erfassen, im *Event Contract* speichern und nach der Hydration erneut auslösen. Es baut auf der Bibliothek JSAction auf und unterstützt laut Guide native Ereignisse wie `click`, `mouseover` und `focusin`.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <EventReplayPlayground />
+</div>
+
+**Ist Event Replay an?** In Angular 22 ja, über einen Umweg: `provideClientHydration()` schaltet die inkrementelle Hydration ein, und die schaltet laut Quelltext Event Replay für die ganze App mit ein. Nur wer die inkrementelle Hydration abschaltet, muss Event Replay selbst einschalten:
+
+<div className="code-num">
+
+```ts
+provideClientHydration(
+  withNoIncrementalHydration(), // stabil, neu in v22.0
+  withEventReplay(),            // stabil
+),
+```
+
+</div>
+
+- **Zeile 2:** Schaltet die inkrementelle Hydration ab, und damit auch Event Replay.
+- **Zeile 3:** Schaltet Event Replay einzeln wieder ein. Mit der Standard-Konfiguration ist die Zeile überflüssig.
+
+<Stufe nr={3} />
+
+## Schritt 2: Teile später hydrieren
+
+Bisher hydriert die ganze Artikelseite auf einmal. Die Kommentare stehen aber weit unten, und die Teilen-Leiste braucht ihr JavaScript erst beim Klick. Mit **inkrementeller Hydration** rendert der Server alles, aber einzelne Blöcke bekommen ihr JavaScript erst bei einem Auslöser. Du kennst `@defer` aus [@defer und verzögerte Views](/angular/defer-views/), neu ist das Wort `hydrate`:
+
+<div className="code-num">
+
+```html
+<!-- artikel-seite.html -->
+<article>…Überschrift, Teaser, Merken…</article>
+
+@defer (hydrate on viewport) {
+  <app-kommentare [artikelId]="artikel().id" />
+} @placeholder {
+  <p>Kommentare</p>
+}
+
+@defer (hydrate on interaction) {
+  <app-teilen-leiste />
+} @placeholder {
+  <p>Teilen</p>
+}
+
+@defer (hydrate never) {
+  <app-seiten-fuss />
+} @placeholder {
+  <footer>Impressum</footer>
+}
+```
+
+</div>
+
+- **Zeile 2:** Ohne `@defer` hydriert der Artikel sofort.
+- **Zeile 4:** Mit `hydrate`-Auslöser lädt der **Server** die Abhängigkeiten und rendert die Kommentare. Im Browser bleiben sie unhydriert, bis sie in den sichtbaren Bereich kommen.
+- **Zeile 6:** Den `@placeholder` zeigt Angular beim ersten Aufruf nicht. Er wird aber für spätere Renderings im Browser gebraucht, etwa wenn der Nutzer von einer anderen Route hierher navigiert.
+- **Zeile 10:** `click` oder `keydown` im Block löst die Hydration aus. Event Replay spielt den Klick danach ab.
+- **Zeile 16:** `hydrate never` lässt die Fußzeile statisches HTML. Ihre Links funktionieren trotzdem, Listener braucht sie nicht.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 360 236" role="img" aria-labelledby="nghy-page-title">
+    <title id="nghy-page-title">{"Die Artikelseite nach dem Laden. Artikel mit Merken: sofort hydriert. Kommentare mit hydrate on viewport: Server-HTML steht, hydriert beim Scrollen. Teilen-Leiste mit hydrate on interaction: hydriert beim ersten Klick, der Klick wird nachgespielt. Umfrage-Chart mit ngSkipHydration: wird verworfen und neu gebaut. Fußzeile mit hydrate never: bleibt statisches HTML."}</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <rect x="4" y="4" width="352" height="40" rx="8" fill="#dff3e4" stroke="#0e5c4b" />
+      <text x="12" y="21" fontSize="11.5" fontWeight="700">{"Artikel, Merken"}</text>
+      <text x="12" y="37" fontSize="10.5">{"sofort hydriert"}</text>
+
+      <rect x="4" y="50" width="352" height="40" rx="8" fill="#efeaf1" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="12" y="67" fontSize="11.5" fontWeight="700">{"Kommentare"}</text>
+      <text x="12" y="83" fontSize="10.5" fontFamily="ui-monospace, monospace">{"hydrate on viewport → beim Scrollen"}</text>
+
+      <rect x="4" y="96" width="352" height="40" rx="8" fill="#efeaf1" stroke="#8c7799" strokeDasharray="4 3" />
+      <text x="12" y="113" fontSize="11.5" fontWeight="700">{"Teilen-Leiste"}</text>
+      <text x="12" y="129" fontSize="10.5" fontFamily="ui-monospace, monospace">{"hydrate on interaction → erster Klick"}</text>
+
+      <rect x="4" y="142" width="352" height="40" rx="8" fill="#fbe3ee" stroke="#a8380b" />
+      <text x="12" y="159" fontSize="11.5" fontWeight="700">{"Umfrage-Chart"}</text>
+      <text x="12" y="175" fontSize="10.5" fontFamily="ui-monospace, monospace">{"ngSkipHydration → neu gebaut"}</text>
+
+      <rect x="4" y="188" width="352" height="40" rx="8" fill="#ffffff" stroke="#1e1226" />
+      <text x="12" y="205" fontSize="11.5" fontWeight="700">{"Fußzeile"}</text>
+      <text x="12" y="221" fontSize="10.5" fontFamily="ui-monospace, monospace">{"hydrate never → bleibt statisch"}</text>
+    </g>
+  </svg>
+  <figcaption>Alles steht im Server-HTML. Unterschiedlich ist nur, wann und ob ein Teil hydriert.</figcaption>
+</figure>
+
+Die übrigen Auslöser kennst du aus `@defer`, mit `hydrate` davor:
+
+| Auslöser | hydriert, wenn … |
+|---|---|
+| `hydrate on idle` | der Browser untätig ist, optional mit Timeout: `idle(500)` |
+| `hydrate on hover` | `mouseover` oder `focusin` im Block |
+| `hydrate on immediate` | der nicht verzögerte Inhalt fertig gerendert ist |
+| `hydrate on timer(500ms)` | die Zeit abgelaufen ist |
+| `hydrate when cond` | die Bedingung wahr wird, nur beim obersten unhydrierten Block |
+
+Zwei Regeln aus dem Guide: Verschachtelte Blöcke hydrieren **von oben nach unten**, die Eltern zuerst. Und `hydrate`-Auslöser gelten nur für den ersten Aufruf. Bei `@defer (on idle; hydrate on interaction)` gilt im Browser später `on idle`.
+
+## Schritt 3: Das Umfrage-Chart mit ngSkipHydration
+
+Das Umfrage-Chart zeichnet eine Bibliothek, die den DOM selbst verändert. Der Guide nennt D3-Charts als Beispiel: Solche Bibliotheken können Mismatch-Fehler auslösen. Die Lösung laut Guide ist `ngSkipHydration` auf der Komponente, die das Chart rendert:
+
+<div className="code-num">
+
+```html
+<!-- im Template der Artikelseite -->
+<app-umfrage-chart ngSkipHydration />
+```
+
+</div>
+
+- **Zeile 2:** Angular gleicht diese Komponente und ihre Kinder nicht ab. Es verwirft ihren Inhalt und rendert sie im Browser neu. Der Rest der Seite hydriert normal.
+
+Alternativ in der Komponente selbst: `host: { ngSkipHydration: 'true' }`. Zwei Grenzen: Das Attribut wirkt **nur auf dem Host einer Komponente**. Und auf der Root-Komponente schaltet es die Hydration für die ganze App ab. Der Guide nennt es eine Notlösung: Besser ist, die Ursache zu beheben. Werbe- und Analyse-Skripte, die den DOM ändern, startest du laut Guide später, etwa mit `afterNextRender` (siehe [Render-Hooks](/angular/render-hooks-cleanup/)).
+
+Dieselbe Abhilfe gilt, wenn **Fremde** das HTML ändern: Browser-Erweiterungen wie Übersetzer oder CDN-Funktionen wie die E-Mail-Verschleierung von Cloudflare. Dann hilft `ngSkipHydration` auf der Komponente um den betroffenen Inhalt oder, beim CDN, die Funktion abzuschalten.
+
+## Welcher Weg wann?
+
+| Merkmal | volle Hydration | `hydrate on …` | `hydrate never` | `ngSkipHydration` |
+|---|---|---|---|---|
+| Server rendert Inhalt | ja | ja | ja | ja |
+| im Browser | übernehmen, sofort | übernehmen beim Auslöser | nichts, statisch | verwerfen, neu bauen |
+| JavaScript des Teils | sofort | erst beim Auslöser | beim ersten Aufruf keins | sofort |
+| gut für | Sichtbares, das gleich reagieren soll | Interaktives weiter unten | reinen Inhalt mit Links | Komponenten, die nicht hydrierbar sind |
+
+Für eine kleine Seite reicht die volle Hydration. `@defer` mit `hydrate` lohnt sich, wenn große, interaktive Teile erst später gebraucht werden. Wie andere Frameworks das lösen (selektive Hydration, Inseln), steht in [Hydration und Streaming](/performance/hydration-streaming/).
+
+## Typische Fehler
+
+### Ungültiges HTML im Template
+
+<CodeCompare
+  lang="html"
+  stacked
+  badNote="der Browser zieht das div aus dem p heraus: NG0500"
+  goodNote="span ist in p erlaubt, der DOM bleibt gleich"
+  bad={`<p class="teaser">
+  {{ artikel().teaser }} <div>3 Min.</div>
+</p>`}
+  good={`<p class="teaser">
+  {{ artikel().teaser }} <span>3 Min.</span>
+</p>`}
+/>
+
+**Warum falsch:** Der Server schreibt das HTML wie im Template, der Parser des Browsers baut es um. **Folge:** NG0500, die Hydration bricht ab. **Warum die Korrektur geht:** Gültiges HTML parst der Browser so, wie Angular es erwartet. Dasselbe gilt für `<a>` in `<a>` und für `<table>` ohne ausdrückliches `<tbody>`.
+
+### ngSkipHydration auf einem normalen Element
+
+<CodeCompare
+  lang="html"
+  stacked
+  badNote="kein Komponenten-Host: NG0504"
+  goodNote="direkt auf dem Host der Komponente"
+  bad={`<div ngSkipHydration>
+  <app-umfrage-chart />
+</div>`}
+  good={`<app-umfrage-chart ngSkipHydration />`}
+/>
+
+**Warum falsch:** Angular kann nur ganze Komponenten überspringen. **Folge:** Fehler NG0504 statt übersprungener Hydration. **Warum die Korrektur geht:** Auf dem Host weiß Angular, welche Komponente es neu bauen soll.
+
+### Browser-Weiche im Template
+
+`@if (isBrowser)` mit `isPlatformBrowser()` rendert auf dem Server etwas anderes als im Browser. Laut Guide führt das zu Layout-Sprüngen und schlechteren Core Web Vitals. Browser-Code gehört in `afterNextRender`, siehe [isPlatformBrowser oder Render-Hook](/angular/render-hooks-cleanup/#ssr-isplatformbrowser-oder-render-hook).
+
+### Die Fehlercodes im Überblick
+
+| Code | Bedeutung | typische Ursache |
+|---|---|---|
+| NG0500 bis NG0502 | Knoten passt nicht, fehlt oder Geschwister fehlen | ungültiges HTML, DOM-Änderung an Angular vorbei |
+| NG0504 | `ngSkipHydration` auf falschem Knoten | kein Komponenten-Host |
+| NG0505 | keine Hydration-Infos in der Server-Antwort | `provideClientHydration()` fehlt auf dem Server |
+| NG0506 | App wird nicht stabil (Warnung nach 10 s) | Timer, Intervalle, offene Promises, siehe [SSR-taugliche Services](/angular/ssr-praxis/) |
+| NG0507 | HTML nach dem SSR verändert | CDN oder Build-Schritt entfernt Leerzeichen und Kommentare |
+
+<Stufe nr={4} />
+
+## Fortgeschritten
+
+| Funktion | Zweck | Status (geprüft Dezember 2026, Angular 22.3) |
+|---|---|---|
+| `withNoIncrementalHydration()` | inkrementelle Hydration abschalten | stabil, neu in v22.0 |
+| `withIncrementalHydration()` | früher nötig zum Einschalten | deprecated seit v22.0, Entfernung geplant in v24 |
+| `withEventReplay()` | Event Replay einzeln einschalten | stabil |
+| `withI18nSupport()` | Komponenten mit i18n-Blöcken hydrieren, sonst übersprungen | stabil seit v20.0 |
+
+`preserveWhitespaces` sollte laut Guide auf dem Standard `false` bleiben. Wer es braucht, setzt es nur in `tsconfig.app.json`, damit Server und Browser gleich rendern.
+
+<Deeper title="Interna, Stand Angular 22.3">
+- Der Server schreibt an Komponenten-Hosts ein Attribut `ngh` mit einem Index. Die Daten dazu stehen im TransferState unter dem Schlüssel `__nghData__`. Im Browser liest Angular sie und entfernt das Attribut.
+- Ein Kommentar `<!--nghm-->` markiert unverändertes Server-HTML. Fehlt er, etwa weil ein CDN Kommentare entfernt, meldet Angular NG0507.
+- Für Event Replay setzt der Server das Attribut `jsaction` an Elemente mit Listenern und ein kleines Skript mit der ID `ng-event-dispatch-contract` ins HTML.
+- Nach der Hydration wartet Angular, bis die App stabil ist, und entfernt dann Views, die keine Komponente übernommen hat. Erst danach erscheint die Meldung in der Konsole. Wird die App im Entwicklungsmodus 10 Sekunden nicht stabil, warnt Angular (NG0506).
+</Deeper>
