@@ -176,7 +176,7 @@ Auftrag des Nutzers: Jede Demo passt auf einen Handy-Bildschirm. Umgesetzt für 
 - **Grenze:** höchstens 640 px bei 375 px Breite, in jedem Zustand (zugeklappt). Passende Performance-Demos blieben im alten Rahmen `Playground`. Dieser ist am Handy (bis 480 px) enger gesetzt und zeigt nur das Zurücksetzen-Symbol, auch in den anderen Themen.
 - **Weggefallen:** seltene Einstellungen, große Messtabellen, der Vergleich „Rechnung gegen Messung“ und einige freie Editoren. Die Tabelle „Lektionen“ weiter oben beschreibt für diese drei Themen noch die alten, großen Demos.
 - **Korrigiert:** falsche Stellen in alten Demos und Texten, z.B. `returnValue` nach Esc (Firefox und Chrome verschieden), Versionsnummern-Vergleich beim Stacking Context, Container-Demo mit falscher Breite, Start des Hintergrundbilds im Lademodell.
-- **Prüfung:** Skript spielt alle Reglerstellungen bei 375 px durch (Höhe, Überlauf, Konsole, axe hell und dunkel). Es tippt nicht in Textfelder. Safari wurde nicht geprüft.
+- **Prüfung:** Skript spielt alle Reglerstellungen bei 375 px durch (Höhe, Überlauf, Konsole, axe hell und dunkel). Es tippt nicht in Textfelder. Safari wurde nicht geprüft. Demos mit echten Dateilisten der Seite sind im fertigen Build höher als im Testaufbau, sie wurden dort und live nachgemessen.
 
 ### Arbeitsweise mit Subagents
 

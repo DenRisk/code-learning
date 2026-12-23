@@ -425,7 +425,7 @@ export function ThisPageAssetsPlayground() {
             ) : (
               <>
                 <p className="cbu-muted cbu-small">
-                  Ordner:{' '}
+                  <span className="cbu-sr">Ordner: </span>
                   {dirs.map((d, i) => (
                     <span key={d}>
                       {i > 0 && ', '}

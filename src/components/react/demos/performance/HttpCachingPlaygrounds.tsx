@@ -494,7 +494,7 @@ export function PageCachePlayground() {
         result={list ? <p>{hostText}</p> : null}
         note={
           <>
-            Auf diesem Gerät gemessen. „Keine Angabe“: z.B. fremd ohne Timing-Allow-Origin, siehe{' '}
+            Hier gemessen. „Keine Angabe“: siehe{' '}
             <Link href="/performance/performance-apis/">Performance-APIs</Link>.
           </>
         }

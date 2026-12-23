@@ -559,7 +559,7 @@ export function JsBytesPlayground() {
             <p>Wähl einen Dateityp.</p>
           )
         }
-        note="Echte Resource-Timing-Einträge dieser Seite. Im Dev-Server ist JS nicht minimiert."
+        note="Echte Resource-Timing-Einträge."
       />
     </Mini>
   );
