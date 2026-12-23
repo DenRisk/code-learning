@@ -2,13 +2,14 @@
 
 import Link from 'next/link';
 import { Fragment, useId, useRef, useState, type ReactNode } from 'react';
-import { CodeView } from '@/components/playground/CodeView';
 import { Icon } from '@/components/react/Icon';
 import { getName, getRole } from '../../../../lib/a11y';
 import '../../../../styles/demos/html-abschlusstest.css';
 
 /*
  * Abschließender Wissenstest HTML (Lektion html/html-abschlusstest).
+ * Eine Frage pro Seite, Zurück/Weiter, am Ende eine Auswertung pro Bereich.
+ * Nach dem Prüfen: umschaltbare Ansichten Aufgabe, Erklärung und (falls vorhanden) Messung.
  * Keine Punkte außer „x von y“, kein Timer, nichts wird gespeichert.
  * Manche Fragen messen nach dem Prüfen im Browser nach. Dafür laufen nur feste Code-Schnipsel
  * aus dieser Datei (DOMParser oder losgelöste Elemente). Eingaben der Besucher werden nie ausgeführt.
@@ -22,8 +23,9 @@ interface Question {
   kind: Kind;
   q: string;
   code?: string;
-  codeLang?: 'html' | 'text';
   options: string[];
+  /** Kurze Antworten zweispaltig */
+  columns?: boolean;
   answer: number[];
   explain: string;
   /** Fester Messcode. Läuft erst nach dem Prüfen, also nur im Browser. */
@@ -31,6 +33,9 @@ interface Question {
   /** Wie der Wert entsteht, z.B. „gemessen“ oder „vereinfacht berechnet“ */
   measureLabel?: string;
 }
+
+/** Nach dem Prüfen zeigt jede Frage eine dieser Ansichten, so passt alles auf einen Handy-Bildschirm */
+type View = 'task' | 'explain' | 'measure';
 
 interface Area {
   id: string;
@@ -49,6 +54,8 @@ const LESSONS: Record<string, string> = {
   'html/seitenstruktur': 'header, nav, main, section, article, aside und footer',
   'html/textauszeichnung': 'Textauszeichnung: strong, em, b, i, mark und mehr',
   'html/links-buttons': 'Links und Buttons',
+  'html/ueberschriften': 'Überschriftenhierarchie',
+  'html/listen': 'Listen und ihre Typen',
   'accessibility/semantic-html': 'Semantisches HTML (Barrierefreiheit)',
   'accessibility/aria': 'ARIA richtig einsetzen',
   'html/formular-grundlagen': 'Aufbau und Übermittlung: form, GET und POST',
@@ -60,16 +67,78 @@ const LESSONS: Record<string, string> = {
   'accessibility/formulare': 'Barrierefreie Formulare',
   'html/responsive-bilder': 'Responsive Bilder mit srcset und sizes',
   'html/iframes': 'iframes und ihre Sicherheitsattribute',
+  'html/bilder': 'Bilder, ihre Attribute und Lazy Loading',
+  'html/picture-formate': 'picture, Art Direction und Bildformate',
+  'html/svg': 'SVG oder Rastergrafik?',
+  'html/audio-video': 'Audio und Video',
   'accessibility/bilder-alt-texte': 'Bilder, Icons und Alt-Texte',
   'html/dialog': 'dialog und modale Dialoge',
+  'html/details-summary': 'details und summary',
+  'html/popover': 'Popover API',
+  'html/progress-meter': 'progress und meter',
+  'html/template-slot': 'template und slot',
+  'html/contenteditable': 'contenteditable und seine Tücken',
   'accessibility/tastatur-fokus': 'Tastatur und Fokus',
   'html/parsing-dom': 'Parsing, DOM und die Fehlerkorrektur des Browsers',
   'html/script-laden': 'script, async, defer und Module',
   'html/lade-events': 'DOMContentLoaded und load',
   'html/ressourcen-laden': 'Ressourcen, Prioritäten und der Critical Rendering Path',
   'html/resource-hints': 'preload, prefetch, preconnect und fetchpriority',
+  'html/title-meta-viewport': 'title, Meta Description und Viewport',
+  'html/canonical-open-graph': 'Canonical URLs und Open Graph',
+  'html/strukturierte-daten': 'Strukturierte Daten',
   'html/native-statt-js': 'Native Elemente statt eigener JavaScript-Lösungen',
   'html/html-in-frameworks': 'HTML in Angular und React',
+  'html/valides-html': 'Valides HTML und häufige Antipatterns',
+};
+
+/** Kurze Namen für die Auswertung, dieselben wie in der Tabelle der Lektion */
+const SHORT: Record<string, string> = {
+  'html/html-im-browser': 'HTML im Browser',
+  'html/dokumentaufbau': 'Dokumentaufbau',
+  'html/elemente-attribute': 'Elemente und Attribute',
+  'html/content-modelle': 'Content-Modelle',
+  'html/entities': 'Entities',
+  'html/semantik': 'Semantik',
+  'html/seitenstruktur': 'Seitenstruktur',
+  'html/ueberschriften': 'Überschriften',
+  'html/textauszeichnung': 'Textauszeichnung',
+  'html/listen': 'Listen',
+  'html/links-buttons': 'Links und Buttons',
+  'accessibility/semantic-html': 'Semantic HTML',
+  'accessibility/aria': 'ARIA',
+  'html/formular-grundlagen': 'Formular-Grundlagen',
+  'html/input-typen': 'Input-Typen',
+  'html/labels-gruppen': 'Labels',
+  'html/auswahlfelder': 'Auswahlfelder',
+  'html/validierung': 'Validierung',
+  'html/formdata-buttons': 'FormData',
+  'accessibility/formulare': 'Barrierefreie Formulare',
+  'html/bilder': 'Bilder',
+  'html/responsive-bilder': 'Responsive Bilder',
+  'html/picture-formate': 'picture und Formate',
+  'html/audio-video': 'Audio und Video',
+  'html/iframes': 'iframes',
+  'html/svg': 'SVG',
+  'accessibility/bilder-alt-texte': 'Alt-Texte',
+  'html/details-summary': 'details und summary',
+  'html/dialog': 'dialog',
+  'html/popover': 'Popover API',
+  'html/progress-meter': 'progress und meter',
+  'html/template-slot': 'template und slot',
+  'html/contenteditable': 'contenteditable',
+  'accessibility/tastatur-fokus': 'Tastatur und Fokus',
+  'html/parsing-dom': 'Parsing und DOM',
+  'html/script-laden': 'script-Laden',
+  'html/lade-events': 'Lade-Events',
+  'html/ressourcen-laden': 'Ressourcen laden',
+  'html/title-meta-viewport': 'title und Viewport',
+  'html/canonical-open-graph': 'Canonical und Open Graph',
+  'html/strukturierte-daten': 'Strukturierte Daten',
+  'html/resource-hints': 'Resource Hints',
+  'html/valides-html': 'Valides HTML',
+  'html/native-statt-js': 'Native statt JS',
+  'html/html-in-frameworks': 'HTML in Frameworks',
 };
 
 const TRUE_FALSE = ['Richtig', 'Falsch'];
@@ -176,7 +245,7 @@ const AREAS: Area[] = [
         ],
         answer: [0, 2, 4],
         explain:
-          'In `button` sind keine interaktiven Nachfahren erlaubt, also kein `a` mit `href`. `ul` erlaubt als Kinder nur `li` (plus `script` und `template`). `h2` erlaubt nur Phrasing Content, ein `p` gehört nicht hinein. Das Feld im `label` ist ein implizites Label und gültig. `a` ist transparent: In einem `div` ist Flow Content erlaubt, also auch das `div` im Link. Wichtig: Der Parser lässt alle drei ungültigen Fälle unverändert im DOM. Ungültig heißt nicht, dass er repariert. Solche Fehler findet nur ein Validator.',
+          'In `button` sind keine interaktiven Nachfahren erlaubt, also kein `a` mit `href`. `ul` erlaubt als Kinder nur `li` (plus `script` und `template`). `h2` erlaubt nur Phrasing Content, ein `p` gehört nicht hinein. Das Feld im `label` ist ein implizites Label und gültig. `a` ist transparent: In einem `div` ist Flow Content erlaubt, also auch das `div` im Link. Der Parser repariert die drei ungültigen Fälle nicht. Das findet nur ein Validator.',
         measure: () =>
           ['<button type="button"><a href="/hilfe">Hilfe</a></button>', '<ul><div><li>A</li></div></ul>', '<h2><p>Untertitel</p></h2>']
             .map((s) => parse(s).body.innerHTML)
@@ -231,7 +300,8 @@ const AREAS: Area[] = [
   </main>
   <footer>…</footer>
 </body>`,
-        options: ['navigation', 'main', 'complementary (aus `aside`)', 'region (aus `section`)', 'contentinfo', 'banner'],
+        options: ['navigation', 'main', 'complementary', 'region', 'contentinfo', 'banner'],
+        columns: true,
         answer: [0, 1, 2, 3, 4],
         explain:
           '`aside` auf Seitenebene oder direkt in `main` wird complementary. Die `section` hat über `aria-labelledby` einen zugänglichen Namen und wird deshalb zur region. Ohne Namen wäre sie generic. `footer` auf Seitenebene wird contentinfo. banner fehlt, weil es keinen `header` gibt.',
@@ -304,6 +374,36 @@ const AREAS: Area[] = [
           return `Name: ${JSON.stringify(r.name)} (Quelle: ${r.source})`;
         },
         measureLabel: 'vereinfacht berechnet mit der Namensberechnung dieser Lernseite',
+      },
+      {
+        id: 'component-heading',
+        lesson: 'html/ueberschriften',
+        kind: 'Einfachauswahl',
+        q: 'Eine Produktkarte hat fest eine `h3` eingebaut. Unter „Ähnliche Produkte“ (`h2`) passt das. Auf der Startseite steht die Karte direkt unter der `h1`. Was ist die beste Lösung?',
+        options: [
+          'Nichts. In einer `section` passt der Browser die Ebene selbst an.',
+          'Die `h3` behalten und auf der Startseite per CSS größer machen.',
+          'Die Stelle, die die Karte einbaut, gibt die Ebene vor. Eine Klasse regelt die Größe.',
+          'Den Titel in der Karte nur fett setzen.',
+        ],
+        answer: [2],
+        explain:
+          'Die Karte kann nicht wissen, wo sie steht. Also bekommt sie die Ebene von außen, auf der Startseite `h2`. CSS und `section` ändern die Ebene nie, und fetter Text fehlt in der Gliederung.',
+      },
+      {
+        id: 'hidden-item',
+        lesson: 'html/listen',
+        kind: 'Vorhersage',
+        q: 'Ada liegt auf Platz 2, ein Filter blendet sie aus. Welche Nummer steht jetzt vor Kim?',
+        code: `<ol>
+  <li>Mia</li>
+  <li hidden>Ada</li>
+  <li>Kim</li>
+</ol>`,
+        options: ['Die 3, denn Ada steht noch im DOM', 'Die 2', 'Keine, die Zählung bricht an der Lücke ab'],
+        answer: [1],
+        explain:
+          'Der Browser zählt versteckte Einträge nicht mit, Kim rückt auf die 2. Soll der Platz stimmen, schreib ihn fest dazu: `<li value="3">`. In Chromium nachgeprüft.',
       },
     ],
   },
@@ -422,7 +522,7 @@ const AREAS: Area[] = [
   </fieldset>
 </div>`,
         options: [
-          'Das UA-Stylesheet gibt `fieldset` `min-inline-size: min-content`. Es wird mindestens so breit wie sein breitester nicht umbrechbarer Inhalt.',
+          'Im UA-Stylesheet steht `min-inline-size: min-content`. Das `fieldset` wird nie schmaler als sein längstes unteilbares Stück.',
           '`legend` erzwingt eine Mindestbreite von `100vw`.',
           '`max-width` wirkt auf ein `div` nicht.',
           '`fieldset` ignoriert jedes CSS zur Breite.',
@@ -447,13 +547,11 @@ const AREAS: Area[] = [
         kind: 'Vorhersage',
         q: 'Noch ist nichts gewählt. Was liefert `rechnung.validity.valueMissing`, und was gilt, wenn die Nutzerin „Rechnung“ wählt?',
         code: `<form>
-  <input type="radio" id="karte" name="zahlung" value="karte" required>
-  <label for="karte">Karte</label>
-  <input type="radio" id="rechnung" name="zahlung" value="rechnung">
-  <label for="rechnung">Rechnung</label>
+  <label><input type="radio" id="karte" name="zahlung" value="karte" required> Karte</label>
+  <label><input type="radio" id="rechnung" name="zahlung" value="rechnung"> Rechnung</label>
 </form>`,
         options: [
-          '`false`, weil `rechnung` kein `required` hat. Nach der Wahl ist das Formular gültig.',
+          '`false`. Nach der Wahl ist das Formular gültig.',
           '`true`. Nach der Wahl ist das Formular gültig.',
           '`true`. Nach der Wahl bleibt `karte` ungültig, weil es selbst nicht gewählt ist.',
           '`false`. Das Formular bleibt ungültig, bis „Karte“ gewählt ist.',
@@ -567,7 +665,7 @@ const AREAS: Area[] = [
         ],
         answer: [3],
         explain:
-          'Ein `srcdoc`-Dokument hat die Herkunft der Eltern-Seite. `allow-same-origin` lässt ihm diese Herkunft, `allow-scripts` erlaubt Skripte. Zusammen kann das Dokument sein `sandbox`-Attribut entfernen und sich neu laden. Für fremde Inhalte also nie beide zusammen. Diese Lernseite trennt deshalb: Vorschauen ohne Skripte, Labore mit Skripten ohne `allow-same-origin`.',
+          'Ein `srcdoc`-Dokument hat die Herkunft der Eltern-Seite. `allow-same-origin` lässt ihm diese Herkunft, `allow-scripts` erlaubt Skripte. Zusammen kann das Dokument sein `sandbox`-Attribut entfernen und sich neu laden. Für fremde Inhalte also nie beide zusammen.',
       },
       {
         id: 'logo-link',
@@ -581,6 +679,85 @@ const AREAS: Area[] = [
         answer: [2],
         explain:
           'Der Linktext „Startseite“ liefert schon den Namen. Das Logo ist hier Deko, mit `alt=""` überspringt der Screenreader es. Mit `alt="Startseite"` hört man „Startseite“ doppelt. Ein fehlendes `alt` ist ein Fehler (F65), manche Screenreader lesen dann den Dateinamen vor. Steht das Logo allein im Link, braucht es ein `alt`, das das Ziel nennt.',
+      },
+      {
+        id: 'hero-lazy',
+        lesson: 'html/bilder',
+        kind: 'Mehrfachauswahl',
+        q: 'Das Titelbild ganz oben erscheint spät, und der Text darunter springt. Woran liegt das?',
+        code: `<img src="hero.jpg" alt="Stadtrad vor einem Café"
+     loading="lazy" fetchpriority="high">`,
+        options: [
+          'Wegen `loading="lazy"` wartet der Browser erst auf CSS und Layout.',
+          'Ohne `decoding="async"` lädt das Bild immer zuletzt.',
+          'Ohne `width` und `height` ist kein Platz reserviert.',
+          'Der `alt`-Text wird zuerst angezeigt und bremst den Download.',
+        ],
+        answer: [0, 2],
+        explain:
+          'Bei `lazy` muss der Browser erst wissen, wo das Bild steht. `fetchpriority="high"` hebt dieses Warten nicht auf. Mit `width` und `height` hält er den Platz frei, `decoding` betrifft nur das Entpacken nach dem Download.',
+      },
+      {
+        id: 'picture-alt',
+        lesson: 'html/picture-formate',
+        kind: 'Fehlersuche',
+        q: 'Das Bild ist zu sehen, aber sein Alternativtext fehlt. Warum?',
+        code: `<picture>
+  <source media="(min-width: 900px)"
+          srcset="breit.jpg" alt="Leuchtturm">
+  <img src="klein.jpg">
+</picture>`,
+        options: [
+          'Das `alt` gilt erst ab 900 px Breite.',
+          'Das `alt` gehört an das `picture`, dann gilt es für beide Dateien.',
+          'Ein `picture` kann keinen Alternativtext haben.',
+          'Das `alt` gehört an das `img`. Dort gilt es für jede Datei.',
+        ],
+        answer: [3],
+        explain:
+          'Auf der Seite steht nur das `img`. `picture` und `source` liefern ihm bloß Dateien. Darum gibt es genau einen Alternativtext, und er muss zu allen Ausschnitten passen.',
+        measure: () => {
+          const img = parse(
+            '<picture><source media="(min-width: 900px)" srcset="breit.jpg" alt="Leuchtturm"><img src="klein.jpg"></picture>',
+          ).querySelector('img')!;
+          return `img.alt: ${JSON.stringify(img.alt)}\nimg.hasAttribute('alt'): ${img.hasAttribute('alt')}`;
+        },
+        measureLabel: 'mit DOMParser in deinem Browser gemessen',
+      },
+      {
+        id: 'svg-size',
+        lesson: 'html/svg',
+        kind: 'Vorhersage',
+        q: 'Es gibt kein CSS für das Icon. Wie breit wird es?',
+        code: `<div style="width: 400px">
+  <svg viewBox="0 0 24 24">…</svg>
+</div>`,
+        options: ['24 px, das steht in der `viewBox`', '400 px', '0 px, ohne `width` ist es unsichtbar'],
+        answer: [1],
+        explain:
+          'Die `viewBox` sagt nur, welcher Teil der Zeichnung zu sehen ist, ihre Zahlen sind keine Pixel. Ohne `width` und `height` wird das Inline-SVG so breit wie sein Container. Setz die Maße deshalb als Attribute.',
+        measure: () =>
+          withHost('<div style="width:400px"><svg viewBox="0 0 24 24"></svg></div>', (host) => {
+            const w = Math.round(host.querySelector('svg')!.getBoundingClientRect().width);
+            return `Breite des svg: ${w} px bei 400 px Platz`;
+          }),
+        measureLabel: 'in deinem Browser gemessen',
+      },
+      {
+        id: 'video-load',
+        lesson: 'html/audio-video',
+        kind: 'Fehlersuche',
+        q: 'Ein Klick soll das Video wechseln, aber das alte bleibt stehen. Was fehlt?',
+        code: `const source = video.querySelector('source');
+source.src = 'zelt.mp4';`,
+        options: [
+          '`video.load()` danach, damit der Browser neu auswählt.',
+          '`video.play()` danach, das lädt die neue Datei.',
+          '`preload="auto"` am `video`.',
+        ],
+        answer: [0],
+        explain:
+          'Der Browser hat seine Quelle schon gewählt, erst `load()` startet die Auswahl neu. `play()` spielt nur das alte Video weiter, und `preload` ist bloß ein Hinweis zum Laden. In Chromium nachgeprüft.',
       },
     ],
   },
@@ -598,7 +775,6 @@ dlg.close('ok');
 dlg.showModal();
 dlg.close();
 console.log(dlg.returnValue);`,
-        codeLang: 'text',
         options: ['`""`', '`"ok"`', '`undefined`', '`null`'],
         answer: [1],
         explain:
@@ -627,14 +803,13 @@ console.log(dlg.returnValue);`,
         q: '„Abbrechen“ schließt den Dialog nicht, solange das Feld leer ist. Warum?',
         code: `<dialog id="d">
   <form method="dialog">
-    <label for="mail">E-Mail</label>
-    <input id="mail" name="mail" type="email" required>
+    <label>E-Mail <input name="mail" type="email" required></label>
     <button value="abbrechen">Abbrechen</button>
     <button value="ok">Speichern</button>
   </form>
 </dialog>`,
         options: [
-          '`<form method="dialog">` validiert vor dem Schließen. „Abbrechen“ braucht `formnovalidate`.',
+          'Der Browser validiert vor dem Schließen. „Abbrechen“ braucht `formnovalidate`.',
           '`method="dialog"` gibt es nicht, der Browser nimmt GET.',
           'Buttons in einem `dialog` brauchen `commandfor`.',
           '`value` am Button verhindert das Schließen.',
@@ -656,6 +831,80 @@ console.log(dlg.returnValue);`,
         answer: [0],
         explain:
           'Die Tab-Reihenfolge folgt dem DOM, nicht der Optik. `order`, `row-reverse` oder Grid-Platzierung sortieren nur die Anzeige um. Dann springt der Fokus scheinbar hin und her (WCAG 2.4.3 Fokus-Reihenfolge). Besser das HTML umsortieren. In Chrome mit der Tab-Taste nachgemessen.',
+      },
+      {
+        id: 'details-anchor',
+        lesson: 'html/details-summary',
+        kind: 'Richtig oder falsch',
+        q: 'Das Element mit `id="rueckgabe"` steckt in einem geschlossenen `details`. Ein Link auf `#rueckgabe` zeigt es erst, wenn jemand den Bereich von Hand aufklappt.',
+        options: TRUE_FALSE,
+        answer: [1],
+        explain:
+          'Falsch. Der Browser setzt `open` selbst und springt zum Ziel. Ein geschlossenes `details` ist nicht dasselbe wie `display: none`: Dort müsste dein Skript den Bereich öffnen. In Chromium nachgeprüft.',
+      },
+      {
+        id: 'popover-manual',
+        lesson: 'html/popover',
+        kind: 'Einfachauswahl',
+        q: 'Nach dem Speichern erscheint kurz eine Meldung. Ein Klick irgendwo soll sie nicht schließen, und die Seite bleibt bedienbar. Was passt?',
+        options: ['`<div popover>`', '`<div popover="hint">`', '`<div popover="manual">`', '`<dialog>` mit `showModal()`'],
+        answer: [2],
+        explain:
+          'Nur `manual` bleibt beim Klick daneben offen, dein Skript schließt die Meldung. Ohne Wert gilt `auto`, und das schließt beim Klick daneben genauso wie `hint`. `showModal()` sperrt die Seite dahinter.',
+      },
+      {
+        id: 'progress-unknown',
+        lesson: 'html/progress-meter',
+        kind: 'Mehrfachauswahl',
+        q: 'Ein Upload wird vorbereitet. Wie lange das dauert, ist unbekannt. Welche Aussagen stimmen?',
+        code: `<progress id="a" max="100"></progress>
+<progress id="b" max="100" value="0"></progress>`,
+        options: [
+          '`a` passt: Es läuft etwas, die Dauer ist offen.',
+          'Beide sagen dasselbe, denn der Startwert ist immer 0.',
+          'Im Skript unterscheiden sich `a.value` und `b.value`.',
+          'Im Skript unterscheiden sich `a.position` und `b.position`.',
+        ],
+        answer: [0, 3],
+        explain:
+          'Ohne `value` ist der Balken unbestimmt. `value="0"` heißt dagegen: Noch nichts ist geschafft. Die Property `value` liefert in beiden Fällen 0, nur `position` ist beim unbestimmten Balken `-1`.',
+        measure: () => {
+          const d = parse('<progress id="a" max="100"></progress><progress id="b" max="100" value="0"></progress>');
+          return [...d.querySelectorAll('progress')].map((p) => `${p.id}: value ${p.value}, position ${p.position}`).join('\n');
+        },
+        measureLabel: 'mit DOMParser in deinem Browser gemessen',
+      },
+      {
+        id: 'slot-css',
+        lesson: 'html/template-slot',
+        kind: 'Richtig oder falsch',
+        q: 'Ein `<b slot="title">` erscheint im Shadow Root einer Karte. Das CSS der Seite kann dieses `b` trotzdem gestalten.',
+        options: TRUE_FALSE,
+        answer: [0],
+        explain:
+          'Richtig. Der Slot bestimmt nur, wo das `b` zu sehen ist, im DOM bleibt es ein Kind der Karte. Abgeschirmt ist nur, was selbst im Shadow Root steht.',
+        measure: () =>
+          withHost('<style>.hat-slot-messung { color: rgb(184, 16, 92); }</style><div><b class="hat-slot-messung" slot="title">x</b></div>', (host) => {
+            host.querySelector('div')!.attachShadow({ mode: 'open' }).innerHTML = '<slot name="title"></slot>';
+            const b = host.querySelector('b')!;
+            return `im Slot: ${b.assignedSlot !== null}\ncolor aus dem CSS der Seite: ${getComputedStyle(b).color}`;
+          }),
+        measureLabel: 'in deinem Browser gemessen',
+      },
+      {
+        id: 'growing-field',
+        lesson: 'html/contenteditable',
+        kind: 'Einfachauswahl',
+        q: 'Ein Kommentarfeld im Formular nimmt nur reinen Text auf und soll beim Tippen mitwachsen. Was passt am besten?',
+        options: [
+          '`<div contenteditable="true">`, denn nur ein `div` wächst mit',
+          '`<textarea>` mit `field-sizing: content`',
+          '`<div contenteditable="plaintext-only">`, das wird wie ein Feld gesendet',
+          '`<input type="text">` mit `height: auto`',
+        ],
+        answer: [1],
+        explain:
+          'Ein `textarea` bringt `name`, Label und Validierung mit. Das Mitwachsen erledigt eine Zeile CSS, ältere Browser lassen das Feld einfach gleich groß. Ein bearbeitbares `div` ist kein Formularfeld und wird nicht gesendet, auch nicht mit `plaintext-only`.',
       },
     ],
   },
@@ -689,7 +938,6 @@ console.log(dlg.returnValue);`,
         code: `const tmp = document.createElement('div');
 tmp.innerHTML = '<tr><td>Anna</td><td>42</td></tr>';
 tbody.append(...tmp.childNodes);`,
-        codeLang: 'text',
         options: [
           '`innerHTML` parst mit dem `div` als Kontext. Dort passen `tr` und `td` nicht, der Parser verwirft die Tags und behält den Text.',
           '`append` mit Spread-Syntax kopiert nur Text.',
@@ -788,6 +1036,64 @@ document.addEventListener('DOMContentLoaded', initWidget);
         explain:
           'Falsch. `fetchpriority` ist ein Hinweis zur Priorität, relativ zu Ressourcen derselben Destination. Beim Entdecken hilft es nicht. Steht ein Hero-Bild nur im CSS, findet der Preload Scanner es nicht. Dann hilft `<link rel="preload" as="image" href="…" fetchpriority="high">` im `head`.',
       },
+      {
+        id: 'two-titles',
+        lesson: 'html/title-meta-viewport',
+        kind: 'Fehlersuche',
+        q: 'Im Tab steht auf jeder Seite nur „Bergladen“. Warum?',
+        code: `<head>
+  <!-- fest in der Vorlage -->
+  <title>Bergladen</title>
+  <!-- pro Seite ergänzt -->
+  <title>Kuppelzelt – Bergladen</title>
+</head>`,
+        options: [
+          'Der Browser kürzt den Titel auf die Marke.',
+          'Der Gedankenstrich beendet den Titel.',
+          'Der letzte `title` gilt, aber erst nach einem Neuladen.',
+          'Der erste `title` gewinnt. Der feste aus der Vorlage muss weg.',
+        ],
+        answer: [3],
+        explain:
+          'Bei zwei `title` nimmt der Browser den ersten. Der zweite überschreibt ihn nicht, wie du es von CSS-Regeln kennst. Sorg dafür, dass nur eine Stelle den Titel schreibt.',
+        measure: () =>
+          `document.title: ${JSON.stringify(parse('<title>Bergladen</title><title>Kuppelzelt – Bergladen</title>').title)}`,
+        measureLabel: 'mit DOMParser in deinem Browser gemessen',
+      },
+      {
+        id: 'og-spa',
+        lesson: 'html/canonical-open-graph',
+        kind: 'Fehlersuche',
+        q: 'Eine Single-Page-App setzt `og:title` und `og:image` per JavaScript. In den DevTools sind beide richtig, im Chat bleibt die Vorschau leer. Warum?',
+        options: [
+          'Viele Vorschau-Crawler führen kein JavaScript aus. Die Tags fehlen im HTML vom Server.',
+          'Open Graph wirkt nur zusammen mit `rel="canonical"`.',
+          'Die Tags müssen im `body` stehen.',
+          'Der Chat liest nur die Meta Description.',
+        ],
+        answer: [0],
+        explain:
+          'Die DevTools zeigen das DOM nach deinem Skript. Der Crawler liest aber oft nur das erste HTML. Schau in den Seitenquelltext: Fehlen die Tags dort, brauchst du SSR oder Prerendering.',
+      },
+      {
+        id: 'jsonld-escape',
+        lesson: 'html/strukturierte-daten',
+        kind: 'Vorhersage',
+        q: 'So wird JSON-LD sicher ausgegeben. Welchen Namen liest ein Programm danach aus dem JSON?',
+        code: `const data = { name: 'Helm <Tour>' };
+const json = JSON.stringify(data)
+  .replace(/</g, '\\\\u003c');
+console.log(JSON.parse(json).name);`,
+        options: ['`Helm \\u003cTour>`', '`Helm &lt;Tour>`', '`Helm <Tour>`', 'Keinen, das JSON ist jetzt ungültig'],
+        answer: [2],
+        explain:
+          '`\\u003c` ist in JSON nur eine andere Schreibweise für `<`, der Name bleibt gleich. Aber der HTML-Parser sieht kein `</script>` mehr. `&lt;` wäre falsch: In einem `script` löst der Browser das nicht auf.',
+        measure: () => {
+          const json = JSON.stringify({ name: 'Helm <Tour>' }).replace(/</g, '\\u003c');
+          return `json: ${json}\nname: ${JSON.parse(json).name}`;
+        },
+        measureLabel: 'in deinem Browser gemessen',
+      },
     ],
   },
   {
@@ -841,7 +1147,6 @@ document.addEventListener('DOMContentLoaded', initWidget);
         kind: 'Vorhersage',
         q: 'Was schreibt React für dieses Element ins DOM?',
         code: '<input disabled={false} aria-hidden={false} onClick={save} key="a" />',
-        codeLang: 'text',
         options: [
           '`<input disabled="false" aria-hidden="false">`',
           '`<input aria-hidden="false">`',
@@ -856,31 +1161,56 @@ document.addEventListener('DOMContentLoaded', initWidget);
         id: 'host-element',
         lesson: 'html/html-in-frameworks',
         kind: 'Fehlersuche',
-        q: 'Der Validator meldet Fehler im gerenderten HTML dieser Angular-Liste. Warum, und was hilft?',
+        q: 'Der Validator meldet Fehler im HTML dieser Angular-Liste. Warum?',
         code: `<!-- ListComponent -->
 <ul>
   @for (item of items; track item.id) {
     <app-item [item]="item" />
   }
 </ul>
-
 <!-- ItemComponent, selector: 'app-item' -->
 <li>{{ item.name }}</li>`,
         options: [
-          'Jedes `app-item` bleibt als Host-Element im DOM und steht zwischen `ul` und `li`. Abhilfe: Attribut-Selektor `li[app-item]` und `<li app-item [item]="item">`.',
+          '`app-item` bleibt als Host-Element im DOM und steht zwischen `ul` und `li`.',
           '`@for` erzeugt pro Eintrag ein zusätzliches `div`.',
           'Angular entfernt das `ul` beim Kompilieren.',
-          'Das passiert nur mit SSR. Ohne SSR ist der DOM gültig.',
+          'Nur SSR verursacht das.',
         ],
         answer: [0],
         explain:
-          'Angular rendert das Template einer Komponente in ihr Host-Element. `ul` erlaubt als Kinder aber nur `li`. Mit einem Attribut-Selektor ist das `li` selbst das Host-Element. Ohne SSR fällt der Fehler nicht als Hydration-Fehler auf, ungültig ist das Markup trotzdem.',
+          'Angular rendert das Template einer Komponente in ihr Host-Element. `ul` erlaubt als Kinder aber nur `li`. Die Abhilfe ist ein Attribut-Selektor wie `li[app-item]`. Dann ist das `li` selbst das Host-Element: `<li app-item [item]="item">`. Ohne SSR fällt der Fehler nicht als Hydration-Fehler auf, ungültig ist das Markup trotzdem.',
+      },
+      {
+        id: 'duplicate-id',
+        lesson: 'html/valides-html',
+        kind: 'Mehrfachauswahl',
+        q: 'Eine `id` kommt doppelt vor. Welche Aussagen stimmen?',
+        code: `<style>#info { color: green; }</style>
+<p id="info">Versand</p>
+<p id="info">Rückgabe</p>`,
+        options: [
+          '`getElementById(\'info\')` liefert nur „Versand“.',
+          'Das CSS färbt nur „Versand“.',
+          'Das CSS färbt beide Absätze.',
+          'Der Browser meldet die doppelte `id` in der Konsole.',
+          'Ein Validator meldet die doppelte `id`.',
+        ],
+        answer: [0, 2, 4],
+        explain:
+          'Skripte, Labels und ARIA-Verweise nehmen das erste Element, CSS trifft beide. Darum sieht die Seite richtig aus, und der Fehler fällt erst beim Klicken auf. Der Browser sagt dazu nichts, das macht nur ein Validator.',
+        measure: () => {
+          const d = parse('<p id="info">Versand</p><p id="info">Rückgabe</p>');
+          return `getElementById: ${d.getElementById('info')!.textContent}\nTreffer für #info: ${d.querySelectorAll('#info').length}`;
+        },
+        measureLabel: 'mit DOMParser in deinem Browser gemessen',
       },
     ],
   },
 ];
 
-const ALL = AREAS.flatMap((a) => a.questions);
+const ALL = AREAS.flatMap((a) => a.questions.map((q) => ({ ...q, areaId: a.id })));
+const FIRST_OF_AREA: Record<string, number> = Object.fromEntries(AREAS.map((a) => [a.id, ALL.findIndex((q) => q.areaId === a.id)]));
+const SUMMARY = ALL.length;
 const sameSet = (a: number[], b: number[]) => a.length === b.length && a.every((x) => b.includes(x));
 const href = (lesson: string) => `/${lesson}/`;
 
@@ -895,34 +1225,25 @@ function rich(text: string): ReactNode {
 
 export default function HtmlFinalTest() {
   const baseId = useId();
+  const [index, setIndex] = useState(0);
   const [picked, setPicked] = useState<Record<string, number[]>>({});
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [measured, setMeasured] = useState<Record<string, string>>({});
-  const feedbackRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [view, setView] = useState<View>('task');
+  const [openArea, setOpenArea] = useState<string | null>(null);
+  const posRef = useRef<HTMLParagraphElement>(null);
+  const feedbackRef = useRef<HTMLDivElement>(null);
   const summaryRef = useRef<HTMLHeadingElement>(null);
-  const topRef = useRef<HTMLParagraphElement>(null);
 
   const isRight = (q: Question) => sameSet(picked[q.id] ?? [], q.answer);
+  // Fokus erst nach dem Rendern verschieben
+  const focusLater = (el: () => HTMLElement | null) => window.setTimeout(() => el()?.focus(), 0);
 
-  const runMeasure = (q: Question): [string, string] | null => {
-    if (!q.measure) return null;
-    try {
-      return [q.id, q.measure()];
-    } catch (err) {
-      return [q.id, `Messung nicht möglich: ${err instanceof Error ? err.message : String(err)}`];
-    }
-  };
-
-  const check = (ids: string[], focus: 'feedback' | 'summary') => {
-    if (ids.length === 0) return;
-    setChecked((c) => ({ ...c, ...Object.fromEntries(ids.map((id) => [id, true])) }));
-    const results = ids.map((id) => runMeasure(ALL.find((q) => q.id === id)!)).filter((r): r is [string, string] => r !== null);
-    if (results.length) setMeasured((m) => ({ ...m, ...Object.fromEntries(results) }));
-    // Fokus erst nach dem Rendern verschieben, der Prüfen-Button verschwindet
-    window.setTimeout(() => {
-      if (focus === 'feedback') feedbackRefs.current[ids[0]]?.focus();
-      else summaryRef.current?.focus();
-    }, 0);
+  const go = (next: number, focus = true) => {
+    const target = Math.max(0, Math.min(SUMMARY, next));
+    setIndex(target);
+    setView('task');
+    if (focus) focusLater(() => (target === SUMMARY ? summaryRef.current : posRef.current));
   };
 
   const choose = (q: Question, oi: number) => {
@@ -934,184 +1255,245 @@ export default function HtmlFinalTest() {
     });
   };
 
-  const reset = () => {
+  const check = (q: Question) => {
+    setChecked((c) => ({ ...c, [q.id]: true }));
+    if (q.measure) {
+      let value: string;
+      try {
+        value = q.measure();
+      } catch (err) {
+        value = `Messung nicht möglich: ${err instanceof Error ? err.message : String(err)}`;
+      }
+      setMeasured((m) => ({ ...m, [q.id]: value }));
+    }
+    setView('explain');
+    focusLater(() => feedbackRef.current);
+  };
+
+  const restart = () => {
     setPicked({});
     setChecked({});
     setMeasured({});
-    window.setTimeout(() => topRef.current?.focus(), 0);
+    setOpenArea(null);
+    go(0);
   };
 
   const checkedCount = ALL.filter((q) => checked[q.id]).length;
   const rightCount = ALL.filter((q) => checked[q.id] && isRight(q)).length;
-  const pendingIds = ALL.filter((q) => !checked[q.id] && (picked[q.id]?.length ?? 0) > 0).map((q) => q.id);
-
-  let number = 0;
+  const current = index < SUMMARY ? ALL[index] : null;
+  const multiple = current !== null && current.answer.length > 1;
+  const isDone = current !== null && Boolean(checked[current.id]);
+  const views: [View, string][] = [
+    ['task', 'Aufgabe'],
+    ['explain', 'Erklärung'],
+    ...(current && measured[current.id] ? [['measure', 'Messung'] as [View, string]] : []),
+  ];
+  const selectId = `${baseId}-area`;
 
   return (
-    <div className="quiz hat">
-      <p ref={topRef} tabIndex={-1} className="hat-intro">
-        {ALL.length} Fragen in {AREAS.length} Bereichen. Prüf jede Antwort einzeln oder am Ende alle zusammen. Nichts wird gespeichert.
-      </p>
-      <nav aria-label="Bereiche des Tests" className="hat-nav">
-        <ul>
+    <section className="card hat not-prose" aria-label="Abschlusstest HTML">
+      <div className="hat-top">
+        <label htmlFor={selectId} className="sr-only">
+          Bereich wählen
+        </label>
+        <select
+          id={selectId}
+          className="hat-select"
+          value={current ? current.areaId : 'summary'}
+          onChange={(e) => go(e.target.value === 'summary' ? SUMMARY : FIRST_OF_AREA[e.target.value], false)}
+        >
           {AREAS.map((a) => (
-            <li key={a.id}>
-              <a href={`#hat-${a.id}`}>
-                {a.title} <span className="hat-nav-count">({a.questions.length})</span>
-              </a>
-            </li>
+            <option key={a.id} value={a.id}>
+              {a.title}
+            </option>
           ))}
-          <li>
-            <a href="#hat-auswertung">Auswertung</a>
-          </li>
-        </ul>
-      </nav>
-
-      {AREAS.map((area) => {
-        const start = number + 1;
-        return (
-          <section key={area.id} className="hat-area" aria-labelledby={`hat-${area.id}`}>
-            <h3 id={`hat-${area.id}`} className="hat-area-title">
-              {area.title}
-            </h3>
-            <ol className="hat-list" start={start}>
-              {area.questions.map((q) => {
-                number += 1;
-                const n = number;
-                const name = `${baseId}-${q.id}`;
-                const multiple = q.answer.length > 1;
-                const isChecked = Boolean(checked[q.id]);
-                const sel = picked[q.id] ?? [];
-                const right = isRight(q);
-                return (
-                  <li key={q.id} className="card hat-q">
-                    <fieldset>
-                      <legend className="hat-legend">
-                        <span className="quiz-kind">{q.kind}</span>
-                        <span className="hat-num">{n}.</span> <span className="quiz-q">{rich(q.q)}</span>
-                        {multiple && <span className="hat-multi">Mehrere Antworten können richtig sein.</span>}
-                      </legend>
-                      {q.code && (
-                        <div className="hat-code">
-                          <CodeView code={q.code} lang={q.codeLang ?? 'html'} label={`Code zu Frage ${n}`} />
-                        </div>
-                      )}
-                      <div className="hat-options">
-                        {q.options.map((opt, oi) => {
-                          const id = `${name}-o${oi}`;
-                          const isPicked = sel.includes(oi);
-                          const isAnswer = q.answer.includes(oi);
-                          const state = !isChecked ? '' : isAnswer ? 'right' : isPicked ? 'wrong' : '';
-                          return (
-                            <label key={oi} htmlFor={id} className="quiz-option" data-state={state || undefined}>
-                              <input
-                                id={id}
-                                type={multiple ? 'checkbox' : 'radio'}
-                                name={name}
-                                checked={isPicked}
-                                disabled={isChecked}
-                                onChange={() => choose(q, oi)}
-                              />
-                              <span className="quiz-opt flex-1">{rich(opt)}</span>
-                              {state === 'right' && (
-                                <span className="verdict verdict-good">
-                                  <Icon name="check" size={16} strokeWidth={2.5} /> {isPicked ? 'Richtig' : 'Wäre richtig'}
-                                </span>
-                              )}
-                              {state === 'wrong' && (
-                                <span className="verdict verdict-bad">
-                                  <Icon name="cross" size={16} strokeWidth={2.5} /> Deine Wahl
-                                </span>
-                              )}
-                            </label>
-                          );
-                        })}
-                      </div>
-                      {!isChecked ? (
-                        <div className="hat-actions">
-                          <button type="button" className="btn btn-ghost" disabled={sel.length === 0} onClick={() => check([q.id], 'feedback')}>
-                            Antwort prüfen
-                          </button>
-                        </div>
-                      ) : (
-                        <div
-                          ref={(el) => {
-                            feedbackRefs.current[q.id] = el;
-                          }}
-                          tabIndex={-1}
-                          className={`quiz-feedback hat-feedback ${right ? 'is-right' : 'is-wrong'}`}
-                        >
-                          <p>
-                            <strong>{right ? 'Richtig.' : 'Nicht ganz.'}</strong> {rich(q.explain)}
-                          </p>
-                          {measured[q.id] && (
-                            <div className="hat-measure">
-                              <p className="hat-measure-label">Nachgeprüft ({q.measureLabel ?? 'in deinem Browser gemessen'}):</p>
-                              <pre>{measured[q.id]}</pre>
-                            </div>
-                          )}
-                          <p className="hat-lesson">
-                            Lektion: <Link href={href(q.lesson)}>{LESSONS[q.lesson]}</Link>
-                          </p>
-                        </div>
-                      )}
-                    </fieldset>
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-        );
-      })}
-
-      <section className="card hat-summary" aria-labelledby="hat-auswertung">
-        <h3 id="hat-auswertung" ref={summaryRef} tabIndex={-1} className="hat-area-title">
-          Auswertung
-        </h3>
-        <p aria-live="polite" className="hat-total">
-          {checkedCount === 0
-            ? 'Noch keine Antwort geprüft.'
-            : `${rightCount} von ${checkedCount} geprüften Fragen richtig. ${ALL.length - checkedCount} von ${ALL.length} noch offen.`}
+          <option value="summary">Auswertung</option>
+        </select>
+        <p ref={posRef} tabIndex={-1} className="hat-pos">
+          {current ? (
+            <>
+              <span aria-hidden="true">
+                {index + 1}/{ALL.length}
+              </span>
+              <span className="sr-only">
+                Frage {index + 1} von {ALL.length}
+              </span>
+            </>
+          ) : null}
         </p>
-        <div className="hat-summary-actions">
-          <button type="button" className="btn btn-ghost" disabled={pendingIds.length === 0} onClick={() => check(pendingIds, 'summary')}>
-            Alle beantworteten Fragen prüfen{pendingIds.length > 0 ? ` (${pendingIds.length})` : ''}
-          </button>
-          {checkedCount > 0 && (
-            <button type="button" className="btn btn-ghost" onClick={reset}>
-              <Icon name="reset" size={16} /> Test zurücksetzen
-            </button>
+      </div>
+
+      {current ? (
+        <Fragment key={current.id}>
+          {isDone && (
+            <div className="hat-views" role="group" aria-label="Ansicht">
+              {views.map(([v, label]) => (
+                <button key={v} type="button" className="hat-view" aria-pressed={view === v} onClick={() => setView(v)}>
+                  {label}
+                </button>
+              ))}
+            </div>
           )}
-        </div>
-        <ul className="hat-area-results">
-          {AREAS.map((area) => {
-            const done = area.questions.filter((q) => checked[q.id]);
-            const ok = done.filter(isRight).length;
-            const repeat = [...new Set(done.filter((q) => !isRight(q)).map((q) => q.lesson))];
-            return (
-              <li key={area.id} className="hat-area-result">
-                <p className="hat-area-name">
-                  <strong>{area.title}</strong>{' '}
-                  <span className="hat-area-score">{done.length === 0 ? 'noch nicht geprüft' : `${ok} von ${done.length} richtig`}</span>
-                </p>
-                {repeat.length > 0 && (
-                  <>
-                    <p className="hat-repeat-label">Wiederholen lohnt sich:</p>
-                    <ul className="hat-repeat">
-                      {repeat.map((l) => (
-                        <li key={l}>
-                          <Link href={href(l)}>{LESSONS[l]}</Link>
-                        </li>
+
+          {(!isDone || view === 'task') && (
+            <fieldset className="hat-fieldset">
+              <legend className="hat-q">
+                <span className="hat-kind">
+                  {current.kind}
+                  {multiple && current.kind !== 'Mehrfachauswahl' ? ' (mehrere Antworten)' : ''}:
+                </span>{' '}
+                {rich(current.q)}
+              </legend>
+              {current.code && (
+                <pre className="hat-code" tabIndex={0}>
+                  <code>{current.code}</code>
+                </pre>
+              )}
+              <div className={current.columns ? 'hat-options hat-options-2' : 'hat-options'}>
+                {current.options.map((opt, oi) => {
+                  const id = `${baseId}-${current.id}-o${oi}`;
+                  const isPicked = (picked[current.id] ?? []).includes(oi);
+                  const isAnswer = current.answer.includes(oi);
+                  const state = !isDone ? '' : isAnswer ? 'right' : isPicked ? 'wrong' : '';
+                  // Nach dem Prüfen bleiben nur die eigene Wahl und die richtige Antwort sichtbar
+                  if (isDone && !state) return null;
+                  return (
+                    <label key={oi} htmlFor={id} className="quiz-option hat-option" data-state={state || undefined}>
+                      <input
+                        id={id}
+                        type={multiple ? 'checkbox' : 'radio'}
+                        name={`${baseId}-${current.id}`}
+                        checked={isPicked}
+                        disabled={isDone}
+                        onChange={() => choose(current, oi)}
+                      />
+                      <span className="hat-opt">{rich(opt)}</span>
+                      {state === 'right' && (
+                        <span className="hat-mark hat-mark-good">
+                          <Icon name="check" size={16} strokeWidth={2.5} />
+                          <span className="sr-only">{isPicked ? 'richtig gewählt' : 'wäre richtig'}</span>
+                        </span>
+                      )}
+                      {state === 'wrong' && (
+                        <span className="hat-mark hat-mark-bad">
+                          <Icon name="cross" size={16} strokeWidth={2.5} />
+                          <span className="sr-only">deine Wahl, falsch</span>
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+          )}
+
+          {isDone && view === 'explain' && (
+            <div ref={feedbackRef} tabIndex={-1} className={`quiz-feedback hat-feedback ${isRight(current) ? 'is-right' : 'is-wrong'}`}>
+              <p>
+                <strong>{isRight(current) ? 'Richtig.' : 'Nicht ganz.'}</strong> {multiple ? 'Diese Antworten stimmen:' : 'Diese Antwort stimmt:'}
+              </p>
+              <ul className="hat-answers">
+                {current.answer.map((oi) => (
+                  <li key={oi}>{rich(current.options[oi])}</li>
+                ))}
+              </ul>
+              <p>{rich(current.explain)}</p>
+              <p className="hat-lesson">
+                Lektion: <Link href={href(current.lesson)}>{LESSONS[current.lesson]}</Link>
+              </p>
+            </div>
+          )}
+
+          {isDone && view === 'measure' && measured[current.id] && (
+            <div className="hat-measure">
+              <p className="hat-measure-label">Nachgeprüft ({current.measureLabel ?? 'in deinem Browser gemessen'}):</p>
+              <pre>{measured[current.id]}</pre>
+            </div>
+          )}
+
+          <div className="hat-nav">
+            <button type="button" className="btn btn-ghost hat-btn" disabled={index === 0} onClick={() => go(index - 1)}>
+              Zurück
+            </button>
+            {!isDone && (
+              <button
+                type="button"
+                className="btn btn-primary hat-btn"
+                disabled={(picked[current.id]?.length ?? 0) === 0}
+                onClick={() => check(current)}
+              >
+                Prüfen
+              </button>
+            )}
+            <button
+              type="button"
+              className={`btn hat-btn ${isDone ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => go(index + 1)}
+            >
+              {index === ALL.length - 1 ? 'Auswertung' : 'Weiter'}
+            </button>
+          </div>
+        </Fragment>
+      ) : (
+        <div className="hat-summary">
+          <h3 ref={summaryRef} tabIndex={-1} className="hat-summary-title">
+            Auswertung
+          </h3>
+          <p className="hat-total" aria-live="polite">
+            {checkedCount === 0 ? 'Noch keine Antwort geprüft.' : `${rightCount} von ${checkedCount} geprüften Fragen richtig.${rightCount < checkedCount ? ' Tipp auf einen Bereich, um zu sehen, was du wiederholen solltest.' : ''}`}
+          </p>
+          <ul className="hat-areas">
+            {AREAS.map((area) => {
+              const done = area.questions.filter((q) => checked[q.id]);
+              const ok = done.filter(isRight).length;
+              const repeat = [...new Set(done.filter((q) => !isRight(q)).map((q) => q.lesson))];
+              const score = done.length === 0 ? 'offen' : `${ok} von ${done.length}`;
+              const listId = `${baseId}-rep-${area.id}`;
+              const expanded = openArea === area.id;
+              return (
+                <li key={area.id} className="hat-area">
+                  {repeat.length > 0 ? (
+                    <button
+                      type="button"
+                      className="hat-row hat-row-btn"
+                      aria-expanded={expanded}
+                      aria-controls={expanded ? listId : undefined}
+                      onClick={() => setOpenArea(expanded ? null : area.id)}
+                    >
+                      <span className="hat-area-name">{area.title}</span>
+                      <span className="hat-score">{score}</span>
+                      <Icon name="chevronDown" size={16} className={expanded ? 'hat-chev is-open' : 'hat-chev'} />
+                    </button>
+                  ) : (
+                    <p className="hat-row">
+                      <span className="hat-area-name">{area.title}</span>
+                      <span className="hat-score">{score}</span>
+                    </p>
+                  )}
+                  {repeat.length > 0 && expanded && (
+                    <div id={listId} className="hat-repeat-box">
+                      {repeat.map((l, i) => (
+                        <Fragment key={l}>
+                          {i > 0 && ' · '}
+                          <Link href={href(l)}>{SHORT[l] ?? LESSONS[l]}</Link>
+                        </Fragment>
                       ))}
-                    </ul>
-                  </>
-                )}
-                {done.length > 0 && repeat.length === 0 && <p className="hat-repeat-label">Alle geprüften Fragen richtig.</p>}
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-    </div>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <div className="hat-nav">
+            <button type="button" className="btn btn-ghost hat-btn" onClick={() => go(ALL.length - 1)}>
+              Zurück
+            </button>
+            <button type="button" className="btn btn-ghost hat-btn" disabled={checkedCount === 0} onClick={restart}>
+              <Icon name="reset" size={16} /> Neu starten
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }

@@ -15,7 +15,7 @@ Letzte Aktualisierung: 10. Dezember 2026
 | 4. Drei bestehende Lektionen nach CSS migrieren | erledigt (Inhalte, Demos, Fortschritt) und auf die volle Struktur gebracht |
 | 5. Lektionsstruktur definieren | erledigt: Schema in `src/lib/content.ts`, Anleitung in `docs/LEKTIONEN-SCHREIBEN.md` |
 | 6. Generische Lernkomponenten | erledigt (Liste unten) |
-| 7. Inhalte nach Kategorien | laufend: 77 CSS-, 28 HTML-, 32 Performance- und 38 Accessibility-Lektionen in voller Struktur (Angular-Kurs komplett: 80 von 80 Lektionen fertig und veröffentlicht). Komplett: **alle CSS-Kategorien (77/77)**, **alle Performance-Lektionen (32/32)**, **alle Accessibility-Lektionen (38/38)**; HTML Grundlagen, Formulare, HTML und der Browser |
+| 7. Inhalte nach Kategorien | 77 CSS-, 43 HTML-, 32 Performance- und 38 Accessibility-Lektionen in voller Struktur (Angular-Kurs komplett: 80 von 80 Lektionen fertig und veröffentlicht). Komplett: **alle CSS-Kategorien (77/77)**, **alle Performance-Lektionen (32/32)**, **alle Accessibility-Lektionen (38/38)**, **alle HTML-Lektionen (43/43, die letzten 15 am 23.12.2026 geschrieben und veröffentlicht)** |
 | 8. Interaktive Demos | Playgrounds: CSS-Fehler im CSSOM, Box Model, Spezifität, Kaskade, Selektor-Tester, Vererbung, Pseudoklassen, :is()/:where(), display, Margin Collapsing, Einheiten, intrinsische Größen, Overflow/Umbruch, Vom Byte zum Bild, HTML-Parsing, Semantik, Dokumentaufbau, Attribut vs. Property, Content-Modelle, Zeichenreferenzen, Normal Flow/BFC, Containing-Block-Finder, Sticky, Stacking Context, Float/Clear, Verstecken, Formular-Übermittlung, Input-Typen, Labels/fieldset, Auswahlfelder, Constraint Validation, FormData-Inspektor, Flex-Achsen, Flex-Rechner, Flex-Mindestgröße, Grid explizit/implizit, Track-Größen-Rechner, auto-fit/auto-fill. Dazu die älteren Demos (Container Queries, :has(), Layer) |
 | 9. Interviewfragen, Übungen, Wissenstests | in allen fertigen HTML-/CSS-Lektionen vollständig |
 | 10.–12. Review, Tests, Build | laufend je Lektion |
@@ -84,7 +84,7 @@ Fertig in voller Struktur (Text, Grafik, Codebeispiele, Interviewfragen, Übunge
 | `css/css-vorhersagen` | Vorhersage-Methode in 8 Fragen, 14 Aufgaben; „Erst tippen, dann messen“: Vorschau erscheint erst nach dem Tipp, Ergebnis gemessen (Farbe, Maße, elementFromPoint, Scroll); ca. 90 Fälle |
 | `css/css-debugging` | 7 kaputte Layouts mit 5 Diagnose-Werkzeugen (Boxen, Computed-Werte, Vorfahren mit Stacking Context/Scroll-Container/Containing Block, überbreite Elemente, Trefferprüfung), Korrektur wählen und neu messen; ca. 150 Fälle |
 | `css/css-architektur-begruenden` | Antwortschema und 4 Szenarien; „Wie robust ist deine Architektur?“: Layers, Scoping, Tokens, Legacy-Position an einer Mini-App, Änderungswünsche (Theme, Fremd-CSS, Überschreiben) gemessen; 91 Fälle |
-| `html/html-abschlusstest` | 40 neue Fragen in 8 Bereichen über 25 HTML-Lektionen; 16 mit „Nachgeprüft“-Ausgabe aus festen Snippets (DOMParser, kurz eingehängte Elemente); Auswertung je Bereich mit Wiederholungs-Links, nichts gespeichert; ca. 60 Fälle |
+| `html/html-abschlusstest` | 55 Fragen in 8 Bereichen über 40 HTML-Lektionen, eine Frage pro Seite (seit 23.12.2026, wie beim Angular-Test); 23 mit „Nachgeprüft“-Ausgabe aus festen Snippets (DOMParser, kurz eingehängte Elemente); Auswertung je Bereich mit Wiederholungs-Links, nichts gespeichert; ca. 60 Fälle |
 | `css/css-abschlusstest` | 44 neue Fragen in 11 Bereichen über alle 45 damaligen CSS-Lektionen; 39 mit „Im Browser nachmessen“ (Sandbox-iframe ohne Skripte); Auswertung je Bereich; 59 Fälle |
 | `css/flex-wrap` | Zeilen-Messer: eigener Zeilenumbruch und Flex-Auflösung pro Zeile, Zeilenhöhen und align-content gegen Messung, Effekt der letzten Zeile, `wrap balance` (experimentell); 101 Fälle |
 | `css/flexbox-aufgaben` | 10 Praxisaufgaben; „Löse die Aufgabe“: eigenes CSS nur in LivePreview (ohne `</style`, `url(`, `@import`, Backslashes), Zielbedingungen gemessen; 114 Fälle |
@@ -138,7 +138,7 @@ Komplett: CSS Grundlagen, CSS Selektoren/Kaskade, CSS Positionierung, HTML Grund
 
 Ab Runde 7 (Entscheidung vom 3. Dezember 2026): **zuerst alle Lektionen mit Priorität „Interviewrelevant“** über alle Kategorien, danach der Rest. Tests pro Playground auf eine gezielte Auswahl von höchstens etwa 150 Fällen begrenzt (siehe `docs/LEKTIONEN-SCHREIBEN.md`).
 
-Geplante Runden (je sechs Lektionen; alle Interview-Lektionen fertig, 15 Praxis- und Vertiefungslektionen offen, CSS komplett):
+Geplante Runden (je sechs Lektionen; seit 23.12.2026 sind HTML und CSS komplett):
 
 7. ✓ erledigt: `flexbox-grundlagen`, `flex-groessen`, `flex-min-width`, `grid-grundlagen`, `grid-fr-minmax`, `auto-fit-auto-fill`
 8. ✓ erledigt: `flexbox-oder-grid`, `responsive-grundlagen`, `custom-properties`, `supports-fallbacks`, `transitions`, `performante-animationen`
@@ -151,10 +151,13 @@ Geplante Runden (je sechs Lektionen; alle Interview-Lektionen fertig, 15 Praxis-
 15. ✓ erledigt: Gestaltung: `css/schrift`, `css/text-gestalten`, `css/webfonts`, `css/farben`, `css/verlaeufe-schatten`, `css/object-fit-aspect-ratio`
 16. ✓ erledigt: Effekte und Animation: `css/filter-clip-path`, `css/keyframes`, `css/transforms`, `css/scroll-driven-animations`, `css/view-transitions`, `css/nesting`
 17. ✓ erledigt: Modernes CSS und Architektur: `css/css-funktionen-farben`, `css/anchor-positioning`, `css/scope`, `css/at-property`, `css/sass-oder-css`, `css/design-tokens-theming`
-18. Rendering und HTML-Inhalte: ✓ `css/containment`, ✓ `css/critical-css-devtools` (vorgezogen), offen: `html/ueberschriften`, `html/listen`, `html/bilder`, `html/picture-formate`
-19. HTML Medien und native Elemente: `html/audio-video`, `html/svg`, `html/details-summary`, `html/popover`, `html/progress-meter`, `html/template-slot`
-20. HTML Rest (5): `html/contenteditable`, `html/title-meta-viewport`, `html/canonical-open-graph`, `html/strukturierte-daten`, `html/valides-html`
-Die Abschlusstests decken nur Lektionen ab, die es bei ihrer Erstellung gab. Nach Runde 20 um Fragen zu den neuen Lektionen ergänzen.
+18. Rendering und HTML-Inhalte: ✓ `css/containment`, ✓ `css/critical-css-devtools` (vorgezogen), ✓ `html/ueberschriften`, `html/listen`, `html/bilder`, `html/picture-formate`
+19. ✓ erledigt: HTML Medien und native Elemente: `html/audio-video`, `html/svg`, `html/details-summary`, `html/popover`, `html/progress-meter`, `html/template-slot`
+20. ✓ erledigt: HTML Rest (5): `html/contenteditable`, `html/title-meta-viewport`, `html/canonical-open-graph`, `html/strukturierte-daten`, `html/valides-html`
+Runden 18–20 (HTML, 23.12.2026): 15 Lektionen mit 1.770–2.190 Wörtern, je 10–12 Karteikarten, 1–2 Demos und 2 Grafiken, ohne `<Stufe>` wie die übrigen HTML-Lektionen. Browserverhalten in Chromium 153 geprüft, Karten und Quizantworten je Runde von einem zweiten Agenten gegen die Lektion gelesen. `html/html-abschlusstest` hat 15 Fragen dazubekommen (jetzt 55, eine je neuer Lektion) und zeigt jetzt eine Frage pro Seite. Nach dem Prüfen lässt sich zwischen Aufgabe, Erklärung und Messung umschalten. Der CSS-Abschlusstest deckt weiter nur die Lektionen ab, die es bei seiner Erstellung gab.
+
+- **W3C-Validator offline (Stand 23.12.2026):** `validator.w3.org` ist nach einem Einbruch über den Nu Html Checker abgeschaltet. `html/valides-html` hat dazu einen datierten Hinweis: entfernen, sobald der Dienst zurück ist. `html/content-modelle` und `html/html-best-practices` verweisen ebenfalls auf den Dienst.
+- `accessibility/slider-datum`: `progress` und `meter` zeigten wegen des Basis-Stylesheets graue Balken ohne Animation, behoben mit `all: revert`.
 
 ### Arbeitsweise mit Subagents
 
