@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Segmented, Select, Slider } from '@/components/playground/controls';
+import { Facts, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/http-caching.css';
 
@@ -14,9 +15,8 @@ import '../../../../styles/demos/http-caching.css';
  * 3. Echte Resource-Timing-Einträge dieses Tabs, eingeteilt nach transferSize.
  */
 
-/** two: Regler ab dem zweiten nebeneinander (spart Höhe am Handy) */
-function Mini({ children, two = false }: { children: ReactNode; two?: boolean }) {
-  return <div className={two ? 'hca-mini hca-two' : 'hca-mini'}>{children}</div>;
+function Mini({ children }: { children: ReactNode }) {
+  return <div className="hca-mini">{children}</div>;
 }
 
 const YEAR = 31536000;
@@ -41,7 +41,7 @@ const nf = new Intl.NumberFormat('de-DE');
 /* 1. Ist es frisch?                                                                          */
 /* ------------------------------------------------------------------------------------------ */
 
-type PresetId = 'max600' | 'nocache' | 'nostore' | 'must' | 'swr' | 'private' | 'smaxage' | 'expires' | 'expmax' | 'heur' | 'immutable';
+type PresetId = 'max600' | 'nocache' | 'nostore' | 'must' | 'swr' | 'private' | 'smaxage' | 'heur' | 'immutable';
 type CacheKind = 'private' | 'shared';
 
 interface Preset {
@@ -59,8 +59,6 @@ const PRESETS: Record<PresetId, Preset> = {
   swr: { label: 'max-age=300, stale-while-revalidate=600', headers: ['Cache-Control: max-age=300,', '  stale-while-revalidate=600', 'ETag: "a1"'] },
   private: { label: 'private, max-age=600', headers: ['Cache-Control: private, max-age=600', 'ETag: "a1"'] },
   smaxage: { label: 'max-age=60, s-maxage=900', headers: ['Cache-Control: max-age=60, s-maxage=900', 'ETag: "a1"'] },
-  expires: { label: 'nur Expires (20 min nach Date)', headers: [DATE, 'Expires: Thu, 10 Dec 2026 12:20:00 GMT'] },
-  expmax: { label: 'max-age=120 und Expires (20 min)', headers: ['Cache-Control: max-age=120', DATE, 'Expires: Thu, 10 Dec 2026 12:20:00 GMT'] },
   heur: { label: 'nur Last-Modified (2 h vor Date)', headers: [DATE, 'Last-Modified: Thu, 10 Dec 2026 10:00:00 GMT'] },
   immutable: { label: 'max-age=31536000, immutable', headers: ['Cache-Control: max-age=31536000, immutable'] },
 };
@@ -100,10 +98,6 @@ function freshness(id: PresetId, kind: CacheKind): Freshness {
       return kind === 'shared'
         ? { ...base, lifetime: 900, rule: 's-maxage (nur für geteilte Caches)', mustRevalidate: true }
         : { ...base, lifetime: 60, rule: 'max-age (s-maxage gilt hier nicht)' };
-    case 'expires':
-      return { ...base, lifetime: 1200, rule: 'Expires − Date' };
-    case 'expmax':
-      return { ...base, lifetime: 120, rule: 'max-age (Expires wird ignoriert)' };
     case 'heur':
       // RFC 9111, 4.2.2: "A typical setting of this fraction might be 10%."
       return { ...base, lifetime: 720, rule: 'Heuristik: 10 % von 2 h', heuristic: true };
@@ -149,10 +143,10 @@ export function FreshnessPlayground() {
     case 'fresh':
       text = f.immutable
         ? 'Kein Byte übers Netz. immutable: auch beim Neuladen nicht nachfragen.'
-        : `Alter unter der Lebensdauer: kein Byte übers Netz.${f.heuristic ? ' Die Lebensdauer ist vom Cache geschätzt.' : ''}`;
+        : `Das Alter liegt unter der Lebensdauer. Es geht kein Byte übers Netz.${f.heuristic ? ' Die Lebensdauer hat der Cache geschätzt.' : ''}`;
       break;
     case 'swr':
-      text = 'Im Fenster von stale-while-revalidate: alte Antwort sofort, Nachfrage im Hintergrund.';
+      text = 'Du bekommst die alte Antwort, der Cache fragt im Hintergrund nach (stale-while-revalidate).';
       break;
     case 'revalidate':
       text = f.mustRevalidate
@@ -162,80 +156,75 @@ export function FreshnessPlayground() {
   }
 
   return (
-    <Mini two>
-      <Playground
-        title="Ist es frisch?"
-        task={<p>Ohne Anfrage nutzbar? Rechenmodell.</p>}
-        onReset={() => {
-          setPreset('max600');
-          setMinutes(5);
-          setKind('private');
-        }}
-        controls={
-          <>
-            <Select label="Antwort-Header" value={preset} options={(Object.keys(PRESETS) as PresetId[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={setPreset} />
-            <Slider label="Alter der Antwort" value={minutes} min={0} max={30} unit=" min" onChange={setMinutes} />
-            <Segmented
-              label="Cache"
-              value={kind}
-              options={[
-                { value: 'private', label: 'Browser' },
-                { value: 'shared', label: 'CDN' },
+    <MiniPlayground
+      title="Ist es frisch?"
+      task="Ab welchem Alter muss der Cache nachfragen? Probier mehrere Header."
+      onReset={() => {
+        setPreset('max600');
+        setMinutes(5);
+        setKind('private');
+      }}
+      controls={
+        <>
+          <Select label="Antwort-Header" value={preset} options={(Object.keys(PRESETS) as PresetId[]).map((k) => ({ value: k, label: PRESETS[k].label }))} onChange={setPreset} />
+          <Slider label="Alter der Antwort" value={minutes} min={0} max={30} unit=" min" onChange={setMinutes} />
+          <Segmented
+            label="Cache"
+            value={kind}
+            options={[
+              { value: 'private', label: 'Browser' },
+              { value: 'shared', label: 'CDN' },
+            ]}
+            onChange={setKind}
+          />
+        </>
+      }
+      result={
+        <>
+          <strong>{VERDICT_TEXT[verdict]}.</strong> {text}
+        </>
+      }
+      details={[
+        {
+          label: 'Zahlen',
+          content: (
+            <Facts
+              items={[
+                { label: 'Regel', value: f.rule },
+                { label: 'Lebensdauer', value: L === null ? '–' : fmtDur(L) },
+                { label: 'Alter', value: fmtDur(age) },
+                { label: L !== null && L > age ? 'Noch frisch' : 'Abgelaufen seit', value: L === null ? '–' : fmtDur(Math.abs(L - age)) },
               ]}
-              onChange={setKind}
             />
-          </>
-        }
-        preview={
-          <div className="hca-box">
-            <pre className="hca-headers" aria-label="Gespeicherte Antwort-Header">
-              {PRESETS[preset].headers.join('\n')}
-            </pre>
-            <div className="hca-tl" aria-hidden="true">
-              {!f.stored ? (
-                <span className="hca-seg hca-seg-none" style={{ left: 0, width: '100%' }} />
-              ) : L === null ? (
-                <span className="hca-seg hca-seg-stale" style={{ left: 0, width: '100%' }} />
-              ) : (
-                <>
-                  <span className="hca-seg hca-seg-fresh" style={{ left: 0, width: pct(freshEnd) }} />
-                  {f.swr > 0 && swrEnd > freshEnd && <span className="hca-seg hca-seg-swr" style={{ left: pct(freshEnd), width: `calc(${pct(swrEnd)} - ${pct(freshEnd)})` }} />}
-                  {swrEnd < AXIS && <span className="hca-seg hca-seg-stale" style={{ left: pct(swrEnd), width: `calc(100% - ${pct(swrEnd)})` }} />}
-                </>
-              )}
-              <span className="hca-marker" style={{ left: pct(age) }} />
-            </div>
-            <div className="hca-axis" aria-hidden="true">
-              <span>0</span>
-              <span>10 min</span>
-              <span>20 min</span>
-              <span>30 min</span>
-            </div>
-            <div className="hca-verdict" data-v={verdict} role="status">
-              <b>{VERDICT_TEXT[verdict]}</b>
-              <span className="hca-why">
-                {text} Regel: {f.rule}.
-              </span>
-            </div>
-            <dl className="hca-vals">
-              <div>
-                <dt>Lebensdauer</dt>
-                <dd>{L === null ? '–' : fmtDur(L)}</dd>
-              </div>
-              <div>
-                <dt>Alter</dt>
-                <dd>{fmtDur(age)}</dd>
-              </div>
-              <div>
-                <dt>{L !== null && L > age ? 'Noch frisch' : 'Abgelaufen seit'}</dt>
-                <dd>{L === null ? '–' : fmtDur(Math.abs(L - age))}</dd>
-              </div>
-            </dl>
-          </div>
-        }
-        note="So liest du das: Strich = Alter. Grün frisch, gelb alt, aber sofort, grau abgelaufen."
-      />
-    </Mini>
+          ),
+        },
+        { label: 'Header', content: <pre className="hca-headers">{PRESETS[preset].headers.join('\n')}</pre> },
+      ]}
+    >
+      <div className="hca-box">
+        <div className="hca-tl" aria-hidden="true">
+          {!f.stored ? (
+            <span className="hca-seg hca-seg-none" style={{ left: 0, width: '100%' }} />
+          ) : L === null ? (
+            <span className="hca-seg hca-seg-stale" style={{ left: 0, width: '100%' }} />
+          ) : (
+            <>
+              <span className="hca-seg hca-seg-fresh" style={{ left: 0, width: pct(freshEnd) }} />
+              {f.swr > 0 && swrEnd > freshEnd && <span className="hca-seg hca-seg-swr" style={{ left: pct(freshEnd), width: `calc(${pct(swrEnd)} - ${pct(freshEnd)})` }} />}
+              {swrEnd < AXIS && <span className="hca-seg hca-seg-stale" style={{ left: pct(swrEnd), width: `calc(100% - ${pct(swrEnd)})` }} />}
+            </>
+          )}
+          <span className="hca-marker" style={{ left: pct(age) }} />
+        </div>
+        <div className="hca-axis" aria-hidden="true">
+          <span>0</span>
+          <span>10 min</span>
+          <span>20 min</span>
+          <span>30 min</span>
+        </div>
+        <p className="hca-small hca-soft">Gerechnet. Strich: Alter. Grün: frisch. Gelb: alt, aber sofort da. Grau: erst fragen.</p>
+      </div>
+    </MiniPlayground>
   );
 }
 
@@ -267,11 +256,10 @@ export function RevalidationPlayground() {
 
   const request = ['GET /app.css', ...(useEtag ? ['If-None-Match: "v1"'] : []), ...(useLm ? [`If-Modified-Since: ${LM_OLD}`] : [])];
   const response = notModified
-    ? ['304 Not Modified', ...(useEtag ? [`ETag: ${newEtag}`] : []), '(kein Body)']
-    : ['200 OK', ...(useEtag ? [`ETag: ${newEtag}`] : []), ...(useLm ? [`Last-Modified: ${newLm}`] : []), `(Body: ${nf.format(body)} Bytes)`];
+    ? ['304 Not Modified (kein Body)', ...(useEtag ? [`ETag: ${newEtag}`] : [])]
+    : [`200 OK (Body: ${nf.format(body)} Bytes)`, ...(useEtag ? [`ETag: ${newEtag}`] : []), ...(useLm ? [`Last-Modified: ${newLm}`] : [])];
 
   const bodyBytes = notModified ? 0 : body;
-  const transfer = bodyBytes + 300;
 
   let text: string;
   if (useEtag && useLm) {
@@ -289,74 +277,71 @@ export function RevalidationPlayground() {
   }
 
   return (
-    <Mini>
-      <Playground
-        title="Kommt ein 304?"
-        task={<p>Nachfragen beim Server. Rechenmodell.</p>}
-        onReset={() => {
-          setValidator('etag');
-          setChange('same');
-        }}
-        controls={
-          <>
-            <Segmented
-              label="Validator"
-              value={validator}
-              options={[
-                { value: 'etag', label: 'ETag' },
-                { value: 'lm', label: 'Last-Modified' },
-                { value: 'both', label: 'beide' },
-              ]}
-              onChange={setValidator}
-            />
-            <Segmented
-              label="Datei auf dem Server"
-              value={change}
-              options={[
-                { value: 'same', label: 'gleich' },
-                { value: 'touch', label: 'Datum neu' },
-                { value: 'changed', label: 'Inhalt neu' },
-              ]}
-              onChange={setChange}
-            />
-          </>
-        }
-        preview={
-          <div className="hca-box">
-            <ol className="hca-steps">
-              <li>
-                <span className="hca-step-l">1 · Anfrage des Browsers</span>
-                <pre className="hca-headers">{request.join('\n')}</pre>
-              </li>
-              <li>
-                <span className="hca-step-l">2 · Antwort</span>
-                <pre className="hca-headers" data-status={notModified ? '304' : '200'}>
-                  {response.join('\n')}
-                </pre>
-              </li>
-            </ol>
-            <p className="hca-small" role="status">
-              {text}
-            </p>
-            <dl className="hca-vals">
-              <div>
-                <dt>Rundreisen</dt>
-                <dd>1</dd>
-              </div>
-              <div>
-                <dt>Body übers Netz</dt>
-                <dd>{nf.format(bodyBytes)} B</dd>
-              </div>
-              <div>
-                <dt>transferSize</dt>
-                <dd>{nf.format(transfer)}</dd>
-              </div>
-            </dl>
-          </div>
-        }
-        note="transferSize wie Resource Timing: Body + 300."
-      />
-    </Mini>
+    <MiniPlayground
+      title="Kommt ein 304?"
+      task="Stell „Datum neu“ ein und wechsle zwischen ETag und Last-Modified."
+      onReset={() => {
+        setValidator('etag');
+        setChange('same');
+      }}
+      controls={
+        <>
+          <Segmented
+            label="Der Browser fragt mit"
+            value={validator}
+            options={[
+              { value: 'etag', label: 'ETag' },
+              { value: 'lm', label: 'Last-Modified' },
+              { value: 'both', label: 'beide' },
+            ]}
+            onChange={setValidator}
+          />
+          <Segmented
+            label="Datei auf dem Server"
+            value={change}
+            options={[
+              { value: 'same', label: 'gleich' },
+              { value: 'touch', label: 'Datum neu' },
+              { value: 'changed', label: 'Inhalt neu' },
+            ]}
+            onChange={setChange}
+          />
+        </>
+      }
+      result={text}
+      details={[
+        {
+          label: 'Zahlen',
+          content: (
+            <>
+              <Facts
+                items={[
+                  { label: 'Rundreisen zum Server', value: 1 },
+                  { label: 'Body übers Netz', value: `${nf.format(bodyBytes)} Bytes` },
+                  { label: 'transferSize', value: nf.format(bodyBytes + 300) },
+                ]}
+              />
+              <p>Gerechnet mit einer ausgedachten Datei. transferSize zählt wie Resource Timing: Body + 300.</p>
+            </>
+          ),
+        },
+      ]}
+    >
+      <div className="hca-box">
+        <ol className="hca-steps">
+          <li>
+            <span className="hca-step-l">1 · Anfrage des Browsers</span>
+            <pre className="hca-headers">{request.join('\n')}</pre>
+          </li>
+          <li>
+            <span className="hca-step-l">2 · Antwort des Servers</span>
+            <pre className="hca-headers" data-status={notModified ? '304' : '200'}>
+              {response.join('\n')}
+            </pre>
+          </li>
+        </ol>
+      </div>
+    </MiniPlayground>
   );
 }
 

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Segmented, Select, Slider, Toggle } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/third-party-skripte.css';
 
@@ -326,89 +327,85 @@ export function LoadTimingPlayground() {
   ];
 
   return (
-    <Mini>
-      <Playground
-        title="Wann laden? Ein Modell"
-        task={<p>Wann läuft das fremde Chat-Skript, und wartet dein Klick?</p>}
-        onReset={() => {
-          setStrat('sync');
-          setSpeed('schnell');
-          setClick(2000);
-        }}
-        controls={
-          <>
-            <Select
-              label="Einbindung"
-              value={strat}
-              options={[
-                { value: 'sync', label: 'sync im head' },
-                { value: 'async', label: 'async' },
-                { value: 'defer', label: 'defer' },
-                { value: 'click', label: 'erst nach Klick' },
-                { value: 'idle', label: 'im Leerlauf nach load' },
-              ]}
-              onChange={setStrat}
-            />
-            <Toggle label="Fremder Server langsam" checked={speed === 'langsam'} onChange={(v) => setSpeed(v ? 'langsam' : 'schnell')} />
-            <Slider label="Erster Klick bei" value={click} min={1000} max={3500} step={250} unit=" ms" onChange={setClick} />
-          </>
-        }
-        preview={
-          <div className="tps-tl" role="img" aria-label={`Zeitleiste im Modell: FCP ${ms(m.fcp)}, LCP ${ms(m.lcp)}, Skript läuft von ${Math.round(m.exec[0])} bis ${ms(m.exec[1])}, Klick bei ${ms(click)}.`}>
-            <div className="tps-tl-row">
-              <span className="tps-tl-label">HTML parsen</span>
-              <div className="tps-tl-track">
-                {m.parse.map((s, i) => (
-                  <span key={i} className="tps-tl-bar tps-bar-parse" style={{ left: pos(s[0]), width: width(s) }} />
-                ))}
-              </div>
+    <MiniPlayground
+      title="Wann laden?"
+      task="Wann läuft das fremde Chat-Skript, und wartet dein Klick? Ein Modell mit ausgedachten Zeiten."
+      onReset={() => {
+        setStrat('sync');
+        setSpeed('schnell');
+        setClick(2000);
+      }}
+      controls={
+        <>
+          <Select
+            label="Einbindung"
+            value={strat}
+            options={[
+              { value: 'sync', label: 'sync im head' },
+              { value: 'async', label: 'async' },
+              { value: 'defer', label: 'defer' },
+              { value: 'click', label: 'erst nach Klick' },
+              { value: 'idle', label: 'im Leerlauf nach load' },
+            ]}
+            onChange={setStrat}
+          />
+          <Toggle label="Fremder Server langsam" checked={speed === 'langsam'} onChange={(v) => setSpeed(v ? 'langsam' : 'schnell')} />
+          <Slider label="Erster Klick bei" value={click} min={1000} max={3500} step={250} unit=" ms" onChange={setClick} />
+        </>
+      }
+      result={
+        <>
+          <dl className="tps-vals">
+            <div>
+              <dt>Klick wartet</dt>
+              <dd>{m.wait === null ? '–' : ms(m.wait)}</dd>
             </div>
-            <div className="tps-tl-row">
-              <span className="tps-tl-label">Skript lädt</span>
-              <div className="tps-tl-track">
-                <span className="tps-tl-bar tps-bar-dl" style={{ left: pos(m.download[0]), width: width(m.download) }} />
-              </div>
+            <div>
+              <dt>Skript fertig</dt>
+              <dd>{ms(m.ready)}</dd>
             </div>
-            <div className="tps-tl-row">
-              <span className="tps-tl-label">Skript läuft</span>
-              <div className="tps-tl-track">
-                <span className="tps-tl-bar tps-bar-exec" style={{ left: pos(m.exec[0]), width: width(m.exec) }} />
-              </div>
-            </div>
-            <div className="tps-tl-marks">
-              {marks.map((mk) => (
-                <div key={mk.key} className="tps-tl-mark-row">
-                  <span className={`tps-tl-mark ${mk.cls}`} style={{ left: pos(mk.t) }} />
-                  <span className="tps-tl-mark-label" style={mk.t / scale > 0.55 ? { right: `calc(${100 - (mk.t / scale) * 100}% + 8px)` } : { left: `calc(${pos(mk.t)} + 8px)` }}>
-                    {mk.label}
-                  </span>
-                </div>
-              ))}
-            </div>
-            <div className="tps-tl-axis" aria-hidden="true">
-              <span>0</span>
-              <span>{ms(scale)}</span>
-            </div>
+          </dl>
+          <p>{explain(strat, speed, m, click)}</p>
+        </>
+      }
+    >
+      <div className="tps-tl" role="img" aria-label={`Zeitleiste im Modell: FCP ${ms(m.fcp)}, LCP ${ms(m.lcp)}, Skript läuft von ${Math.round(m.exec[0])} bis ${ms(m.exec[1])}, Klick bei ${ms(click)}.`}>
+        <div className="tps-tl-row">
+          <span className="tps-tl-label">HTML parsen</span>
+          <div className="tps-tl-track">
+            {m.parse.map((s, i) => (
+              <span key={i} className="tps-tl-bar tps-bar-parse" style={{ left: pos(s[0]), width: width(s) }} />
+            ))}
           </div>
-        }
-        result={
-          <>
-            <dl className="tps-vals">
-              <div>
-                <dt>Klick wartet</dt>
-                <dd>{m.wait === null ? '–' : ms(m.wait)}</dd>
-              </div>
-              <div>
-                <dt>Bereit ab</dt>
-                <dd>{ms(m.ready)}</dd>
-              </div>
-            </dl>
-            <p>{explain(strat, speed, m, click)}</p>
-          </>
-        }
-        note="Vereinfachtes Modell, keine Messung."
-      />
-    </Mini>
+        </div>
+        <div className="tps-tl-row">
+          <span className="tps-tl-label">Skript lädt</span>
+          <div className="tps-tl-track">
+            <span className="tps-tl-bar tps-bar-dl" style={{ left: pos(m.download[0]), width: width(m.download) }} />
+          </div>
+        </div>
+        <div className="tps-tl-row">
+          <span className="tps-tl-label">Skript läuft</span>
+          <div className="tps-tl-track">
+            <span className="tps-tl-bar tps-bar-exec" style={{ left: pos(m.exec[0]), width: width(m.exec) }} />
+          </div>
+        </div>
+        <div className="tps-tl-marks">
+          {marks.map((mk) => (
+            <div key={mk.key} className="tps-tl-mark-row">
+              <span className={`tps-tl-mark ${mk.cls}`} style={{ left: pos(mk.t) }} />
+              <span className="tps-tl-mark-label" style={mk.t / scale > 0.55 ? { right: `calc(${100 - (mk.t / scale) * 100}% + 8px)` } : { left: `calc(${pos(mk.t)} + 8px)` }}>
+                {mk.label}
+              </span>
+            </div>
+          ))}
+        </div>
+        <div className="tps-tl-axis" aria-hidden="true">
+          <span>0</span>
+          <span>{ms(scale)}</span>
+        </div>
+      </div>
+    </MiniPlayground>
   );
 }
 
@@ -514,25 +511,21 @@ function group(items: Item[], pageUrl: string, by: GroupBy): Group[] {
 const PARTY_LABEL: Record<Group['party'], string> = { eigen: 'eigen', site: 'Site', fremd: 'fremd' };
 
 export function OriginGroupsPlayground() {
-  const [example, setExample] = useState(false);
+  const [example, setExample] = useState(true);
   const [by, setBy] = useState<GroupBy>('origin');
-  const [pageItems, setPageItems] = useState<Item[] | null>(null);
+  const [pageItems, setPageItems] = useState<Item[]>([]);
   const [pageUrl, setPageUrl] = useState('http://localhost/');
 
-  const refresh = useCallback(() => {
+  const refresh = () => {
     setPageItems(readPage());
     setPageUrl(location.href);
-  }, []);
+  };
 
-  useEffect(() => {
-    const t = window.setTimeout(refresh, 300);
-    return () => window.clearTimeout(t);
-  }, [refresh]);
-
-  const items = example ? EXAMPLE : pageItems ?? [];
+  const items = example ? EXAMPLE : pageItems;
   const groups = group(items, example ? EXAMPLE_PAGE : pageUrl, by);
   const shown = groups.slice(0, 6);
   const total = groups.reduce((a, g) => a + g.count, 0);
+  const kbRound = (bytes: number) => `${fmt(bytes / 1024)} kB`;
   const foreign = groups.filter((g) => g.party === 'fremd');
   const foreignCount = foreign.reduce((a, g) => a + g.count, 0);
   const allBytes = groups.reduce((a, g) => a + g.bytes, 0);
@@ -540,92 +533,95 @@ export function OriginGroupsPlayground() {
   const share = allBytes ? fmt((foreignBytes / allBytes) * 100) : '0';
 
   return (
-    <Mini>
-      <Playground
-        title="Wer gehört zu wem?"
-        task={<p>Gruppier die Requests nach Herkunft oder nach Site.</p>}
-        onReset={() => {
-          setExample(false);
-          setBy('origin');
-          refresh();
-        }}
-        controls={
-          <>
-            <Toggle
-              label="Beispieldaten statt dieser Seite"
-              checked={example}
-              onChange={(v) => {
-                setExample(v);
-                if (!v) refresh();
-              }}
-            />
-            <Segmented
-              label="Gruppieren nach"
-              value={by}
-              options={[
-                { value: 'origin', label: 'Herkunft' },
-                { value: 'site', label: 'Site' },
-              ]}
-              onChange={setBy}
-            />
-          </>
-        }
-        preview={
-          <div className="tps-groups">
-            {pageItems === null && !example ? (
-              <p className="tps-small">Liest Einträge …</p>
-            ) : (
-              <table className="tps-table">
-                <caption className="sr-only">
-                  Requests nach {by === 'origin' ? 'Herkunft' : 'Site'}, {example ? 'ausgedachte Beispieldaten' : 'diese Seite'}
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">{by === 'origin' ? 'Herkunft' : 'Site'}</th>
-                    <th scope="col">Partei</th>
-                    <th scope="col">Req.</th>
-                    <th scope="col">{example ? 'Bytes' : 'Transfer'}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {shown.map((g) => (
-                    <tr key={g.key}>
-                      <td className="tps-host">{g.key}</td>
-                      <td>
-                        <span className={`tps-party tps-party-${g.party}`}>{PARTY_LABEL[g.party]}</span>
-                      </td>
-                      <td className="tps-num">{g.count}</td>
-                      <td className="tps-num">{kb(g.bytes)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        }
-        result={
-          !example ? (
-            <p>
-              {foreignCount === 0
-                ? `Alle ${total} Requests dieser Seite sind eigen. Fremde Hosts würden getrennt, siehe Beispieldaten.`
-                : `${foreignCount} von ${total} Requests sind fremd.`}
-            </p>
-          ) : by === 'origin' ? (
-            <p>
-              {foreignCount} von {total} Requests fremd, {share} % der Bytes. img.shop.example ist dieselbe Site.
-            </p>
+    <MiniPlayground
+      title="Wer gehört zu wem?"
+      task="Vergleiche Herkunft und Site. Der Beispiel-Shop ist ausgedacht."
+      onReset={() => {
+        setExample(true);
+        setBy('origin');
+      }}
+      controls={
+        <>
+          <Segmented
+            label="Requests von"
+            value={example ? 'shop' : 'page'}
+            options={[
+              { value: 'shop', label: 'Beispiel-Shop' },
+              { value: 'page', label: 'dieser Seite' },
+            ]}
+            onChange={(v) => {
+              setExample(v === 'shop');
+              if (v === 'page') refresh();
+            }}
+          />
+          <Segmented
+            label="Gruppieren nach"
+            value={by}
+            options={[
+              { value: 'origin', label: 'Herkunft' },
+              { value: 'site', label: 'Site' },
+            ]}
+            onChange={setBy}
+          />
+        </>
+      }
+      result={
+        !example ? (
+          foreignCount === 0 ? (
+            `Alle ${total} Requests dieser Seite sind eigen.`
           ) : (
-            <p>
-              {foreign.length} fremde Sites mit {share} % der Bytes. Die zwei Chat-Hosts zählen jetzt als einer.
-            </p>
+            `${foreignCount} von ${total} Requests dieser Seite sind fremd.`
           )
-        }
-        note={
-          example
-            ? 'Ausgedachte Beispielwerte. Site vereinfacht.'
-            : 'Echte Einträge dieser Seite, Transfer 0 = aus dem Cache. Site vereinfacht.'
-        }
-      />
-    </Mini>
+        ) : by === 'origin' ? (
+          <>
+            {foreignCount} von {total} Requests sind fremd, {share} % der Bytes. <code>img.shop.example</code> gehört zur Site des Shops.
+          </>
+        ) : (
+          <>
+            {foreign.length} fremde Sites mit {share} % der Bytes. Die zwei Chat-Hosts zählen jetzt als einer.
+          </>
+        )
+      }
+      details={[
+        {
+          label: 'Woher die Zahlen kommen',
+          content: (
+            <>
+              <p>„Dieser Seite“ zeigt echte Einträge aus Resource Timing.</p>
+              <p>0 kB heißt: Die Datei kam aus dem Cache, oder der Server gibt die Größe nicht preis.</p>
+              <p>Site sind vereinfacht die letzten zwei Namensteile. Echte Werkzeuge nutzen dafür die Public Suffix List.</p>
+            </>
+          ),
+        },
+      ]}
+    >
+      <div className="tps-groups">
+        <table className="tps-table">
+          <caption className="sr-only">
+            Requests nach {by === 'origin' ? 'Herkunft' : 'Site'}, {example ? 'ausgedachte Beispieldaten' : 'diese Seite'}
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">{by === 'origin' ? 'Herkunft' : 'Site'}</th>
+              <th scope="col">Partei</th>
+              <th scope="col">Zahl</th>
+              <th scope="col">Größe</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((g) => (
+              <tr key={g.key}>
+                <td className="tps-host">{g.key}</td>
+                <td>
+                  <span className={`tps-party tps-party-${g.party}`}>{PARTY_LABEL[g.party]}</span>
+                </td>
+                <td className="tps-num">{g.count}</td>
+                <td className="tps-num">{kbRound(g.bytes)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </MiniPlayground>
   );
 }

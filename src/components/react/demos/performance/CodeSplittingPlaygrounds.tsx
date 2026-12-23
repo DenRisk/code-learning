@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Select, Slider } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/code-splitting.css';
 
@@ -323,57 +324,50 @@ export function SplitModelPlayground() {
   const text: Record<Split, string> = {
     eins: 'Alles kommt beim Start, auch die Chart-Lib, die nur Konto braucht. Danach kostet kein Wechsel etwas.',
     route: 'Kleiner Start (main.js: Framework und Shell). Aber jeder Route-Chunk bringt die UI-Lib selbst mit, insgesamt dreimal.',
-    vendor: 'Gleich kleiner Start, die UI-Lib (ui.js) lädt nur einmal. Dafür mehr Requests. framework.js und ui.js ändern sich selten und bleiben nach Deploys im Cache.',
+    vendor: 'Gleich kleiner Start, und die UI-Lib (ui.js) lädt nur einmal. Dafür gibt es mehr Requests.',
   };
 
   return (
-    <Mini>
-      <Playground
-        title="Ein Bundle oder viele Chunks?"
-        task={<p>Wähl Aufteilung und Ziel. Die Werte sind berechnet.</p>}
-        onReset={() => {
-          setSplit('eins');
-          setTarget('suche');
-        }}
-        controls={
-          <div className="csp-two">
-            <Select
-              label="Aufteilung"
-              value={split}
-              options={[
-                { value: 'eins', label: 'Ein Bundle' },
-                { value: 'route', label: 'Pro Route' },
-                { value: 'vendor', label: 'Pro Route + gemeinsam' },
-              ]}
-              onChange={setSplit}
-            />
-            <Select
-              label="Wechsel zu"
-              value={target}
-              options={[
-                { value: 'suche', label: 'Suche' },
-                { value: 'produkt', label: 'Produkt' },
-                { value: 'konto', label: 'Konto' },
-              ]}
-              onChange={setTarget}
-            />
-          </div>
-        }
-        preview={
-          <div className="csp-box">
-            <FileBars files={s.start} caption="Start" />
-            <FileBars files={navFiles} caption={`→ ${TARGET_LABEL[target]}`} />
-          </div>
-        }
-        result={
-          <>
-            <Vals items={[{ label: 'Alle 4 Seiten besucht', value: `${total} kB` }]} />
-            <p>{text[split]}</p>
-          </>
-        }
-        note="Vereinfachtes Modell mit ausgedachten Größen."
-      />
-    </Mini>
+    <MiniPlayground
+      title="Ein Bundle oder viele Chunks?"
+      task="Vergleich den Start und den Wechsel zu Konto."
+      onReset={() => {
+        setSplit('eins');
+        setTarget('suche');
+      }}
+      controls={
+        <div className="csp-two">
+          <Select
+            label="Aufteilung"
+            value={split}
+            options={[
+              { value: 'eins', label: 'Ein Bundle' },
+              { value: 'route', label: 'Pro Route' },
+              { value: 'vendor', label: 'Route + Libs' },
+            ]}
+            onChange={setSplit}
+          />
+          <Select
+            label="Wechsel zu"
+            value={target}
+            options={[
+              { value: 'suche', label: 'Suche' },
+              { value: 'produkt', label: 'Produkt' },
+              { value: 'konto', label: 'Konto' },
+            ]}
+            onChange={setTarget}
+          />
+        </div>
+      }
+      result={text[split]}
+      details={[{ label: 'Zum Modell', content: <p>Vereinfachtes Modell: Alle Größen sind ausgedacht, die Summen sind daraus berechnet.</p> }]}
+    >
+      <div className="csp-box">
+        <FileBars files={s.start} caption="Start" />
+        <FileBars files={navFiles} caption={`→ ${TARGET_LABEL[target]}`} />
+        <Vals items={[{ label: 'Alle 4 Seiten besucht', value: `${total} kB` }]} />
+      </div>
+    </MiniPlayground>
   );
 }
 
@@ -430,70 +424,63 @@ export function WhenToLoadPlayground() {
   if (when === 'hover') text += ' Touch-Geräte haben kein Hover.';
 
   return (
-    <Mini>
-      <Playground
-        title="Wann lädt der Chunk?"
-        task={<p>Wähl einen Auslöser. Die Werte sind berechnet.</p>}
-        onReset={() => {
-          setWhen('klick');
-          setDl(800);
-          setClick(3000);
-        }}
-        controls={
-          <>
-            <Select
-              label="Chunk laden"
-              value={when}
-              options={(Object.keys(WHEN_LABEL) as When[]).map((w) => ({ value: w, label: WHEN_LABEL[w] }))}
-              onChange={setWhen}
-            />
-            <div className="csp-two">
-              <Slider label="Ladezeit" value={dl} min={100} max={2000} step={100} unit=" ms" onChange={setDl} />
-              <Slider label="Klick bei" value={click} min={2200} max={6000} step={100} unit=" ms" onChange={setClick} />
-            </div>
-          </>
-        }
-        preview={
-          <div className="csp-tl" role="img" aria-label={`Zeitleiste: Startpaket bis ${START_DONE} ms, Chunk lädt von ${Math.round(m.start)} bis ${Math.round(m.ready)} ms, Klick bei ${click} ms.`}>
-            <div className="csp-tl-row">
-              <span className="csp-tl-label">Startpaket</span>
-              <span className="csp-tl-track">
-                <span className="csp-tl-bar csp-tl-main" style={{ left: 0, width: pos(START_DONE) }} />
-              </span>
-            </div>
-            <div className="csp-tl-row">
-              <span className="csp-tl-label">Chunk</span>
-              <span className="csp-tl-track">
-                <span className="csp-tl-bar csp-tl-chunk" style={{ left: pos(m.start), width: pos(m.ready - m.start) }} />
-                {m.wait > 0 && <span className="csp-tl-bar csp-tl-wait" style={{ left: pos(click), width: pos(m.wait) }} />}
-              </span>
-            </div>
-            <div className="csp-tl-row">
-              <span className="csp-tl-label">Ereignisse</span>
-              <span className="csp-tl-track csp-tl-events">
-                <span className="csp-tl-mark csp-tl-visible" style={{ left: pos(VISIBLE_AT) }} />
-                <span className="csp-tl-mark csp-tl-click" style={{ left: pos(click) }} />
-              </span>
-            </div>
-            <p className="csp-tl-legend" aria-hidden="true">
-              <span className="csp-key csp-key-visible" /> sichtbar <span className="csp-key csp-key-click" /> Klick <span className="csp-key csp-key-wait" /> Warten
-              <span className="csp-tl-scale">0–{fmt(scale / 1000, 0)} s</span>
-            </p>
+    <MiniPlayground
+      title="Wann lädt der Chunk?"
+      task="Wähl einen Auslöser. Wie lange wartet der Klick?"
+      onReset={() => {
+        setWhen('klick');
+        setDl(800);
+        setClick(3000);
+      }}
+      controls={
+        <>
+          <Select
+            label="Chunk laden"
+            value={when}
+            options={(Object.keys(WHEN_LABEL) as When[]).map((w) => ({ value: w, label: WHEN_LABEL[w] }))}
+            onChange={setWhen}
+          />
+          <div className="csp-two">
+            <Slider label="Ladezeit" value={dl} min={100} max={2000} step={100} unit=" ms" onChange={setDl} />
+            <Slider label="Klick bei" value={click} min={2200} max={6000} step={100} unit=" ms" onChange={setClick} />
           </div>
-        }
-        result={
-          <>
-            <Vals
-              items={[
-                { label: 'Warten', value: ms(m.wait) },
-                { label: 'Ohne Klick', value: loadsAlways ? 'ja' : when === 'sichtbar' ? 'wenn gescrollt' : when === 'hover' ? 'bei Hover' : 'nein' },
-              ]}
-            />
-            <p>{text}</p>
-          </>
-        }
-        note="Vereinfachtes Modell mit ausgedachten Zeiten, siehe Text."
+        </>
+      }
+      result={text}
+      details={[{ label: 'Zum Modell', content: <p>Vereinfachtes Modell mit ausgedachten Zeiten. Welche das sind, steht im Text über der Demo.</p> }]}
+    >
+      <div className="csp-tl" role="img" aria-label={`Zeitleiste: Startpaket bis ${START_DONE} ms, Chunk lädt von ${Math.round(m.start)} bis ${Math.round(m.ready)} ms, Klick bei ${click} ms.`}>
+        <div className="csp-tl-row">
+          <span className="csp-tl-label">Startpaket</span>
+          <span className="csp-tl-track">
+            <span className="csp-tl-bar csp-tl-main" style={{ left: 0, width: pos(START_DONE) }} />
+          </span>
+        </div>
+        <div className="csp-tl-row">
+          <span className="csp-tl-label">Chunk</span>
+          <span className="csp-tl-track">
+            <span className="csp-tl-bar csp-tl-chunk" style={{ left: pos(m.start), width: pos(m.ready - m.start) }} />
+            {m.wait > 0 && <span className="csp-tl-bar csp-tl-wait" style={{ left: pos(click), width: pos(m.wait) }} />}
+          </span>
+        </div>
+        <div className="csp-tl-row">
+          <span className="csp-tl-label">Ereignisse</span>
+          <span className="csp-tl-track csp-tl-events">
+            <span className="csp-tl-mark csp-tl-visible" style={{ left: pos(VISIBLE_AT) }} />
+            <span className="csp-tl-mark csp-tl-click" style={{ left: pos(click) }} />
+          </span>
+        </div>
+        <p className="csp-tl-legend" aria-hidden="true">
+          <span className="csp-key csp-key-visible" /> sichtbar <span className="csp-key csp-key-click" /> Klick <span className="csp-key csp-key-wait" /> Warten
+          <span className="csp-tl-scale">0–{fmt(scale / 1000, 0)} s</span>
+        </p>
+      </div>
+      <Vals
+        items={[
+          { label: 'Warten', value: ms(m.wait) },
+          { label: 'Lädt ohne Klick', value: loadsAlways ? 'ja' : when === 'sichtbar' ? 'wenn gescrollt' : when === 'hover' ? 'bei Hover' : 'nein' },
+        ]}
       />
-    </Mini>
+    </MiniPlayground>
   );
 }

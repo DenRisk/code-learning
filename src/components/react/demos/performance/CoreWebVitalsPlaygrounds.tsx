@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Segmented, Slider, Toggle } from '@/components/playground/controls';
+import { Facts, MiniPlayground, type Fact } from '@/components/playground/MiniPlayground';
 import { Playground, type ComputedValue } from '@/components/playground/Playground';
 import '../../../../styles/demos/core-web-vitals.css';
 
@@ -52,9 +53,9 @@ type Rating = 'gut' | 'verbesserungswürdig' | 'schlecht';
 /** Schwellen laut web.dev: bis good gut, über poor schlecht */
 const rate = (v: number, good: number, poor: number): Rating => (v <= good ? 'gut' : v <= poor ? 'verbesserungswürdig' : 'schlecht');
 
-/** Kompakter Rahmen: Titel und Zurücksetzen in einer Zeile. two: Regler nebeneinander (spart Höhe am Handy) */
-function Mini({ children, two = false }: { children: ReactNode; two?: boolean }) {
-  return <div className={two ? 'cwv-mini cwv-two' : 'cwv-mini'}>{children}</div>;
+/** Kompakter Rahmen: Titel und Zurücksetzen in einer Zeile */
+function Mini({ children }: { children: ReactNode }) {
+  return <div className="cwv-mini">{children}</div>;
 }
 
 /** Skala mit den drei Bereichen gut / verbesserungswürdig / schlecht und einer Markierung */
@@ -103,7 +104,6 @@ const stripSlash = (p: string) => p.replace(/\/+$/, '');
 export function LcpPagePlayground() {
   const [support, setSupport] = useState<boolean | null>(null);
   const [rows, setRows] = useState<LcpRow[]>([]);
-  const [all, setAll] = useState(false);
   const [mark, setMark] = useState(false);
   const [softFrom, setSoftFrom] = useState<string | null>(null);
   const [waited, setWaited] = useState(false);
@@ -155,70 +155,63 @@ export function LcpPagePlayground() {
     };
   }, [mark, last]);
 
-  const computed: ComputedValue[] = [
-    {
-      label: 'LCP',
-      value: last ? `${sec(last.time)} · ${rate(last.time, 2500, 4000)}` : '–',
-      hint: last ? `render ${ms(last.render)} · load ${last.load ? ms(last.load) : '0 (Text)'}` : 'renderTime · loadTime',
-    },
-    { label: 'Element', value: last ? last.label : '–', hint: last ? `Größe ${de(last.size)} px²` : 'Größe' },
-    { label: 'Kandidaten', value: last ? String(rows.length) : '–' },
+  const facts: Fact[] = [
+    { label: 'LCP', value: last ? `${sec(last.time)}, ${rate(last.time, 2500, 4000)}` : '–' },
+    { label: 'Element', value: last ? last.label : '–' },
+    { label: 'Größe', value: last ? `${de(last.size)} px²` : '–' },
   ];
 
   return (
-    <Mini two>
-      <Playground
-        title="LCP dieser Seite"
-        task={<p>Echt gemessen. Wer hat gewonnen?</p>}
-        onReset={() => {
-          setAll(false);
-          setMark(false);
-        }}
-        controls={
+    <MiniPlayground
+      title="LCP dieser Seite"
+      task="Echt gemessen. Rate erst, welches Element gewonnen hat, und markier es dann."
+      onReset={() => setMark(false)}
+      controls={<Toggle label="Element markieren" checked={mark} onChange={setMark} />}
+      result={
+        support && !last && waited ? (
+          'Noch nichts gemessen. Im Hintergrund-Tab geladen? Das zählt nicht. Lade im Vordergrund neu.'
+        ) : softFrom ? (
           <>
-            <Toggle label="Alle Kandidaten" checked={all} onChange={setAll} />
-            <Toggle label="Element markieren" checked={mark} onChange={setMark} />
+            Die Werte gehören zur zuerst geladenen Seite <code>{softFrom}</code>. Lade neu für eigene Werte.
           </>
-        }
-        preview={
-          support === false ? (
-            <p className="cwv-msg" role="status">
-              Dieser Browser kennt den Eintragstyp <code>largest-contentful-paint</code> nicht.
-            </p>
+        ) : (
+          'Der Strich zeigt den LCP. Nach deiner ersten Eingabe kommt kein neuer Kandidat dazu.'
+        )
+      }
+      details={[
+        {
+          label: `Alle Kandidaten (${rows.length})`,
+          content: last ? (
+            <>
+              <ol className="cwv-list">
+                {rows.map((r, i) => (
+                  <li key={i}>
+                    <span className="cwv-num">{sec(r.time)}</span> {r.label} <span className="cwv-soft">· {de(r.size)} px²</span>
+                  </li>
+                ))}
+              </ol>
+              <p>
+                Der letzte zählt. Seine Zeiten: <code>renderTime</code> {ms(last.render)}, <code>loadTime</code>{' '}
+                {last.load ? ms(last.load) : '0 (Text)'}.
+              </p>
+            </>
           ) : (
-            <div className="cwv-stage">
-              <Scale value={last ? last.time : null} max={5000} good={2500} poor={4000} text={(v) => `${de(v / 1000, 1)} s`} label="LCP" />
-              {all && rows.length > 0 && (
-                <ol className="cwv-list">
-                  {rows.map((r, i) => (
-                    <li key={i}>
-                      <span className="cwv-num">{sec(r.time)}</span> {r.label} <span className="cwv-soft">· {de(r.size)} px²</span>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </div>
-          )
-        }
-        computed={computed}
-        result={
-          <>
-            {support && !last && waited ? (
-              <p>
-                Noch nichts. Im Hintergrund-Tab geladen? Das zählt nicht. Lade im Vordergrund neu.
-              </p>
-            ) : softFrom ? (
-              <p>
-                Die Werte gehören zur zuerst geladenen Seite <code>{softFrom}</code>. Lade neu für eigene Werte.
-              </p>
-            ) : (
-              <p>Seit deiner ersten Eingabe: Abpfiff, kein neuer Kandidat.</p>
-            )}
-          </>
-        }
-        note={<>So liest du das: Strich = LCP, Farben wie die Grenzen oben. Ein Ladevorgang.</>}
-      />
-    </Mini>
+            <p>Noch kein Kandidat gemeldet.</p>
+          ),
+        },
+      ]}
+    >
+      {support === false ? (
+        <p className="cwv-msg">
+          Dieser Browser kennt den Eintragstyp <code>largest-contentful-paint</code> nicht.
+        </p>
+      ) : (
+        <>
+          <Scale value={last ? last.time : null} max={5000} good={2500} poor={4000} text={(v) => `${de(v / 1000, 1)} s`} label="LCP" />
+          <Facts items={facts} />
+        </>
+      )}
+    </MiniPlayground>
   );
 }
 
@@ -350,68 +343,74 @@ export function InpPhasesPlayground() {
   const c = p ? ((p.input + p.processing + p.presentation) / max) * 100 : 0;
   const bar = `linear-gradient(to right, #e8a33d 0 ${a}%, #c21366 ${a}% ${b}%, #1f6fb8 ${b}% ${c}%, transparent ${c}%)`;
 
-  const computed: ComputedValue[] = [
-    // Kurze Werte ohne Zeilenumbruch: Die Liste soll beim Aktualisieren nicht selbst springen
-    { label: 'Interaktion', value: p ? ms(p.duration) : '–', hint: p ? rate(p.duration, 200, 500) : 'Bewertung' },
-    { label: 'Phasen', value: p ? `${de(p.input)} · ${de(p.processing)} · ${de(p.presentation)} ms` : '–' },
-    { label: 'Längste', value: worst !== null ? ms(worst) : '–' },
-  ];
-
   return (
-    <Mini>
-      <Playground
-        title="Drei Phasen live"
-        task={
-          <p>Klick. Dann mit rAF. Dann zweimal schnell.</p>
-        }
-        onReset={reset}
-        controls={
-          <>
-            <Segmented label="Blockierende Arbeit (ms)" value={work} options={WORKS} onChange={setWork} />
-            <Toggle label="Erst vor dem Bild (rAF)" checked={where === 'frame'} onChange={(v) => setWhere(v ? 'frame' : 'handler')} />
-          </>
-        }
-        preview={
-          support === false ? (
-            <p className="cwv-msg" role="status">
-              Dieser Browser kennt den Eintragstyp <code>event</code> (Event Timing) nicht.
-            </p>
-          ) : (
-            <div className="cwv-stage">
-              {/* Knopf und Legende nebeneinander: spart am Handy Höhe */}
-              <div className="cwv-row">
-                <button ref={btn} type="button" className="cwv-btn" onClick={onClick}>
-                  Klick mich <span className="cwv-num">({count})</span>
-                </button>
-                <p className="cwv-legend" aria-hidden="true">
-                  <span className="cwv-key cwv-ph-in" /> Verzögerung <span className="cwv-key cwv-ph-proc" /> Verarbeitung <span className="cwv-key cwv-ph-pres" /> Darstellung
-                </p>
-              </div>
-              <div className="cwv-phases" role="img" aria-label={p ? `Eingabeverzögerung ${ms(p.input)}, Verarbeitung ${ms(p.processing)}, Darstellungsverzögerung ${ms(p.presentation)}` : 'Noch keine Interaktion gemessen'}>
-                <span className="cwv-ph" style={{ backgroundImage: bar }} />
-                <span className="cwv-tick" style={{ left: w(200) }} />
-                <span className="cwv-tick" style={{ left: w(500) }} />
-              </div>
-            </div>
-          )
-        }
-        computed={computed}
-        result={
-          <p role="status">
-            {tooShort
-              ? 'Kein Eintrag: Der Klick war kürzer als 16 ms, die kleinste Schwelle.'
-              : p
-                ? p.input > 40
-                  ? 'Der Thread war beim Klick noch belegt: Eingabeverzögerung. Der Kellner bediente noch.'
-                  : p.processing >= p.presentation
-                    ? 'Die Zeit steckt in deinem Handler: Verarbeitung.'
-                    : 'Der Handler war schnell, aber vor dem nächsten Bild lief noch Arbeit: Darstellung.'
-                : 'Noch keine Interaktion gemessen.'}
-          </p>
-        }
-        note={<>So liest du das: Striche bei 200 und 500 ms.</>}
-      />
-    </Mini>
+    <MiniPlayground
+      title="Drei Phasen live"
+      task="Klick den Knopf. Schalte dann rAF ein und klick wieder. Klick zuletzt zweimal schnell."
+      onReset={reset}
+      controls={
+        <>
+          <Segmented label="Blockierende Arbeit (ms)" value={work} options={WORKS} onChange={setWork} />
+          <Toggle label="Erst vor dem Bild (rAF)" checked={where === 'frame'} onChange={(v) => setWhere(v ? 'frame' : 'handler')} />
+        </>
+      }
+      result={
+        tooShort
+          ? 'Kein Eintrag: Der Klick war kürzer als 16 ms, die kleinste Schwelle.'
+          : p
+            ? p.input > 40
+              ? 'Eingabeverzögerung: Der Hauptthread war beim Klick noch belegt.'
+              : p.processing >= p.presentation
+                ? 'Verarbeitung: Die Zeit steckt in deinem Handler.'
+                : 'Darstellung: Der Handler war schnell, aber vor dem nächsten Bild lief noch Arbeit.'
+            : 'Noch keine Interaktion gemessen.'
+      }
+    >
+      {support === false ? (
+        <p className="cwv-msg">
+          Dieser Browser kennt den Eintragstyp <code>event</code> (Event Timing) nicht.
+        </p>
+      ) : (
+        <>
+        <div className="cwv-stage">
+          {/* Die Farben der Phasen stehen in der Liste unter dem Balken */}
+          <div className="cwv-row">
+            <button ref={btn} type="button" className="cwv-btn" onClick={onClick}>
+              Klick mich <span className="cwv-num">({count})</span>
+            </button>
+            <p className="cwv-legend">Striche im Balken: 200 und 500 ms</p>
+          </div>
+          <div className="cwv-phases" role="img" aria-label={p ? `Eingabeverzögerung ${ms(p.input)}, Verarbeitung ${ms(p.processing)}, Darstellungsverzögerung ${ms(p.presentation)}` : 'Noch keine Interaktion gemessen'}>
+            <span className="cwv-ph" style={{ backgroundImage: bar }} />
+            <span className="cwv-tick" style={{ left: w(200) }} />
+            <span className="cwv-tick" style={{ left: w(500) }} />
+          </div>
+        </div>
+          <Facts
+            items={[
+              { label: 'Interaktion', value: p ? ms(p.duration) : '–' },
+              { label: 'Bewertung', value: p ? rate(p.duration, 200, 500) : '–' },
+              { label: (
+                  <>
+                    <span className="cwv-key cwv-ph-in" /> Verzögerung
+                  </>
+                ), value: p ? ms(p.input) : '–' },
+              { label: (
+                  <>
+                    <span className="cwv-key cwv-ph-proc" /> Verarbeitung
+                  </>
+                ), value: p ? ms(p.processing) : '–' },
+              { label: (
+                  <>
+                    <span className="cwv-key cwv-ph-pres" /> Darstellung
+                  </>
+                ), value: p ? ms(p.presentation) : '–' },
+              { label: 'Längste Interaktion', value: worst !== null ? ms(worst) : '–' },
+            ]}
+          />
+        </>
+      )}
+    </MiniPlayground>
   );
 }
 

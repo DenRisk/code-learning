@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { Segmented, Select, Slider } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/lighthouse-crux.css';
 
@@ -123,54 +124,61 @@ export function ScoreRechnerPlayground() {
   const b = band(score);
 
   return (
-    <Mini>
-      <Playground
-        title="Score-Rechner"
-        task={<p>Welche Metrik kostet die meisten Punkte?</p>}
-        onReset={() => {
-          setLcp(3000);
-          setTbt(400);
-          setCls(0.05);
-        }}
-        controls={
-          <>
-            <Slider label="LCP" value={lcp} min={1000} max={8000} step={100} unit=" ms" onChange={setLcp} />
-            <Slider label="TBT" value={tbt} min={0} max={1500} step={50} unit=" ms" onChange={setTbt} />
-            <Slider label="CLS" value={cls} min={0} max={0.5} step={0.01} unit="" onChange={(v) => setCls(Math.round(v * 100) / 100)} />
-          </>
-        }
-        preview={
-          <div className="lhc-box lhc-score-grid">
-            <div className="lhc-score" data-band={b}>
-              <span className="lhc-score-num">{score}</span>
-              <span className="lhc-score-label">Score {bandLabel[b]}</span>
+    <MiniPlayground
+      title="Score-Rechner"
+      task="Welche Metrik kostet die meisten Punkte?"
+      onReset={() => {
+        setLcp(3000);
+        setTbt(400);
+        setCls(0.05);
+      }}
+      controls={
+        <>
+          <Slider label="LCP" value={lcp} min={1000} max={8000} step={100} unit=" ms" onChange={setLcp} />
+          <Slider label="TBT" value={tbt} min={0} max={1500} step={50} unit=" ms" onChange={setTbt} />
+          <Slider label="CLS" value={cls} min={0} max={0.5} step={0.01} unit="" onChange={(v) => setCls(Math.round(v * 100) / 100)} />
+        </>
+      }
+      result={
+        <>
+          {`${worst.label} kostet am meisten: ${de(worst.lost)} von ${worst.weight} Punkten.`}
+          {tbt > 600 ? ' TBT über 600 ms: weniger als die halbe Punktzahl.' : cls > 0.25 ? ' CLS über 0,25: weniger als die halbe Punktzahl.' : ''}
+        </>
+      }
+      details={[
+        {
+          label: 'So liest du das',
+          content: (
+            <p>
+              Die Länge eines Balkens ist das Gewicht, der gefüllte Teil sind die erreichten Punkte. Gerechnet mit der Lighthouse-Formel für Mobil. Fest eingestellt sind FCP mit{' '}
+              {de(FIXED.fcp / 1000)} s und SI mit {de(FIXED.si / 1000)} s.
+            </p>
+          ),
+        },
+      ]}
+    >
+      <div className="lhc-box lhc-score-grid">
+        <div className="lhc-score" data-band={b}>
+          <span className="lhc-score-num">{score}</span>
+          <span className="lhc-score-label">Score {bandLabel[b]}</span>
+        </div>
+        <div className="lhc-bars" role="table" aria-label="Punkte je Metrik: erreicht von möglich">
+          {rows.map((r) => (
+            <div className="lhc-bar-row" role="row" key={r.id} data-worst={r.id === worst.id && r.lost > 0 ? '' : undefined}>
+              <span role="rowheader" className="lhc-bar-label">
+                {r.label}
+              </span>
+              <span role="cell" className="lhc-bar-track" style={{ width: `${r.weight * 3}%` }} aria-label={`Metrik-Score ${de(r.s, 2)}`}>
+                <span className="lhc-bar-fill" style={{ width: `${r.s * 100}%` }} />
+              </span>
+              <span role="cell" className="lhc-bar-pts">
+                {de(r.pts)}/{r.weight}
+              </span>
             </div>
-            <div className="lhc-bars" role="table" aria-label="Punkte je Metrik: erreicht von möglich">
-              {rows.map((r) => (
-                <div className="lhc-bar-row" role="row" key={r.id} data-worst={r.id === worst.id && r.lost > 0 ? '' : undefined}>
-                  <span role="rowheader" className="lhc-bar-label">
-                    {r.label}
-                  </span>
-                  <span role="cell" className="lhc-bar-track" style={{ width: `${r.weight * 3}%` }} aria-label={`Metrik-Score ${de(r.s, 2)}`}>
-                    <span className="lhc-bar-fill" style={{ width: `${r.s * 100}%` }} />
-                  </span>
-                  <span role="cell" className="lhc-bar-pts">
-                    {de(r.pts)}/{r.weight}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        }
-        result={
-          <p>
-            {`${worst.label} kostet am meisten: ${de(worst.lost)} von ${worst.weight} Punkten.`}
-            {tbt > 600 ? ' TBT über 600 ms: weniger als die halbe Punktzahl.' : cls > 0.25 ? ' CLS über 0,25: weniger als die halbe Punktzahl.' : ''}
-          </p>
-        }
-        note={`So liest du das: Länge = Gewicht, gefüllt = erreicht. Mobil gerechnet, fest: FCP ${de(FIXED.fcp / 1000)} s, SI ${de(FIXED.si / 1000)} s.`}
-      />
-    </Mini>
+          ))}
+        </div>
+      </div>
+    </MiniPlayground>
   );
 }
 

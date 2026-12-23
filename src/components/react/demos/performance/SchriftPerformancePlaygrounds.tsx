@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Segmented, Select } from '@/components/playground/controls';
+import { Facts, MiniCode, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground, type ComputedValue } from '@/components/playground/Playground';
 import '../../../../styles/demos/schrift-performance.css';
 
@@ -404,7 +405,7 @@ export function UnicodeRangePlayground() {
             )}
           </>
         }
-        note={<>Vereinfachtes Modell nach CSS Fonts 4, §4.5. Daten: Montserrat aus Fontsource 5.3.0.</>}
+        note={<>Vereinfachtes Modell. Daten: Fontsource 5.3.0.</>}
       />
     </Mini>
   );
@@ -521,73 +522,66 @@ export function FallbackMetricsPlayground() {
   }, [measure, font, adjust, faceState]);
 
   const diff = m ? ((m.wFb - m.wWeb) / m.wWeb) * 100 : 0;
-  const computed: ComputedValue[] = [
-    {
-      label: 'Breite Webfont → Ersatz',
-      value: m ? `${de(m.wWeb, 1)} → ${de(m.wFb, 1)} px (${diff > 0 ? '+' : ''}${de(diff, 1)} %)` : '…',
-    },
-    {
-      label: 'Zeilenhöhe (normal)',
-      value: m ? `${de(m.hWeb, 1)} → ${de(m.hFb, 1)} px` : '…',
-    },
-  ];
+  const dh = m ? m.hFb - m.hWeb : 0;
+  const widthText =
+    Math.abs(diff) < 0.05 ? 'genauso breit wie' : `${de(Math.abs(diff), 1)} % ${diff < 0 ? 'schmaler' : 'breiter'} als`;
+  const heightText =
+    Math.abs(dh) < 0.05 ? 'Die Zeilenhöhe stimmt.' : `Ihre Zeile ist ${de(Math.abs(dh), 1)} px ${dh < 0 ? 'niedriger' : 'höher'}.`;
 
   const ratio = `${calc.ratioFont.toFixed(4)}/${calc.ratioArial.toFixed(4)}`;
-  const descLines =
-    adjust === 'none'
-      ? ['/* nur src: local("Arial") */']
-      : adjust === 'size'
-        ? [`size-adjust: ${calc.sizeAdjust}; /* ${ratio} */`]
-        : [
-            `size-adjust: ${calc.sizeAdjust}; /* ${ratio} */`,
-            `ascent-override: ${calc.ascent};`,
-            `descent-override: ${calc.descent};`,
-            `line-gap-override: ${calc.lineGap};`,
-          ];
+  const descLines = ['src: local("Arial");'];
+  if (adjust !== 'none') descLines.push(`/* ${ratio} */`, `size-adjust: ${calc.sizeAdjust};`);
+  if (adjust === 'all')
+    descLines.push(
+      `ascent-override: ${calc.ascent};`,
+      `descent-override: ${calc.descent};`,
+      `line-gap-override: ${calc.lineGap};`,
+    );
+  const css = `@font-face {\n  font-family: "Ersatz";\n${descLines.map((l) => `  ${l}`).join('\n')}\n}`;
 
   return (
-    <Mini>
-      <Playground
-        title="size-adjust: Passt die Ersatzschrift?"
-        task={<p>Rosa: Webfont. Blau: Arial mit der Regel.</p>}
-        onReset={() => {
-          setFont('montserrat');
-          setAdjust('all');
-        }}
-        controls={
-          <>
-            <Segmented label="Webfont" value={font} options={FONT_OPTIONS} onChange={setFont} />
-            <Segmented label="Anpassung" value={adjust} options={ADJUST_OPTIONS} onChange={setAdjust} />
-          </>
-        }
-        preview={
-          <div className="schp-stack">
-            {(faceState === 'error' || faceState === 'unsupported') && (
-              <p className="schp-msg">
-                {faceState === 'error'
-                  ? 'Arial ist auf diesem Gerät nicht installiert. Die Regel greift nicht, die blaue Zeile nutzt die nächste Schrift im Stack. So geht es hier auch der Ersatzschrift von next/font.'
-                  : 'Dieser Browser kennt die CSS Font Loading API nicht.'}
-              </p>
-            )}
-            <div className="schp-overlay" aria-hidden="true">
-              <div ref={webRef} className="schp-line schp-line-web" style={{ fontFamily: FONTS[font].family }}>
-                <span>{SAMPLE_LINE}</span>
-              </div>
-              <div ref={fbRef} className="schp-line schp-line-fb" style={{ fontFamily: `"${fbFamily}", sans-serif` }}>
-                <span>{SAMPLE_LINE}</span>
-              </div>
-            </div>
-            <p className="schp-sr">
-              Zwei übereinandergelegte Zeilen mit dem Text „{SAMPLE_LINE}“: oben {FONTS[font].label}, darüber Arial mit der gewählten Anpassung.
-            </p>
-            <pre className="schp-code">
-              <code>{descLines.join('\n')}</code>
-            </pre>
-          </div>
-        }
-        computed={computed}
-        note={<>Gemessen auf diesem Gerät (18 px, Gewicht 400).</>}
+    <MiniPlayground
+      title="Passt die Ersatzschrift?"
+      task="Nimm die Anpassung weg und vergleiche die beiden Zeilen. Rosa ist der Webfont, blau ist Arial."
+      onReset={() => {
+        setFont('montserrat');
+        setAdjust('all');
+      }}
+      controls={
+        <>
+          <Segmented label="Webfont" value={font} options={FONT_OPTIONS} onChange={setFont} />
+          <Segmented label="Anpassung" value={adjust} options={ADJUST_OPTIONS} onChange={setAdjust} />
+        </>
+      }
+      result={
+        faceState === 'error'
+          ? 'Arial fehlt auf diesem Gerät. Die Regel greift nicht, die blaue Zeile nutzt die nächste Schrift im Stack.'
+          : faceState === 'unsupported'
+            ? 'Dieser Browser kennt die CSS Font Loading API nicht.'
+            : m
+              ? `Die Ersatzschrift ist ${widthText} der Webfont. ${heightText}`
+              : 'Wird gemessen …'
+      }
+      details={[{ label: 'CSS-Regel', content: <MiniCode lang="css" code={css} /> }]}
+    >
+      <div className="schp-overlay" aria-hidden="true">
+        <div ref={webRef} className="schp-line schp-line-web" style={{ fontFamily: FONTS[font].family }}>
+          <span>{SAMPLE_LINE}</span>
+        </div>
+        <div ref={fbRef} className="schp-line schp-line-fb" style={{ fontFamily: `"${fbFamily}", sans-serif` }}>
+          <span>{SAMPLE_LINE}</span>
+        </div>
+      </div>
+      <p className="schp-sr">
+        Zwei übereinandergelegte Zeilen mit dem Text „{SAMPLE_LINE}“: unten {FONTS[font].label}, darüber Arial mit der gewählten Anpassung.
+      </p>
+      <Facts
+        items={[
+          { label: 'Breite Webfont (gemessen)', value: m ? `${de(m.wWeb, 1)} px` : '…' },
+          { label: 'Breite Ersatz (gemessen)', value: m ? `${de(m.wFb, 1)} px` : '…' },
+          { label: 'Zeilenhöhe (gemessen)', value: m ? `${de(m.hWeb, 1)} → ${de(m.hFb, 1)} px` : '…' },
+        ]}
       />
-    </Mini>
+    </MiniPlayground>
   );
 }

@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Segmented, Select, Toggle } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/bundle-groesse.css';
 
@@ -130,83 +131,77 @@ export function SideEffectsPlayground() {
   }
 
   return (
-    <Mini>
-      <Playground
-        title="Was bleibt im Bundle?"
-        task={<p>Wähl Importe und das Flag von shop-lib.</p>}
-        onReset={() => {
-          setUsed([true, false, false, false]);
-          setMode('unset');
-        }}
-        controls={
-          <>
-            <fieldset className="pg-field bgr-checks">
-              <legend className="pg-field-head" id={groupId}>
-                main.js importiert
-              </legend>
-              <div className="bgr-check-grid">
-                {NAMES.map((n, i) => (
-                  <label key={n} className="bgr-check">
-                    <input
-                      type="checkbox"
-                      checked={used[i]}
-                      onChange={(e) => setUsed((u) => u.map((v, j) => (j === i ? e.target.checked : v)))}
-                    />
-                    <code>{n}</code>
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <Segmented label="sideEffects in shop-lib" value={mode} options={SIDE_OPTIONS} onChange={setMode} />
-          </>
-        }
-        preview={
-          <div className="bgr-box">
-            <ul className="bgr-mods" aria-label="Module von shop-lib">
-              {rows.map((r) => {
-                const anyKept = r.exports.some((e) => e.kept) || r.top?.kept;
-                return (
-                  <li key={r.file} className="bgr-mod" data-gone={anyKept ? undefined : true}>
-                    <span className="bgr-file">
-                      {r.file}
-                      {!anyKept && <span className="bgr-sr"> (ganz entfernt)</span>}
+    <MiniPlayground
+      title="Was bleibt im Bundle?"
+      task="Stell das Flag um und achte auf den Listener."
+      onReset={() => {
+        setUsed([true, false, false, false]);
+        setMode('unset');
+      }}
+      controls={
+        <>
+          <fieldset className="pg-field bgr-checks">
+            <legend className="pg-field-head" id={groupId}>
+              main.js importiert
+            </legend>
+            <div className="bgr-check-grid">
+              {NAMES.map((n, i) => (
+                <label key={n} className="bgr-check">
+                  <input
+                    type="checkbox"
+                    checked={used[i]}
+                    onChange={(e) => setUsed((u) => u.map((v, j) => (j === i ? e.target.checked : v)))}
+                  />
+                  <code>{n}</code>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <Segmented label="sideEffects in shop-lib" value={mode} options={SIDE_OPTIONS} onChange={setMode} />
+        </>
+      }
+      result={text}
+      details={[
+        {
+          label: 'So wurde gemessen',
+          content: <p>Echte Builds, vorab gemessen: webpack 5.98 (aus Next.js 16.5) im Production-Modus, minifiziert mit terser, gzip mit Node zlib.</p>,
+        },
+      ]}
+    >
+      <div className="bgr-box">
+        <ul className="bgr-mods" aria-label="Module von shop-lib">
+          {rows.map((r) => {
+            const anyKept = r.exports.some((e) => e.kept) || r.top?.kept;
+            return (
+              <li key={r.file} className="bgr-mod" data-gone={anyKept ? undefined : true}>
+                <span className="bgr-file">
+                  {r.file}
+                  {!anyKept && <span className="bgr-sr"> (ganz entfernt)</span>}
+                </span>
+                <span className="bgr-chips">
+                  {r.exports.map((e) => (
+                    <ExportChip key={e.name} {...e} />
+                  ))}
+                  {r.top && (
+                    <span className="bgr-chip bgr-top" data-kept={r.top.kept || undefined}>
+                      {r.top.label}
+                      <span className="bgr-sr">{r.top.kept ? ' (im Bundle)' : ' (entfernt)'}</span>
                     </span>
-                    <span className="bgr-chips">
-                      {r.exports.map((e) => (
-                        <ExportChip key={e.name} {...e} />
-                      ))}
-                      {r.top && (
-                        <span className="bgr-chip bgr-top" data-kept={r.top.kept || undefined}>
-                          {r.top.label}
-                          <span className="bgr-sr">{r.top.kept ? ' (im Bundle)' : ' (entfernt)'}</span>
-                        </span>
-                      )}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        }
-        result={
-          <>
-            <Stats
-              label="Gemessen mit webpack"
-              items={[
-                { dt: 'minifiziert', dd: fmtBytes(raw) },
-                { dt: 'gzip', dd: fmtBytes(gz) },
-              ]}
-            />
-            <p aria-live="polite">{text}</p>
-          </>
-        }
-        note={
-          <>
-            Echte Builds, vorab gemessen: webpack 5.98 (Next.js 16.5), production, terser, Node zlib.
-          </>
-        }
-      />
-    </Mini>
+                  )}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+        <Stats
+          label="Gemessen mit webpack"
+          items={[
+            { dt: 'minifiziert', dd: fmtBytes(raw) },
+            { dt: 'gzip', dd: fmtBytes(gz) },
+          ]}
+        />
+      </div>
+    </MiniPlayground>
   );
 }
 
@@ -261,63 +256,57 @@ export function ImportStylePlayground() {
   else text = 'sum allein wäre klein. Ohne Flag kommt der Top-Level-Code von format.js und analytics.js mit.';
 
   return (
-    <Mini>
-      <Playground
-        title="Was kostet ein Import?"
-        task={<p>Immer wird nur sum gebraucht. Vergleich die Schreibweisen.</p>}
-        onReset={() => {
-          setStyle('named');
-          setFlag(false);
-        }}
-        controls={
-          <>
-            <Select label="Import" value={style} options={STYLES} onChange={setStyle} />
-            <Toggle
-              label="shop-lib hat sideEffects: false"
-              checked={flag}
-              onChange={setFlag}
-              hint={isCjs ? 'gilt nicht für das CommonJS-Paket' : undefined}
-            />
-          </>
-        }
-        preview={
-          <div className="bgr-box">
-            <pre className="bgr-code">
-              <code>{current.code}</code>
-            </pre>
-            <div className="bgr-bar" aria-hidden="true">
-              <span style={{ width: `${(raw / MAX_P2) * 100}%` }} />
-            </div>
-            <ul className="bgr-parts" aria-label="Was im Bundle landet">
-              {PARTS.map((p, i) => (
-                <li key={p} className="bgr-chip" data-kept={parts[i] ? true : undefined}>
-                  {p}
-                  <span className="bgr-sr">{parts[i] ? ' (im Bundle)' : ' (nicht im Bundle)'}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        }
-        result={
-          <>
-            <Stats
-              label="Gemessen mit webpack"
-              items={[
-                { dt: 'minifiziert', dd: fmtBytes(raw) },
-                { dt: 'gzip', dd: fmtBytes(gz) },
-                { dt: 'Brotli', dd: fmtBytes(br) },
-              ]}
-            />
-            <p aria-live="polite">{text}</p>
-          </>
-        }
-        note={
-          <>
-            Gleiche Bibliothek und Werkzeuge wie oben. Balken: minifiziert, relativ zum größten Fall.
-          </>
-        }
-      />
-    </Mini>
+    <MiniPlayground
+      title="Was kostet ein Import?"
+      task="Der Code braucht immer nur sum. Vergleich, was mitkommt."
+      onReset={() => {
+        setStyle('named');
+        setFlag(false);
+      }}
+      controls={
+        <>
+          <Select label="Import" value={style} options={STYLES} onChange={setStyle} />
+          <Toggle
+            label="shop-lib hat sideEffects: false"
+            checked={flag}
+            onChange={setFlag}
+            hint={isCjs ? 'gilt nicht für das CommonJS-Paket' : undefined}
+          />
+        </>
+      }
+      result={text}
+      details={[
+        {
+          label: 'So wurde gemessen',
+          content: <p>Gleiche Bibliothek und Werkzeuge wie in der ersten Demo. Der Balken zeigt die minifizierte Größe im Vergleich zum größten Fall.</p>,
+        },
+      ]}
+    >
+      <div className="bgr-box">
+        <pre className="bgr-code">
+          <code>{current.code}</code>
+        </pre>
+        <div className="bgr-bar" aria-hidden="true">
+          <span style={{ width: `${(raw / MAX_P2) * 100}%` }} />
+        </div>
+        <ul className="bgr-parts" aria-label="Was im Bundle landet">
+          {PARTS.map((p, i) => (
+            <li key={p} className="bgr-chip" data-kept={parts[i] ? true : undefined}>
+              {p}
+              <span className="bgr-sr">{parts[i] ? ' (im Bundle)' : ' (nicht im Bundle)'}</span>
+            </li>
+          ))}
+        </ul>
+        <Stats
+          label="Gemessen mit webpack"
+          items={[
+            { dt: 'minifiziert', dd: fmtBytes(raw) },
+            { dt: 'gzip', dd: fmtBytes(gz) },
+            { dt: 'Brotli', dd: fmtBytes(br) },
+          ]}
+        />
+      </div>
+    </MiniPlayground>
   );
 }
 
@@ -422,7 +411,7 @@ export function CompressionPlayground() {
 
   const raw = new TextEncoder().encode(text).length;
   const gz = sizes?.gzip ?? null;
-  const pct = (n: number | null | undefined) => (n == null || raw === 0 ? '' : ` (${Math.round((n / raw) * 100)} %)`);
+  const pct = gz == null || raw === 0 ? '' : ` Mit gzip bleiben ${Math.round((gz / raw) * 100)} % der Bytes.`;
 
   let msg = 'Wird gemessen …';
   if (gz != null) {
@@ -435,62 +424,61 @@ export function CompressionPlayground() {
   }
 
   return (
-    <Mini>
-      <Playground
-        title="Roh, minifiziert, komprimiert"
-        task={<p>Wähl ein Beispiel oder tipp eigenen Text. Er wird nur komprimiert, nie ausgeführt.</p>}
-        onReset={() => choose('source')}
-        controls={
+    <MiniPlayground
+      title="Roh, minifiziert, komprimiert"
+      task="Wähl ein Beispiel oder tipp eigenen Text."
+      onReset={() => choose('source')}
+      controls={
+        <>
+          <Segmented label="Beispiel: table.js" value={sample} options={SAMPLE_OPTIONS} onChange={choose} />
+          <div className="pg-field">
+            <label htmlFor={id} className="pg-field-head">
+                Text
+              </label>
+            <textarea
+              id={id}
+              className="bgr-text"
+              rows={2}
+              spellCheck={false}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+            />
+          </div>
+        </>
+      }
+      result={
+        api ? (
           <>
-            <Segmented label="Beispiel: table.js" value={sample} options={SAMPLE_OPTIONS} onChange={choose} />
-            <div className="pg-field">
-              <label htmlFor={id}>Text</label>
-              <textarea
-                id={id}
-                className="bgr-text"
-                rows={2}
-                spellCheck={false}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-              />
-            </div>
+            {msg}
+            {pct}
           </>
-        }
-        preview={
-          !api ? (
-            <p className="bgr-muted">CompressionStream gibt es in diesem Browser nicht.</p>
-          ) : (
-            <div className="bgr-box">
-              <div className="bgr-rows">
-                <Bar label="roh (UTF-8)" value={raw} max={raw} />
-                {FORMATS.map((f) => (
-                  <Bar key={f} label={f} value={sizes?.[f]} max={raw} />
-                ))}
-              </div>
-            </div>
-          )
-        }
-        result={
-          api ? (
-            <>
-              <Stats
-                label="Im Browser gemessen"
-                items={[
-                  { dt: 'roh', dd: fmtBytes(raw) },
-                  { dt: 'gzip', dd: gz == null ? '…' : `${fmtBytes(gz)}${pct(gz)}` },
-                ]}
-              />
-              <p aria-live="polite">{msg}</p>
-            </>
-          ) : undefined
-        }
-        note={
-          <>
-            Echt gemessen mit <code>CompressionStream</code>. Die API hat keine Stufe, Server komprimieren oft stärker.
-          </>
-        }
-      />
-    </Mini>
+        ) : undefined
+      }
+      details={[
+        {
+          label: 'So wird gemessen',
+          content: (
+            <p>
+              Dein Browser komprimiert den Text mit <code>CompressionStream</code>, er führt ihn nie aus. Die API kennt keine Stufen. Server
+              komprimieren oft stärker.
+            </p>
+          ),
+        },
+      ]}
+    >
+      {!api ? (
+        <p className="bgr-muted">CompressionStream gibt es in diesem Browser nicht.</p>
+      ) : (
+        <div className="bgr-box">
+          <div className="bgr-rows">
+            <Bar label="roh (UTF-8)" value={raw} max={raw} />
+            {FORMATS.map((f) => (
+              <Bar key={f} label={f} value={sizes?.[f]} max={raw} />
+            ))}
+          </div>
+        </div>
+      )}
+    </MiniPlayground>
   );
 }
 

@@ -166,7 +166,17 @@ Viele ältere Lektionen klangen wie eine Spezifikation (viele „laut …“-Ver
 - **Muster:** Einstieg mit einem Problem samt Code, dann „Nach dieser Lektion kannst du“, Begriffe vor der ersten Verwendung erklären, Normen und Quellen nur in `sources`, Randwissen in `<Deeper>`, Codezeilen möglichst höchstens 40 Zeichen.
 - **Unverändert:** Titel, Quellen, Demos, Grafiken, Interviewfragen und Quizfragen (Ausnahme: sachlich falsche Stellen).
 - **Prüfung:** Jede Lektion hat ein zweiter Agent gegen die alte Fassung gelesen und Beispiele in Chromium 153 nachgemessen. Dabei wurden auch Fehler der alten Fassungen behoben, z.B. Popover-Position (`anchor-positioning`), stehender Farbverlauf (`at-property`), React-Dialog im Strict Mode (`dialog`), `contain: content size` (`containment`), Video als LCP-Element (`bildformate`).
-- **Offen:** 117 von 152 Lektionen in CSS, HTML und Performance haben am Handy (375 px) mindestens eine Demo über 640 px Höhe. Das Kürzen ist ein eigener Schritt.
+- **Erledigt:** Das Kürzen der zu hohen Demos, siehe nächster Abschnitt.
+
+### Kleine Demos für CSS, HTML und Performance (23. Dezember 2026)
+
+Auftrag des Nutzers: Jede Demo passt auf einen Handy-Bildschirm. Umgesetzt für 135 Lektionen (76 CSS, 30 HTML, 29 Performance).
+
+- **Rahmen:** `MiniPlayground` (`src/components/playground/MiniPlayground.tsx`): Titel, Aufgabe in einem Satz, höchstens drei Regler, Vorschau, kurzes Ergebnis, Rest zugeklappt. Eine Kernaussage pro Demo. Große alte Demos wurden in zwei bis fünf kleine geteilt und stehen an der passenden Textstelle. Der Abschnitt „Ausprobieren“ ist dort weg.
+- **Grenze:** höchstens 640 px bei 375 px Breite, in jedem Zustand (zugeklappt). Passende Performance-Demos blieben im alten Rahmen `Playground`. Dieser ist am Handy (bis 480 px) enger gesetzt und zeigt nur das Zurücksetzen-Symbol, auch in den anderen Themen.
+- **Weggefallen:** seltene Einstellungen, große Messtabellen, der Vergleich „Rechnung gegen Messung“ und einige freie Editoren. Die Tabelle „Lektionen“ weiter oben beschreibt für diese drei Themen noch die alten, großen Demos.
+- **Korrigiert:** falsche Stellen in alten Demos und Texten, z.B. `returnValue` nach Esc (Firefox und Chrome verschieden), Versionsnummern-Vergleich beim Stacking Context, Container-Demo mit falscher Breite, Start des Hintergrundbilds im Lademodell.
+- **Prüfung:** Skript spielt alle Reglerstellungen bei 375 px durch (Höhe, Überlauf, Konsole, axe hell und dunkel). Es tippt nicht in Textfelder. Safari wurde nicht geprüft.
 
 ### Arbeitsweise mit Subagents
 
@@ -450,7 +460,6 @@ Nach dem ersten Laden werden HTML und CSS direkt ersetzt statt das iframe neu zu
 - css/scroll-driven-animations: Nach dem Aus- und Einschalten von `timeline-scope` im selben Vorschau-Dokument blieb die Animation in Chrome bei Fortschritt 0. Das Labor erzeugt deshalb je Timeline-Typ und Scope ein frisches Dokument.
 - `src/lib/a11y.ts`: `getStates` leitet `expanded` nicht für `summary` (aus `details.open`) und für Buttons mit `popovertarget` ab, obwohl HTML-AAM das vorsieht. html/native-statt-js berechnet das selbst.
 - `CodeView` kennt kein JavaScript-Highlighting (`lang="text"` als Ausweg). Hex-Farben wie `#c62828` sind seit Runde 12 ein Token.
-- `IsWherePlayground`: Der Scroll-Container `.iw-table-wrap` hat kein tabindex, keine Rolle und kein Label (axe meldet es bisher nicht, weil er bei den getesteten Breiten nicht scrollt).
 - Der Dev-Server wird von der App nach einiger Zeit gestoppt. Vor dem Fortsetzen pausierter Agents `preview_start next-dev` aufrufen.
 - Accessibility-Lektionen haben seit 11.12.2026 Interviewfragen, Übungen und 7 Quizfragen; React-Code wurde durch frameworkfreies HTML/JS ersetzt (Wunsch: Framework-Inhalte nur in eigenen Themen).
 - `next dev` und `npm run build` nie gleichzeitig laufen lassen: beide schreiben nach `.next/`.

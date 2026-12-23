@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Segmented, Slider, Toggle } from '@/components/playground/controls';
+import { Facts, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/events-effizient.css';
 
@@ -9,7 +10,7 @@ import '../../../../styles/demos/events-effizient.css';
  * Drei kleine Playgrounds für performance/events-effizient.
  * 1. Eine Bewegung, vier Handler: rohe Events gegen Debounce, Throttle und rAF-Bündelung (echte Zähler).
  * 2. Passiv oder nicht: wheel- und touchmove-Listener auf einer Scrollbox. Gezählt wird, ob preventDefault() wirkt.
- * 3. Delegation: N Buttons mit je einem Listener oder einem Listener am Container. Gemessen wird die Zeit für addEventListener.
+ * 3. Delegation: 500 Buttons mit je einem Listener oder einem Listener am Container. Gezählt wird, welche Klicks ankommen.
  * Arbeit (30-ms-Schleife) läuft nur, wenn du sie einschaltest und in der Box scrollst.
  */
 
@@ -351,7 +352,12 @@ export function PassiveListenerPlayground() {
   if (stats.events === 0) {
     result = <p>Scroll in der Box mit Mausrad, Touchpad oder Finger, oder sende ein Test-Event.</p>;
   } else if (!prevent) {
-    result = <p>Ohne preventDefault() scrollt die Box, ob passiv oder nicht.</p>;
+    result = (
+      <p>
+        Ohne preventDefault() scrollt die Box, ob passiv oder nicht.
+        {!passive && work && ' Mit passive: false wartet sie aber jedes Mal auf die Arbeit.'}
+      </p>
+    );
   } else if (stats.ignoredPassive > 0 && stats.prevented === 0) {
     result = (
       <p>
@@ -370,70 +376,69 @@ export function PassiveListenerPlayground() {
   }
 
   return (
-    <Mini>
-      <Playground
-        title="Passiv oder nicht?"
-        task={<p>Der Listener ruft preventDefault() auf. Wann hält er das Scrollen auf?</p>}
-        onReset={() => {
-          setPassive(true);
-          setPrevent(true);
-          setWork(false);
-          reset();
-        }}
-        controls={
-          <>
-            <Toggle label="passive: true" checked={passive} onChange={(v) => {
+    <MiniPlayground
+      title="Passiv oder nicht?"
+      task="Scroll in der Box. Schalte dann passive: true aus und scroll noch einmal."
+      onReset={() => {
+        setPassive(true);
+        setPrevent(true);
+        setWork(false);
+        reset();
+      }}
+      controls={
+        <>
+          <Toggle
+            label="passive: true"
+            checked={passive}
+            onChange={(v) => {
               setPassive(v);
               reset();
-            }} />
-            <Toggle label="preventDefault() aufrufen" checked={prevent} onChange={(v) => {
+            }}
+          />
+          <Toggle
+            label="preventDefault() aufrufen"
+            checked={prevent}
+            onChange={(v) => {
               setPrevent(v);
               reset();
-            }} />
-            <Toggle label="30 ms Arbeit pro Event" hint="blockiert beim Scrollen" checked={work} onChange={setWork} />
-          </>
-        }
-        preview={
-          <>
-            <div ref={boxRef} className="evf-scroll" tabIndex={0} role="region" aria-label="Scrollbox mit wheel- und touchmove-Listener">
-              <ol>
-                {Array.from({ length: 24 }, (_, i) => (
-                  <li key={i}>Zeile {i + 1}</li>
-                ))}
-              </ol>
-            </div>
-            <div className="evf-row">
-              <button type="button" className="btn btn-ghost evf-btn" onClick={sendTest}>
-                Test-Event senden
-              </button>
-              <span className="evf-small">scrollt nie</span>
-            </div>
-            {stats.events > 0 && (
-              <dl className="evf-stats">
-                <div>
-                  <dt>Events</dt>
-                  <dd>
-                    {stats.events} {stats.synthetic > 0 && <span>({stats.synthetic} Test)</span>}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Verhindert</dt>
-                  <dd>
-                    {stats.prevented} <span>von {stats.prevented + stats.ignoredPassive + stats.notCancelable}</span>
-                  </dd>
-                </div>
-                <div>
-                  <dt>scrollTop</dt>
-                  <dd>{fmt(stats.scrollTop)} px</dd>
-                </div>
-              </dl>
-            )}
-          </>
-        }
-        result={result}
-        note="Gezählt auf diesem Gerät."
-      />
-    </Mini>
+            }}
+          />
+          <Toggle label="30 ms Arbeit pro Event" checked={work} onChange={setWork} />
+        </>
+      }
+      result={result}
+      details={[
+        {
+          label: 'Zähler',
+          content: (
+            <>
+              <Facts
+                items={[
+                  { label: 'Events', value: stats.synthetic > 0 ? `${stats.events} (davon ${stats.synthetic} Test)` : stats.events },
+                  { label: 'preventDefault() hat gewirkt', value: `${stats.prevented} von ${stats.prevented + stats.ignoredPassive + stats.notCancelable}` },
+                  { label: 'scrollTop', value: `${fmt(stats.scrollTop)} px` },
+                ]}
+              />
+              <p>Gezählt auf diesem Gerät.</p>
+            </>
+          ),
+        },
+      ]}
+    >
+      <div ref={boxRef} className="evf-scroll" tabIndex={0} role="region" aria-label="Scrollbox mit wheel- und touchmove-Listener">
+        <ol>
+          {Array.from({ length: 24 }, (_, i) => (
+            <li key={i}>Zeile {i + 1}</li>
+          ))}
+        </ol>
+      </div>
+      <div className="evf-row">
+        <button type="button" className="btn btn-ghost evf-btn-s" onClick={sendTest}>
+          Test-Event senden
+        </button>
+        <span className="evf-small">scrollt nie</span>
+      </div>
+    </MiniPlayground>
   );
 }
 
@@ -442,20 +447,16 @@ export function PassiveListenerPlayground() {
 /* ------------------------------------------------------------------------------------------ */
 
 type Mode = 'single' | 'delegated';
+const BUTTONS = 500;
 
 interface DelegStats {
-  n: number;
   mode: Mode;
   buttons: number;
-  listeners: number;
-  attachMs: number;
   handled: number;
   unhandled: number;
-  last: number | null;
 }
 
 export function DelegationPlayground() {
-  const [n, setN] = useState(500);
   const [mode, setMode] = useState<Mode>('single');
   const [version, setVersion] = useState(0);
   const [stats, setStats] = useState<DelegStats | null>(null);
@@ -463,21 +464,15 @@ export function DelegationPlayground() {
   const gridRef = useRef<HTMLDivElement>(null);
   const st = useRef<DelegStats | null>(null);
 
-  const publish = () => {
-    if (st.current) setStats({ ...st.current });
-  };
-
   useEffect(() => {
     const grid = gridRef.current;
     const wrap = wrapRef.current;
     if (!grid || !wrap) return;
     const ac = new AbortController();
     const { signal } = ac;
-    grid.replaceChildren();
 
-    // DOM aufbauen (nicht Teil der Messung)
     const frag = document.createDocumentFragment();
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < BUTTONS; i++) {
       const b = document.createElement('button');
       b.type = 'button';
       b.tabIndex = -1;
@@ -485,24 +480,20 @@ export function DelegationPlayground() {
       b.setAttribute('aria-label', `Button ${i + 1}`);
       frag.append(b);
     }
-    grid.append(frag);
-    const stats: DelegStats = { n, mode, buttons: n, listeners: 0, attachMs: 0, handled: 0, unhandled: 0, last: null };
-    st.current = stats;
+    grid.replaceChildren(frag);
+    const s: DelegStats = { mode, buttons: BUTTONS, handled: 0, unhandled: 0 };
+    st.current = s;
 
     const select = (btn: HTMLElement) => {
-      stats.handled++;
-      stats.last = Number(btn.dataset.i);
+      s.handled++;
       btn.removeAttribute('data-miss');
       btn.setAttribute('data-hit', '');
     };
 
-    // Nur dieser Teil wird gemessen: Listener anhängen
-    const t0 = performance.now();
     if (mode === 'single') {
       grid.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
         b.addEventListener('click', () => select(b), { signal }); // eine neue Funktion pro Button
       });
-      stats.listeners = n;
     } else {
       grid.addEventListener(
         'click',
@@ -512,30 +503,28 @@ export function DelegationPlayground() {
         },
         { signal },
       );
-      stats.listeners = 1;
     }
-    stats.attachMs = performance.now() - t0;
 
     // Diagnose am äußeren Element: vorher (capture) und nachher (bubble) zählen,
     // so fällt jeder Klick auf, auf den kein Handler reagiert hat
     let before = 0;
-    wrap.addEventListener('click', () => (before = stats.handled), { signal, capture: true });
+    wrap.addEventListener('click', () => (before = s.handled), { signal, capture: true });
     wrap.addEventListener(
       'click',
       (e) => {
         const b = (e.target as Element).closest('button[data-i]');
         if (!b || !grid.contains(b)) return;
-        if (stats.handled === before) {
-          stats.unhandled++;
+        if (s.handled === before) {
+          s.unhandled++;
           b.setAttribute('data-miss', '');
         }
-        setStats({ ...stats });
+        setStats({ ...s });
       },
       { signal },
     );
-    setStats({ ...stats });
+    setStats({ ...s });
     return () => ac.abort();
-  }, [n, mode, version]);
+  }, [mode, version]);
 
   const addTen = () => {
     const grid = gridRef.current;
@@ -552,112 +541,89 @@ export function DelegationPlayground() {
       grid.append(b);
     }
     s.buttons += 10;
-    publish();
-    grid.lastElementChild?.scrollIntoView({ block: 'nearest' });
+    setStats({ ...s });
+    showInBox(grid.lastElementChild);
   };
 
-  const clickRandom = (onlyNew: boolean) => {
-    const grid = gridRef.current;
-    if (!grid) return;
-    const list = grid.querySelectorAll<HTMLButtonElement>(onlyNew ? 'button[data-new]' : 'button');
-    if (!list.length) return;
+  /** Scrollt nur das Feld, nicht die Seite */
+  const showInBox = (el: Element | null) => {
+    const box = gridRef.current?.parentElement;
+    if (!box || !el) return;
+    const b = box.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.top < b.top) box.scrollTop -= b.top - r.top + 6;
+    else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom + 6;
+  };
+
+  const clickOne = (kind: 'old' | 'new') => {
+    const list = gridRef.current?.querySelectorAll<HTMLButtonElement>(kind === 'new' ? 'button[data-new]' : 'button:not([data-new])');
+    if (!list?.length) return;
     const b = list[Math.floor(Math.random() * list.length)];
-    b.scrollIntoView({ block: 'nearest' });
+    showInBox(b);
     b.click();
   };
 
-  const fresh = stats && stats.n === n && stats.mode === mode ? stats : null;
-  const added = fresh ? fresh.buttons - fresh.n : 0;
+  const fresh = stats && stats.mode === mode ? stats : null;
+  const buttons = fresh?.buttons ?? BUTTONS;
+  const added = buttons - BUTTONS;
+  const listeners = mode === 'single' ? BUTTONS : 1;
 
   return (
-    <Mini>
-      <Playground
-        title="Ein Listener für alle"
-        task={<p>Klick Buttons im Feld, füge neue hinzu und klick einen davon.</p>}
-        onReset={() => {
-          setN(500);
-          setMode('single');
-          setVersion((v) => v + 1);
-        }}
-        controls={
+    <MiniPlayground
+      title="Ein Listener für alle"
+      task="Füge neue Buttons hinzu und klick einen. Wiederhole das mit „Delegiert“."
+      onReset={() => {
+        setMode('single');
+        setVersion((v) => v + 1);
+      }}
+      controls={
+        <Segmented
+          label="Listener"
+          value={mode}
+          options={[
+            { value: 'single', label: 'Pro Button' },
+            { value: 'delegated', label: 'Delegiert' },
+          ]}
+          onChange={setMode}
+        />
+      }
+      result={
+        fresh && fresh.unhandled > 0 ? (
+          'Neue Buttons haben keinen Listener. Der Klick verpufft.'
+        ) : mode === 'delegated' ? (
           <>
-            <Slider label="Anzahl Buttons" value={n} min={100} max={2000} step={100} onChange={setN} />
-            <Segmented
-              label="Listener"
-              value={mode}
-              options={[
-                { value: 'single', label: 'Pro Button' },
-                { value: 'delegated', label: 'Delegiert' },
-              ]}
-              onChange={setMode}
-            />
+            Der eine Listener am Container findet per <code>closest()</code> jeden Button, auch neue.
           </>
-        }
-        preview={
-          <>
-            <div ref={wrapRef}>
-              <div className="evf-grid-wrap" tabIndex={0} role="region" aria-label={`${fresh?.buttons ?? n} Buttons`}>
-                <div ref={gridRef} className="evf-grid" />
-              </div>
-            </div>
-            <div className="evf-row">
-              <button type="button" className="btn btn-ghost evf-btn evf-btn-s" onClick={addTen} aria-label="+10 Buttons hinzufügen">
-                +10
-              </button>
-              <button type="button" className="btn btn-ghost evf-btn evf-btn-s" onClick={() => clickRandom(false)} aria-label="Zufällig einen Button klicken">
-                Zufällig
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost evf-btn evf-btn-s"
-                onClick={() => clickRandom(true)}
-                disabled={added === 0}
-                aria-label="Neuen Button klicken"
-              >
-                Neuen
-              </button>
-            </div>
-            {fresh && (
-              <dl className="evf-stats">
-                <div>
-                  <dt>Listener</dt>
-                  <dd>
-                    {fresh.listeners} <span>für {fresh.buttons}</span>
-                  </dd>
-                </div>
-                <div>
-                  <dt>Anhängen</dt>
-                  <dd>{fmt(fresh.attachMs, 2)} ms</dd>
-                </div>
-                <div>
-                  <dt>Erkannt / ohne</dt>
-                  <dd>
-                    {fresh.handled} / {fresh.unhandled}
-                  </dd>
-                </div>
-              </dl>
-            )}
-          </>
-        }
-        result={
-          !fresh ? null : fresh.unhandled > 0 ? (
-            <p>
-              {fresh.unhandled} Klick{fresh.unhandled === 1 ? '' : 's'} ohne Handler (rot): Die neuen Buttons haben keinen Listener.
-            </p>
-          ) : fresh.mode === 'delegated' ? (
-            <p>
-              Ein Listener am Container findet per <code>closest()</code> jeden Button, auch neue.
-              {fresh.last !== null && ` Zuletzt: Button ${fresh.last + 1}.`}
-            </p>
-          ) : (
-            <p>
-              {fresh.listeners} Listener, je eine eigene Funktion.
-              {added > 0 ? ' Die neuen Buttons haben keinen. Klick einen an.' : ' Wer hängt bei neuen Buttons den Listener an?'}
-            </p>
-          )
-        }
-        note="Zeit auf diesem Gerät gemessen."
+        ) : added > 0 ? (
+          'Die neuen Buttons sind da, aber ohne Listener. Klick einen an.'
+        ) : (
+          'Jeder Button hat seinen eigenen Listener. Wer hängt bei neuen Buttons einen an?'
+        )
+      }
+    >
+      <div ref={wrapRef}>
+        <div className="evf-grid-wrap" tabIndex={0} role="region" aria-label={`${buttons} Buttons`}>
+          <div ref={gridRef} className="evf-grid" />
+        </div>
+      </div>
+      <div className="evf-row">
+        <button type="button" className="btn btn-ghost evf-btn-s" onClick={addTen} aria-label="+10 neue Buttons">
+          +10
+        </button>
+        <button type="button" className="btn btn-ghost evf-btn-s" onClick={() => clickOne('old')}>
+          Alten klicken
+        </button>
+        <button type="button" className="btn btn-ghost evf-btn-s" onClick={() => clickOne('new')} disabled={added === 0}>
+          Neuen klicken
+        </button>
+      </div>
+      <Facts
+        items={[
+          { label: 'Listener', value: `${listeners} für ${buttons} Buttons` },
+          { label: 'Klicks mit Handler (grün)', value: fresh?.handled ?? 0 },
+          { label: 'Klicks ohne Handler (rot)', value: fresh?.unhandled ?? 0, tone: fresh && fresh.unhandled > 0 ? 'bad' : undefined },
+        ]}
       />
-    </Mini>
+    </MiniPlayground>
   );
 }

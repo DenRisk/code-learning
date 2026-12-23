@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import { Segmented, Select, Toggle } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/performance-audit.css';
 
@@ -161,69 +162,64 @@ export function CpuSlowdownPlayground() {
   const [task, setTask] = useState<TaskMs>('60');
   const base = Number(task);
   const at4 = base * 4;
-  const laptopBudget = 50 / 4;
   return (
-    <Mini>
-      <Playground
-        title="Langsamere CPU"
-        task={<p>Wie lange rechnet ein Klick auf dem Laptop (1×)? Gerechnet: Dauer mal Faktor.</p>}
-        onReset={() => setTask('60')}
-        controls={
-          <Segmented
-            label="Aufgabe auf dem Laptop"
-            value={task}
-            options={[
-              { value: '20', label: '20 ms' },
-              { value: '60', label: '60 ms' },
-              { value: '120', label: '120 ms' },
-            ]}
-            onChange={setTask}
-          />
-        }
-        preview={
-          <div className="pau-cpu">
-            <div className="pau-cpu-axis" aria-hidden="true">
-              <span style={{ left: pct(50) }}>50</span>
-              <span style={{ left: pct(200) }}>200</span>
-              <span style={{ left: pct(500) }}>500 ms</span>
-            </div>
-            <ul className="pau-cpu-rows">
-              {FACTORS.map((f) => {
-                const ms = base * f;
-                const rating = inpRating(ms);
-                const clipped = ms > AXIS_MAX;
-                return (
-                  <li key={f} className="pau-cpu-row">
-                    <span className="pau-cpu-label">{f}×</span>
-                    <span className="pau-cpu-track">
-                      <span className="pau-cpu-line pau-cpu-line-50" style={{ left: pct(50) }} />
-                      <span className="pau-cpu-line" style={{ left: pct(200) }} />
-                      <span className="pau-cpu-line" style={{ left: pct(500) }} />
-                      <span className={`pau-cpu-bar ${ms > 50 ? 'pau-cpu-long' : ''}`} style={{ width: pct(ms) }} />
-                    </span>
-                    <span className="pau-cpu-val">
-                      <b>
-                        {fmt(ms)}
-                        {'\u00A0'}ms{clipped ? ' ›' : ''}
-                      </b>
-                      <span className={rating.cls}>INP: {rating.text}</span>
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-            <p className="pau-cpu-legend">Rot: 50{'\u00A0'}ms (Long Task). Gestrichelt: INP-Grenzen.</p>
-          </div>
-        }
-        result={
-          <p>
-            Bei 4× sind es {fmt(at4)}{'\u00A0'}ms.
-            Für unter 50{'\u00A0'}ms bei 4× darf es am Laptop höchstens {fmt(laptopBudget, 1)}{'\u00A0'}ms dauern.
-          </p>
-        }
-        note={<>Vereinfachtes Modell. Echter INP ist größer: Wartezeit und Darstellung kommen dazu.</>}
-      />
-    </Mini>
+    <MiniPlayground
+      title="Langsamere CPU"
+      task="Wähl, wie lange ein Klick auf dem Laptop (1×) rechnet. Das Modell nimmt die Dauer mal Faktor."
+      onReset={() => setTask('60')}
+      controls={
+        <Segmented
+          label="Aufgabe auf dem Laptop"
+          value={task}
+          options={[
+            { value: '20', label: '20 ms' },
+            { value: '60', label: '60 ms' },
+            { value: '120', label: '120 ms' },
+          ]}
+          onChange={setTask}
+        />
+      }
+      result={
+        <>
+          Bei 4× sind es {fmt(at4)}
+          {'\u00A0'}ms. Der echte INP ist größer: Wartezeit und Darstellung kommen dazu.
+        </>
+      }
+    >
+      <div className="pau-cpu">
+        <div className="pau-cpu-axis" aria-hidden="true">
+          <span style={{ left: pct(50) }}>50</span>
+          <span style={{ left: pct(200) }}>200</span>
+          <span style={{ left: pct(500) }}>500 ms</span>
+        </div>
+        <ul className="pau-cpu-rows">
+          {FACTORS.map((f) => {
+            const ms = base * f;
+            const rating = inpRating(ms);
+            const clipped = ms > AXIS_MAX;
+            return (
+              <li key={f} className="pau-cpu-row">
+                <span className="pau-cpu-label">{f}×</span>
+                <span className="pau-cpu-track">
+                  <span className="pau-cpu-line pau-cpu-line-50" style={{ left: pct(50) }} />
+                  <span className="pau-cpu-line" style={{ left: pct(200) }} />
+                  <span className="pau-cpu-line" style={{ left: pct(500) }} />
+                  <span className={`pau-cpu-bar ${ms > 50 ? 'pau-cpu-long' : ''}`} style={{ width: pct(ms) }} />
+                </span>
+                <span className="pau-cpu-val">
+                  <b>
+                    {fmt(ms)}
+                    {'\u00A0'}ms{clipped ? ' ›' : ''}
+                  </b>
+                  <span className={rating.cls}>INP: {rating.text}</span>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+        <p className="pau-cpu-legend">Rot: 50{'\u00A0'}ms (Long Task). Gestrichelt: INP-Grenzen.</p>
+      </div>
+    </MiniPlayground>
   );
 }
 
@@ -256,55 +252,57 @@ export function BeforeAfterPlayground() {
   const passed = ratings.every((x) => x === 'gut');
   const count = Object.values(fixes).filter(Boolean).length;
   return (
-    <Mini>
-      <Playground
-        title="Vorher und nachher"
-        task={<p>Schalte die drei Änderungen nacheinander ein. Jede bewegt genau eine Kennzahl.</p>}
-        onReset={() => setFixes({ lcp: false, inp: false, cls: false })}
-        controls={
-          <div className="pau-toggles">
-            <Toggle label="Produktfoto früh laden" checked={fixes.lcp} onChange={set('lcp')} />
-            <Toggle label="Filter: erst zeigen, dann rechnen" checked={fixes.inp} onChange={set('inp')} />
-            <Toggle label="Platz für den Banner" checked={fixes.cls} onChange={set('cls')} />
-          </div>
-        }
-        preview={
-          <table className="pau-table">
-            <caption className="pau-sr">Beispielwerte der Produktseite, 75. Perzentil am Handy</caption>
-            <thead>
-              <tr>
-                <th scope="col">Kennzahl</th>
-                <th scope="col">Vorher</th>
-                <th scope="col">Jetzt</th>
-                <th scope="col">Bewertung</th>
+    <MiniPlayground
+      title="Vorher und nachher"
+      task="Schalte die drei Änderungen nacheinander ein. Jede bewegt genau eine Kennzahl. Die Werte sind erfunden."
+      onReset={() => setFixes({ lcp: false, inp: false, cls: false })}
+      controls={
+        <>
+          <Toggle label="Produktfoto früh laden" checked={fixes.lcp} onChange={set('lcp')} />
+          <Toggle label="Filter: erst zeigen, dann rechnen" checked={fixes.inp} onChange={set('inp')} />
+          <Toggle label="Platz für den Banner" checked={fixes.cls} onChange={set('cls')} />
+        </>
+      }
+      result={
+        <>
+          {count === 0 && 'Noch keine Änderung. LCP ist schlecht, INP und CLS sind verbesserungswürdig.'}
+          {count > 0 && !passed && `${count} von 3 Änderungen. Bestanden ist erst, wenn alle drei „gut“ sind.`}
+          {passed && 'Alle drei sind „gut“: Core Web Vitals bestanden. Jetzt im Feld bestätigen.'}
+        </>
+      }
+      details={[
+        {
+          label: 'Grenzwerte',
+          content: <p>„Gut“ heißt: LCP bis 2,5 s, INP bis 200 ms, CLS bis 0,1. „Schlecht“ ist mehr als 4 s, 500 ms oder 0,25.</p>,
+        },
+      ]}
+    >
+      <table className="pau-table">
+        <caption className="pau-sr">Beispielwerte der Produktseite, 75. Perzentil am Handy</caption>
+        <thead>
+          <tr>
+            <th scope="col">Kennzahl</th>
+            <th scope="col">Vorher</th>
+            <th scope="col">Jetzt</th>
+            <th scope="col">Bewertung</th>
+          </tr>
+        </thead>
+        <tbody>
+          {ROWS.map((r, i) => {
+            const now = fixes[r.key] ? r.after : r.before;
+            return (
+              <tr key={r.key} className={fixes[r.key] ? 'pau-changed' : undefined}>
+                <th scope="row">{r.name}</th>
+                <td>{r.show(r.before)}</td>
+                <td>
+                  <b>{r.show(now)}</b>
+                </td>
+                <td className={RATING_CLS[ratings[i]]}>{ratings[i].replace('swürdig', 's\u00ADwürdig')}</td>
               </tr>
-            </thead>
-            <tbody>
-              {ROWS.map((r, i) => {
-                const now = fixes[r.key] ? r.after : r.before;
-                return (
-                  <tr key={r.key} className={fixes[r.key] ? 'pau-changed' : undefined}>
-                    <th scope="row">{r.name}</th>
-                    <td>{r.show(r.before)}</td>
-                    <td>
-                      <b>{r.show(now)}</b>
-                    </td>
-                    <td className={RATING_CLS[ratings[i]]}>{ratings[i]}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        }
-        result={
-          <p>
-            {count === 0 && 'Noch keine Änderung. LCP ist schlecht, INP und CLS sind verbesserungswürdig.'}
-            {count > 0 && !passed && `${count} von 3 Änderungen. Bestanden ist erst, wenn alle drei „gut“ sind.`}
-            {passed && 'Alle drei sind „gut“: Core Web Vitals bestanden. Jetzt im Feld bestätigen.'}
-          </p>
-        }
-        note={<>Erfundene Beispielwerte. Grenzen wie in Core Web Vitals: gut bis 2,5 s, 200 ms, 0,1.</>}
-      />
-    </Mini>
+            );
+          })}
+        </tbody>
+      </table>
+    </MiniPlayground>
   );
 }

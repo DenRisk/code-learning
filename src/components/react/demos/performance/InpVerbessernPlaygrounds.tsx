@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { Segmented, Toggle } from '@/components/playground/controls';
+import { Facts, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground, type ComputedValue } from '@/components/playground/Playground';
 import '../../../../styles/demos/inp-verbessern.css';
 
@@ -174,12 +175,6 @@ export function YieldingPlayground() {
   const pct = (v: number) => `${(v / max) * 100}%`;
   const wait = r?.tap ? r.tap.ran - r.tap.at : null;
 
-  const computed: ComputedValue[] = [
-    { label: 'Wartezeit Tipp 2', value: wait !== null ? ms(wait) : '–' },
-    { label: 'Job fertig nach', value: r ? ms(r.end) : '–' },
-    { label: 'Fremde vorher', value: r ? (r.foreign ? `${r.foreignBefore} von ${FOREIGN}` : 'aus') : '–' },
-  ];
-
   let text = 'Tippe 1 und sofort danach 2.';
   if (running) text = 'Job läuft …';
   else if (miss) text = 'Tipp 2 kam nicht während des Jobs. Tippe 2 gleich nach 1.';
@@ -190,70 +185,78 @@ export function YieldingPlayground() {
   else if (r) text = 'Tipp 2 kam nach höchstens einem Häppchen dran.';
 
   return (
-    <Mini>
-      <Playground
-        title="Wann kommt Tipp 2 dran?"
-        task={<p>{JOB} ms Job. Tippe 1, dann sofort 2.</p>}
-        onReset={reset}
-        controls={
-          <>
-            <Segmented
-              label="Job aufteilen mit"
-              value={mode}
-              options={[
-                { value: 'block', label: 'gar nicht' },
-                { value: 'timeout', label: 'setTimeout' },
-                { value: 'yield', label: yieldOk ? 'yield()' : 'yield() fehlt' },
-              ]}
-              onChange={setMode}
-            />
-            <Toggle label={`Fremde Tasks (${FOREIGN} × ${FOREIGN_MS} ms)`} checked={foreign} onChange={setForeign} />
-          </>
-        }
-        preview={
-          <div className="inpv-stage">
-            <div className="inpv-btns">
-              <button type="button" className="inpv-btn" onClick={start} aria-disabled={running || undefined}>
-                1 Job starten
-              </button>
-              <button type="button" className="inpv-btn inpv-btn-2" onClick={tap}>
-                2 Tipp mich
-              </button>
-            </div>
-            <div
-              className="inpv-bar"
-              role="img"
-              aria-label={
-                r
-                  ? `Zeitachse: Job fertig nach ${ms(r.end)}${wait !== null ? `, Tipp 2 wartete ${ms(wait)}` : ''}${r.foreign ? `, ${r.foreignBefore} fremde Tasks vor Jobende` : ''}`
-                  : 'Noch kein Job gelaufen'
-              }
-            >
-              {r?.segs.map((x, i) => (
-                <span key={i} className={`inpv-seg inpv-seg-${x.kind}`} style={{ left: pct(x.s), width: `max(1px, ${pct(x.e - x.s)})` }} />
-              ))}
-              {r?.tap && (
-                <>
-                  <span className="inpv-wait" style={{ left: pct(r.tap.at), width: pct(Math.max(0, r.tap.ran - r.tap.at)) }} />
-                  <span className="inpv-tap" style={{ left: pct(r.tap.ran) }} />
-                </>
-              )}
-            </div>
-            <p className="inpv-legend" aria-hidden="true">
-              <span className="inpv-key inpv-seg-job" /> Job <span className="inpv-key inpv-seg-foreign" /> fremd <span className="inpv-key inpv-key-wait" /> Tipp 2 wartet
+    <MiniPlayground
+      title="Wann kommt Tipp 2 dran?"
+      task={`${JOB} ms Job: Tippe 1, dann sofort 2.`}
+      onReset={reset}
+      controls={
+        <>
+          <Segmented
+            label="Job aufteilen mit"
+            value={mode}
+            options={[
+              { value: 'block', label: 'gar nicht' },
+              { value: 'timeout', label: 'setTimeout' },
+              { value: 'yield', label: yieldOk ? 'yield()' : 'yield() fehlt' },
+            ]}
+            onChange={setMode}
+          />
+          <Toggle label={`Fremde Tasks (${FOREIGN} × ${FOREIGN_MS} ms)`} checked={foreign} onChange={setForeign} />
+        </>
+      }
+      result={text}
+      details={[
+        {
+          label: 'So wird gemessen',
+          content: (
+            <p>
+              Auf diesem Gerät gemessen. Der Job läuft in Häppchen zu {CHUNK} ms, die fremden Tasks sind simuliert.
+              {!yieldOk && ' Dein Browser kennt scheduler.yield() nicht, der Rückfall ist setTimeout.'}
             </p>
-          </div>
-        }
-        computed={computed}
-        result={<p role="status">{text}</p>}
-        note={
-          <>
-            Auf diesem Gerät gemessen. Häppchen à {`${CHUNK}\u00A0ms`}, fremde Tasks simuliert.
-            {!yieldOk && ' scheduler.yield() fehlt hier, der Rückfall ist setTimeout.'}
-          </>
-        }
+          ),
+        },
+      ]}
+    >
+      <div className="inpv-stage">
+        <div className="inpv-btns">
+          <button type="button" className="inpv-btn" onClick={start} aria-disabled={running || undefined}>
+            1 Job starten
+          </button>
+          <button type="button" className="inpv-btn inpv-btn-2" onClick={tap}>
+            2 Tipp mich
+          </button>
+        </div>
+        <div
+          className="inpv-bar"
+          role="img"
+          aria-label={
+            r
+              ? `Zeitachse: Job fertig nach ${ms(r.end)}${wait !== null ? `, Tipp 2 wartete ${ms(wait)}` : ''}${r.foreign ? `, ${r.foreignBefore} fremde Tasks vor Jobende` : ''}`
+              : 'Noch kein Job gelaufen'
+          }
+        >
+          {r?.segs.map((x, i) => (
+            <span key={i} className={`inpv-seg inpv-seg-${x.kind}`} style={{ left: pct(x.s), width: `max(1px, ${pct(x.e - x.s)})` }} />
+          ))}
+          {r?.tap && (
+            <>
+              <span className="inpv-wait" style={{ left: pct(r.tap.at), width: pct(Math.max(0, r.tap.ran - r.tap.at)) }} />
+              <span className="inpv-tap" style={{ left: pct(r.tap.ran) }} />
+            </>
+          )}
+        </div>
+        <p className="inpv-legend" aria-hidden="true">
+          <span className="inpv-key inpv-seg-job" /> Job <span className="inpv-key inpv-seg-foreign" /> fremd <span className="inpv-key inpv-key-wait" /> Tipp 2 wartet
+        </p>
+      </div>
+      <Facts
+        items={[
+          { label: 'Wartezeit Tipp 2', value: wait !== null ? ms(wait) : '–' },
+          { label: 'Job fertig nach', value: r ? ms(r.end) : '–' },
+          { label: 'Fremde vorher', value: r ? (r.foreign ? `${r.foreignBefore} von ${FOREIGN}` : 'aus') : '–' },
+        ]}
       />
-    </Mini>
+    </MiniPlayground>
   );
 }
 

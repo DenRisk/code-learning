@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Select } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/performance-antipatterns.css';
 
@@ -359,69 +360,60 @@ export function SpotAntipatternPlayground() {
   const found = picked === snip.bad;
 
   return (
-    <Mini>
-      <Playground
-        title="Finde das Antipattern"
-        task={<p>Beispiel wählen und die Zeile antippen, die bremst.</p>}
-        onReset={() => choose(SNIPPETS[0].id)}
-        controls={
-          <Select
-            label="Beispiel"
-            value={id}
-            options={SNIPPETS.map((s) => ({ value: s.id, label: s.label }))}
-            onChange={choose}
-          />
-        }
-        previewLabel="Code"
-        preview={
-          <div className="pap-snip">
-            <p className="pap-context">{snip.context}</p>
-            <div className="pap-lines" role="group" aria-label="Codezeilen">
-              {snip.lines.map((l, i) => (
-                <button
-                  key={`${snip.id}-${i}`}
-                  type="button"
-                  className="pap-line"
-                  aria-pressed={picked === i}
-                  data-state={picked === i ? (i === snip.bad ? 'bad' : 'ok') : undefined}
-                  onClick={() => setPicked(i)}
-                >
-                  <span className="pap-ln" aria-hidden="true">
-                    {i + 1}
-                  </span>
-                  <code>{l.code}</code>
-                </button>
-              ))}
-            </div>
-          </div>
-        }
-        result={
-          <div aria-live="polite">
-            {picked === null ? (
-              <p>Tipp auf eine Zeile. Zu jeder Zeile gibt es eine kurze Erklärung.</p>
-            ) : (
+    <MiniPlayground
+      title="Finde das Antipattern"
+      task="Wähl ein Beispiel und tipp auf die Zeile, die bremst."
+      onReset={() => choose(SNIPPETS[0].id)}
+      controls={
+        <Select
+          label="Beispiel"
+          value={id}
+          options={SNIPPETS.map((s) => ({ value: s.id, label: s.label }))}
+          onChange={choose}
+        />
+      }
+      result={
+        picked === null ? (
+          'Zu jeder Zeile gibt es eine kurze Erklärung.'
+        ) : (
+          <>
+            <p>
+              <strong>Zeile {picked + 1}:</strong> {snip.lines[picked].why}
+            </p>
+            {found && (
               <>
-                <p>
-                  <strong>Zeile {picked + 1}:</strong> {snip.lines[picked].why}
-                  {found && (
-                    <>
-                      {' '}
-                      <span className="pap-more">
-                        Besser so, mehr in <Link href={snip.href}>{snip.linkText}</Link>:
-                      </span>
-                    </>
-                  )}
+                <p className="pap-more">
+                  Besser so, mehr in <Link href={snip.href}>{snip.linkText}</Link>:
                 </p>
-                {found && (
-                  <pre className="pap-fix">
-                    <code>{snip.fix}</code>
-                  </pre>
-                )}
+                <pre className="pap-fix">
+                  <code>{snip.fix}</code>
+                </pre>
               </>
             )}
-          </div>
-        }
-      />
-    </Mini>
+          </>
+        )
+      }
+    >
+      <div className="pap-snip">
+        <p className="pap-context">{snip.context}</p>
+        <div className="pap-lines" role="group" aria-label="Codezeilen">
+          {snip.lines.map((l, i) => (
+            <button
+              key={`${snip.id}-${i}`}
+              type="button"
+              className="pap-line"
+              aria-pressed={picked === i}
+              data-state={picked === i ? (i === snip.bad ? 'bad' : 'ok') : undefined}
+              onClick={() => setPicked(i)}
+            >
+              <span className="pap-ln" aria-hidden="true">
+                {i + 1}
+              </span>
+              <code>{l.code}</code>
+            </button>
+          ))}
+        </div>
+      </div>
+    </MiniPlayground>
   );
 }

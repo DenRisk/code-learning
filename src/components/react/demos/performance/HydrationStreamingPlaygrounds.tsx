@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Segmented, Select, Slider } from '@/components/playground/controls';
+import { Facts, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/hydration-streaming.css';
 
@@ -215,67 +216,59 @@ export function HydrationTimelinePlayground() {
     `Klick bei ${click} ms, ${m.handledAt === null ? 'verloren' : `behandelt bei ${m.handledAt} ms`}.`;
 
   return (
-    <Mini>
-      <Playground
-        title="Klick vor der Hydration"
-        task={<p>Wann klickst du auf „Gefällt mir“? Die Werte sind berechnet.</p>}
-        onReset={() => {
-          setStrategy('voll');
-          setClick(1300);
-        }}
-        controls={
-          <>
-            <Select
-              label="Strategie"
-              value={strategy}
-              options={(Object.keys(STRATEGY_LABEL) as Strategy[]).map((s) => ({ value: s, label: STRATEGY_LABEL[s] }))}
-              onChange={setStrategy}
-            />
-            <Slider label="Klick bei" value={click} min={500} max={2400} step={50} unit=" ms" onChange={setClick} />
-          </>
-        }
-        preview={
-          <div className="hyd-box" role="img" aria-label={label}>
-            <Track title="Netzwerk" bars={m.net} />
-            <Track title="Hauptthread" bars={m.main} />
-            <div className="hyd-tl-row">
-              <span className="hyd-tl-label">Klick</span>
-              <span className="hyd-tl-track hyd-tl-events">
-                {m.handledAt !== null && m.handledAt > click && (
-                  <span className="hyd-tl-bar hyd-tl-wait" style={{ left: pos(click), width: `calc(${pos(m.handledAt)} - ${pos(click)})` }} />
-                )}
-                <span className={`hyd-tl-mark ${m.handledAt === null ? 'hyd-mark-lost' : 'hyd-mark-click'}`} style={{ left: pos(click) }} />
-                {m.handledAt !== null && <span className="hyd-tl-mark hyd-mark-done" style={{ left: pos(m.handledAt) }} />}
-              </span>
-            </div>
-            <p className="hyd-legend" aria-hidden="true">
-              <span className="hyd-key hyd-k-html" />
-              HTML
-              <span className="hyd-key hyd-k-js" />
-              JS laden
-              <span className="hyd-key hyd-k-chunk" />
-              hydrieren
-              <span className="hyd-key hyd-k-target" />
-              Kommentare
-              <span className="hyd-key hyd-key-wait" />
-              warten
-                          </p>
-          </div>
-        }
-        result={
-          <>
-            <Vals
-              items={[
-                { label: 'Klick', value: m.handledAt === null ? 'verloren' : `${STATUS_VALUE[m.status]}, ${reaction}` },
-                { label: 'Längste Aufgabe', value: ms(m.longest) },
-              ]}
-            />
-            <p>{hydText(strategy, m)}</p>
-          </>
-        }
-        note="Modell, ausgedachte Zeiten, Skala 0–2,5 s."
+    <MiniPlayground
+      title="Klick vor der Hydration"
+      task="Wann klickst du auf „Gefällt mir“? Ein Modell mit ausgedachten Zeiten."
+      onReset={() => {
+        setStrategy('voll');
+        setClick(1300);
+      }}
+      controls={
+        <>
+          <Select
+            label="Strategie"
+            value={strategy}
+            options={(Object.keys(STRATEGY_LABEL) as Strategy[]).map((s) => ({ value: s, label: STRATEGY_LABEL[s] }))}
+            onChange={setStrategy}
+          />
+          <Slider label="Klick bei" value={click} min={500} max={2400} step={50} unit=" ms" onChange={setClick} />
+        </>
+      }
+      result={hydText(strategy, m)}
+    >
+      <div className="hyd-box" role="img" aria-label={label}>
+        <Track title="Netzwerk" bars={m.net} />
+        <Track title="Hauptthread" bars={m.main} />
+        <div className="hyd-tl-row">
+          <span className="hyd-tl-label">Klick</span>
+          <span className="hyd-tl-track hyd-tl-events">
+            {m.handledAt !== null && m.handledAt > click && (
+              <span className="hyd-tl-bar hyd-tl-wait" style={{ left: pos(click), width: `calc(${pos(m.handledAt)} - ${pos(click)})` }} />
+            )}
+            <span className={`hyd-tl-mark ${m.handledAt === null ? 'hyd-mark-lost' : 'hyd-mark-click'}`} style={{ left: pos(click) }} />
+            {m.handledAt !== null && <span className="hyd-tl-mark hyd-mark-done" style={{ left: pos(m.handledAt) }} />}
+          </span>
+        </div>
+        <p className="hyd-legend" aria-hidden="true">
+          <span className="hyd-key hyd-k-html" />
+          HTML
+          <span className="hyd-key hyd-k-js" />
+          JS laden
+          <span className="hyd-key hyd-k-chunk" />
+          hydrieren
+          <span className="hyd-key hyd-k-target" />
+          Kommentare
+          <span className="hyd-key hyd-key-wait" />
+          warten
+        </p>
+      </div>
+      <Facts
+        items={[
+          { label: 'Klick', value: m.handledAt === null ? 'verloren' : `${STATUS_VALUE[m.status]}, ${reaction}` },
+          { label: 'Längste Aufgabe', value: ms(m.longest) },
+        ]}
       />
-    </Mini>
+    </MiniPlayground>
   );
 }
 
@@ -360,72 +353,80 @@ export function HydrationMismatchPlayground() {
     }
   };
 
-  const diffs = server ? KEYS.filter(({ key }) => server[key] !== shown[key]).length : null;
+  const diffs = server ? KEYS.filter(({ key }) => server[key] !== shown[key]).length : 0;
+  const allEmpty = server !== null && KEYS.every(({ key }) => server[key] === '–');
+  const hydrated = timing && !timing.clientNav;
 
   return (
-    <Mini>
-      <Playground
-        title="Server-HTML gegen DOM"
-        task={<p>Lies das HTML dieser Seite neu ein und vergleich es mit dem DOM.</p>}
-        onReset={() => {
-          setServer(null);
-          setError(null);
-        }}
-        controls={
-          <button type="button" className="btn btn-primary hyd-btn" onClick={readServer} disabled={busy}>
-            {busy ? 'Lädt …' : 'Server-HTML lesen'}
-          </button>
-        }
-        preview={
-          <div className="hyd-box">
-            <table className="hyd-table">
-              <caption className="sr-only">Werte im Server-HTML und jetzt im DOM</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Wert</th>
-                  <th scope="col">Server-HTML</th>
-                  <th scope="col">Jetzt im DOM</th>
-                </tr>
-              </thead>
-              <tbody>
-                {KEYS.map(({ key, label }) => (
-                  <tr key={key}>
-                    <th scope="row">{label}</th>
-                    <td>{server ? server[key] : '?'}</td>
-                    <td className={server && server[key] !== shown[key] ? 'hyd-diff' : undefined}>
-                      <span data-hyd-ssr={key}>{shown[key]}</span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        }
-        result={
-          <>
-            <Vals
-              items={[
-                { label: 'Abweichend', value: diffs === null ? '–' : `${diffs} von ${KEYS.length}` },
-                { label: 'FCP', value: timing?.fcp != null && !timing.clientNav ? ms(timing.fcp) : '–' },
-                { label: 'Hydriert', value: timing && !timing.clientNav ? ms(timing.hydrated) : '–' },
-              ]}
-            />
-            {error ? (
-              <p>Laden fehlgeschlagen: {error}. Versuch es noch einmal.</p>
-            ) : timing?.clientNav ? (
-              <p>Du bist per Link hierher gekommen: Diese Komponente wurde im Browser gerendert, nicht hydriert. Lad die Seite neu, um FCP und Hydration zu messen.</p>
-            ) : server ? (
-              <p>Der Server schrieb überall „–“. Beim Hydrieren rendert React dasselbe, also kein Hydration-Fehler. Danach setzt es die echten Werte.</p>
-            ) : timing && timing.fcp === null ? (
-              <p>Kein FCP gemeldet, z.B. weil der Tab im Hintergrund geladen wurde. „Hydriert“ zeigt, wann diese Komponente bedienbar wurde.</p>
-            ) : (
-              <p>Zwischen FCP und „Hydriert“ war die Seite sichtbar, diese Komponente aber noch nicht bedienbar.</p>
-            )}
-          </>
-        }
-        note="Auf diesem Gerät gemessen. „Hydriert“: erster Effekt dieser Komponente, ab Navigationsstart."
-      />
-    </Mini>
+    <MiniPlayground
+      title="Server-HTML gegen DOM"
+      task="Lies das HTML dieser Seite neu ein und vergleich es mit dem DOM."
+      onReset={() => {
+        setServer(null);
+        setError(null);
+      }}
+      controls={
+        <button type="button" className="btn btn-primary hyd-btn" onClick={readServer} disabled={busy}>
+          {busy ? 'Lädt …' : 'Server-HTML lesen'}
+        </button>
+      }
+      result={
+        error
+          ? `Laden fehlgeschlagen: ${error}. Versuch es noch einmal.`
+          : !server
+            ? 'Rechts stehen die echten Werte aus deinem Browser. Was hat der Server geschrieben?'
+            : allEmpty
+              ? 'Der Server schrieb überall „–“. Beim Hydrieren rendert React dasselbe, also kein Hydration-Fehler. Danach setzt es die echten Werte.'
+              : `${diffs} von ${KEYS.length} Werten weichen ab.`
+      }
+      details={[
+        {
+          label: 'Wann war die Demo bedienbar?',
+          content: (
+            <>
+              <Facts
+                items={[
+                  { label: 'FCP', value: hydrated && timing.fcp !== null ? ms(timing.fcp) : '–' },
+                  { label: 'Diese Demo hydriert', value: hydrated ? ms(timing.hydrated) : '–' },
+                ]}
+              />
+              {timing?.clientNav ? (
+                <p>Du bist per Link gekommen. Die Demo wurde deshalb im Browser gerendert, nicht hydriert. Lad die Seite neu, um beides zu messen.</p>
+              ) : timing && timing.fcp === null ? (
+                <p>Der Browser hat keinen FCP gemeldet, z.B. weil der Tab im Hintergrund geladen wurde.</p>
+              ) : timing && timing.fcp !== null && timing.hydrated > timing.fcp ? (
+                <p>Zwischen beiden Zeiten war die Seite sichtbar, diese Demo aber noch nicht bedienbar.</p>
+              ) : null}
+              <p>Auf diesem Gerät gemessen, ab Navigationsstart. „Hydriert“ ist der erste Effekt dieser Demo.</p>
+            </>
+          ),
+        },
+      ]}
+    >
+      <div className="hyd-box">
+        <table className="hyd-table">
+          <caption className="sr-only">Werte im Server-HTML und jetzt im DOM</caption>
+          <thead>
+            <tr>
+              <th scope="col">Wert</th>
+              <th scope="col">Server-HTML</th>
+              <th scope="col">Jetzt im DOM</th>
+            </tr>
+          </thead>
+          <tbody>
+            {KEYS.map(({ key, label }) => (
+              <tr key={key}>
+                <th scope="row">{label}</th>
+                <td>{server ? server[key] : '?'}</td>
+                <td className={server && server[key] !== shown[key] ? 'hyd-diff' : undefined}>
+                  <span data-hyd-ssr={key}>{shown[key]}</span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </MiniPlayground>
   );
 }
 
@@ -453,10 +454,10 @@ const SLOWEST = Math.max(...AREAS.map((a) => a.data));
 function streamModel(mode: Mode) {
   if (mode === 'aus') {
     const all = SLOWEST + SHELL_MS;
-    return { ttfb: all, shellAt: all, fallbacks: false, areaAt: AREAS.map(() => all) };
+    return { ttfb: all, shellAt: all, areaAt: AREAS.map(() => all) };
   }
-  if (mode === 'loading') return { ttfb: SHELL_MS, shellAt: SHELL_MS, fallbacks: true, areaAt: AREAS.map(() => SLOWEST) };
-  return { ttfb: SHELL_MS, shellAt: SHELL_MS, fallbacks: true, areaAt: AREAS.map((a) => a.data) };
+  if (mode === 'loading') return { ttfb: SHELL_MS, shellAt: SHELL_MS, areaAt: AREAS.map(() => SLOWEST) };
+  return { ttfb: SHELL_MS, shellAt: SHELL_MS, areaAt: AREAS.map((a) => a.data) };
 }
 
 export function StreamingModelPlayground() {
@@ -473,71 +474,56 @@ export function StreamingModelPlayground() {
   };
 
   return (
-    <Mini>
-      <Playground
-        title="Was zeigt die Seite wann?"
-        task={<p>Schieb die Zeit. Die Werte sind berechnet.</p>}
-        onReset={() => {
-          setMode('suspense');
-          setT(400);
-        }}
-        controls={
+    <MiniPlayground
+      title="Was zeigt die Seite wann?"
+      task="Schieb die Zeit. Ein Modell mit ausgedachten Zeiten: Daten parallel, ohne Netzwerk."
+      onReset={() => {
+        setMode('suspense');
+        setT(400);
+      }}
+      controls={
+        <>
+          <Segmented
+            label="Streaming"
+            value={mode}
+            options={(Object.keys(MODE_LABEL) as Mode[]).map((k) => ({ value: k, label: MODE_LABEL[k] }))}
+            onChange={setMode}
+          />
+          <Slider label="Zeitpunkt" value={t} min={0} max={2000} step={50} unit=" ms" onChange={setT} />
+        </>
+      }
+      result={text[mode]}
+    >
+      <div className="hyd-page">
+        {t < m.shellAt ? (
+          <p className="hyd-page-empty">Leer: Der Browser wartet auf das erste Byte.</p>
+        ) : (
           <>
-            <Segmented
-              label="Streaming"
-              value={mode}
-              options={(Object.keys(MODE_LABEL) as Mode[]).map((k) => ({ value: k, label: MODE_LABEL[k] }))}
-              onChange={setMode}
-            />
-            <Slider label="Zeitpunkt" value={t} min={0} max={2000} step={50} unit=" ms" onChange={setT} />
-          </>
-        }
-        preview={
-          <div className="hyd-box">
-            <div className="hyd-page" aria-live="polite">
-              {t < m.shellAt ? (
-                <p className="hyd-page-empty">Leer: Der Browser wartet auf das erste Byte.</p>
-              ) : (
-                <>
-                  <div className="hyd-block hyd-block-shell">
-                    Kopf und Navigation <span className="hyd-tag">Shell</span>
-                  </div>
-                  {AREAS.map((a, i) =>
-                    t >= m.areaAt[i] ? (
-                      <div key={a.id} className="hyd-block hyd-block-done">
-                        {a.label} <span className="hyd-tag">{ms(m.areaAt[i])}</span>
-                      </div>
-                    ) : m.fallbacks ? (
-                      <div key={a.id} className="hyd-block hyd-block-fallback">
-                        {a.label} <span className="hyd-tag">Fallback</span>
-                      </div>
-                    ) : (
-                      <div key={a.id} className="hyd-block hyd-block-none">
-                        {a.label}
-                      </div>
-                    ),
-                  )}
-                </>
-              )}
+            <div className="hyd-block hyd-block-shell">
+              Kopf und Navigation <span className="hyd-tag">Shell</span>
             </div>
-          </div>
-        }
-        result={
-          <>
-            <Vals
-              items={[
-                { label: 'TTFB', value: ms(m.ttfb) },
-                { label: 'FCP', value: ms(m.shellAt) },
-                { label: 'LCP', value: ms(lcp) },
-                { label: 'Alles da', value: ms(done) },
-              ]}
-            />
-            <p>{text[mode]}</p>
+            {AREAS.map((a, i) =>
+              t >= m.areaAt[i] ? (
+                <div key={a.id} className="hyd-block hyd-block-done">
+                  {a.label} <span className="hyd-tag">{ms(m.areaAt[i])}</span>
+                </div>
+              ) : (
+                <div key={a.id} className="hyd-block hyd-block-fallback">
+                  {a.label} <span className="hyd-tag">Fallback</span>
+                </div>
+              ),
+            )}
           </>
-        }
-        note="Modell: Daten parallel, ohne Netzwerk."
+        )}
+      </div>
+      <Facts
+        items={[
+          { label: 'TTFB und FCP', value: ms(m.ttfb) },
+          { label: 'LCP (Produkt)', value: ms(lcp) },
+          { label: 'Alles da', value: ms(done) },
+        ]}
       />
-    </Mini>
+    </MiniPlayground>
   );
 }
 

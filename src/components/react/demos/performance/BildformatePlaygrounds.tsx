@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Segmented, Select, Slider } from '@/components/playground/controls';
-import { Playground } from '@/components/playground/Playground';
+import { Facts, MiniCode, MiniPlayground } from '@/components/playground/MiniPlayground';
 import '../../../../styles/demos/bildformate.css';
 
 /*
@@ -12,10 +12,6 @@ import '../../../../styles/demos/bildformate.css';
  * 2. Speicher nach dem Dekodieren: Breite × Höhe × 4 Bytes. Reine Rechnung, vereinfachtes Modell.
  * 3. Welches Format? Nachschlagen nach web.dev und MDN, keine Messung.
  */
-
-function Mini({ children }: { children: ReactNode }) {
-  return <div className="bfo-mini">{children}</div>;
-}
 
 const nf = new Intl.NumberFormat('de-DE');
 const nf1 = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -249,10 +245,10 @@ export function EncoderPlayground() {
     const png = sizeOf('png');
     const jpg = sizeOf('jpeg');
     let why = '';
-    if (motif === 'foto' && big.fmt === 'png') why = ' Verlustfreies PNG muss jedes Rauschen speichern.';
+    if (motif === 'foto' && big.fmt === 'png') why = ' PNG speichert das Rauschen verlustfrei.';
     else if (motif === 'grafik' && png !== undefined && jpg !== undefined && png < jpg)
-      why = ` Flache Farben: Hier ist verlustfreies PNG sogar kleiner als JPEG bei Qualität ${quality}.`;
-    else if (motif === 'grafik') why = ' Schau auf die Kanten im Ausschnitt: Dort zeigen verlustbehaftete Formate Störungen.';
+      why = ' Bei flachen Farben schlägt PNG sogar JPEG.';
+    else if (motif === 'grafik') why = ' Achte auf Störungen an den Kanten.';
     text = (
       <>
         Am kleinsten: <b>{label(small.fmt)}</b>, am größten: <b>{label(big.fmt)}</b>.
@@ -262,82 +258,87 @@ export function EncoderPlayground() {
   }
 
   return (
-    <Mini>
-      <Playground
-        title="Gleiches Bild, vier Formate"
-        task={<p>Dein Browser kodiert ein 320 × 200-Bild. Wie groß wird jedes Format?</p>}
-        onReset={() => {
-          setMotif('foto');
-          setQuality(75);
-          setView('jpeg');
-        }}
-        controls={
-          <>
-            <Segmented
-              label="Motiv"
-              value={motif}
-              options={[
-                { value: 'foto', label: 'Foto-artig' },
-                { value: 'grafik', label: 'Grafik mit Text' },
-              ]}
-              onChange={setMotif}
-            />
-            <Slider label="Qualität (JPEG, WebP, AVIF)" value={quality} min={5} max={100} step={5} onChange={setQuality} />
-          </>
-        }
-        preview={
-          <div className="bfo-box">
-            <div className="bfo-tiles">
-              <figure className="bfo-tile">
-                <canvas ref={origRef} width={CROP[motif].w} height={CROP[motif].h} role="img" aria-label="Original, Ausschnitt vergrößert" />
-                <figcaption>Original</figcaption>
-              </figure>
-              <figure className="bfo-tile">
-                {viewSupported ? (
-                  <canvas
-                    ref={encRef}
-                    width={CROP[motif].w}
-                    height={CROP[motif].h}
-                    role="img"
-                    aria-label={`${label(view)} bei Qualität ${quality}, Ausschnitt vergrößert`}
-                    data-stale={stale || undefined}
-                  />
-                ) : (
-                  <div className="bfo-missing">{res ? `Kein ${label(view)}-Encoder in diesem Browser` : '…'}</div>
-                )}
-                <figcaption>
-                  {label(view)}
-                  {view === 'png' ? ' (verlustfrei)' : ` · Qualität ${quality}`}
-                </figcaption>
-              </figure>
-            </div>
-            <fieldset className="bfo-bars" aria-busy={stale}>
-              <legend className="bfo-small bfo-soft">Dateigröße je Format, Auswahl zeigt den Ausschnitt</legend>
-              {FORMATS.map((f) => {
-                const e = res?.list.find((x) => x.fmt === f.id);
-                const supported = !!e && e.type === f.mime;
-                return (
-                  <label key={f.id} className="bfo-bar-row" data-on={view === f.id || undefined} data-stale={stale || undefined}>
-                    <input type="radio" name={radioName} value={f.id} checked={view === f.id} onChange={() => setView(f.id)} />
-                    <span>{f.label}</span>
-                    <span className="bfo-bar-track" aria-hidden="true">
-                      {supported && <span className="bfo-bar" style={{ width: `${(e.size / max) * 100}%` }} />}
-                    </span>
-                    <span className="bfo-bar-n">
-                      {!e ? '…' : supported ? `${nf.format(e.size)} B` : 'kein Encoder'}
-                    </span>
-                  </label>
-                );
-              })}
-            </fieldset>
-            <p className="bfo-verdict" role="status">
-              {text}
+    <MiniPlayground
+      title="Gleiches Bild, vier Formate"
+      task="Vergleich Dateigröße und Kanten."
+      onReset={() => {
+        setMotif('foto');
+        setQuality(75);
+        setView('jpeg');
+      }}
+      controls={
+        <>
+          <Segmented
+            label="Motiv"
+            value={motif}
+            options={[
+              { value: 'foto', label: 'Foto-artig' },
+              { value: 'grafik', label: 'Grafik mit Text' },
+            ]}
+            onChange={setMotif}
+          />
+          <Slider label="Qualität (JPEG, WebP, AVIF)" value={quality} min={5} max={100} step={5} onChange={setQuality} />
+        </>
+      }
+      result={text}
+      details={[
+        {
+          label: 'So wird gemessen',
+          content: (
+            <p>
+              Dein Browser kodiert ein selbst gezeichnetes Bild mit {W} × {H} Pixeln per <code>canvas.toBlob</code>. Unkomprimiert sind das{' '}
+              {nf.format(raw)} Bytes. Kann er ein Format nicht schreiben, liefert er ein PNG. Dann steht dort „kein Encoder“.
             </p>
-          </div>
-        }
-        note={`Auf diesem Gerät berechnet. Unkomprimiert: ${nf.format(raw)} Bytes. Ohne Encoder liefert toBlob PNG.`}
-      />
-    </Mini>
+          ),
+        },
+      ]}
+    >
+      <div className="bfo-box">
+        <div className="bfo-tiles">
+          <figure className="bfo-tile">
+            <canvas ref={origRef} width={CROP[motif].w} height={CROP[motif].h} role="img" aria-label="Original, Ausschnitt vergrößert" />
+            <figcaption>Original</figcaption>
+          </figure>
+          <figure className="bfo-tile">
+            {viewSupported ? (
+              <canvas
+                ref={encRef}
+                width={CROP[motif].w}
+                height={CROP[motif].h}
+                role="img"
+                aria-label={`${label(view)} bei Qualität ${quality}, Ausschnitt vergrößert`}
+                data-stale={stale || undefined}
+              />
+            ) : (
+              <div className="bfo-missing">{res ? `Kein ${label(view)}-Encoder in diesem Browser` : '…'}</div>
+            )}
+            <figcaption>
+              {label(view)}
+              {view === 'png' ? ' (verlustfrei)' : ` · Qualität ${quality}`}
+            </figcaption>
+          </figure>
+        </div>
+        <fieldset className="bfo-bars" aria-busy={stale}>
+          <legend className="sr-only">Dateigröße je Format. Die Auswahl zeigt den Ausschnitt.</legend>
+          {FORMATS.map((f) => {
+            const e = res?.list.find((x) => x.fmt === f.id);
+            const supported = !!e && e.type === f.mime;
+            return (
+              <label key={f.id} className="bfo-bar-row" data-on={view === f.id || undefined} data-stale={stale || undefined}>
+                <input type="radio" name={radioName} value={f.id} checked={view === f.id} onChange={() => setView(f.id)} />
+                <span>{f.label}</span>
+                <span className="bfo-bar-track" aria-hidden="true">
+                  {supported && <span className="bfo-bar" style={{ width: `${(e.size / max) * 100}%` }} />}
+                </span>
+                <span className="bfo-bar-n">
+                  {!e ? '…' : supported ? `${nf.format(e.size)} B` : 'kein Encoder'}
+                </span>
+              </label>
+            );
+          })}
+        </fieldset>
+      </div>
+    </MiniPlayground>
   );
 }
 
@@ -396,24 +397,23 @@ export function DecodedMemoryPlayground() {
   }
 
   return (
-    <Mini>
-      <Playground
-        title="Pixel kosten Speicher"
-        task={<p>Gerechnet: Breite × Höhe × 4 Bytes, egal wie klein die Datei ist.</p>}
-        onReset={() => {
-          setFile('4000');
-          setCssW(360);
-          setDpr(deviceDpr());
-        }}
-        controls={
-          <>
+    <MiniPlayground
+      title="Pixel kosten Speicher"
+      task="Welche Datei passt zur Anzeige?"
+      onReset={() => {
+        setFile('4000');
+        setCssW(360);
+        setDpr(deviceDpr());
+      }}
+      controls={
+        <>
+          <div className="bfo-two">
             <Select
-              label="Datei (Breite × Höhe)"
+              label="Datei in Pixeln"
               value={file}
               options={(Object.keys(FILES) as FileId[]).map((k) => ({ value: k, label: `${nf.format(FILES[k].w)} × ${nf.format(FILES[k].h)}` }))}
               onChange={setFile}
             />
-            <Slider label="Angezeigte Breite" value={cssW} min={120} max={1200} step={20} unit=" CSS-px" onChange={setCssW} />
             <Segmented
               label="Device Pixel Ratio"
               value={dpr}
@@ -424,51 +424,47 @@ export function DecodedMemoryPlayground() {
               ]}
               onChange={setDpr}
             />
-          </>
-        }
-        preview={
-          <div className="bfo-box">
-            <div className="bfo-svgbox">
-              <svg viewBox={`0 0 300 ${vbH}`} preserveAspectRatio="xMinYMid meet" role="img" aria-labelledby="bfo-mem-t">
-                <title id="bfo-mem-t">{`Datei ${f.w} × ${f.h} Pixel gegen benötigte ${needW} × ${needH} Pixel, im selben Maßstab`}</title>
-                <rect x={10} y={6} width={fw} height={fh} fill="#fde7f1" stroke="#c21366" strokeWidth={1.5} />
-                <rect x={10} y={6} width={nw} height={nh} fill="rgba(31,111,184,0.28)" stroke="#1f6fb8" strokeWidth={1.5} strokeDasharray="5 3" />
-                {fw - nw > 60 && fh > 40 && (
-                  <text x={10 + fw - 6} y={6 + fh - 8} textAnchor="end" fontSize={12} fill="#8a0f47" fontFamily="system-ui, sans-serif">
-                    Datei
-                  </text>
-                )}
-                {(
-                  <text x={nw > 54 && nh > 20 ? 16 : 10 + nw + 6} y={nw > 54 && nh > 20 ? 22 : 6 + Math.min(nh, 14) / 2 + 5} fontSize={12} fill="#0f3e6b" fontFamily="system-ui, sans-serif" fontWeight={700}>
-                    nötig
-                  </text>
-                )}
-              </svg>
-            </div>
-            <dl className="bfo-vals">
-              <div>
-                <dt>Datei dekodiert</dt>
-                <dd>{mb(memFile)}</dd>
-              </div>
-              <div>
-                <dt>
-                  Nötig ({nf.format(needW)} × {nf.format(needH)})
-                </dt>
-                <dd>{mb(memNeed)}</dd>
-              </div>
-              <div>
-                <dt>Verhältnis</dt>
-                <dd>{factor(ratio)}</dd>
-              </div>
-            </dl>
-            <p className="bfo-verdict" role="status">
-              {text}
-            </p>
           </div>
-        }
-        note={`Modell: 4 Bytes pro Pixel (RGBA), 1 MB = 10⁶ Bytes. Dein devicePixelRatio: ${realDpr === null ? '…' : nf.format(Math.round(realDpr * 100) / 100)}.`}
+          <Slider label="Angezeigte Breite" value={cssW} min={120} max={1200} step={20} unit=" CSS-px" onChange={setCssW} />
+        </>
+      }
+      result={text}
+      details={[
+        {
+          label: 'So wird gerechnet',
+          content: (
+            <p>
+              Vereinfachtes Modell: Breite × Höhe × 4 Bytes pro Pixel (RGBA), 1 MB = 10⁶ Bytes. Wie klein die Datei komprimiert ist, spielt keine
+              Rolle. Die Device Pixel Ratio deines Geräts: {realDpr === null ? '…' : nf.format(Math.round(realDpr * 100) / 100)}.
+            </p>
+          ),
+        },
+      ]}
+    >
+      <div className="bfo-svgbox">
+        <svg viewBox={`0 0 300 ${vbH}`} preserveAspectRatio="xMinYMid meet" role="img" aria-labelledby="bfo-mem-t">
+          <title id="bfo-mem-t">{`Datei ${f.w} × ${f.h} Pixel gegen benötigte ${needW} × ${needH} Pixel, im selben Maßstab`}</title>
+          <rect x={10} y={6} width={fw} height={fh} fill="#fde7f1" stroke="#c21366" strokeWidth={1.5} />
+          <rect x={10} y={6} width={nw} height={nh} fill="rgba(31,111,184,0.28)" stroke="#1f6fb8" strokeWidth={1.5} strokeDasharray="5 3" />
+          {fw - nw > 60 && fh > 40 && (
+            <text x={10 + fw - 6} y={6 + fh - 8} textAnchor="end" fontSize={12} fill="#8a0f47" fontFamily="system-ui, sans-serif">
+              Datei
+            </text>
+          )}
+          {(
+            <text x={nw > 54 && nh > 20 ? 16 : 10 + nw + 6} y={nw > 54 && nh > 20 ? 22 : 6 + Math.min(nh, 14) / 2 + 5} fontSize={12} fill="#0f3e6b" fontFamily="system-ui, sans-serif" fontWeight={700}>
+              nötig
+            </text>
+          )}
+        </svg>
+      </div>
+      <Facts
+        items={[
+          { label: 'Datei im Speicher (rosa)', value: mb(memFile) },
+          { label: `Nötig (blau): ${nf.format(needW)} × ${nf.format(needH)}`, value: mb(memNeed) },
+        ]}
       />
-    </Mini>
+    </MiniPlayground>
   );
 }
 
@@ -549,34 +545,25 @@ export function FormatLookupPlayground() {
   const [kind, setKind] = useState<Kind>('foto');
   const k = KINDS[kind];
   return (
-    <Mini>
-      <Playground
-        title="Welches Format passt?"
-        task={<p>Wähle, was auf dem Bild ist. Die Empfehlung folgt web.dev und MDN, sie ist keine Messung.</p>}
-        onReset={() => setKind('foto')}
-        controls={
-          <Select label="Was zeigt das Bild?" value={kind} options={(Object.keys(KINDS) as Kind[]).map((v) => ({ value: v, label: KINDS[v].label }))} onChange={setKind} />
-        }
-        preview={
-          <div className="bfo-box">
-            <dl className="bfo-pick">
-              <div>
-                <dt>Format</dt>
-                <dd>
-                  <b>{k.pick}</b>
-                </dd>
-              </div>
-              <div>
-                <dt>Fallback</dt>
-                <dd>{k.fallback}</dd>
-              </div>
-            </dl>
-            <p className="bfo-small">{k.why}</p>
-            <p className="bfo-small bfo-soft">Quelle: {k.source}</p>
-          </div>
-        }
-        code={[{ lang: 'html', code: k.code, label: 'So lieferst du es aus' }]}
+    <MiniPlayground
+      title="Welches Format passt?"
+      task="Wähl ein Motiv und rate erst selbst."
+      onReset={() => setKind('foto')}
+      controls={
+        <Select label="Was zeigt das Bild?" value={kind} options={(Object.keys(KINDS) as Kind[]).map((v) => ({ value: v, label: KINDS[v].label }))} onChange={setKind} />
+      }
+      result={k.why}
+      details={[
+        { label: 'HTML', content: <MiniCode lang="html" code={k.code} label="So lieferst du es aus" /> },
+        { label: 'Quelle', content: <p>Empfehlung nach {k.source}. Sie ist keine Messung.</p> },
+      ]}
+    >
+      <Facts
+        items={[
+          { label: 'Format', value: <span className="bfo-text">{k.pick}</span> },
+          { label: 'Fallback', value: <span className="bfo-text">{k.fallback}</span> },
+        ]}
       />
-    </Mini>
+    </MiniPlayground>
   );
 }

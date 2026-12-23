@@ -455,11 +455,11 @@ export function RumPayloadPlayground() {
             {sampled
               ? 'Misst mit: Bei hidden ginge das JSON per sendBeacon raus.'
               : 'Nicht in der Stichprobe: sendet nichts.'}{' '}
-            {metrics.lcp === undefined && 'LCP fehlt, z.B. weil der Tab beim Laden im Hintergrund war.'}
+            {metrics.lcp === undefined && 'LCP fehlt: Der Tab lag beim Laden im Hintergrund.'}
           </p>
           )
         }
-        note="Auf diesem Gerät gemessen. Die Demo sendet nichts."
+        note="Echt gemessen, aber nie gesendet."
       />
     </Mini>
   );

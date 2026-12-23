@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Segmented, Select, Toggle } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground, type ComputedValue } from '@/components/playground/Playground';
 import '../../../../styles/demos/devtools-performance.css';
 
@@ -216,66 +217,73 @@ function rowsFor(view: View): Row[] {
 }
 
 const VIEW_TEXT: Record<View, string> = {
-  tree: 'Folgt dem Aufrufweg. Wer selbst arbeitet, musst du suchen.',
-  bottom: 'Gleiche Funktionen zusammengezählt. Oben: formatPrice, 24 + 28 = 52 ms.',
-  log: 'Alles in Startreihenfolge. Gut zum Nachverfolgen, schlecht zum Suchen.',
+  tree: 'Folgt dem Aufrufweg. Wer selbst viel arbeitet, musst du suchen.',
+  bottom: 'Zählt gleiche Funktionen zusammen. Ganz oben steht formatPrice mit 24 + 28 = 52 ms.',
+  log: 'Zeigt alles in Startreihenfolge. Gut zum Nachverfolgen, schlecht zum Suchen.',
 };
 
 export function CallTreeBottomUpPlayground() {
-  const [view, setView] = useState<View>('bottom');
+  const [view, setView] = useState<View>('tree');
   const rows = rowsFor(view);
   const selfSum = FLAT.reduce((s, f) => s + f.self, 0);
 
   return (
-    <Mini>
-      <Playground
-        title="Drei Tabs"
-        task={<p>Welche Funktion zuerst? Rechenmodell.</p>}
-        onReset={() => setView('bottom')}
-        controls={
-          <Segmented
-            label="Tab"
-            value={view}
-            options={[
-              { value: 'tree', label: 'Call Tree' },
-              { value: 'bottom', label: 'Bottom-Up' },
-              { value: 'log', label: 'Event Log' },
-            ]}
-            onChange={setView}
-          />
-        }
-        preview={
-          <table className="dtp-table">
-            <caption className="sr-only">
-              {view === 'tree' ? 'Call Tree' : view === 'bottom' ? 'Bottom-Up' : 'Event Log'} des Beispiels in Millisekunden
-            </caption>
-            <thead>
-              <tr>
-                {view === 'log' && <th scope="col">Start</th>}
-                <th scope="col">Self</th>
-                <th scope="col">Total</th>
-                <th scope="col">Aktivität</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <tr key={r.key} data-top={view === 'bottom' && i === 0 ? '' : undefined}>
-                  {view === 'log' && <td>{r.start}</td>}
-                  <td>{r.self}</td>
-                  <td>{r.total}</td>
-                  <th scope="row" style={{ paddingLeft: `${4 + r.indent * 9}px` }}>
-                    <span className="dtp-dot" style={{ background: COLORS[r.name] }} aria-hidden="true" />
-                    {r.name}
-                  </th>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        }
-        result={<p>{VIEW_TEXT[view]}</p>}
-        note={`So liest du das: Self = selbst gearbeitet, Total = mit allem darunter, in ms. Alle Self Times zusammen: ${selfSum} ms, die ganze Task.`}
-      />
-    </Mini>
+    <MiniPlayground
+      title="Drei Tabs, dieselben Daten"
+      task="Wechsle den Tab: Wo findest du am schnellsten, wer selbst am meisten arbeitet?"
+      onReset={() => setView('tree')}
+      controls={
+        <Segmented
+          label="Tab"
+          value={view}
+          options={[
+            { value: 'tree', label: 'Call Tree' },
+            { value: 'bottom', label: 'Bottom-Up' },
+            { value: 'log', label: 'Event Log' },
+          ]}
+          onChange={setView}
+        />
+      }
+      result={VIEW_TEXT[view]}
+      details={[
+        {
+          label: 'So liest du das',
+          content: (
+            <p>
+              Self: selbst gearbeitet. Total: mit allem darunter. Alles in ms, aus dem festen Beispiel berechnet. Alle Self Times zusammen ergeben{' '}
+              {selfSum} ms, also die ganze Task.
+            </p>
+          ),
+        },
+      ]}
+    >
+      <table className="dtp-table">
+        <caption className="sr-only">
+          {view === 'tree' ? 'Call Tree' : view === 'bottom' ? 'Bottom-Up' : 'Event Log'} des Beispiels in Millisekunden
+        </caption>
+        <thead>
+          <tr>
+            {view === 'log' && <th scope="col">Start</th>}
+            <th scope="col">Self</th>
+            <th scope="col">Total</th>
+            <th scope="col">Aktivität</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={r.key} data-top={view === 'bottom' && i === 0 ? '' : undefined}>
+              {view === 'log' && <td>{r.start}</td>}
+              <td>{r.self}</td>
+              <td>{r.total}</td>
+              <th scope="row" style={{ paddingLeft: `${4 + r.indent * 9}px` }}>
+                <span className="dtp-dot" style={{ background: COLORS[r.name] }} aria-hidden="true" />
+                {r.name}
+              </th>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </MiniPlayground>
   );
 }
 

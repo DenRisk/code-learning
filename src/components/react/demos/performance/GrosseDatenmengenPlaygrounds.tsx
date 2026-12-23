@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Segmented, Slider } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/grosse-datenmengen.css';
 
@@ -37,7 +38,7 @@ interface Measure {
 }
 
 const ROW_H = 24;
-const BOX_H = 120;
+const BOX_H = 96;
 const OVERSCAN = 3;
 
 /** Eine Zeile aus drei Elementen: div, zwei span */
@@ -108,88 +109,81 @@ export function RenderCostPlayground() {
 
     const elements = box.getElementsByTagName('*').length;
     idRef.current += 1;
-    setRuns((r) => [{ id: idRef.current, n, kind, ms, elements }, ...r].slice(0, 3));
+    setRuns((r) => [{ id: idRef.current, n, kind, ms, elements }, ...r].slice(0, 2));
   };
 
   const latest = runs[0];
 
   return (
-    <Mini>
-      <Playground
-        title="Wie teuer sind viele Zeilen?"
-        task={<p>Anzahl wählen, Button klicken, ruhig zweimal.</p>}
-        onReset={() => {
-          clearBox();
-          setCount('1000');
-          setRuns([]);
-        }}
-        controls={
-          <>
-            <Segmented
-              label="Zeilen"
-              value={count}
-              options={[
-                { value: '100', label: '100' },
-                { value: '1000', label: '1.000' },
-                { value: '10000', label: '10.000' },
-              ]}
-              onChange={setCount}
-            />
-            <div className="gdm-runs">
-              <button type="button" className="btn btn-primary gdm-run" onClick={() => run('all')}>
-                Alle rendern
-              </button>
-              <button type="button" className="btn btn-primary gdm-run" onClick={() => run('virtual')}>
-                Nur sichtbare
-              </button>
-            </div>
-          </>
-        }
-        preview={
-          <div
-            ref={boxRef}
-            className="gdm-box"
-            style={{ height: BOX_H }}
-            tabIndex={0}
-            role="region"
-            aria-label="Liste der gemessenen Zeilen"
+    <MiniPlayground
+      title="Wie teuer sind viele Zeilen?"
+      task="Rendere 10.000 Zeilen erst alle, dann nur die sichtbaren. Vergleiche Zeit und Elemente."
+      onReset={() => {
+        clearBox();
+        setCount('1000');
+        setRuns([]);
+      }}
+      controls={
+        <>
+          <Segmented
+            label="Zeilen"
+            value={count}
+            options={[
+              { value: '100', label: '100' },
+              { value: '1000', label: '1.000' },
+              { value: '10000', label: '10.000' },
+            ]}
+            onChange={setCount}
           />
-        }
-        result={
-          <>
-            {runs.length === 0 ? (
-              <p>Noch nichts gemessen.</p>
-            ) : (
-              <table className="gdm-table">
-                <caption className="gdm-sr">Letzte Messungen, auf diesem Gerät</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Zeilen</th>
-                    <th scope="col">Art</th>
-                    <th scope="col">Zeit</th>
-                    <th scope="col">Elemente</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {runs.map((r) => (
-                    <tr key={r.id} data-latest={r === latest ? '' : undefined}>
-                      <td>{fmt(r.n)}</td>
-                      <td>{r.kind === 'all' ? 'alle' : 'sichtbar'}</td>
-                      <td>{fmtMs(r.ms)}</td>
-                      <td>{fmt(r.elements)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-            <p className="gdm-sr" aria-live="polite">
-              {latest ? `${fmt(latest.n)} Zeilen, ${latest.kind === 'all' ? 'alle' : 'nur sichtbare'}: ${fmtMs(latest.ms)}, ${fmt(latest.elements)} Elemente` : ''}
-            </p>
-          </>
-        }
-        note={<>Auf diesem Gerät gemessen: DOM bauen, Style, Layout (ohne Malen).</>}
-      />
-    </Mini>
+          <div className="gdm-runs">
+            <button type="button" className="btn btn-primary gdm-run" onClick={() => run('all')}>
+              Alle rendern
+            </button>
+            <button type="button" className="btn btn-primary gdm-run" onClick={() => run('virtual')}>
+              Nur sichtbare
+            </button>
+          </div>
+        </>
+      }
+      result={
+        !latest
+          ? 'Noch nichts gemessen.'
+          : latest.kind === 'all'
+            ? `${fmt(latest.elements)} Elemente im DOM: drei pro Zeile, auch für Zeilen, die du nicht siehst.`
+            : `Nur ${fmt(latest.elements)} Elemente im DOM, egal wie lang die Liste ist. Beim Scrollen werden die Zeilen ausgetauscht.`
+      }
+      details={[
+        {
+          label: 'Was wird gemessen?',
+          content: <p>Die Zeit für DOM bauen, Style und Layout auf diesem Gerät. Malen ist nicht dabei. Die Werte schwanken, miss ruhig zweimal.</p>,
+        },
+      ]}
+    >
+      <div ref={boxRef} className="gdm-box" style={{ height: BOX_H }} tabIndex={0} role="region" aria-label="Liste der gemessenen Zeilen" />
+      {runs.length > 0 && (
+        <table className="gdm-table">
+          <caption className="sr-only">Letzte Messungen, die neueste oben</caption>
+          <thead>
+            <tr>
+              <th scope="col">Zeilen</th>
+              <th scope="col">Art</th>
+              <th scope="col">Zeit</th>
+              <th scope="col">Elemente</th>
+            </tr>
+          </thead>
+          <tbody>
+            {runs.map((r) => (
+              <tr key={r.id} data-latest={r === latest ? '' : undefined}>
+                <td>{fmt(r.n)}</td>
+                <td>{r.kind === 'all' ? 'alle' : 'sichtbare'}</td>
+                <td>{fmtMs(r.ms)}</td>
+                <td>{fmt(r.elements)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </MiniPlayground>
   );
 }
 
@@ -379,57 +373,59 @@ export function PaginationModelPlayground() {
   const cur = page2('cursor', list);
 
   return (
-    <Mini>
-      <Playground
-        title="Offset oder Cursor?"
-        task={<p>Du hast Seite 1 gesehen, dann ändert sich die Liste. Was liefert Seite 2? Gerechnet.</p>}
-        onReset={() => setChange('add')}
-        controls={
-          <Segmented
-            label="Zwischendurch"
-            value={change}
-            options={[
-              { value: 'none', label: 'nichts' },
-              { value: 'add', label: '1 neu' },
-              { value: 'del', label: '1 gelöscht' },
-            ]}
-            onChange={setChange}
-          />
-        }
-        preview={
-          <div className="gdm-pbox">
-            <div className="gdm-prow">
-              <span className="gdm-plabel">Server jetzt</span>
-              <Chips ids={list} mark={(id) => (id === 11 ? { kind: 'new', tag: 'neu' } : {})} />
-            </div>
-            <div className="gdm-prow">
-              <span className="gdm-plabel">Seite 1</span>
-              <Chips ids={PAGE1} mark={(id) => (change === 'del' && id === 9 ? { kind: 'gone', tag: 'gelöscht' } : {})} />
-            </div>
-            <div className="gdm-prow">
-              <span className="gdm-plabel">
-                Offset{' '}<code>offset={PAGE}</code>
-              </span>
-              <Chips ids={off.items} mark={(id) => (off.dupes.includes(id) ? { kind: 'dupe', tag: 'doppelt' } : { kind: 'pick' })} />
-            </div>
-            <div className="gdm-prow">
-              <span className="gdm-plabel">
-                Cursor{' '}<code>after={LAST_SEEN}</code>
-              </span>
-              <Chips ids={cur.items} mark={(id) => (cur.dupes.includes(id) ? { kind: 'dupe', tag: 'doppelt' } : { kind: 'pick' })} />
-            </div>
-          </div>
-        }
-        result={
-          <p>
-            <strong>{verdict('Offset', off)}</strong> <strong>{verdict('Cursor', cur)}</strong>{' '}
-            {change === 'none' && 'Ohne Änderung sind beide gleich.'}
-            {change === 'add' && 'Alles rutscht eins nach hinten.'}
-            {change === 'del' && 'Alles rutscht eins nach vorn.'}
-          </p>
-        }
-        note={<>Vereinfachtes Modell: 10 Beiträge, neueste zuerst, 4 pro Seite, eindeutige id.</>}
-      />
-    </Mini>
+    <MiniPlayground
+      title="Offset oder Cursor?"
+      task="Du hast Seite 1 gesehen, dann ändert sich die Liste. Was liefert Seite 2?"
+      onReset={() => setChange('add')}
+      controls={
+        <Segmented
+          label="Zwischendurch"
+          value={change}
+          options={[
+            { value: 'none', label: 'nichts' },
+            { value: 'add', label: '1 neu' },
+            { value: 'del', label: '1 gelöscht' },
+          ]}
+          onChange={setChange}
+        />
+      }
+      result={
+        <>
+          <strong>{verdict('Offset', off)}</strong> <strong>{verdict('Cursor', cur)}</strong>{' '}
+          {change === 'none' && 'Ohne Änderung sind beide gleich.'}
+          {change === 'add' && 'Auf dem Server rutscht alles eins nach hinten.'}
+          {change === 'del' && 'Auf dem Server rutscht alles eins nach vorn.'}
+        </>
+      }
+      details={[
+        {
+          label: 'Über das Modell',
+          content: <p>Gerechnet, kein echter Server: 10 Beiträge, neueste zuerst, 4 pro Seite, jede id kommt nur einmal vor.</p>,
+        },
+      ]}
+    >
+      <div className="gdm-pbox">
+        <div className="gdm-prow">
+          <span className="gdm-plabel">Server jetzt</span>
+          <Chips ids={list} mark={(id) => (id === 11 ? { kind: 'new', tag: 'neu' } : {})} />
+        </div>
+        <div className="gdm-prow">
+          <span className="gdm-plabel">Seite 1</span>
+          <Chips ids={PAGE1} mark={(id) => (change === 'del' && id === 9 ? { kind: 'gone', tag: 'gelöscht' } : {})} />
+        </div>
+        <div className="gdm-prow">
+          <span className="gdm-plabel">
+            Offset <code>offset={PAGE}</code>
+          </span>
+          <Chips ids={off.items} mark={(id) => (off.dupes.includes(id) ? { kind: 'dupe', tag: 'doppelt' } : { kind: 'pick' })} />
+        </div>
+        <div className="gdm-prow">
+          <span className="gdm-plabel">
+            Cursor <code>after={LAST_SEEN}</code>
+          </span>
+          <Chips ids={cur.items} mark={(id) => (cur.dupes.includes(id) ? { kind: 'dupe', tag: 'doppelt' } : { kind: 'pick' })} />
+        </div>
+      </div>
+    </MiniPlayground>
   );
 }

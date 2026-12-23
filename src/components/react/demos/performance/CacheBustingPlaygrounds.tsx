@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Segmented } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/cache-busting.css';
 
@@ -216,93 +217,94 @@ export function DeployModelPlayground() {
   const stale = rows.filter((r) => r.version !== r.current);
 
   return (
-    <Mini>
-      <Playground
-        title="Nach dem Deploy"
-        task={<p>Berechnet, nicht gemessen. Der Deploy ändert nur app.js.</p>}
-        onReset={() => {
-          setStrategy('long');
-          setVisit('deploy');
-        }}
-        controls={
-          <>
-            <Segmented
-              label="Strategie"
-              value={strategy}
-              options={[
-                { value: 'long', label: 'lange max-age' },
-                { value: 'nocache', label: 'no-cache' },
-                { value: 'hash', label: 'Hash' },
-              ]}
-              onChange={setStrategy}
-            />
-            <Segmented
-              label="Besuch"
-              value={visit}
-              options={[
-                { value: 'first', label: 'erster' },
-                { value: 'repeat', label: 'wieder' },
-                { value: 'deploy', label: 'nach Deploy' },
-              ]}
-              onChange={setVisit}
-            />
-          </>
-        }
-        preview={
-          <div className="cbu-box">
-            <pre className="cbu-code" aria-label="Cache-Control der Dateien">
-              {HEADERS[strategy]}
-            </pre>
-            <ul className="cbu-rows" aria-label="Dateien bei diesem Besuch">
-              {rows.map((r) => (
-                <li key={r.file.key} className="cbu-row">
-                  <span className="cbu-name">{r.name}</span>
-                  <span className="cbu-badge" data-how={r.how}>
-                    {HOW_LABEL[r.how]}
-                  </span>
-                  <span className="cbu-ver" data-stale={r.version !== r.current ? '' : undefined}>
-                    v{r.version}
-                    {r.version !== r.current && <span className="cbu-sr"> (veraltet)</span>}
-                  </span>
-                </li>
-              ))}
-            </ul>
+    <MiniPlayground
+      title="Nach dem Deploy"
+      task="Ein Modell: Der Deploy ändert nur app.js. Welche Strategie lädt genau diese Datei neu?"
+      onReset={() => {
+        setStrategy('long');
+        setVisit('deploy');
+      }}
+      controls={
+        <>
+          <Segmented
+            label="Strategie"
+            value={strategy}
+            options={[
+              { value: 'long', label: 'lange max-age' },
+              { value: 'nocache', label: 'no-cache' },
+              { value: 'hash', label: 'Hash' },
+            ]}
+            onChange={setStrategy}
+          />
+          <Segmented
+            label="Besuch"
+            value={visit}
+            options={[
+              { value: 'first', label: 'erster' },
+              { value: 'repeat', label: 'wieder' },
+              { value: 'deploy', label: 'nach Deploy' },
+            ]}
+            onChange={setVisit}
+          />
+        </>
+      }
+      result={
+        <>
+          {visit === 'first' && 'Leerer Cache: Alles kommt übers Netz.'}
+          {visit === 'repeat' &&
+            (strategy === 'nocache'
+              ? 'Vier Rundreisen für viermal „unverändert“ (304).'
+              : 'Nur das HTML wird nachgefragt (304), der Rest kommt ohne Request.')}
+          {visit === 'deploy' &&
+            (strategy === 'long'
+              ? 'app.js ist noch frisch im Cache: neues HTML trifft alten Code.'
+              : strategy === 'nocache'
+                ? 'Aktuell, aber jede unveränderte Datei kostet eine Rundreise.'
+                : 'Nur die neue URL app.7be41f02.js lädt, der Rest bleibt im Cache.')}
+        </>
+      }
+      details={[
+        {
+          label: 'Cache-Control',
+          content: <pre className="cbu-code">{HEADERS[strategy]}</pre>,
+        },
+        {
+          label: 'Zum Modell',
+          content: <p>Der Cache stammt vom ersten Besuch, alle Antworten sind noch frisch. Größen und Hashes sind ausgedacht.</p>,
+        },
+      ]}
+    >
+      <div className="cbu-box">
+        <ul className="cbu-rows" aria-label="Dateien bei diesem Besuch">
+          {rows.map((r) => (
+            <li key={r.file.key} className="cbu-row">
+              <span className="cbu-name">{r.name}</span>
+              <span className="cbu-badge" data-how={r.how}>
+                {HOW_LABEL[r.how]}
+              </span>
+              <span className="cbu-ver" data-stale={r.version !== r.current ? '' : undefined}>
+                v{r.version}
+                {r.version !== r.current && <span className="cbu-sr"> (veraltet)</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+        <dl className="cbu-stats" aria-label="Im Modell berechnet">
+          <div>
+            <dt>Requests</dt>
+            <dd>{requests}</dd>
           </div>
-        }
-        result={
-          <>
-            <dl className="cbu-stats" aria-label="Im Modell berechnet">
-              <div>
-                <dt>Requests</dt>
-                <dd>{requests}</dd>
-              </div>
-              <div>
-                <dt>Geladen</dt>
-                <dd>{kb} KB</dd>
-              </div>
-              <div>
-                <dt>Stand</dt>
-                <dd>{stale.length ? 'gemischt' : 'aktuell'}</dd>
-              </div>
-            </dl>
-            <p>
-              {visit === 'first' && 'Leerer Cache: Alles kommt übers Netz.'}
-              {visit === 'repeat' &&
-                (strategy === 'nocache'
-                  ? 'Vier Rundreisen für viermal „unverändert“ (304).'
-                  : 'Nur das HTML wird nachgefragt (304), der Rest kommt ohne Request.')}
-              {visit === 'deploy' &&
-                (strategy === 'long'
-                  ? 'app.js ist noch frisch im Cache: neues HTML trifft alten Code.'
-                  : strategy === 'nocache'
-                    ? 'Aktuell, aber jede unveränderte Datei kostet eine Rundreise.'
-                    : 'Nur die neue URL app.7be41f02.js lädt, der Rest bleibt im Cache.')}
-            </p>
-          </>
-        }
-        note={<>Vereinfachtes Modell: Cache vom ersten Besuch, noch frisch. Größen und Hashes ausgedacht.</>}
-      />
-    </Mini>
+          <div>
+            <dt>Geladen</dt>
+            <dd>{kb} KB</dd>
+          </div>
+          <div>
+            <dt>Stand</dt>
+            <dd>{stale.length ? 'gemischt' : 'aktuell'}</dd>
+          </div>
+        </dl>
+      </div>
+    </MiniPlayground>
   );
 }
 

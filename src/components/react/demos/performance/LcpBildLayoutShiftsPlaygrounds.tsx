@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Segmented, Select, Slider, Toggle } from '@/components/playground/controls';
+import { Facts, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground, type ComputedValue } from '@/components/playground/Playground';
 import '../../../../styles/demos/lcp-bild-layout-shifts.css';
 
@@ -143,74 +144,84 @@ export function ImageShiftPlayground() {
           : phase === 'idle'
             ? '–'
             : 'wartet …';
-  const computed: ComputedValue[] = [
-    {
-      label: 'Höhe vorher → nachher',
-      value: before === null ? '–' : `${de(before)} → ${after === null ? '…' : de(after)} px`,
-    },
-    {
-      label: 'layout-shift value',
-      value: shiftValue,
-      hint:
-        support === false
-          ? 'den Eintragstyp gibt es laut MDN nur in Chromium'
-          : shift && shift !== 'none'
-            ? `hadRecentInput: ${shift.recent} (zählt ${shift.recent ? 'nicht ' : ''}für CLS)`
-            : 'Summe der Einträge dieser Demo',
-    },
-  ];
+  let text = 'Drück auf „Bild laden“ und behalt den Text unter dem Bild im Blick.';
+  if (before !== null && after !== null)
+    text =
+      Math.abs(after - before) > 1
+        ? 'Der Text ist gesprungen. Die Höhe stand erst fest, als das Bild da war.'
+        : 'Der Text blieb stehen. Der Platz war schon reserviert.';
+  else if (phase !== 'idle') text = 'Gleich kommt das Bild …';
 
   return (
-    <Mini>
-      <Playground
-        title="Bild ohne Maße: Springt der Text?"
-        task={<p>Lade das Bild mit „nichts“, dann mit „width/height“.</p>}
-        onReset={() => {
-          backToStart();
-          setMode('none');
-        }}
-        controls={
-          <Segmented
-            label="Platz fürs Bild"
-            value={mode}
-            options={SPACE_OPTIONS}
-            onChange={(m) => {
-              backToStart();
-              setMode(m);
-            }}
+    <MiniPlayground
+      title="Bild ohne Maße: Springt der Text?"
+      task="Lade das Bild erst ohne Maße, dann mit."
+      onReset={() => {
+        backToStart();
+        setMode('none');
+      }}
+      controls={
+        <Segmented
+          label="Platz fürs Bild"
+          value={mode}
+          options={SPACE_OPTIONS}
+          onChange={(m) => {
+            backToStart();
+            setMode(m);
+          }}
+        />
+      }
+      result={text}
+      details={[
+        {
+          label: 'So wird gemessen',
+          content: (
+            <>
+              <p>
+                Auf diesem Gerät gemessen. Alles unter dem Bild rutscht mit, deshalb zählt die ganze Seite. Die Sekunde Wartezeit ist künstlich: So lange fehlt das <code>src</code>.
+              </p>
+              {support === false && (
+                <p>
+                  Dein Browser kennt <code>layout-shift</code> nicht. Den Eintrag gibt es bisher nur in Chromium.
+                </p>
+              )}
+              {shift && shift !== 'none' && (
+                <p>
+                  <code>hadRecentInput</code> ist <code>{String(shift.recent)}</code>. Der Sprung zählt {shift.recent ? 'nicht ' : ''}für CLS.
+                </p>
+              )}
+            </>
+          ),
+        },
+      ]}
+    >
+      <div className="lcpls-stage">
+        <button type="button" className="lcpls-btn" onClick={load} aria-disabled={phase === 'waiting' || undefined}>
+          {phase === 'waiting' ? 'Lädt (1 s) …' : phase === 'loaded' ? 'Zurück auf Anfang' : 'Bild laden'}
+        </button>
+        <div ref={box} className="lcpls-page">
+          <p className="lcpls-page-h">Neue Kollektion</p>
+          {/* key: frisches Element je Modus, damit kein altes Bild stehen bleibt */}
+          <img
+            key={mode}
+            ref={img}
+            className={mode === 'css' ? 'lcpls-photo lcpls-photo-ratio' : 'lcpls-photo'}
+            src={src ?? undefined}
+            width={mode === 'attrs' ? 480 : undefined}
+            height={mode === 'attrs' ? 270 : undefined}
+            alt=""
+            onLoad={onLoad}
           />
-        }
-        preview={
-          <div className="lcpls-stage">
-            <button type="button" className="lcpls-btn" onClick={load} aria-disabled={phase === 'waiting' || undefined}>
-              {phase === 'waiting' ? 'Lädt (1 s) …' : phase === 'loaded' ? 'Zurück auf Anfang' : 'Bild laden'}
-            </button>
-            <div ref={box} className="lcpls-page">
-              <p className="lcpls-page-h">Neue Kollektion</p>
-              {/* key: frisches Element je Modus, damit kein altes Bild stehen bleibt */}
-              <img
-                key={mode}
-                ref={img}
-                className={mode === 'css' ? 'lcpls-photo lcpls-photo-ratio' : 'lcpls-photo'}
-                src={src ?? undefined}
-                width={mode === 'attrs' ? 480 : undefined}
-                height={mode === 'attrs' ? 270 : undefined}
-                alt=""
-                onLoad={onLoad}
-              />
-              <p className="lcpls-page-text">Springt dieser Text, ist das ein Layout Shift.</p>
-            </div>
-          </div>
-        }
-        computed={computed}
-        note={
-          <>
-            Auf diesem Gerät gemessen, für die ganze Seite: Alles unter dem Bild rutscht mit. Die 1 s ist künstlich: So lange fehlt das <code>src</code>. In Chrome ist das img dabei so hoch wie ein
-            ladendes Bild.
-          </>
-        }
+          <p className="lcpls-page-text">Springt dieser Text?</p>
+        </div>
+      </div>
+      <Facts
+        items={[
+          { label: 'Bildhöhe', value: before === null ? '–' : `${de(before)} → ${after === null ? '…' : de(after)} px` },
+          { label: 'layout-shift value', value: shiftValue },
+        ]}
       />
-    </Mini>
+    </MiniPlayground>
   );
 }
 
@@ -286,73 +297,69 @@ export function LcpPartsPlayground() {
   let left = 0;
 
   return (
-    <Mini>
-      <Playground
-        title="Welche Teilzeit ist zu groß?"
-        task={<p>Berechnet, nicht gemessen: Wo steckt die Zeit, und was hilft?</p>}
-        onReset={() => {
-          setSample('late');
-          setFixed(false);
-        }}
-        controls={
+    <MiniPlayground
+      title="Welche Teilzeit ist zu groß?"
+      task="Rate erst, was der Seite hilft. Schalt dann den Fix ein."
+      onReset={() => {
+        setSample('late');
+        setFixed(false);
+      }}
+      controls={
+        <>
+          <Select
+            label="Beispielseite (ausgedachte Werte)"
+            value={sample}
+            options={SAMPLE_OPTIONS}
+            onChange={(v) => {
+              setSample(v);
+              setFixed(false);
+            }}
+          />
+          <Toggle label="Passenden Fix anwenden" checked={fixed} onChange={setFixed} />
+        </>
+      }
+      result={
+        fixed ? (
           <>
-            <Select
-              label="Beispielseite (ausgedachte Werte)"
-              value={sample}
-              options={SAMPLE_OPTIONS}
-              onChange={(v) => {
-                setSample(v);
-                setFixed(false);
-              }}
-            />
-            <Toggle label="Passenden Fix anwenden" checked={fixed} onChange={setFixed} />
+            <strong>Fix:</strong> {s.fix} {!outlier && 'Kein Anteil liegt mehr weit über dem Richtwert.'}
           </>
-        }
-        preview={
-          <div className="lcpls-box">
-            <p className="lcpls-total">
-              LCP <strong>{de(total / 1000, 2)} s</strong> ({rating(total)})
-            </p>
-            <div className="lcpls-barwrap">
-            <div className="lcpls-bar" role="img" aria-label={`LCP ${de(total / 1000, 2)} Sekunden: ${PARTS.map((p) => `${p.name} ${parts[p.key]} ms`).join(', ')}`}>
-              {PARTS.map((p) => {
-                const w = parts[p.key];
-                const el = <span key={p.key} className={`lcpls-seg lcpls-seg-${p.key}`} style={{ left: pct(left), width: pct(w) }} />;
-                left += w;
-                return el;
-              })}
-              <span className="lcpls-limit" style={{ left: pct(2500) }} />
-            </div>
-            <span className="lcpls-limit-label" aria-hidden="true" style={{ left: pct(2500) }}>
-              2,5 s
-            </span>
-            </div>
-            <ul className="lcpls-parts">
-              {PARTS.map((p) => (
-                <li key={p.key} className={p.key === outlier?.key ? 'lcpls-worst' : undefined}>
-                  <span className={`lcpls-key lcpls-seg-${p.key}`} aria-hidden="true" />
-                  <span className="lcpls-part-name">{p.name}</span>
-                  <span className="lcpls-ms">{de(parts[p.key])} ms</span>
-                  <span className="lcpls-share">{de((parts[p.key] / total) * 100)} %</span>
-                </li>
-              ))}
-            </ul>
+        ) : outlier ? (
+          <>
+            <strong>{outlier.name}</strong> liegt weit über dem Richtwert ({outlier.guideText}). {s.cause}
+          </>
+        ) : null
+      }
+    >
+      <div className="lcpls-box">
+        <p className="lcpls-total">
+          LCP <strong>{de(total / 1000, 2)} s</strong> ({rating(total)})
+        </p>
+        <div className="lcpls-barwrap">
+          <div className="lcpls-bar" role="img" aria-label={`LCP ${de(total / 1000, 2)} Sekunden: ${PARTS.map((p) => `${p.name} ${parts[p.key]} ms`).join(', ')}`}>
+            {PARTS.map((p) => {
+              const w = parts[p.key];
+              const el = <span key={p.key} className={`lcpls-seg lcpls-seg-${p.key}`} style={{ left: pct(left), width: pct(w) }} />;
+              left += w;
+              return el;
+            })}
+            <span className="lcpls-limit" style={{ left: pct(2500) }} />
           </div>
-        }
-        result={
-          <>
-            {outlier ? (
-              <p>
-                <strong>{outlier.name}</strong> liegt weit über dem Richtwert ({outlier.guideText}). {s.cause} <strong>Fix:</strong> {s.fix}
-              </p>
-            ) : (
-              <p>Kein Anteil liegt mehr weit über dem Richtwert. Der Rest ist normale Ladezeit.</p>
-            )}
-          </>
-        }
-        note="Vereinfachtes Modell, ausgedachte Werte. Richtwerte (web.dev): TTFB und Ladedauer ~40 %, die Verzögerungen unter 10 %."
-      />
-    </Mini>
+          <span className="lcpls-limit-label" aria-hidden="true" style={{ left: pct(2500) }}>
+            2,5 s
+          </span>
+        </div>
+        <ul className="lcpls-parts">
+          {PARTS.map((p) => (
+            <li key={p.key} className={p.key === outlier?.key ? 'lcpls-worst' : undefined}>
+              <span className={`lcpls-key lcpls-seg-${p.key}`} aria-hidden="true" />
+              <span className="lcpls-part-name">{p.name}</span>
+              <span className="lcpls-ms">{de(parts[p.key])} ms</span>
+              <span className="lcpls-share">{de((parts[p.key] / total) * 100)} %</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </MiniPlayground>
   );
 }
 

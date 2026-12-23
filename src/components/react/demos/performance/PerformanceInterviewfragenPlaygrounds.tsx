@@ -3,11 +3,11 @@
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Select } from '@/components/playground/controls';
-import { Playground } from '@/components/playground/Playground';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import '../../../../styles/demos/performance-interviewfragen.css';
 
 /*
- * Kleiner Playground für performance/performance-interviewfragen.
+ * Kleine Demo für performance/performance-interviewfragen.
  * Wegweiser: Symptom wählen, den Weg in vier Schritten sehen (messen, eingrenzen, Ursachen, beheben)
  * und einen Satz, wie man es im Gespräch sagt. Fester Inhalt, nichts wird gemessen.
  * Das CSS dieser Datei enthält auch die Klassen der Fragensammlung (pif-q, pif-level, pif-want).
@@ -78,37 +78,31 @@ export function SymptomPathPlayground() {
   const path = PATHS[symptom];
 
   return (
-    <div className="pif-mini">
-      <Playground
-        title="Wo anfangen?"
-        task={<>Wähl ein Symptom und sieh den Weg in vier Schritten. Fester Inhalt, keine Messung.</>}
-        controls={<Select label="Symptom" value={symptom} options={OPTIONS} onChange={setSymptom} />}
-        previewLabel="Dein Weg"
-        preview={
-          <ol className="pif-flow" aria-label="Weg in vier Schritten">
-            {path.steps.map((s, i) => (
-              <li key={s.title} className="pif-step">
-                <span className="pif-num" aria-hidden="true">
-                  {i + 1}
+    <MiniPlayground
+      title="Wo anfangen?"
+      task="Wähl ein Symptom. Du siehst den Weg in vier Schritten."
+      onReset={() => setSymptom('lcp')}
+      controls={<Select label="Symptom" value={symptom} options={OPTIONS} onChange={setSymptom} />}
+      result={<>„{path.say}“</>}
+    >
+      <ol className="pif-flow" aria-label="Weg in vier Schritten">
+        {path.steps.map((s, i) => (
+          <li key={s.title} className="pif-step">
+            <span className="pif-num" aria-hidden="true">
+              {i + 1}
+            </span>
+            <div className="pif-step-body">
+              <span className="pif-step-head">
+                <span className="pif-step-title">{s.title}</span>
+                <span className="pif-step-link">
+                  <Link href={s.href}>{s.linkText}</Link>
                 </span>
-                <div className="pif-step-body">
-                  <span className="pif-step-head">
-                    <span className="pif-step-title">{s.title}</span>
-                    <span className="pif-step-link">
-                      <Link href={s.href}>{s.linkText}</Link>
-                    </span>
-                  </span>
-                  <span className="pif-step-text">{s.text}</span>
-                </div>
-              </li>
-            ))}
-          </ol>
-        }
-        result={<p>„{path.say}“</p>}
-        onReset={() => setSymptom('lcp')}
-      />
-    </div>
+              </span>
+              <span className="pif-step-text">{s.text}</span>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </MiniPlayground>
   );
 }
-
-export default SymptomPathPlayground;

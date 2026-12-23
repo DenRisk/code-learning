@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Segmented, Select, Slider } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/csr-ssr-ssg.css';
 
@@ -11,7 +12,7 @@ import '../../../../styles/demos/csr-ssr-ssg.css';
  *    Reine Rechnung mit ausgedachten Modellwerten, keine Messung.
  * 2. Was steht im HTML? Holt das HTML dieser Seite per fetch(location.href) (gleicher Ursprung,
  *    nur lesen) und zählt Text und Überschriften in <main>. Vergleich mit einer festen CSR-Hülle.
- * 3. Entscheidungshilfe: feste Zuordnung von vier Antworten zu einer Faustregel.
+ * 3. Entscheidungshilfe: feste Zuordnung von zwei bis drei Antworten zu einer Faustregel.
  * Keine Anfragen an fremde Server, keine Eingaben werden ausgeführt.
  */
 
@@ -102,68 +103,61 @@ export function RenderTimelinePlayground() {
   const contentBeforeJs = strategy !== 'csr';
 
   return (
-    <Mini>
-      <Playground
-        title="Wann ist was da?"
-        task={<p>Die Zeiten sind berechnet, nicht gemessen.</p>}
-        onReset={() => {
-          setStrategy('csr');
-          setNet('slow');
-          setServer(200);
-        }}
-        controls={
-          <>
-            <Select label="Strategie" value={strategy} options={STRATEGIES} onChange={setStrategy} />
-            <div className="rstr-two">
-              <Select
-                label="Netz"
-                value={net}
-                options={[
-                  { value: 'fast', label: 'schnell' },
-                  { value: 'slow', label: 'langsam' },
-                ]}
-                onChange={setNet}
-              />
-              <Slider label="Serverzeit" value={server} min={0} max={1000} step={50} unit=" ms" onChange={setServer} />
-            </div>
-          </>
-        }
-        preview={
-          <div className="rstr-tl">
-            <div className="rstr-tl-bars" role="img" aria-label={`Modell: TTFB ${fmt(t.ttfb)} ms, FCP ${fmt(t.fcp)} ms, LCP ${fmt(t.lcp)} ms, interaktiv ab ${fmt(t.interactive)} ms`}>
-              {rows.map((r) => (
-                <div key={r.key} className="rstr-tl-row">
-                  <span className="rstr-tl-label">{r.label}</span>
-                  <span className="rstr-tl-track">
-                    <span className={`rstr-tl-bar ${r.cls}`} style={{ width: `${(t[r.key] / max) * 100}%` }} />
-                  </span>
-                  <span className="rstr-tl-val">{fmt(t[r.key])} ms</span>
-                </div>
-              ))}
-            </div>
-            <dl className="rstr-tl-facts">
-              <div>
-                <dt>Server je Request:</dt>
-                <dd>{SERVER_WORK[strategy]}</dd>
-              </div>
-              <div>
-                <dt>Daten:</dt>
-                <dd>{FRESHNESS[strategy]}</dd>
-              </div>
-            </dl>
+    <MiniPlayground
+      title="Wann ist was da?"
+      task="Vergleiche CSR und SSR bei hoher Serverzeit. Die Zeiten sind ausgedacht."
+      onReset={() => {
+        setStrategy('csr');
+        setNet('slow');
+        setServer(200);
+      }}
+      controls={
+        <>
+          <Select label="Strategie" value={strategy} options={STRATEGIES} onChange={setStrategy} />
+          <div className="rstr-two">
+            <Select
+              label="Netz"
+              value={net}
+              options={[
+                { value: 'fast', label: 'schnell' },
+                { value: 'slow', label: 'langsam' },
+              ]}
+              onChange={setNet}
+            />
+            <Slider label="Serverzeit" value={server} min={0} max={1000} step={50} unit=" ms" onChange={setServer} />
           </div>
-        }
-        result={
-          <p>
-            {contentBeforeJs
-              ? 'Der Inhalt steht im HTML: FCP = LCP. Bedienbar erst nach JS und Hydration.'
-              : 'HTML fast leer. Nach dem JS erscheint „Lädt …“, der Inhalt (LCP) erst nach dem Daten-Request.'}
-            {strategy === 'ssr' && ' Die Serverzeit steckt in der TTFB.'}
-          </p>
-        }
-        note="Modell mit ausgedachten Werten, ohne CSS und Bilder."
-      />
-    </Mini>
+        </>
+      }
+      result={
+        contentBeforeJs
+          ? `Der Inhalt steht im HTML: FCP = LCP. Bedienbar ist die Seite erst nach JS und Hydration.${strategy === 'ssr' ? ' Die Serverzeit steckt in der TTFB.' : ''}`
+          : 'Das HTML ist fast leer. Nach dem JS erscheint „Lädt …“, der Inhalt (LCP) erst nach dem Daten-Request.'
+      }
+    >
+      <div className="rstr-tl">
+        <div className="rstr-tl-bars" role="img" aria-label={`Modell: TTFB ${fmt(t.ttfb)} ms, FCP ${fmt(t.fcp)} ms, LCP ${fmt(t.lcp)} ms, interaktiv ab ${fmt(t.interactive)} ms`}>
+          {rows.map((r) => (
+            <div key={r.key} className="rstr-tl-row">
+              <span className="rstr-tl-label">{r.label}</span>
+              <span className="rstr-tl-track">
+                <span className={`rstr-tl-bar ${r.cls}`} style={{ width: `${(t[r.key] / max) * 100}%` }} />
+              </span>
+              <span className="rstr-tl-val">{fmt(t[r.key])} ms</span>
+            </div>
+          ))}
+        </div>
+        <dl className="rstr-tl-facts">
+          <div>
+            <dt>Server je Request:</dt>
+            <dd>{SERVER_WORK[strategy]}</dd>
+          </div>
+          <div>
+            <dt>Daten:</dt>
+            <dd>{FRESHNESS[strategy]}</dd>
+          </div>
+        </dl>
+      </div>
+    </MiniPlayground>
   );
 }
 
@@ -307,8 +301,8 @@ export function HtmlContentPlayground() {
 /* ------------------------------------------------------------------------------------------ */
 
 type YesNo = 'ja' | 'nein';
+type Purpose = 'inhalt' | 'werkzeug';
 type Change = 'deploy' | 'minuten' | 'staendig';
-type Interactivity = 'wenig' | 'viel';
 
 interface Advice {
   strategy: string;
@@ -316,111 +310,105 @@ interface Advice {
   example: string;
 }
 
-function advise(personal: YesNo, change: Change, seo: YesNo, interactivity: Interactivity): Advice {
+const BY_CHANGE: Record<Change, Advice> = {
+  deploy: {
+    strategy: 'SSG',
+    reason: 'Alle sehen dasselbe, und es ändert sich nur mit einem neuen Deploy. Fertiges HTML vom CDN ist am schnellsten und billigsten.',
+    example: 'Marketing-Seite, Doku, Blog, diese Lernseite',
+  },
+  minuten: {
+    strategy: 'ISR / Revalidierung',
+    reason: 'Statisch und cachebar, wird aber nach einem Intervall oder auf Signal neu erzeugt. Kurz veraltete Daten sind in Ordnung.',
+    example: 'Produktliste mit Preisen, Nachrichtenübersicht',
+  },
+  staendig: {
+    strategy: 'SSR',
+    reason: 'Jeder Request braucht den aktuellen Stand im HTML. Muss er nicht im HTML stehen, reicht SSG, und der Browser lädt die Live-Daten nach.',
+    example: 'Suchergebnisse, Seite mit Live-Verfügbarkeit',
+  },
+};
+
+function advise(personal: YesNo, purpose: Purpose, change: Change): Advice {
   if (personal === 'ja') {
-    if (interactivity === 'viel') {
-      return {
-        strategy: 'CSR-Hülle mit Skeleton',
-        reason: 'Die Hülle ist für alle gleich und kommt statisch vom CDN. Die Daten jeder Person lädt der Browser nach.',
-        example: 'Web-App hinter dem Login, z.B. Mail oder Editor',
-      };
-    }
-    return {
-      strategy: 'SSR, oder CSR mit Skeleton',
-      reason: 'Personalisiertes HTML lässt sich nicht vorab bauen und nicht für alle cachen. SSR bringt den Inhalt im ersten HTML, kostet aber Server pro Request.',
-      example: 'Persönliches Dashboard, Kontoübersicht',
-    };
+    return purpose === 'werkzeug'
+      ? {
+          strategy: 'CSR-Hülle mit Skeleton',
+          reason: 'Die Hülle ist für alle gleich und kommt statisch vom CDN. Die Daten jeder Person lädt der Browser nach.',
+          example: 'Web-App hinter dem Login, z.B. Mail oder Editor',
+        }
+      : {
+          strategy: 'SSR, oder CSR mit Skeleton',
+          reason: 'Persönliches HTML lässt sich nicht vorab bauen und nicht für alle cachen. SSR bringt den Inhalt im ersten HTML, kostet aber Server pro Request.',
+          example: 'Persönliches Dashboard, Kontoübersicht',
+        };
   }
-  if (seo === 'nein' && interactivity === 'viel') {
+  if (purpose === 'werkzeug') {
     return {
       strategy: 'CSR-Hülle',
-      reason: 'Kein Suchtreffer nötig, die Seite lebt von Interaktion. Eine statische Hülle plus JavaScript reicht.',
+      reason: 'Die Seite lebt von Interaktion, Suchtreffer sind zweitrangig. Eine statische Hülle plus JavaScript reicht.',
       example: 'Öffentliches Werkzeug, z.B. Bildbearbeitung im Browser',
     };
   }
-  if (change === 'deploy') {
-    return {
-      strategy: 'SSG',
-      reason: 'Alle sehen dasselbe, und es ändert sich nur mit einem neuen Deploy. Fertiges HTML vom CDN ist am schnellsten und billigsten.',
-      example: 'Marketing-Seite, Doku, Blog, diese Lernseite',
-    };
-  }
-  if (change === 'minuten') {
-    return {
-      strategy: 'ISR / Revalidierung',
-      reason: 'Statisch und cachebar, wird aber nach einem Intervall oder auf Signal neu erzeugt. Kurz veraltete Daten sind hier in Ordnung.',
-      example: 'Produktliste mit Preisen, Nachrichtenübersicht',
-    };
-  }
-  return seo === 'ja'
-    ? {
-        strategy: 'SSR',
-        reason: 'Jeder Request braucht den aktuellen Stand, und der soll im HTML stehen. Ein CDN kann das HTML höchstens sehr kurz cachen.',
-        example: 'Suchergebnisse, Seite mit Live-Verfügbarkeit',
-      }
-    : {
-        strategy: 'SSG + Live-Daten im Client',
-        reason: 'Der Rahmen ist für alle gleich und statisch. Nur der Teil, der sich ständig ändert, kommt per fetch im Browser.',
-        example: 'Statusseite, Spielstand-Ticker',
-      };
+  return BY_CHANGE[change];
 }
 
 export function StrategyHelperPlayground() {
   const [personal, setPersonal] = useState<YesNo>('nein');
+  const [purpose, setPurpose] = useState<Purpose>('inhalt');
   const [change, setChange] = useState<Change>('deploy');
-  const [seo, setSeo] = useState<YesNo>('ja');
-  const [interactivity, setInteractivity] = useState<Interactivity>('wenig');
-  const a = useMemo(() => advise(personal, change, seo, interactivity), [personal, change, seo, interactivity]);
-  const yesNo = [
-    { value: 'ja', label: 'ja' },
-    { value: 'nein', label: 'nein' },
-  ] as const;
+  const a = advise(personal, purpose, change);
 
   return (
-    <Mini>
-      <Playground
-        title="Welche Strategie passt?"
-        task={<p>Beantworte vier Fragen zu einer Seite. Das Ergebnis ist eine Faustregel.</p>}
-        onReset={() => {
-          setPersonal('nein');
-          setChange('deploy');
-          setSeo('ja');
-          setInteractivity('wenig');
-        }}
-        controls={
-          <div className="rstr-two">
-            <Segmented label="Pro Person?" value={personal} options={yesNo} onChange={setPersonal} />
-            <Segmented label="SEO wichtig?" value={seo} options={yesNo} onChange={setSeo} />
+    <MiniPlayground
+      title="Welche Strategie passt?"
+      task="Denk an eine Seite, die du kennst, und beantworte die Fragen."
+      onReset={() => {
+        setPersonal('nein');
+        setPurpose('inhalt');
+        setChange('deploy');
+      }}
+      controls={
+        <>
+          <Segmented
+            label="Sieht jede Person etwas anderes?"
+            value={personal}
+            options={[
+              { value: 'nein', label: 'nein' },
+              { value: 'ja', label: 'ja' },
+            ]}
+            onChange={setPersonal}
+          />
+          <Segmented
+            label="Wofür ist die Seite da?"
+            value={purpose}
+            options={[
+              { value: 'inhalt', label: 'Inhalt lesen' },
+              { value: 'werkzeug', label: 'Werkzeug' },
+            ]}
+            onChange={setPurpose}
+          />
+          {/* Die dritte Frage entscheidet nur bei öffentlichen Inhalten */}
+          {personal === 'nein' && purpose === 'inhalt' && (
             <Select
-              label="Änderungen"
+              label="Wie oft ändert sich der Inhalt?"
               value={change}
               options={[
-                { value: 'deploy', label: 'beim Deploy' },
-                { value: 'minuten', label: 'alle paar Min.' },
+                { value: 'deploy', label: 'nur mit einem Deploy' },
+                { value: 'minuten', label: 'alle paar Minuten' },
                 { value: 'staendig', label: 'ständig' },
               ]}
               onChange={setChange}
             />
-            <Segmented
-              label="Interaktivität"
-              value={interactivity}
-              options={[
-                { value: 'wenig', label: 'wenig' },
-                { value: 'viel', label: 'viel' },
-              ]}
-              onChange={setInteractivity}
-            />
-          </div>
-        }
-        preview={
-          <div className="rstr-advice" aria-live="polite">
-            <p className="rstr-advice-kicker">Faustregel</p>
-            <p className="rstr-advice-name">{a.strategy}</p>
-            <p className="rstr-advice-ex">Typisch für: {a.example}</p>
-          </div>
-        }
-        result={<p>{a.reason}</p>}
-      />
-    </Mini>
+          )}
+        </>
+      }
+      result={a.reason}
+    >
+      <div className="rstr-advice" aria-live="polite">
+        <p className="rstr-advice-kicker">Faustregel</p>
+        <p className="rstr-advice-name">{a.strategy}</p>
+        <p className="rstr-advice-ex">Typisch für: {a.example}</p>
+      </div>
+    </MiniPlayground>
   );
 }

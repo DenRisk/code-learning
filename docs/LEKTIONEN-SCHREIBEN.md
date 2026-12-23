@@ -63,12 +63,13 @@ Texte in diesen Feldern sind Mini-Markdown: Absätze, `- ` Listen, `` `code` ``,
 
 Bausteine in `src/components/playground/`:
 
-- `Playground`: Rahmen mit Aufgabe, Reglern, Vorschau, „Vom Browser berechnet“, „Was passiert gerade?“, aktuellem Code, Zurücksetzen und Kopieren.
+- **`MiniPlayground`** (für alle neuen Demos): kompakter Rahmen mit Titel, einem Satz Aufgabe, 1–3 Reglern, Vorschau und einem kurzen Ergebnis. Messwerte, Code und längere Erklärung sind zugeklappt (`details`). Dazu `Facts` (Liste „Name: Wert“), `MiniCode` und `MiniViews` (zwei Ansichten am selben Platz). Muster: `demos/css/RenderTreeDemos.tsx`.
+- `Playground` (älterer, langer Rahmen, nur noch in bestehenden Demos): Aufgabe, Reglern, Vorschau, „Vom Browser berechnet“, „Was passiert gerade?“, aktuellem Code, Zurücksetzen und Kopieren.
 - `Slider`, `Select`, `Segmented`, `Toggle`: native Formularelemente.
 - `LivePreview`: iframe mit `sandbox="allow-same-origin"` ohne `allow-scripts`. Eingegebenes HTML kann kein JavaScript ausführen, keine Formulare abschicken und keine anderen Fenster oder die Hauptseite navigieren. Das iframe selbst darf laut Spezifikation aber navigieren (Klick auf einen Link). Demos mit Links rufen deshalb `preventDefault()` auf Klicks auf `a[href]` auf. Die Seite liest über `onRender(doc)` Werte aus der Vorschau.
 - `CodeView`: Code mit Hervorhebung und Kopieren für Code, der sich live ändert.
 
-Regeln: echtes HTML/CSS statt nachgebauter Bilder. Alles per Tastatur bedienbar. Bewegung nur hinter `prefers-reduced-motion: no-preference`. Auf 375px Breite testen.
+Regeln: Eine Kernaussage pro Demo. Schalter und Ergebnis passen bei 375 px Breite zusammen auf einen Bildschirm: höchstens 640 px hoch, in jedem Zustand. Lieber zwei bis vier kleine Demos direkt an der passenden Textstelle als eine große am Ende. Echtes HTML/CSS statt nachgebauter Bilder. Alles per Tastatur bedienbar. Bewegung nur hinter `prefers-reduced-motion: no-preference`. Auf 375px Breite testen.
 
 ### Wie viel testen?
 
@@ -86,7 +87,7 @@ Dazu einmal Desktop und einmal 375px. Mehr Kombinationen finden kaum zusätzlich
 - Eine nackte URL im Text eines SVG (`<text>`) macht remark-gfm zum Link. axe meldet dann `nested-interactive`. Schreib sie als `{'https://…'}`.
 - Weiche Trennzeichen in JSX als `&shy;` schreiben, nie als unsichtbares Zeichen.
 - Code in Template-Literalen (`<CodeCompare bad={`…`} />`) normal eingerückt schreiben. MDX würde bis zu zwei Leerzeichen pro Zeile entfernen, das Plugin `src/mdx/remark-keep-expression-indent.mjs` stellt sie wieder her. Nicht von Hand ausgleichen.
-- `LivePreview` fügt HTML per `innerHTML` ein: Declarative Shadow DOM funktioniert dort nicht (Beispiel für ein eigenes iframe: `ScopingPlayground`).
+- `LivePreview` fügt HTML per `innerHTML` ein: Declarative Shadow DOM funktioniert dort nicht (Beispiel für ein eigenes iframe: `ScopingDemos`).
 - Links auf Lektionen in TSX-Komponenten mit `import Link from 'next/link'` schreiben, nie als `<a href="/css/…">`. Sonst fehlt auf GitHub Pages der basePath `/code-learning`. (In MDX erledigt das `MdxLink` automatisch.)
 
 ## Fertig heißt

@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Segmented, Toggle } from '@/components/playground/controls';
-import { Playground, type ComputedValue } from '@/components/playground/Playground';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
+import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/speicher-memory-leaks.css';
 
 /*
@@ -220,12 +221,9 @@ const NODE_BATCH = 1000;
 const MAX_KEPT = 10_000;
 
 interface DetachedState {
-  keep: Keep;
   inDoc: number;
-  inDocWhileMounted: number;
   kept: number;
   keptConnected: number;
-  runs: number;
 }
 
 export function DetachedNodesPlayground() {
@@ -233,7 +231,6 @@ export function DetachedNodesPlayground() {
   const [state, setState] = useState<DetachedState | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const kept = useRef<HTMLElement[]>([]);
-  const runs = useRef(0);
 
   useEffect(() => {
     const list = kept.current;
@@ -242,17 +239,11 @@ export function DetachedNodesPlayground() {
     };
   }, []);
 
-  const snapshot = (k: Keep, whileMounted: number): DetachedState => {
-    const host = hostRef.current;
-    return {
-      keep: k,
-      inDoc: host ? host.querySelectorAll('li').length : 0,
-      inDocWhileMounted: whileMounted,
-      kept: kept.current.length,
-      keptConnected: kept.current.filter((n) => n.isConnected).length,
-      runs: runs.current,
-    };
-  };
+  const snapshot = (): DetachedState => ({
+    inDoc: hostRef.current?.querySelectorAll('li').length ?? 0,
+    kept: kept.current.length,
+    keptConnected: kept.current.filter((n) => n.isConnected).length,
+  });
 
   const create = () => {
     const host = hostRef.current;
@@ -264,92 +255,93 @@ export function DetachedNodesPlayground() {
       ul.append(li);
     }
     host.append(ul);
-    const whileMounted = host.querySelectorAll('li').length;
     if (keep === 'array' && kept.current.length < MAX_KEPT) kept.current.push(...(Array.from(ul.children) as HTMLElement[]));
     ul.remove();
-    runs.current++;
-    setState(snapshot(keep, whileMounted));
+    setState(snapshot());
   };
 
   const clearArray = () => {
     kept.current.length = 0;
-    setState(snapshot(keep, state?.inDocWhileMounted ?? 0));
+    setState(snapshot());
   };
 
   const s = state;
-  const computed: ComputedValue[] = s
-    ? [
-        { label: 'li im Dokument', value: fmt(s.inDoc) },
-        { label: 'kept.length', value: fmt(s.kept) },
-      ]
-    : [];
   const max = Math.max(s?.kept ?? 0, NODE_BATCH);
 
   return (
-    <Mini>
-      <Playground
-        title="Entfernt, aber erreichbar?"
-        task={<p>Ein Klick hängt 1000 li ein und entfernt sie sofort. Behält dein Code sie?</p>}
-        onReset={() => {
-          kept.current.length = 0;
-          runs.current = 0;
-          setKeep('array');
-          setState(null);
-        }}
-        controls={
-          <>
-            <Segmented
-              label="Nach dem Entfernen"
-              value={keep}
-              options={[
-                { value: 'array', label: 'In kept behalten' },
-                { value: 'none', label: 'Nichts behalten' },
-              ]}
-              onChange={setKeep}
-            />
-            <div className="sml-row">
-              <button type="button" className="btn btn-primary sml-btn" onClick={create} disabled={keep === 'array' && (s?.kept ?? 0) >= MAX_KEPT}>
-                1000 erzeugen
-              </button>
-              <button type="button" className="btn btn-ghost sml-btn" onClick={clearArray} disabled={!s || s.kept === 0}>
-                kept leeren
-              </button>
-            </div>
-          </>
-        }
-        preview={
-          <div className="sml-box">
-            <div ref={hostRef} className="sml-host" aria-hidden="true" />
-            <div className="sml-bars" role="img" aria-label={s ? `Im Dokument ${s.inDoc}, im Array kept ${s.kept}` : 'Noch nichts erzeugt'}>
-              <span className="sml-bar-label">Dokument</span>
-              <span className="sml-bar-track">
-                <span className="sml-bar sml-bar-doc" style={{ width: `${((s?.inDoc ?? 0) / max) * 100}%` }} />
-              </span>
-              <span className="sml-bar-val">{fmt(s?.inDoc ?? 0)}</span>
-              <span className="sml-bar-label">kept</span>
-              <span className="sml-bar-track">
-                <span className="sml-bar sml-bar-kept" style={{ width: `${((s?.kept ?? 0) / max) * 100}%` }} />
-              </span>
-              <span className="sml-bar-val">{fmt(s?.kept ?? 0)}</span>
-            </div>
+    <MiniPlayground
+      title="Entfernt, aber erreichbar?"
+      task={
+        <>
+          Ein Klick hängt 1000 <code>li</code> ein und entfernt sie sofort. Behält dein Code sie im Array <code>kept</code>?
+        </>
+      }
+      onReset={() => {
+        kept.current.length = 0;
+        setKeep('array');
+        setState(null);
+      }}
+      controls={
+        <>
+          <Segmented
+            label="Nach dem Entfernen"
+            value={keep}
+            options={[
+              { value: 'array', label: 'In kept behalten' },
+              { value: 'none', label: 'Nichts behalten' },
+            ]}
+            onChange={setKeep}
+          />
+          <div className="sml-row">
+            <button type="button" className="btn btn-primary sml-btn" onClick={create} disabled={keep === 'array' && (s?.kept ?? 0) >= MAX_KEPT}>
+              1000 erzeugen
+            </button>
+            <button type="button" className="btn btn-ghost sml-btn" onClick={clearArray} disabled={!s || s.kept === 0}>
+              kept leeren
+            </button>
           </div>
-        }
-        computed={computed}
-        result={
-          !s ? (
-            <p>Noch nichts erzeugt.</p>
-          ) : s.kept > 0 ? (
+        </>
+      }
+      result={
+        !s ? (
+          'Noch nichts erzeugt.'
+        ) : s.kept > 0 ? (
+          <>
+            Kein <code>li</code> steht mehr in der Seite. Trotzdem sind {fmt(s.kept)} über <code>kept</code> erreichbar und bleiben im Speicher.
+          </>
+        ) : (
+          'Kein Verweis bleibt. Der Garbage Collector darf die Knoten freigeben. Wann, entscheidet der Browser.'
+        )
+      }
+      details={[
+        {
+          label: 'Was wird gezählt?',
+          content: (
             <p>
-              {fmt(s.kept)} li sind abgehängt ({fmt(s.keptConnected)} mit <code>isConnected</code> true), aber über <code>kept</code> erreichbar:
-              im Heap Snapshot als <code>Detached</code>.
+              Die Knoten sind echt und stecken in einem versteckten Container. Gezählt wird, was der Code erreicht, nicht der Speicher. Bei{' '}
+              {fmt(s?.keptConnected ?? 0)} von {fmt(s?.kept ?? 0)} Knoten in <code>kept</code> ist <code>isConnected</code> wahr. Im Heap Snapshot heißen
+              solche Knoten <code>Detached</code>.
             </p>
-          ) : (
-            <p>Kein Verweis bleibt. Der Garbage Collector darf die Knoten freigeben, wann, entscheidet die Engine.</p>
-          )
-        }
-        note="Echte Knoten in einem versteckten Container. Keine Heap-Zahlen."
-      />
-    </Mini>
+          ),
+        },
+      ]}
+    >
+      <div className="sml-box">
+        <div ref={hostRef} className="sml-host" aria-hidden="true" />
+        <div className="sml-bars" role="img" aria-label={s ? `Im Dokument ${s.inDoc}, im Array kept ${s.kept}` : 'Noch nichts erzeugt'}>
+          <span className="sml-bar-label">Dokument</span>
+          <span className="sml-bar-track">
+            <span className="sml-bar sml-bar-doc" style={{ width: `${((s?.inDoc ?? 0) / max) * 100}%` }} />
+          </span>
+          <span className="sml-bar-val">{fmt(s?.inDoc ?? 0)}</span>
+          <span className="sml-bar-label">kept</span>
+          <span className="sml-bar-track">
+            <span className="sml-bar sml-bar-kept" style={{ width: `${((s?.kept ?? 0) / max) * 100}%` }} />
+          </span>
+          <span className="sml-bar-val">{fmt(s?.kept ?? 0)}</span>
+        </div>
+      </div>
+    </MiniPlayground>
   );
 }
 

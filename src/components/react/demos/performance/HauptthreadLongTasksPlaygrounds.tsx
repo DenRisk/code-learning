@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Segmented, Toggle } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground, type ComputedValue } from '@/components/playground/Playground';
 import '../../../../styles/demos/hauptthread-long-tasks.css';
 
@@ -266,8 +267,6 @@ interface LoafEntry extends PerformanceEntry {
 interface LoafResult {
   work: Work;
   measured: number;
-  reps: number;
-  jsonKb: number;
   entry: {
     duration: number;
     blockingDuration: number;
@@ -315,7 +314,9 @@ export function LoafInspectorPlayground() {
       if (w === 'json' && !json.current) json.current = makeJson();
       const boxes = Array.from(boxesRef.current?.querySelectorAll<HTMLElement>('.hlt-lbox') ?? []);
       const t0 = performance.now();
-      const reps = w === 'loop' ? runLoop(WORK_MS) : w === 'json' ? parseJson(json.current ?? '[]', WORK_MS) : forceLayout(boxes, WORK_MS);
+      if (w === 'loop') runLoop(WORK_MS);
+      else if (w === 'json') parseJson(json.current ?? '[]', WORK_MS);
+      else forceLayout(boxes, WORK_MS);
       const t1 = performance.now();
       runningRef.current = true;
       setRunning(true);
@@ -328,8 +329,6 @@ export function LoafInspectorPlayground() {
           setRes({
             work: w,
             measured: t1 - t0,
-            reps,
-            jsonKb: json.current ? json.current.length / 1024 : 0,
             entry: hit
               ? {
                   duration: hit.duration,
@@ -366,9 +365,6 @@ export function LoafInspectorPlayground() {
   const fresh = res && res.work === work ? res : null;
   const e = fresh?.entry ?? null;
   const s = e?.script ?? null;
-  const repsLabel = work === 'loop' ? 'Schleifendurchläufe' : work === 'json' ? `JSON.parse-Aufrufe (je ${fmt(fresh?.jsonKb ?? 0)} kB)` : 'erzwungene Layouts';
-
-
   const entryText = e
     ? [
         `duration: ${fmt(e.duration)}`,
@@ -384,71 +380,66 @@ export function LoafInspectorPlayground() {
     : '';
 
   return (
-    <Mini>
-      <Playground
-        title="Was steht im LoAF-Eintrag?"
-        task={<p>Starte eine Arbeit (je etwa {WORK_MS} ms). Unten steht der echte Eintrag, Zeiten in ms.</p>}
-        onReset={() => {
-          setWork('loop');
-          setRes(null);
-        }}
-        controls={
-          <div className="hlt-row">
-            <Segmented
-              label="Arbeit im Klick-Listener"
-              value={work}
-              options={[
-                { value: 'loop', label: 'Schleife' },
-                { value: 'json', label: 'JSON' },
-                { value: 'layout', label: 'Layout' },
-              ]}
-              onChange={setWork}
-            />
-            <button type="button" id="hlt-loaf-run" ref={btnRef} className="btn btn-primary hlt-btn" disabled={running}>
-              {running ? 'Misst …' : 'Starten'}
-            </button>
-          </div>
-        }
-        preview={
-          <div className="hlt-box">
-            <div className="hlt-lboxes" ref={boxesRef} aria-hidden="true">
-              <div className="hlt-lbox" />
-              <div className="hlt-lbox" />
-              <div className="hlt-lbox" />
-            </div>
-            {supported === false ? (
-              <p className="hlt-small">
-                Dein Browser kennt den Eintragstyp <code>long-animation-frame</code> nicht (laut MDN bisher nur Chromium ab 123). Die Messung mit
-                performance.now() unten gilt trotzdem.
-              </p>
-            ) : fresh && !e ? (
-              <p className="hlt-small">Kein LoAF-Eintrag gefunden. Lief der Tab im Hintergrund? Probier es noch einmal.</p>
-            ) : e ? (
-              <pre className="hlt-code" aria-label="Felder des long-animation-frame-Eintrags">
-                {entryText}
-              </pre>
-            ) : (
-              <p className="hlt-small">Noch keine Messung für diese Arbeit. Der Klick blockiert die Seite etwa {WORK_MS} ms.</p>
-            )}
-          </div>
-        }
-        result={
-          e ? (
-            <p>
-              {fmt(fresh!.reps)} {repsLabel} in {fmt(fresh!.measured)} ms.{' '}
-              {fresh!.work === 'layout' && s
-                ? `Davon ${fmt(s.forcedStyleAndLayoutDuration)} ms erzwungenes Style und Layout. Die Long Tasks API zeigt das nicht.`
-                : fresh!.work === 'json'
-                  ? `invoker nennt den Listener, nicht JSON.parse. Die Funktion darin zeigt das Performance-Panel.`
-                  : `Reine Rechnung, kein erzwungenes Layout. invoker nennt den Listener, der blockiert hat.`}
-            </p>
-          ) : (
-            <p>Achte auf blockingDuration, invoker und forcedStyleAndLayoutDuration.</p>
-          )
-        }
-        note="Auf diesem Gerät gemessen."
-      />
-    </Mini>
+    <MiniPlayground
+      title="Was steht im LoAF-Eintrag?"
+      task={`Starte „Schleife“, dann „Layout“. Beide blockieren die Seite etwa ${WORK_MS} ms. Welches Feld ändert sich?`}
+      onReset={() => {
+        setWork('loop');
+        setRes(null);
+      }}
+      controls={
+        <div className="hlt-row">
+          <Segmented
+            label="Arbeit im Klick-Listener"
+            value={work}
+            options={[
+              { value: 'loop', label: 'Schleife' },
+              { value: 'json', label: 'JSON' },
+              { value: 'layout', label: 'Layout' },
+            ]}
+            onChange={setWork}
+          />
+          <button type="button" id="hlt-loaf-run" ref={btnRef} className="btn btn-primary hlt-btn" disabled={running}>
+            {running ? 'Misst …' : 'Starten'}
+          </button>
+        </div>
+      }
+      result={
+        e
+          ? fresh!.work === 'layout' && s
+            ? `${fmt(fresh!.measured)} ms Arbeit, davon ${fmt(s.forcedStyleAndLayoutDuration)} ms erzwungenes Style und Layout. Die Long Tasks API zeigt das nicht.`
+            : fresh!.work === 'json'
+              ? 'invoker nennt den Listener, nicht JSON.parse. Die Funktion darin zeigt das Performance-Panel.'
+              : 'Reine Rechnung, kein erzwungenes Layout. invoker nennt den Listener, der blockiert hat.'
+          : fresh
+            ? `Ohne Eintrag, nur mit performance.now() gestoppt: ${fmt(fresh.measured)} ms Arbeit.`
+            : 'Achte auf blockingDuration, invoker und forcedStyleAndLayoutDuration.'
+      }
+    >
+      <div className="hlt-box">
+        <div className="hlt-lboxes" ref={boxesRef} aria-hidden="true">
+          <div className="hlt-lbox" />
+          <div className="hlt-lbox" />
+          <div className="hlt-lbox" />
+        </div>
+        {supported === false ? (
+          <p className="hlt-small">
+            Dein Browser kennt den Eintragstyp <code>long-animation-frame</code> nicht. Laut MDN gibt es ihn bisher nur in Chromium ab Version 123.
+          </p>
+        ) : fresh && !e ? (
+          <p className="hlt-small">Kein LoAF-Eintrag gefunden. Lief der Tab im Hintergrund? Probier es noch einmal.</p>
+        ) : e ? (
+          <>
+            <pre className="hlt-code" aria-label="Felder des long-animation-frame-Eintrags">
+              {entryText}
+            </pre>
+            <p className="hlt-small">Echter Eintrag von diesem Gerät, Zeiten in ms.</p>
+          </>
+        ) : (
+          <p className="hlt-small">Noch keine Messung für diese Arbeit.</p>
+        )}
+      </div>
+    </MiniPlayground>
   );
 }
 

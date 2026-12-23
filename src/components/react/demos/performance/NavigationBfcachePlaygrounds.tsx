@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { CodeView } from '@/components/playground/CodeView';
 import { Select, Slider } from '@/components/playground/controls';
+import { Facts, MiniCode, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/navigation-bfcache.css';
 
@@ -297,54 +297,55 @@ export function SpeculationRulesPlayground() {
         ? '2 Prerenders (FIFO)'
         : '2 Prefetches, mobil 6 (FIFO)';
 
-  const doesWhat = action === 'prefetch' ? 'holt Chrome nur das Dokument' : 'rendert Chrome die Seite samt JS vorab';
-
   return (
-    <Mini>
-      <Playground
-        title="Regel bauen"
-        task={<p>Nur als Text, nicht eingefügt.</p>}
-        onReset={() => {
-          setKind('document');
-          setAction('prefetch');
-          setEagerness('moderate');
-        }}
-        controls={
-          <div className="nbf-grid">
-            <Select
-              label="Regel"
-              value={kind}
-              options={[
-                { value: 'list', label: 'Liste' },
-                { value: 'document', label: 'Dokument' },
-              ]}
-              onChange={setKind}
-            />
-            <Select
-              label="Aktion"
-              value={action}
-              options={[
-                { value: 'prefetch', label: 'prefetch' },
-                { value: 'prerender', label: 'prerender' },
-              ]}
-              onChange={setAction}
-            />
-            <div className="nbf-span">
-              <Select label="eagerness" value={eagerness} options={EAGERNESS} onChange={setEagerness} />
-            </div>
+    <MiniPlayground
+      title="Regel bauen"
+      task="Die Regel entsteht nur als Text. Diese Seite führt sie nicht aus."
+      onReset={() => {
+        setKind('document');
+        setAction('prefetch');
+        setEagerness('moderate');
+      }}
+      controls={
+        <div className="nbf-grid">
+          <Select
+            label="Regel"
+            value={kind}
+            options={[
+              { value: 'list', label: 'Liste' },
+              { value: 'document', label: 'Dokument' },
+            ]}
+            onChange={setKind}
+          />
+          <Select
+            label="Aktion"
+            value={action}
+            options={[
+              { value: 'prefetch', label: 'prefetch' },
+              { value: 'prerender', label: 'prerender' },
+            ]}
+            onChange={setAction}
+          />
+          <div className="nbf-span">
+            <Select label="eagerness" value={eagerness} options={EAGERNESS} onChange={setEagerness} />
           </div>
-        }
-        preview={<CodeView code={code} lang="text" label="JSON" />}
-        result={
-          <p>
-            <strong>Laut Chrome-Doku</strong> {doesWhat}. Auslöser ({effective}
-            {eagerness === 'default' ? ', Standard' : ''}): {TRIGGER[effective]}. Limit: {limit}. Links im Artikel:{' '}
-            <strong>{links ? `${matches.length} (${distinct} ${distinct === 1 ? 'Seite' : 'Seiten'})` : '…'}</strong>
-.
-          </p>
-        }
+        </div>
+      }
+      result={
+        <>
+          Chrome {action === 'prefetch' ? 'holt nur das Dokument' : 'rendert die Seite samt JS vorab'}. Auslöser
+          {eagerness === 'default' ? ` (Standard: ${effective})` : ''}: {TRIGGER[effective]}.
+        </>
+      }
+      details={[{ label: 'Regel als JSON', content: <MiniCode lang="text" label="JSON" code={code} /> }]}
+    >
+      <Facts
+        items={[
+          { label: 'Limit in Chrome', value: limit },
+          { label: 'Passende Links im Artikel', value: links ? `${matches.length} (${distinct} ${distinct === 1 ? 'Seite' : 'Seiten'})` : '…' },
+        ]}
       />
-    </Mini>
+    </MiniPlayground>
   );
 }
 

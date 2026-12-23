@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Segmented, Select, Slider } from '@/components/playground/controls';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/waterfalls-prioritaeten.css';
 
@@ -86,89 +87,91 @@ export function WaterfallModelPlayground() {
   const pct = (n: number) => `${(n / scale) * 100}%`;
 
   return (
-    <Mini>
-      <Playground
-        title="Was eine Stufe kostet"
-        task={<p>Gerechnet, nicht gemessen.</p>}
-        onReset={() => {
-          setMode('seq');
-          setRtt(100);
-        }}
-        controls={
-          <>
-            <Segmented
-              label="Daten laden"
-              value={mode}
-              options={[
-                { value: 'seq', label: 'await' },
-                { value: 'all', label: 'Promise.all' },
-                { value: 'early', label: 'preload' },
-              ]}
-              onChange={setMode}
-            />
-            <Slider label="RTT" value={rtt} min={20} max={400} step={20} unit=" ms" onChange={setRtt} />
-          </>
-        }
-        preview={
-          <div className="wfp-box">
-            <ol className="wfp-rows" aria-label={`Wasserfall im Modell, Gesamtzeit ${Math.round(t)} Millisekunden`}>
-              {bars.map((b) => (
-                <li key={b.label} className="wfp-row">
-                  <span className="wfp-label">{b.label}</span>
-                  <span className="wfp-track" aria-hidden="true">
-                    {b.wait > 0 && <span className="wfp-wait" style={{ left: pct(b.start), width: pct(b.wait) }} />}
-                    <span
-                      className={b.kind === 'cpu' ? 'wfp-cpu' : 'wfp-dl'}
-                      style={{ left: pct(b.start + b.wait), width: pct(b.work) }}
-                    />
-                    <span className="wfp-total-line" style={{ left: pct(t) }} />
-                  </span>
-                  <span className="wfp-sr">
-                    {b.kind === 'cpu'
-                      ? `läuft von ${Math.round(b.start)} bis ${Math.round(barEnd(b))} ms`
-                      : `startet bei ${Math.round(b.start)} ms, fertig bei ${Math.round(barEnd(b))} ms`}
-                  </span>
-                </li>
-              ))}
-            </ol>
-            <p className="wfp-legend">
-              <span className="wfp-key wfp-key-wait" aria-hidden="true" /> warten{' '}
-              <span className="wfp-key wfp-key-dl" aria-hidden="true" /> laden{' '}
-              <span className="wfp-key wfp-key-cpu" aria-hidden="true" /> JS{' '}
-              <span className="wfp-key wfp-key-end" aria-hidden="true" /> fertig
-            </p>
-          </div>
-        }
-        result={
-          <>
-            <dl className="wfp-stats" aria-label="Im Modell berechnet">
-              <div>
-                <dt>Gesamt</dt>
-                <dd>{fmtMs(t)}</dd>
-              </div>
-              <div>
-                <dt>Stufen</dt>
-                <dd>{LEVELS[mode]}</dd>
-              </div>
-              <div>
-                <dt>gespart</dt>
-                <dd>{fmtMs(saved)}</dd>
-              </div>
-            </dl>
+    <MiniPlayground
+      title="Was eine Stufe kostet"
+      task="Wechsle die Ladeart und zieh die RTT hoch. Gerechnet, nicht gemessen."
+      onReset={() => {
+        setMode('seq');
+        setRtt(100);
+      }}
+      controls={
+        <>
+          <Segmented
+            label="Daten laden"
+            value={mode}
+            options={[
+              { value: 'seq', label: 'await' },
+              { value: 'all', label: 'Promise.all' },
+              { value: 'early', label: 'preload' },
+            ]}
+            onChange={setMode}
+          />
+          <Slider label="RTT" value={rtt} min={20} max={400} step={20} unit=" ms" onChange={setRtt} />
+        </>
+      }
+      result={
+        <>
+          <dl className="wfp-stats" aria-label="Im Modell berechnet">
+            <div>
+              <dt>Gesamt</dt>
+              <dd>{fmtMs(t)}</dd>
+            </div>
+            <div>
+              <dt>Stufen</dt>
+              <dd>{LEVELS[mode]}</dd>
+            </div>
+            <div>
+              <dt>gespart</dt>
+              <dd>{fmtMs(saved)}</dd>
+            </div>
+          </dl>
+          <p>
+            {mode === 'seq' && 'Jedes await wartet auf das vorige.'}
+            {mode === 'all' && 'Beide Datendateien laden zugleich. Das spart eine Stufe.'}
+            {mode === 'early' && 'Die Daten laden schon neben app.js. Das spart zwei Stufen.'}
+          </p>
+        </>
+      }
+      details={[
+        {
+          label: 'So rechnet das Modell',
+          content: (
             <p>
-              {mode === 'seq' && 'Jedes await wartet auf das vorige.'}
-              {mode === 'all' && 'Daten zugleich: eine Stufe weniger.'}
-              {mode === 'early' && 'Die Daten laden schon neben app.js.'}
+              Die Verbindung steht schon. Jeder Request kostet 1 RTT plus Download, beliebig viele laufen parallel. JavaScript braucht {EXEC} ms.
             </p>
-          </>
-        }
-        note={
-          <>
-            Vereinfachtes Modell: Verbindung steht, je Request 1 RTT plus Download, alles parallel, JS {EXEC} ms.
-          </>
-        }
-      />
-    </Mini>
+          ),
+        },
+      ]}
+    >
+      <div className="wfp-box">
+        <ol className="wfp-rows" aria-label={`Wasserfall im Modell, Gesamtzeit ${Math.round(t)} Millisekunden`}>
+          {bars.map((b) => (
+            <li key={b.label} className="wfp-row">
+              <span className="wfp-label">{b.label}</span>
+              <span className="wfp-track" aria-hidden="true">
+                {b.wait > 0 && <span className="wfp-wait" style={{ left: pct(b.start), width: pct(b.wait) }} />}
+                <span
+                  className={b.kind === 'cpu' ? 'wfp-cpu' : 'wfp-dl'}
+                  style={{ left: pct(b.start + b.wait), width: pct(b.work) }}
+                />
+                <span className="wfp-total-line" style={{ left: pct(t) }} />
+              </span>
+              <span className="wfp-sr">
+                {b.kind === 'cpu'
+                  ? `läuft von ${Math.round(b.start)} bis ${Math.round(barEnd(b))} ms`
+                  : `startet bei ${Math.round(b.start)} ms, fertig bei ${Math.round(barEnd(b))} ms`}
+              </span>
+            </li>
+          ))}
+        </ol>
+        <p className="wfp-legend">
+          <span className="wfp-key wfp-key-wait" aria-hidden="true" /> warten{' '}
+          <span className="wfp-key wfp-key-dl" aria-hidden="true" /> laden{' '}
+          <span className="wfp-key wfp-key-cpu" aria-hidden="true" /> JS{' '}
+          <span className="wfp-key wfp-key-end" aria-hidden="true" /> fertig
+        </p>
+      </div>
+    </MiniPlayground>
   );
 }
 
@@ -379,6 +382,9 @@ interface PrioRow {
   high: Level | null;
   low: Level | null;
   note?: string;
+  /** Ersetzt note bei fetchpriority high oder low */
+  noteHigh?: string;
+  noteLow?: string;
 }
 
 // Quelle: web.dev, „Optimize resource loading with the Fetch Priority API“ (beide Tabellen). Nur Chromium.
@@ -407,7 +413,7 @@ const ROWS: PrioRow[] = [
     auto: 4,
     high: 1,
     low: 4,
-    note: 'Der Preload Scanner lädt sie nicht, auch mit high kommt sie sehr spät.',
+    note: 'Der Preload Scanner lädt sie nicht. Auch mit high kommt sie sehr spät.',
   },
   { id: 'font', label: 'Font aus CSS', code: '@font-face { src: url(brand.woff2); }', auto: 0, high: null, low: null },
   {
@@ -449,7 +455,9 @@ const ROWS: PrioRow[] = [
     auto: 1,
     high: 1,
     low: 3,
-    note: 'Startet Low, beim Layout High.',
+    note: 'Das Bild startet mit Low und wird beim Layout High.',
+    noteHigh: 'Das Bild startet sofort mit High, nicht erst beim Layout.',
+    noteLow: '',
   },
   {
     id: 'img-big',
@@ -458,7 +466,7 @@ const ROWS: PrioRow[] = [
     auto: 2,
     high: 1,
     low: 3,
-    note: 'Groß: über 10.000 px². Seit Chrome 117.',
+    note: 'Groß heißt über 10.000 px², ab Chrome 117.',
   },
   { id: 'img', label: 'anderes Bild', code: '<img src="footer.jpg" alt="…">', auto: 3, high: 1, low: 3 },
   { id: 'fetch', label: 'fetch()', code: "fetch('/api/products')", auto: 1, high: 1, low: 3 },
@@ -480,87 +488,88 @@ export function PriorityLookupPlayground() {
   const noEffect = fp !== 'auto' && effective === null;
   const canAttr = !['doc', 'font'].includes(row.id);
   const diff = level - row.auto;
+  const attr = canAttr ? fp : 'auto';
+  const note = attr === 'high' ? (row.noteHigh ?? row.note) : attr === 'low' ? (row.noteLow ?? row.note) : row.note;
+  const steps = Math.abs(diff) === 1 ? '1 Stufe' : `${Math.abs(diff)} Stufen`;
 
   return (
-    <Mini>
-      <Playground
-        title="Welche Priorität?"
-        task={
-          <p>Nachgeschlagen, nicht gemessen.</p>
-        }
-        onReset={() => {
-          setId('img');
-          setFp('auto');
-        }}
-        controls={
-          <>
-            <Select
-              label="Datei"
-              value={id}
-              options={ROWS.map((r) => ({ value: r.id, label: r.label }))}
-              onChange={(v) => {
-                setId(v);
-                if (['doc', 'font'].includes(v)) setFp('auto');
-              }}
-            />
-            <Segmented
-              label="fetchpriority"
-              value={canAttr ? fp : 'auto'}
-              options={[
-                { value: 'auto', label: 'auto' },
-                { value: 'high', label: 'high' },
-                { value: 'low', label: 'low' },
-              ]}
-              onChange={(v) => setFp(canAttr ? v : 'auto')}
-            />
-          </>
-        }
-        preview={
-          <div className="wfp-box">
-            <pre className="wfp-code">{fpAttr(row, canAttr ? fp : 'auto')}</pre>
-            <ol className="wfp-scale" aria-label="Prioritätsstufen in der Priority-Spalte der DevTools">
-              {LEVEL_NAMES.map((name, i) => (
-                <li
-                  key={name}
-                  className="wfp-step"
-                  data-on={i === level ? '' : undefined}
-                  data-was={diff !== 0 && i === row.auto ? '' : undefined}
-                  aria-current={i === level ? 'true' : undefined}
-                >
-                  {name}
-                  {diff !== 0 && i === row.auto && <span className="wfp-sr"> (ohne fetchpriority)</span>}
-                </li>
-              ))}
-            </ol>
-          </div>
-        }
-        result={
-          <>
+    <MiniPlayground
+      title="Welche Priorität?"
+      task="Wähl eine Datei und ändere dann fetchpriority. Nachgeschlagen, nicht gemessen."
+      onReset={() => {
+        setId('img');
+        setFp('auto');
+      }}
+      controls={
+        <>
+          <Select
+            label="Datei"
+            value={id}
+            options={ROWS.map((r) => ({ value: r.id, label: r.label }))}
+            onChange={(v) => {
+              setId(v);
+              if (['doc', 'font'].includes(v)) setFp('auto');
+            }}
+          />
+          <Segmented
+            label="fetchpriority"
+            value={attr}
+            options={[
+              { value: 'auto', label: 'auto' },
+              { value: 'high', label: 'high' },
+              { value: 'low', label: 'low' },
+            ]}
+            onChange={(v) => setFp(canAttr ? v : 'auto')}
+          />
+        </>
+      }
+      result={
+        <>
+          <strong className="wfp-strong">{LEVEL_NAMES[level]}</strong>
+          {diff !== 0 && ` statt ${LEVEL_NAMES[row.auto]}`}.{' '}
+          {!canAttr
+            ? 'Für diese Datei gibt es kein Element mit fetchpriority.'
+            : noEffect
+              ? 'Für diese Datei nennt web.dev keine Wirkung von fetchpriority.'
+              : diff < 0
+                ? `fetchpriority="high" hebt die Datei um ${steps}.`
+                : diff > 0
+                  ? `fetchpriority="low" senkt die Datei um ${steps}.`
+                  : fp === 'auto'
+                    ? 'Das ist die Standardpriorität.'
+                    : `fetchpriority="${fp}" ändert die Stufe nicht.`}{' '}
+          {note}
+        </>
+      }
+      details={[
+        {
+          label: 'So liest du das',
+          content: (
             <p>
-              <strong className="wfp-strong">{LEVEL_NAMES[level]}</strong>
-              {diff !== 0 && ` statt ${LEVEL_NAMES[row.auto]}`}.{' '}
-              {!canAttr
-                ? 'Hier gibt es kein Element für fetchpriority.'
-                : noEffect
-                  ? 'web.dev nennt hier keine Wirkung von fetchpriority.'
-                  : diff < 0
-                    ? `fetchpriority="high" hebt sie um ${-diff} Stufe${diff === -1 ? '' : 'n'}.`
-                    : diff > 0
-                      ? `fetchpriority="low" senkt sie um ${diff} Stufe${diff === 1 ? '' : 'n'}.`
-                      : fp === 'auto'
-                        ? 'Das ist die Standardpriorität.'
-                        : `Laut web.dev ändert fetchpriority="${fp}" hier nichts.`}{' '}
-              {row.note}
+              Gefüllt ist die Stufe aus der Spalte Priority in den DevTools. Gestrichelt ist die Stufe ohne <code>fetchpriority</code>. Die Werte stammen
+              von web.dev und gelten nur für Chromium.
             </p>
-          </>
-        }
-        note={
-          <>
-            So liest du das: gefüllt = Priority-Spalte, gestrichelt = ohne fetchpriority. Quelle: web.dev, nur
-            Chromium.
-          </>
-        }
-      />
-    </Mini>
+          ),
+        },
+      ]}
+    >
+      <div className="wfp-box">
+        <pre className="wfp-code">{fpAttr(row, attr)}</pre>
+        <ol className="wfp-scale" aria-label="Prioritätsstufen in der Priority-Spalte der DevTools">
+          {LEVEL_NAMES.map((name, i) => (
+            <li
+              key={name}
+              className="wfp-step"
+              data-on={i === level ? '' : undefined}
+              data-was={diff !== 0 && i === row.auto ? '' : undefined}
+              aria-current={i === level ? 'true' : undefined}
+            >
+              {name}
+              {diff !== 0 && i === row.auto && <span className="wfp-sr"> (ohne fetchpriority)</span>}
+            </li>
+          ))}
+        </ol>
+      </div>
+    </MiniPlayground>
   );
 }

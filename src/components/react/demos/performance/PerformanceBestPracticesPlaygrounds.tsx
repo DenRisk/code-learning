@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Select, Toggle } from '@/components/playground/controls';
+import { MiniCode, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/performance-best-practices.css';
 
@@ -13,8 +14,8 @@ import '../../../../styles/demos/performance-best-practices.css';
  * Alles fester Inhalt. Die Zahlen sind Rechnungen mit Beispielwerten, keine Messung.
  */
 
-function Mini({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <div className={`pbp-mini ${className}`}>{children}</div>;
+function Mini({ children }: { children: ReactNode }) {
+  return <div className="pbp-mini">{children}</div>;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -384,44 +385,45 @@ export function BeforeAfterPlayground() {
   };
 
   return (
-    <Mini className="pbp-ba">
-      <Playground
-        title="Vorher und nachher"
-        task={<p>Beispiel wählen, „besser“ einschalten, Zahl vergleichen.</p>}
-        onReset={reset}
-        controls={
-          <>
-            <Select label="Beispiel" value={id} options={CASES} onChange={setId} />
-            <Toggle label="besser" checked={better} onChange={setBetter} />
-          </>
-        }
-        previewLabel="Ergebnis"
-        preview={
-          <div className="pbp-stage">
-            {id === 'requests' && <RequestsVisual better={better} />}
-            {id === 'longtask' && <LongTaskVisual better={better} />}
-            {id === 'cache' && <CacheVisual better={better} />}
-            {id === 'image' && <ImageVisual better={better} />}
-            <div aria-live="polite" className="pbp-out">
-              <p className="pbp-value" data-better={better ? '' : undefined}>
-                <span>{valueLabel[id]}:</span> <strong>{value}</strong>
-              </p>
-              <p className="pbp-explain">
-                {explain} <Link href={href}>{link}</Link>
-              </p>
-            </div>
-          </div>
-        }
-        aside={
-          <div className="pbp-code">
-            <span className="pbp-code-label">{better ? 'Nachher' : 'Vorher'}</span>
-            <pre tabIndex={0} aria-label={`Code ${better ? 'nachher' : 'vorher'}`}>
-              <code>{CODE[id][better ? 1 : 0]}</code>
-            </pre>
-          </div>
-        }
-        note="Rechnung mit Beispielwerten im vereinfachten Modell, keine Messung."
-      />
-    </Mini>
+    <MiniPlayground
+      title="Vorher und nachher"
+      task="Wähl ein Beispiel und schalte die bessere Fassung ein. Gerechnet mit Beispielwerten, nicht gemessen."
+      onReset={reset}
+      controls={
+        <>
+          <Select label="Beispiel" value={id} options={CASES} onChange={setId} />
+          <Toggle label="bessere Fassung" checked={better} onChange={setBetter} />
+        </>
+      }
+      result={
+        <>
+          {explain}{' '}
+          <Link className="pbp-link" href={href}>
+            {link}
+          </Link>
+        </>
+      }
+      details={[
+        {
+          label: 'Code',
+          content: (
+            <>
+              <MiniCode lang={id === 'image' ? 'html' : 'text'} label="Vorher" code={CODE[id][0]} />
+              <MiniCode lang={id === 'image' ? 'html' : 'text'} label="Nachher" code={CODE[id][1]} />
+            </>
+          ),
+        },
+      ]}
+    >
+      <div className="pbp-stage">
+        {id === 'requests' && <RequestsVisual better={better} />}
+        {id === 'longtask' && <LongTaskVisual better={better} />}
+        {id === 'cache' && <CacheVisual better={better} />}
+        {id === 'image' && <ImageVisual better={better} />}
+        <p className="pbp-value" data-better={better ? '' : undefined}>
+          <span>{valueLabel[id]}:</span> <strong>{value}</strong>
+        </p>
+      </div>
+    </MiniPlayground>
   );
 }
