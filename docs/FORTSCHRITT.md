@@ -3,7 +3,7 @@
 Arbeitsstand für die Erweiterung „HTML- und CSS-Kurse“. Wird nach jedem Arbeitsschritt aktualisiert, damit eine neue Session nahtlos weitermachen kann.
 Welche Lektionen fertig sind, zeigt immer aktuell: `npm run status`.
 
-Letzte Aktualisierung: 10. Dezember 2026
+Letzte Aktualisierung: 23. Dezember 2026
 
 ## Stand
 
@@ -158,6 +158,15 @@ Runden 18–20 (HTML, 23.12.2026): 15 Lektionen mit 1.770–2.190 Wörtern, je 1
 
 - **W3C-Validator offline (Stand 23.12.2026):** `validator.w3.org` ist nach einem Einbruch über den Nu Html Checker abgeschaltet. `html/valides-html` hat dazu einen datierten Hinweis: entfernen, sobald der Dienst zurück ist. `html/content-modelle` und `html/html-best-practices` verweisen ebenfalls auf den Dienst.
 - `accessibility/slider-datum`: `progress` und `meter` zeigten wegen des Basis-Stylesheets graue Balken ohne Animation, behoben mit `all: revert`.
+
+### Sprachliche Überarbeitung älterer Lektionen (23. Dezember 2026)
+
+Viele ältere Lektionen klangen wie eine Spezifikation (viele „laut …“-Verweise, große Tabellen, Definitionen zuerst). Vorbild ist `css/render-tree`. Überarbeitet wurden die 43 auffälligsten Lektionen: 17 HTML, 19 CSS (mit `render-tree`) und 7 Performance.
+
+- **Muster:** Einstieg mit einem Problem samt Code, dann „Nach dieser Lektion kannst du“, Begriffe vor der ersten Verwendung erklären, Normen und Quellen nur in `sources`, Randwissen in `<Deeper>`, Codezeilen möglichst höchstens 40 Zeichen.
+- **Unverändert:** Titel, Quellen, Demos, Grafiken, Interviewfragen und Quizfragen (Ausnahme: sachlich falsche Stellen).
+- **Prüfung:** Jede Lektion hat ein zweiter Agent gegen die alte Fassung gelesen und Beispiele in Chromium 153 nachgemessen. Dabei wurden auch Fehler der alten Fassungen behoben, z.B. Popover-Position (`anchor-positioning`), stehender Farbverlauf (`at-property`), React-Dialog im Strict Mode (`dialog`), `contain: content size` (`containment`), Video als LCP-Element (`bildformate`).
+- **Offen:** 117 von 152 Lektionen in CSS, HTML und Performance haben am Handy (375 px) mindestens eine Demo über 640 px Höhe. Das Kürzen ist ein eigener Schritt.
 
 ### Arbeitsweise mit Subagents
 

@@ -51,7 +51,7 @@ const BEZ_PRESETS: { value: string; label: string; bez?: Bez }[] = [
   { value: 'ease-in', label: 'wie ease-in', bez: KEYWORD_BEZ['ease-in'] },
   { value: 'ease-out', label: 'wie ease-out', bez: KEYWORD_BEZ['ease-out'] },
   { value: 'ease-in-out', label: 'wie ease-in-out', bez: KEYWORD_BEZ['ease-in-out'] },
-  { value: 'over', label: 'Überschwingen (y2 > 1)', bez: [0.34, 1.56, 0.64, 1] },
+  { value: 'over', label: 'Überschwingen (y1 > 1)', bez: [0.34, 1.56, 0.64, 1] },
   { value: 'back', label: 'Ausholen (y1 < 0)', bez: [0.36, -0.6, 0.6, 1] },
   { value: 'custom', label: 'Eigene Werte' },
 ];
