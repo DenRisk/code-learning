@@ -8,7 +8,7 @@ import '../../../../styles/demos/css-abschlusstest.css';
 /*
  * Lektion „Abschließender Wissenstest“ (css/css-abschlusstest).
  *
- * 44 Fragen über alle CSS-Lektionen, gruppiert nach den Kategorien des Kursplans.
+ * 75 Fragen, mindestens eine je CSS-Lektion mit eigenem Thema, gruppiert nach den Kategorien des Kursplans.
  * Hier stehen Fragen und Messung, die Bedienung liefert components/react/FinalTest.tsx.
  * Keine Punkte außer einem schlichten „x von y“, kein Timer, nichts wird gespeichert.
  *
@@ -88,6 +88,23 @@ const css = (code: string, label?: string): CodeBlock => ({ lang: 'css', code, l
 const html = (code: string, label?: string): CodeBlock => ({ lang: 'html', code, label });
 
 const sameSet = (a: number[], b: number[]) => a.length === b.length && a.every((x) => b.includes(x));
+
+/** Index des ersten Werts, der zur Messung passt */
+const pick = (n: number, values: number[]) => {
+  const i = values.findIndex((v) => near(n, v));
+  return i >= 0 ? [i] : null;
+};
+
+/** Frage, deren angezeigter Code zugleich gemessen wird. Als Liste, damit sie sich in QUESTIONS einfügen lässt. */
+const measured = ({
+  css: cssCode,
+  html: htmlCode,
+  run,
+  kind = 'Vorhersage',
+  ...q
+}: Omit<Question, 'kind' | 'code' | 'measure'> & { kind?: FinalKind; css: string; html: string; run: Measure['run'] }): Question[] => [
+  { ...q, kind, code: [css(cssCode), html(htmlCode)], measure: { css: cssCode, html: htmlCode, run } },
+];
 
 /* ------------------------------------------------------------------ Code der Fragen */
 
@@ -1695,6 +1712,787 @@ const QUESTIONS: Question[] = [
     ),
     lessons: ['css-interviewfragen'],
   },
+  /* ---------------------------------------------------------------- Runde 2: Lektionen, die beim ersten Test noch fehlten */
+  ...measured({
+    id: 'wrap-zeilenhoehe',
+    area: 'flexbox',
+    q: <>Wie weit liegt die Oberkante von Item 2 unter der von Item 1?</>,
+    css: `.row {
+  display: flex; flex-wrap: wrap;
+  width: 200px; height: 200px;
+}
+.item { width: 150px; height: 40px; }`,
+    html: `<div class="row">
+  <div class="item one">1</div>
+  <div class="item two">2</div>
+</div>`,
+    options: ['40px', '80px', '100px', '160px'],
+    columns: true,
+    answer: [2],
+    why: (
+      <p>
+        Beide Items passen nicht nebeneinander, es gibt zwei Zeilen. <C>align-content</C> steht auf <C>normal</C> und wirkt
+        wie <C>stretch</C>: Die freien 120px gehen je zur Hälfte an die Zeilen. Jede ist 40 + 60 = 100px hoch. Mit{' '}
+        <C>align-content: flex-start</C> wären es 40px.
+      </p>
+    ),
+    lessons: ['flex-wrap'],
+    run: (doc) => {
+      const d = box(doc, '.two').top - box(doc, '.one').top;
+      return { text: `Abstand der Oberkanten: ${px(d)}`, result: pick(d, [40, 80, 100, 160]) };
+    },
+  }),
+  ...measured({
+    id: 'auto-margin-vor-justify',
+    area: 'flexbox',
+    q: <>Wo steht das Logo?</>,
+    css: `.bar {
+  display: flex; width: 400px;
+  justify-content: center;
+}
+.login { margin-inline-start: auto; }`,
+    html: `<div class="bar">
+  <b class="logo">Logo</b>
+  <span>Menü</span>
+  <span class="login">Login</span>
+</div>`,
+    options: ['Ganz links', 'Mit den anderen in der Mitte', <>Direkt neben <C>.login</C> ganz rechts</>],
+    answer: [0],
+    why: (
+      <p>
+        Eine <C>auto</C>-Margin nimmt den ganzen freien Platz, bevor <C>justify-content</C> an der Reihe ist. Danach ist nichts
+        mehr zu verteilen: Logo und Menü stehen links, Login steht rechts.
+      </p>
+    ),
+    lessons: ['flexbox-aufgaben'],
+    run: (doc) => {
+      const d = box(doc, '.logo').left - box(doc, '.bar').left;
+      return { text: `Das Logo beginnt ${px(d)} neben dem linken Rand`, result: near(d, 0, 1) ? [0] : d < 250 ? [1] : [2] };
+    },
+  }),
+  ...measured({
+    id: 'grid-area-reihenfolge',
+    area: 'grid',
+    q: <>Wie breit ist <C>.item</C>?</>,
+    css: `.grid {
+  display: grid;
+  grid-template-columns: repeat(4, 50px);
+}
+.item { grid-area: 1 / 2 / 3 / 4; }`,
+    html: `<div class="grid">
+  <div class="item">Item</div>
+</div>`,
+    options: ['50px', '100px', '150px', '200px'],
+    columns: true,
+    answer: [1],
+    why: (
+      <p>
+        Die Reihenfolge ist Zeile Anfang, Spalte Anfang, Zeile Ende, Spalte Ende. Das Item reicht also von Spaltenlinie 2 bis
+        4, das sind zwei Spalten. Wer zuerst beide Zeilenlinien liest, kommt auf Spalte 3 bis 4 und 50px.
+      </p>
+    ),
+    lessons: ['grid-linien-bereiche'],
+    run: (doc) => {
+      const w = box(doc, '.item').width;
+      return { text: `getBoundingClientRect().width: ${px(w)}`, result: pick(w, [50, 100, 150, 200]) };
+    },
+  }),
+  ...measured({
+    id: 'feste-zeile-zuerst',
+    area: 'grid',
+    q: <>In welcher Spalte steht A?</>,
+    css: `.grid {
+  display: grid;
+  grid-template-columns: repeat(3, 60px);
+}
+.b { grid-row: 1; }`,
+    html: `<div class="grid">
+  <div class="a">A</div>
+  <div class="b">B</div>
+</div>`,
+    options: ['Spalte 1, denn A kommt im HTML zuerst', 'Spalte 2', 'Spalte 1, aber in Zeile 2'],
+    answer: [1],
+    why: (
+      <p>
+        Items mit fester Zeile platziert der Browser vor allen anderen. B bekommt die erste freie Zelle in Zeile 1, A rückt
+        dahinter. Tab-Taste und Screenreader folgen trotzdem dem HTML: erst A, dann B.
+      </p>
+    ),
+    lessons: ['grid-auto-flow-ausrichtung'],
+    run: (doc) => {
+      const a = box(doc, '.a');
+      const g = box(doc, '.grid');
+      const col = Math.round((a.left - g.left) / 60) + 1;
+      const firstRow = near(a.top, g.top, 1);
+      return { text: `A steht in Spalte ${col}, ${firstRow ? 'Zeile 1' : 'nicht in Zeile 1'}`, result: col === 2 ? [1] : col === 1 ? [firstRow ? 0 : 2] : null };
+    },
+  }),
+  ...measured({
+    id: 'subgrid-ohne-spanne',
+    area: 'grid',
+    kind: 'Fehlersuche',
+    q: <>Titel und Text liegen übereinander. Was fehlt?</>,
+    css: `.list { display: grid; }
+.card {
+  display: grid;
+  grid-template-rows: subgrid;
+}`,
+    html: `<div class="list">
+  <div class="card">
+    <b class="title">Titel</b>
+    <span class="text">Text</span>
+  </div>
+</div>`,
+    options: [<><C>gap</C> an der Liste</>, <><C>align-self: stretch</C> an der Karte</>, <><C>grid-row: span 2</C> an der Karte</>],
+    answer: [2],
+    why: (
+      <p>
+        Ein Subgrid übernimmt genau die Spuren, die es überspannt. Ohne Spanne ist das eine einzige. Eigene Zeilen legt es in
+        dieser Achse nicht an, also teilen sich beide Kinder dieselbe Spur. <C>grid-row: span 2</C> gibt jedem eine.
+      </p>
+    ),
+    lessons: ['subgrid'],
+    run: (doc) => {
+      const d = box(doc, '.text').top - box(doc, '.title').top;
+      return { text: `Abstand der Oberkanten von Titel und Text: ${px(d)}`, result: near(d, 0, 1) ? [2] : null };
+    },
+  }),
+  ...measured({
+    id: 'minmax-mit-min',
+    area: 'grid',
+    q: <>Wie breit ist die Karte?</>,
+    css: `.grid {
+  display: grid; width: 200px;
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(min(100%, 300px), 1fr)
+  );
+}`,
+    html: `<div class="grid">
+  <div class="card">Karte</div>
+</div>`,
+    options: ['300px', '100px', '200px', '0px'],
+    columns: true,
+    answer: [2],
+    why: (
+      <p>
+        <C>min(100%, 300px)</C> nimmt den kleineren Wert, hier 100 % von 200px. Die Karte passt also genau. Mit{' '}
+        <C>minmax(300px, 1fr)</C> wäre sie 300px breit und liefe aus dem Grid heraus.
+      </p>
+    ),
+    lessons: ['grid-aufgaben'],
+    run: (doc) => {
+      const w = box(doc, '.card').width;
+      return { text: `getBoundingClientRect().width: ${px(w)}`, result: pick(w, [300, 100, 200, 0]) };
+    },
+  }),
+  ...measured({
+    id: 'clamp-min-gewinnt',
+    area: 'responsive',
+    q: <>Wie breit ist <C>.box</C>? Achte auf die Reihenfolge der Werte.</>,
+    css: `.wrap { width: 500px; }
+.box { width: clamp(300px, 50%, 200px); }`,
+    html: `<div class="wrap">
+  <div class="box">Box</div>
+</div>`,
+    options: ['200px', '250px', '300px', '500px'],
+    columns: true,
+    answer: [2],
+    why: (
+      <p>
+        <C>clamp(MIN, VAL, MAX)</C> rechnet <C>max(MIN, min(VAL, MAX))</C>. Erst <C>min(250px, 200px)</C> = 200px, dann{' '}
+        <C>max(300px, 200px)</C> = 300px. Ist das Minimum größer als das Maximum, gewinnt das Minimum.
+      </p>
+    ),
+    lessons: ['fluide-layouts'],
+    run: (doc) => {
+      const w = box(doc, '.box').width;
+      return { text: `getBoundingClientRect().width: ${px(w)}`, result: pick(w, [200, 250, 300, 500]) };
+    },
+  }),
+  ...measured({
+    id: 'svh-lvh-gleich',
+    area: 'responsive',
+    kind: 'Richtig oder falsch',
+    q: <>Ohne ein- und ausfahrende Browser-Leisten, z.B. am Desktop, sind diese drei Boxen gleich hoch.</>,
+    css: `.a { height: 50svh; }
+.b { height: 50lvh; }
+.c { height: 50dvh; }`,
+    html: `<div class="a">A</div>
+<div class="b">B</div>
+<div class="c">C</div>`,
+    options: ['Richtig', 'Falsch'],
+    answer: [0],
+    why: (
+      <p>
+        Richtig. Die drei Einheiten unterscheiden sich nur dort, wo Leisten beim Scrollen verschwinden, also auf dem Handy. Am
+        Desktop und in einem iframe sind der kleine, der große und der dynamische Viewport gleich. Teste deshalb auf einem
+        echten Gerät.
+      </p>
+    ),
+    lessons: ['viewport-einheiten'],
+    run: (doc) => {
+      const h = ['.a', '.b', '.c'].map((s) => box(doc, s).height);
+      return { text: `Höhen im iframe: ${h.map(px).join(', ')}`, result: near(h[0], h[1]) && near(h[1], h[2]) ? [0] : [1] };
+    },
+  }),
+  ...measured({
+    id: 'logisch-und-physisch',
+    area: 'responsive',
+    q: <>Der Text läuft von links nach rechts. Wie groß ist der linke Außenabstand?</>,
+    css: `.box {
+  margin-inline-start: 40px;
+  margin-left: 10px;
+}`,
+    html: `<div class="box">Box</div>`,
+    options: ['50px', '40px', '10px', '0px'],
+    columns: true,
+    answer: [2],
+    why: (
+      <p>
+        Bei Text von links nach rechts meinen beide dieselbe Seite. Die Abstände addieren sich nicht, sie konkurrieren in der
+        Kaskade. Die spätere Zeile gewinnt: 10px. Misch darum beide Schreibweisen nicht an einem Element.
+      </p>
+    ),
+    lessons: ['logical-properties'],
+    run: (doc) => {
+      const m = parseFloat(cs(doc, '.box').marginLeft);
+      return { text: `getComputedStyle: margin-left ${px(m)}`, result: pick(m, [50, 40, 10, 0]) };
+    },
+  }),
+  ...measured({
+    id: 'naechster-container',
+    area: 'responsive',
+    q: <>Welche Farbe hat der Text?</>,
+    css: `.page, .card { container-type: inline-size; }
+.page { width: 600px; }
+.card { width: 300px; }
+.text { color: red; }
+@container (width >= 500px) {
+  .text { color: green; }
+}`,
+    html: `<div class="page"><div class="card">
+  <p class="text">Text</p>
+</div></div>`,
+    options: ['Grün, die Seite ist 600px breit.', 'Rot, es zählt der nächste Container.', 'Grün, wenn das Fenster mindestens 500px breit ist.'],
+    answer: [1],
+    why: (
+      <p>
+        Ohne Namen fragt <C>@container</C> den nächsten passenden Container, hier die Karte mit 300px. Willst du die Seite
+        fragen, gib ihr einen Namen: <C>container: page / inline-size</C> und <C>@container page (width &gt;= 500px)</C>.
+      </p>
+    ),
+    lessons: ['responsive-komponenten'],
+    run: (doc) => {
+      const c = cs(doc, '.text').color;
+      return { text: `getComputedStyle: color ${colorText(c)}`, result: c === 'rgb(255, 0, 0)' ? [1] : c === 'rgb(0, 128, 0)' ? [0] : null };
+    },
+  }),
+  ...measured({
+    id: 'bolder',
+    area: 'gestaltung',
+    q: <>Welches <C>font-weight</C> hat das <C>b</C>?</>,
+    css: `.box { font-weight: 700; }
+.box b { font-weight: bolder; }`,
+    html: `<p class="box">Heute <b>neu</b></p>`,
+    options: ['700', '800', '900', '1000'],
+    columns: true,
+    answer: [2],
+    why: (
+      <p>
+        <C>bolder</C> geht vom geerbten Gewicht aus und folgt einer festen Tabelle: Aus 400 wird 700, aus 700 wird 900. Ob du
+        einen Unterschied siehst, hängt davon ab, ob die Schrift einen so fetten Schnitt hat.
+      </p>
+    ),
+    lessons: ['schrift'],
+    run: (doc) => {
+      const w = Number(cs(doc, 'b').fontWeight);
+      return { text: `getComputedStyle: font-weight ${w}`, result: pick(w, [700, 800, 900, 1000]) };
+    },
+  }),
+  ...measured({
+    id: 'text-wrap-nowrap',
+    area: 'gestaltung',
+    q: <>Bricht der Text um?</>,
+    css: `.text {
+  width: 100px;
+  white-space: nowrap;
+  text-wrap: balance;
+}`,
+    html: `<p class="text">Ein etwas längerer Titel</p>`,
+    options: [
+      <>Nein, <C>nowrap</C> verbietet jeden Umbruch.</>,
+      <>Ja, <C>text-wrap</C> erlaubt den Umbruch wieder.</>,
+      <>Nein, die beiden Zeilen heben sich auf.</>,
+    ],
+    answer: [1],
+    why: (
+      <p>
+        <C>text-wrap</C> ist eine Kurzschreibweise und setzt auch <C>text-wrap-mode</C>, hier auf <C>wrap</C>. Genau diesen Wert
+        hatte <C>white-space: nowrap</C> davor geändert. Die spätere Zeile gewinnt. Steht <C>white-space</C> danach, bricht
+        nichts um.
+      </p>
+    ),
+    lessons: ['text-gestalten'],
+    run: (doc) => {
+      const lines = Math.round(box(doc, '.text').height / 24);
+      return { text: `Der Absatz hat ${lines} ${lines === 1 ? 'Zeile' : 'Zeilen'}`, result: lines > 1 ? [1] : null };
+    },
+  }),
+  {
+    id: 'font-tausch',
+    area: 'gestaltung',
+    kind: 'Einfachauswahl',
+    q: <>Beim Tausch von Ersatzschrift zu Webfont springt der Text. Was verkleinert den Sprung am besten?</>,
+    options: [
+      <><C>font-display: block</C></>,
+      <>Die Schrift als WOFF statt als WOFF2 ausliefern</>,
+      <>Eine Ersatzschrift, angepasst mit <C>size-adjust</C> und <C>ascent-override</C></>,
+      <>Mehr Schriftschnitte vorab laden</>,
+    ],
+    answer: [2],
+    why: (
+      <p>
+        Der Text springt, weil beide Schriften verschieden breit und hoch sind. Mit <C>size-adjust</C> und den{' '}
+        <C>override</C>-Werten gleichst du die Ersatzschrift an. <C>next/font</C> erzeugt so eine Regel für dich. Auch{' '}
+        <C>block</C> hilft nicht: Der unsichtbare Text hat die Maße der Ersatzschrift.
+      </p>
+    ),
+    lessons: ['webfonts'],
+  },
+  ...measured({
+    id: 'hex-mit-alpha',
+    area: 'gestaltung',
+    q: <>Welche Farbe ist das?</>,
+    css: `.box { background-color: #0f08; }`,
+    html: `<div class="box">Box</div>`,
+    options: ['Keine. Hex hat 3 oder 6 Stellen.', 'Grün, etwa zur Hälfte deckend', 'Ein deckendes Blaugrün'],
+    answer: [1],
+    why: (
+      <p>
+        Hex geht mit 3, 4, 6 oder 8 Stellen. Die vierte Stelle ist die Deckkraft: <C>#0f08</C> heißt <C>#00ff0088</C>.{' '}
+        <C>88</C> sind 136 von 255, also rund 53 %.
+      </p>
+    ),
+    lessons: ['farben'],
+    run: (doc) => {
+      const c = cs(doc, '.box').backgroundColor;
+      return { text: `getComputedStyle: background-color ${c}`, result: /^rgba\(0, 255, 0, 0\.5/.test(c) ? [1] : c === 'rgba(0, 0, 0, 0)' ? [0] : null };
+    },
+  }),
+  ...measured({
+    id: 'schatten-ohne-platz',
+    area: 'gestaltung',
+    q: <>Wie weit liegt die Oberkante von B unter der Oberkante von A?</>,
+    css: `.a {
+  height: 40px;
+  box-shadow: 0 20px 0 #c21366;
+}`,
+    html: `<div class="a">A</div>
+<div class="b">B</div>`,
+    options: ['40px', '60px', '80px', '20px'],
+    columns: true,
+    answer: [0],
+    why: (
+      <p>
+        Ein <C>box-shadow</C> wird nur gemalt, er belegt keinen Platz. B beginnt direkt unter A bei 40px, und der Schatten liegt
+        hinter dem Text von B. Brauchst du Abstand, nimm <C>margin</C> oder <C>gap</C>.
+      </p>
+    ),
+    lessons: ['verlaeufe-schatten'],
+    run: (doc) => {
+      const d = box(doc, '.b').top - box(doc, '.a').top;
+      return { text: `Abstand der Oberkanten: ${px(d)}`, result: pick(d, [40, 60, 80, 20]) };
+    },
+  }),
+  ...measured({
+    id: 'ratio-zu-viel-inhalt',
+    area: 'gestaltung',
+    q: <>Wie hoch ist <C>.box</C>?</>,
+    css: `.box {
+  width: 200px;
+  aspect-ratio: 2 / 1;
+}
+.inhalt { height: 150px; }`,
+    html: `<div class="box">
+  <div class="inhalt">Inhalt</div>
+</div>`,
+    options: ['100px', '150px', '250px', '400px'],
+    columns: true,
+    answer: [1],
+    why: (
+      <p>
+        Das Verhältnis ergibt 100px, der Inhalt braucht aber 150px. <C>aspect-ratio</C> ist nur ein Wunsch: Die automatische
+        Mindesthöhe lässt die Box mitwachsen. Mit <C>min-height: 0</C> bliebe sie bei 100px, und der Inhalt liefe über.
+      </p>
+    ),
+    lessons: ['object-fit-aspect-ratio'],
+    run: (doc) => {
+      const h = box(doc, '.box').height;
+      return { text: `getBoundingClientRect().height: ${px(h)}`, result: pick(h, [100, 150, 250, 400]) };
+    },
+  }),
+  ...measured({
+    id: 'clip-path-fixed',
+    area: 'gestaltung',
+    q: <>Ist der Hinweis zu sehen?</>,
+    css: `.panel {
+  margin-top: 60px; height: 60px;
+  clip-path: inset(0);
+}
+.toast {
+  position: fixed;
+  top: 0; left: 0;
+}`,
+    html: `<div class="panel">
+  <div class="toast">Hinweis</div>
+</div>`,
+    options: ['Ja, oben am Viewport.', 'Ja, oben im Panel.', 'Nein, er wird weggeschnitten.'],
+    answer: [2],
+    why: (
+      <p>
+        <C>clip-path</C> fängt <C>position: fixed</C> nicht ein, anders als <C>transform</C> oder <C>filter</C>. Der Hinweis
+        sitzt also oben am Viewport. <C>clip-path</C> wirkt aber auf alle Nachfahren und schneidet ihn dort ab.
+      </p>
+    ),
+    lessons: ['filter-clip-path'],
+    run: (doc) => {
+      const top = box(doc, '.toast').top;
+      const seen = doc.elementFromPoint(6, top + 6)?.classList.contains('toast') ?? false;
+      return { text: `Der Hinweis sitzt bei ${px(top)} und ist dort ${seen ? 'zu treffen' : 'nicht zu treffen'}`, result: seen ? (near(top, 0, 1) ? [0] : [1]) : [2] };
+    },
+  }),
+  ...measured({
+    id: 'keyframe-gegen-inline',
+    area: 'animation',
+    q: <>Die Animation ist fertig. Welche <C>opacity</C> hat die Box?</>,
+    css: `@keyframes blass {
+  to { opacity: 0.5; }
+}
+.box { animation: blass 1ms forwards; }`,
+    html: `<div class="box" style="opacity: 0.2">Box</div>`,
+    options: ['0.2', '0.5', '1', '0.7'],
+    columns: true,
+    answer: [1],
+    why: (
+      <p>
+        Werte aus einer Animation schlagen alle normalen Deklarationen, auch das <C>style</C>-Attribut. <C>forwards</C> hält den
+        Endwert fest. Darüber stehen nur <C>!important</C> und Transitions.
+      </p>
+    ),
+    lessons: ['keyframes'],
+    run: (doc) => {
+      doc.getAnimations().forEach((a) => a.finish());
+      const o = Number(cs(doc, '.box').opacity);
+      return { text: `getComputedStyle: opacity ${o}`, result: o === 0.2 ? [0] : o === 0.5 ? [1] : o === 1 ? [2] : null };
+    },
+  }),
+  ...measured({
+    id: 'scale-vor-translate',
+    area: 'animation',
+    q: <>Wie weit wandert die Mitte der Box nach rechts?</>,
+    css: `.box {
+  width: 40px; height: 40px;
+  transform: scale(2) translateX(50px);
+}`,
+    html: `<div class="box"></div>`,
+    options: ['25px', '50px', '100px', '200px'],
+    columns: true,
+    answer: [2],
+    why: (
+      <p>
+        Auf die Box wirkt die rechte Funktion zuerst: Sie rückt 50px nach rechts. Dann verdoppelt <C>scale(2)</C> alles, auch
+        diesen Weg: 100px. In der Reihenfolge <C>translateX(50px) scale(2)</C> wären es 50px.
+      </p>
+    ),
+    lessons: ['transforms'],
+    run: (doc) => {
+      const el = $(doc, '.box') as HTMLElement;
+      const b = el.getBoundingClientRect();
+      const d = b.left + b.width / 2 - (el.offsetLeft + el.offsetWidth / 2);
+      return { text: `Die Mitte liegt ${px(d)} weiter rechts`, result: pick(d, [25, 50, 100, 200]) };
+    },
+  }),
+  {
+    id: 'reduced-motion-reset',
+    area: 'animation',
+    kind: 'Richtig oder falsch',
+    q: <>Der verbreitete Reset <C>animation-duration: 0.01ms</C> bei <C>prefers-reduced-motion</C> stoppt auch Scroll-driven Animations.</>,
+    options: ['Richtig', 'Falsch'],
+    answer: [1],
+    why: (
+      <p>
+        Falsch. Bei einer Scroll-Timeline bestimmt die Scrollposition den Fortschritt, eine Dauer in Zeit wirkt wie{' '}
+        <C>auto</C>. Leg solche Bewegungen darum in <C>@media (prefers-reduced-motion: no-preference)</C>. In Chrome nachgemessen
+        (siehe Lektion).
+      </p>
+    ),
+    lessons: ['scroll-driven-animations'],
+  },
+  {
+    id: 'view-transition-fallback',
+    area: 'animation',
+    kind: 'Fehlersuche',
+    q: <>In einem älteren Browser passiert beim Klick nichts. Was hilft?</>,
+    code: [
+      {
+        lang: 'text',
+        code: `button.onclick = () => {
+  document.startViewTransition(
+    () => render()
+  );
+};`,
+      },
+    ],
+    options: [
+      <>Das CSS in <C>@supports</C> packen</>,
+      <><C>render()</C> mit <C>await</C> aufrufen</>,
+      <>Vorher prüfen, ob es die Funktion gibt, sonst <C>render()</C> direkt aufrufen</>,
+    ],
+    answer: [2],
+    why: (
+      <p>
+        Fehlt die Funktion, wirft der Aufruf einen Fehler, und <C>render()</C> läuft nie. Die Animation ist nur ein Extra, die
+        Änderung muss immer passieren: <C>if (!document.startViewTransition) {'{'} render(); return; {'}'}</C>
+      </p>
+    ),
+    lessons: ['view-transitions'],
+  },
+  ...measured({
+    id: 'nesting-leerzeichen',
+    area: 'modernes-css',
+    q: <>Welche Farbe hat der Text?</>,
+    css: `.tab {
+  color: gray;
+  & .active { color: green; }
+}`,
+    html: `<span class="tab active">Start</span>`,
+    options: ['Grau', 'Grün', 'Schwarz'],
+    answer: [0],
+    why: (
+      <p>
+        Das Leerzeichen macht den Unterschied. <C>& .active</C> sucht ein Element <em>in</em> <C>.tab</C>. Hier trägt aber
+        dasselbe Element beide Klassen. Dafür brauchst du <C>&.active</C> ohne Leerzeichen.
+      </p>
+    ),
+    lessons: ['nesting'],
+    run: (doc) => {
+      const c = cs(doc, '.tab').color;
+      const i = ['rgb(128, 128, 128)', 'rgb(0, 128, 0)', 'rgb(0, 0, 0)'].indexOf(c);
+      return { text: `getComputedStyle: color ${colorText(c)}`, result: i >= 0 ? [i] : null };
+    },
+  }),
+  ...measured({
+    id: 'color-mix-prozent',
+    area: 'modernes-css',
+    q: <>Welche Farbe kommt heraus?</>,
+    css: `.box {
+  background-color:
+    color-mix(in srgb, white 20%, black);
+}`,
+    html: `<div class="box">Box</div>`,
+    options: ['Ein Mittelgrau, halb Weiß, halb Schwarz', 'Ein Weiß mit 20 % Deckkraft', 'Ein Dunkelgrau aus 20 % Weiß und 80 % Schwarz'],
+    answer: [2],
+    why: (
+      <p>
+        Fehlt ein Anteil, ergänzt der Browser auf 100 %: Schwarz bekommt 80 %. Durchsichtig wird die Farbe nur, wenn beide
+        Anteile dastehen und zusammen weniger als 100 % ergeben.
+      </p>
+    ),
+    lessons: ['css-funktionen-farben'],
+    run: (doc) => {
+      const c = cs(doc, '.box').backgroundColor;
+      return { text: `getComputedStyle: background-color ${c}`, result: /0\.2 0\.2 0\.2\)|rgb\(51, 51, 51\)/.test(c) ? [2] : null };
+    },
+  }),
+  ...measured({
+    id: 'anchor-size',
+    area: 'modernes-css',
+    q: <>Wie breit ist <C>.tip</C>?</>,
+    css: `.btn {
+  anchor-name: --b; width: 150px;
+}
+.tip {
+  position: absolute;
+  position-anchor: --b;
+  position-area: bottom;
+  width: anchor-size(width);
+}`,
+    html: `<button class="btn">Hilfe</button>
+<div class="tip">Tipp</div>`,
+    options: ['So breit wie sein Text', '150px, so breit wie der Button', 'So breit wie die Seite'],
+    answer: [1],
+    why: (
+      <p>
+        <C>anchor-size(width)</C> liefert die Breite des Ankers, hier des Buttons. Das ist praktisch für Menüs, die so breit wie
+        ihr Auslöser sein sollen. Oft nimmst du <C>min-width</C>, damit langer Text noch Platz hat.
+      </p>
+    ),
+    lessons: ['anchor-positioning'],
+    run: (doc) => {
+      const w = box(doc, '.tip').width;
+      const ok = near(w, 150, 1);
+      return { text: `getBoundingClientRect().width: ${px(w)}`, result: ok ? [1] : null, note: ok ? undefined : 'Dein Browser kennt Anchor Positioning vielleicht noch nicht.' };
+    },
+  }),
+  ...measured({
+    id: 'scope-gegen-spaeter',
+    area: 'modernes-css',
+    q: <>Welche Farbe hat der Absatz?</>,
+    css: `@scope (.card) {
+  p { color: green; }
+}
+p { color: red; }`,
+    html: `<div class="card">
+  <p>Absatz</p>
+</div>`,
+    options: ['Rot, die Regel steht später.', 'Grün, die Regel im Scope ist näher dran.', <>Rot, <C>@scope</C> senkt die Spezifität.</>],
+    answer: [1],
+    why: (
+      <p>
+        Beide Selektoren haben dieselbe Spezifität. Vor der Reihenfolge prüft der Browser, welche Regel die nähere Scope-Wurzel
+        hat. Regeln ohne Scope verlieren diesen Vergleich immer, auch wenn sie später stehen.
+      </p>
+    ),
+    lessons: ['scope'],
+    run: (doc) => {
+      const c = cs(doc, 'p').color;
+      return { text: `getComputedStyle: color ${colorText(c)}`, result: c === 'rgb(0, 128, 0)' ? [1] : null };
+    },
+  }),
+  ...measured({
+    id: 'property-falscher-typ',
+    area: 'modernes-css',
+    q: <>Wie breit ist die Box?</>,
+    css: `@property --w {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 20px;
+}
+.box { --w: rot; width: var(--w, 90px); }`,
+    html: `<div class="box">Box</div>`,
+    options: ['20px', '90px', 'So breit wie der Container'],
+    answer: [0],
+    why: (
+      <p>
+        <C>rot</C> ist keine Länge, also fällt <C>--w</C> auf den <C>initial-value</C> zurück: 20px. Den Fallback 90px nimmt{' '}
+        <C>var()</C> nur, wenn die Property gar keinen Wert hat. Mit <C>initial-value</C> hat sie immer einen.
+      </p>
+    ),
+    lessons: ['at-property'],
+    run: (doc) => {
+      const w = box(doc, '.box').width;
+      return { text: `getBoundingClientRect().width: ${px(w)}`, result: near(w, 20) ? [0] : near(w, 90) ? [1] : [2] };
+    },
+  }),
+  {
+    id: 'theme-zur-laufzeit',
+    area: 'architektur',
+    kind: 'Mehrfachauswahl',
+    q: <>Ein Schalter setzt <C>data-theme</C> und wechselt so das <C>color-scheme</C> und die Tokens. Was reagiert darauf?</>,
+    options: [
+      <>Farben, die als <C>var(--accent)</C> im CSS stehen</>,
+      <>Farben aus einer Sass-Variable <C>$accent</C></>,
+      <>Farben mit <C>light-dark()</C></>,
+      <>Farben, die Sass mit <C>color.adjust()</C> berechnet hat</>,
+    ],
+    answer: [0, 2],
+    why: (
+      <p>
+        Sass rechnet beim Build und schreibt feste Werte ins CSS. Davon weiß der Browser nichts mehr. <C>var()</C> und{' '}
+        <C>light-dark()</C> wertet er dagegen für jedes Element aus und bei jeder Änderung neu.
+      </p>
+    ),
+    lessons: ['sass-oder-css'],
+  },
+  ...measured({
+    id: 'color-scheme-vererbt',
+    area: 'architektur',
+    q: <>Das System steht auf hell. Welche Farbe hat der Text?</>,
+    css: `.zone { color-scheme: dark; }
+.text { color: light-dark(blue, red); }`,
+    html: `<div class="zone">
+  <p class="text">Text</p>
+</div>`,
+    options: ['Blau, weil das System hell ist.', <>Blau, weil <C>.text</C> kein <C>color-scheme</C> hat.</>, <>Rot, weil <C>.text</C> das <C>color-scheme</C> erbt.</>],
+    answer: [2],
+    why: (
+      <p>
+        <C>light-dark()</C> schaut auf das <C>color-scheme</C> des Elements, nicht direkt auf das System. Der Wert{' '}
+        <C>dark</C> wird von <C>.zone</C> vererbt. So kann ein einzelner Bereich einer hellen Seite dunkel sein.
+      </p>
+    ),
+    lessons: ['design-tokens-theming'],
+    run: (doc) => {
+      const c = cs(doc, '.text').color;
+      return { text: `getComputedStyle: color ${colorText(c)}`, result: c === 'rgb(255, 0, 0)' ? [2] : null };
+    },
+  }),
+  {
+    id: 'badge-ueber-menue',
+    area: 'architektur',
+    kind: 'Einfachauswahl',
+    q: <>Ein Badge mit <C>z-index: 5</C> in deiner Karte liegt über dem Menü der Seite mit <C>z-index: 2</C>. Was ist die beste Lösung?</>,
+    options: [
+      <>Dem Menü <C>z-index: 9999</C> geben</>,
+      <>Der Karte <C>isolation: isolate</C> geben</>,
+      <>Der Karte <C>overflow: hidden</C> geben</>,
+      <>Das Badge im HTML vor das Bild setzen</>,
+    ],
+    answer: [1],
+    why: (
+      <p>
+        <C>isolation: isolate</C> macht die Karte zu einem eigenen Stacking Context. Die 5 zählt dann nur noch in der Karte und
+        kann nichts außerhalb überdecken. Höhere Zahlen verschieben das Problem nur bis zum nächsten Element.
+      </p>
+    ),
+    lessons: ['css-best-practices'],
+  },
+  ...measured({
+    id: 'contain-intrinsic',
+    area: 'rendering',
+    q: <>Wie hoch ist die Box mit Padding? Der Text ist eine Zeile lang.</>,
+    css: `.box {
+  contain: size;
+  contain-intrinsic-size: 100px;
+  padding: 10px;
+}`,
+    html: `<div class="box">Eine Zeile Text</div>`,
+    options: ['20px', '44px', '100px', '120px'],
+    columns: true,
+    answer: [3],
+    why: (
+      <p>
+        Mit <C>contain: size</C> zählt der echte Inhalt nicht. Stattdessen gilt die Ersatzgröße von 100px. Sie ersetzt nur den
+        Inhalt, das Padding kommt dazu: 100 + 2 × 10 = 120px. Ohne die Ersatzgröße wären es 20px.
+      </p>
+    ),
+    lessons: ['containment'],
+    run: (doc) => {
+      const h = box(doc, '.box').height;
+      return { text: `getBoundingClientRect().height: ${px(h)}`, result: pick(h, [20, 44, 100, 120]) };
+    },
+  }),
+  {
+    id: 'vierzehn-kb',
+    area: 'rendering',
+    kind: 'Einfachauswahl',
+    q: <>Warum nennt web.dev 14 KB (komprimiert) als Richtwert für den Inhalt im ersten sichtbaren Bereich?</>,
+    options: [
+      'Größere style-Blöcke lehnt der Browser ab.',
+      'Etwa so viel passt in die erste Runde einer neuen Verbindung.',
+      'Ab dieser Größe blockiert CSS das Rendern.',
+    ],
+    answer: [1],
+    why: (
+      <p>
+        Eine neue TCP-Verbindung startet langsam (Slow Start). In der ersten Runde kommen ungefähr 14 KB an. Passt alles
+        Wichtige hinein, spart die Seite eine Runde zum Server. Eine harte Grenze ist das nicht, und CSS im <C>head</C>{' '}
+        blockiert das Rendern in jeder Größe.
+      </p>
+    ),
+    lessons: ['critical-css-devtools'],
+  },
 ];
 
 /* ------------------------------------------------------------------ Messung im iframe */
@@ -1766,6 +2564,7 @@ function MeasureFrame({ m, answer, label }: { m: Measure; answer: number[]; labe
 const AREA_SHORT: Record<string, string> = {
   'selektoren-kaskade': 'Selektoren und Kaskade',
   positionierung: 'Position und Dokumentfluss',
+  gestaltung: 'Schrift und Gestaltung',
   animation: 'Animationen',
   architektur: 'CSS-Architektur',
   rendering: 'Rendering und Performance',
@@ -1810,7 +2609,33 @@ const SHORT: Record<string, string> = {
   'css-debugging': 'Debugging',
   'css-architektur-begruenden': 'Architektur begründen',
   'css-interviewfragen': 'Interviewfragen',
+  'flexbox-aufgaben': 'Flexbox-Aufgaben',
+  'grid-linien-bereiche': 'Lines und Areas',
+  'grid-auto-flow-ausrichtung': 'grid-auto-flow',
+  'grid-aufgaben': 'Grid-Aufgaben',
+  'fluide-layouts': 'clamp() und Co.',
+  'responsive-komponenten': 'Komponenten',
+  schrift: 'Schrift',
+  'text-gestalten': 'Text',
+  webfonts: 'Webfonts',
+  farben: 'Farben',
+  'verlaeufe-schatten': 'Verläufe und Schatten',
+  'object-fit-aspect-ratio': 'aspect-ratio',
+  'filter-clip-path': 'Filter und clip-path',
+  keyframes: 'Keyframes',
+  transforms: 'Transforms',
+  'scroll-driven-animations': 'Scroll-driven',
+  'view-transitions': 'View Transitions',
+  'css-funktionen-farben': 'color-mix() und Co.',
+  'sass-oder-css': 'Sass',
+  'design-tokens-theming': 'Tokens und Theming',
+  'css-best-practices': 'Best Practices',
+  containment: 'Containment',
+  'critical-css-devtools': 'Critical CSS',
 };
+
+/** Reihenfolge im Test, für die Beschriftung der Messung */
+const ORDER = cssGroups.flatMap((g) => QUESTIONS.filter((q) => q.area === g.id));
 
 const TEST: FinalArea[] = cssGroups
   .filter((g) => QUESTIONS.some((q) => q.area === g.id))
@@ -1828,7 +2653,7 @@ const TEST: FinalArea[] = cssGroups
       answer: q.answer,
       explain: q.why,
       lessons: q.lessons.map((slug) => ({ href: `/css/${slug}/`, title: lessonTitle(slug), short: SHORT[slug] })),
-      measure: q.measure && <MeasureFrame m={q.measure} answer={q.answer} label={`Frage ${QUESTIONS.indexOf(q) + 1}`} />,
+      measure: q.measure && <MeasureFrame m={q.measure} answer={q.answer} label={`Frage ${ORDER.indexOf(q) + 1}`} />,
     })),
   }));
 

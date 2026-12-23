@@ -291,7 +291,7 @@ export function FinalTest({ name, areas }: { name: string; areas: FinalArea[] })
           <p className="ftest-total" aria-live="polite">
             {checkedCount === 0
               ? 'Noch keine Antwort geprüft.'
-              : `${rightCount} von ${checkedCount} geprüften Fragen richtig.${rightCount < checkedCount ? ' Tipp auf einen Bereich, um zu sehen, was du wiederholen solltest.' : ''}`}
+              : `${rightCount} von ${checkedCount} geprüften richtig.${rightCount < checkedCount ? ' Tipp auf einen Bereich, um die Lektionen dazu zu sehen.' : ''}`}
           </p>
           <ul className="ftest-areas">
             {areas.map((area) => {
