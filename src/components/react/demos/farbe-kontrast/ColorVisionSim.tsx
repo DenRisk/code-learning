@@ -1,18 +1,19 @@
 'use client';
 
-import { useId, useState, type ReactNode } from 'react';
-import GoodBadStage from '../../GoodBadStage';
+import { useId, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { MiniGoodBad, TreeBox, type Variant } from '@/components/playground/MiniGoodBad';
+import { Select } from '@/components/playground/controls';
 import { Icon } from '../../Icon';
 import '../../../../styles/demos/farbe-kontrast.css';
 
 type Sim = 'none' | 'protan' | 'deutan' | 'tritan' | 'gray';
 
-const SIMS: { id: Sim; label: string; hint: string }[] = [
-  { id: 'none', label: 'Normal', hint: 'ohne Filter' },
-  { id: 'protan', label: 'Protanopie', hint: 'Rot-Zapfen fehlen' },
-  { id: 'deutan', label: 'Deuteranopie', hint: 'Grün-Zapfen fehlen' },
-  { id: 'tritan', label: 'Tritanopie', hint: 'Blau-Zapfen fehlen' },
-  { id: 'gray', label: 'Graustufen', hint: 'keine Farben' },
+const SIMS: { value: Sim; label: string }[] = [
+  { value: 'none', label: 'Normal: ohne Filter' },
+  { value: 'protan', label: 'Protanopie: Rot-Zapfen fehlen' },
+  { value: 'deutan', label: 'Deuteranopie: Grün-Zapfen fehlen' },
+  { value: 'tritan', label: 'Tritanopie: Blau-Zapfen fehlen' },
+  { value: 'gray', label: 'Graustufen: keine Farben' },
 ];
 
 /*
@@ -52,79 +53,85 @@ const BAD_COLORS = { ok: '#3aa655', warn: '#e8a317', down: '#d93a3a' };
 const CHART_OK = '#2f8f4e';
 const CHART_FAIL = '#c62828';
 
-/**
- * Lektion Farbe & Kontrast: Status-Dashboard unter simulierter Farbfehlsicht.
- * Schlecht: Info nur über Rot und Grün. Gut: Farbe plus Icon, Text und Muster.
- */
-export default function ColorVisionSim() {
+/** Auswahl der Simulation und der passende SVG-Filter, für beide Demos gleich */
+function useSimulation() {
   const rawId = useId();
   // useId kann Zeichen enthalten, die in url(#…) stören. Für Filter-IDs nur Buchstaben und Ziffern.
   const fid = `cv${rawId.replace(/[^a-zA-Z0-9]/g, '')}`;
   const [sim, setSim] = useState<Sim>('deutan');
-
-  const wrap = (node: ReactNode) => (
-    <div className="fk-cv-filtered" style={{ filter: sim === 'none' ? undefined : `url(#${fid}-${sim})` }}>
-      {node}
+  const select = <Select label="Simulation, vereinfacht" value={sim} options={SIMS} onChange={setSim} />;
+  const wrap = (node: ReactNode, ref?: RefObject<HTMLDivElement | null>) => (
+    <div ref={ref}>
+      <svg className="fk-cv-defs" width="0" height="0" aria-hidden="true" focusable="false">
+        <defs>
+          {(Object.keys(MATRICES) as (keyof typeof MATRICES)[]).map((k) => (
+            <filter key={k} id={`${fid}-${k}`} colorInterpolationFilters="linearRGB">
+              <feColorMatrix type="matrix" values={MATRICES[k]} />
+            </filter>
+          ))}
+        </defs>
+      </svg>
+      <div style={{ filter: sim === 'none' ? undefined : `url(#${fid}-${sim})` }}>{node}</div>
     </div>
   );
+  return { fid, sim, select, wrap, reset: () => setSim('deutan') };
+}
 
+const SIM_DETAIL = {
+  label: 'Zur Simulation',
+  content: <p>Ein SVG-Filter rechnet die Farben um. Das ist nur eine Annäherung: Echte Farbfehlsichten sind sehr unterschiedlich.</p>,
+};
+
+/* ---------------------------------------------------------------- Statusliste */
+
+const BAD_STATUS: Record<Sim, string> = {
+  none: 'Mit allen Farben ist die Störung schnell gefunden. Der Status steckt aber nur in der Farbe.',
+  protan: '„Läuft“ und „gestört“ sind beide gelbbraun. „Gestört“ ist nur dunkler.',
+  deutan: '„Läuft“ und „gestört“ sehen fast gleich aus. Welcher Dienst Hilfe braucht, bleibt unklar.',
+  tritan: 'Alle drei Farben bleiben unterscheidbar. Der Status steckt trotzdem nur in der Farbe.',
+  gray: 'Drei Grautöne. Du musst jeden Punkt genau mit der Legende vergleichen.',
+};
+
+/** Lektion Farbe & Kontrast: Statusliste unter simulierter Farbfehlsicht. Schlecht: nur Farbpunkte. Gut: Farbe, Icon und Text. */
+export function StatusVisionDemo() {
+  const { sim, select, wrap, reset } = useSimulation();
+  const [variant, setVariant] = useState<Variant>('bad');
+  const boardRef = useRef<HTMLDivElement>(null);
   return (
-    <GoodBadStage
+    <MiniGoodBad
       title="Status-Dashboard mit anderen Augen"
-      inspector="tree"
-      task={
-        <>
-          <p>
-            Wähle eine Simulation. Findest du noch heraus, welcher Dienst gestört ist und an welchem Tag die meisten Fehler
-            auftraten? Rechts siehst du außerdem, was ein Screenreader davon mitbekommt.
-          </p>
-          <fieldset className="fk-cv-sims">
-            <legend className="fk-cv-sims-legend">Simulation</legend>
-            {SIMS.map((s) => (
-              <label key={s.id} className="fk-cv-sim">
-                <input type="radio" name={`${fid}-sim`} value={s.id} checked={sim === s.id} onChange={() => setSim(s.id)} />
-                <span>
-                  <span className="fk-cv-sim-label">{s.label}</span>
-                  <span className="fk-cv-sim-hint">{s.hint}</span>
-                </span>
-              </label>
-            ))}
-          </fieldset>
-          <p className="fk-cv-approx">Vereinfachte Simulation per SVG-Filter. Echte Farbfehlsichten sind sehr unterschiedlich.</p>
-          <svg className="fk-cv-defs" width="0" height="0" aria-hidden="true" focusable="false">
-            <defs>
-              {(Object.keys(MATRICES) as (keyof typeof MATRICES)[]).map((k) => (
-                <filter key={k} id={`${fid}-${k}`} colorInterpolationFilters="linearRGB">
-                  <feColorMatrix type="matrix" values={MATRICES[k]} />
-                </filter>
-              ))}
-            </defs>
-          </svg>
-        </>
-      }
-      bad={wrap(<BadDashboard />)}
-      good={wrap(<GoodDashboard patternId={`${fid}-hatch`} />)}
-      badNote={
-        <>
-          Der Status steckt nur in einem farbigen Punkt, die Balken unterscheiden sich nur durch Rot und Grün. Unter
-          Deuteranopie sehen „läuft“ und „gestört“ fast gleich aus. Der Screenreader bekommt gar keinen Status mit, und die
-          Grafik hat keinen Namen. Das verletzt 1.4.1 Benutzung von Farbe.
-        </>
-      }
-      goodNote={
-        <>
-          Jeder Status hat Farbe, Icon und Text. Die Fehler-Balken haben zusätzlich ein Streifenmuster und Zahlen darüber.
-          Auch in Graustufen bleibt alles lesbar. Die Grafik hat einen Namen, der die wichtigste Aussage enthält.
-        </>
-      }
+      task="Welcher Dienst ist gestört?"
+      inspector="none"
+      controls={select}
+      onVariant={setVariant}
+      onReset={reset}
+      bad={wrap(<BadStatus />, boardRef)}
+      good={wrap(<GoodStatus />, boardRef)}
+      badNote={BAD_STATUS[sim]}
+      goodNote="Jeder Status hat Farbe, Icon und Text. Das klappt mit jeder Simulation, auch in Graustufen."
+      details={[
+        {
+          label: 'Was hört man?',
+          content: (
+            <>
+              <p>
+                {variant === 'bad'
+                  ? 'Die Farbpunkte haben keinen Text. Ein Screenreader erfährt keinen Status.'
+                  : 'Der Status steht als Text da. Ein Screenreader liest ihn mit vor.'}
+              </p>
+              <TreeBox stageRef={boardRef} watch={variant} />
+            </>
+          ),
+        },
+        SIM_DETAIL,
+      ]}
     />
   );
 }
 
-function BadDashboard() {
+function BadStatus() {
   return (
-    <div className="fk-cv-board">
-      <div className="fk-cv-board-title">Systemstatus</div>
+    <>
       <ul className="fk-cv-list">
         {SERVICES.map((s) => (
           <li key={s.name} className="fk-cv-row">
@@ -137,48 +144,100 @@ function BadDashboard() {
         {(['ok', 'down', 'warn'] as Status[]).map((st) => (
           <span key={st} className="fk-cv-legend-item">
             <span className="fk-cv-dot fk-cv-dot--small" style={{ background: BAD_COLORS[st] }} />
-            {st === 'ok' ? 'läuft' : st === 'down' ? 'gestört' : 'eingeschränkt'}
+            {STATUS_TEXT[st].toLowerCase()}
           </span>
         ))}
       </div>
+    </>
+  );
+}
 
-      <div className="fk-cv-board-title fk-cv-board-title--chart">Anfragen pro Tag</div>
-      <svg className="fk-cv-chart" viewBox="0 0 320 170" role="img">
+function GoodStatus() {
+  return (
+    <ul className="fk-cv-list">
+      {SERVICES.map((s) => (
+        <li key={s.name} className="fk-cv-row">
+          <span>{s.name}</span>
+          <span className={`fk-cv-badge fk-cv-badge--${s.status}`}>
+            <Icon name={STATUS_ICON[s.status]} size={16} strokeWidth={2.75} />
+            {STATUS_TEXT[s.status]}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/* ---------------------------------------------------------------- Diagramm */
+
+const BAD_CHART: Record<Sim, string> = {
+  none: 'Rot und Grün sind klar getrennt. Außer der Farbe hilft dir aber nichts.',
+  protan: 'Beide Balken sind braun. Nur die Helligkeit hilft noch ein wenig.',
+  deutan: 'Beide Balken haben fast dieselbe Farbe. Welcher zeigt die Fehler?',
+  tritan: 'Beide Farben bleiben unterscheidbar. Außer der Farbe hilft dir aber nichts.',
+  gray: 'Zwei ähnliche Grautöne. Auch die Legende hilft kaum weiter.',
+};
+
+/** Lektion Farbe & Kontrast: Balkendiagramm unter simulierter Farbfehlsicht. Schlecht: nur Rot und Grün. Gut: Muster und Zahlen. */
+export function ChartVisionDemo() {
+  const { fid, sim, select, wrap, reset } = useSimulation();
+  return (
+    <MiniGoodBad
+      title="Diagramm mit anderen Augen"
+      task="An welchem Tag gab es die meisten fehlgeschlagenen Anfragen?"
+      inspector="none"
+      controls={select}
+      onReset={reset}
+      bad={wrap(<BadChart />)}
+      good={wrap(<GoodChart patternId={`${fid}-hatch`} />)}
+      badNote={BAD_CHART[sim]}
+      goodNote="Die Fehler sind gestreift, und über jedem Balken steht die Zahl. Am Dienstag waren es 30."
+      details={[
+        {
+          label: 'Was hört man?',
+          content: (
+            <>
+              <p>
+                <strong>Schlecht:</strong> Die Grafik hat keinen Namen. Ein Screenreader erfährt nicht, was sie zeigt.
+              </p>
+              <p>
+                <strong>Gut:</strong> Ein <code>&lt;title&gt;</code> im SVG gibt ihr einen Namen mit der wichtigsten Aussage: Die
+                meisten Fehler gab es am Dienstag und am Donnerstag.
+              </p>
+            </>
+          ),
+        },
+        SIM_DETAIL,
+      ]}
+    />
+  );
+}
+
+function BadChart() {
+  return (
+    <>
+      <svg className="fk-cv-chart" viewBox="0 14 320 150" role="img">
         <Bars patternId={null} />
       </svg>
       <div className="fk-cv-legend">
         <span className="fk-cv-legend-item">
           <span className="fk-cv-swatch" style={{ background: CHART_OK }} />
-          Erfolgreich
+          erfolgreich
         </span>
         <span className="fk-cv-legend-item">
           <span className="fk-cv-swatch" style={{ background: CHART_FAIL }} />
-          Fehlgeschlagen
+          fehlgeschlagen
         </span>
       </div>
-    </div>
+    </>
   );
 }
 
-function GoodDashboard({ patternId }: { patternId: string }) {
+function GoodChart({ patternId }: { patternId: string }) {
   const titleId = useId();
   return (
-    <div className="fk-cv-board">
-      <h4 className="fk-cv-board-title">Systemstatus</h4>
-      <ul className="fk-cv-list">
-        {SERVICES.map((s) => (
-          <li key={s.name} className="fk-cv-row">
-            <span>{s.name}</span>
-            <span className={`fk-cv-badge fk-cv-badge--${s.status}`}>
-              <Icon name={STATUS_ICON[s.status]} size={16} strokeWidth={2.75} />
-              {STATUS_TEXT[s.status]}
-            </span>
-          </li>
-        ))}
-      </ul>
-
-      <h4 className="fk-cv-board-title fk-cv-board-title--chart">Anfragen pro Tag</h4>
-      <svg className="fk-cv-chart" viewBox="0 0 320 170" role="img" aria-labelledby={titleId}>
+    <>
+      <svg className="fk-cv-chart" viewBox="0 14 320 150" role="img" aria-labelledby={titleId}>
         <title id={titleId}>
           Balkendiagramm, erfolgreiche und fehlgeschlagene Anfragen von Montag bis Freitag. Die meisten Fehler gab es am
           Dienstag mit 30 und am Donnerstag mit 26.
@@ -194,14 +253,14 @@ function GoodDashboard({ patternId }: { patternId: string }) {
       <div className="fk-cv-legend">
         <span className="fk-cv-legend-item">
           <span className="fk-cv-swatch" style={{ background: CHART_OK }} />
-          Erfolgreich (voll)
+          erfolgreich
         </span>
         <span className="fk-cv-legend-item">
           <span className="fk-cv-swatch fk-cv-swatch--hatch" />
-          Fehlgeschlagen (gestreift)
+          fehlgeschlagen
         </span>
       </div>
-    </div>
+    </>
   );
 }
 

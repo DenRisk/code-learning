@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import Link from 'next/link';
 import { Playground, type ComputedValue } from '@/components/playground/Playground';
+import { DemoKeys } from '@/components/playground/DemoKeys';
 import { Segmented } from '@/components/playground/controls';
 import '../../../../styles/demos/combobox-listbox.css';
 
@@ -74,9 +75,8 @@ export function ComboboxLab() {
         { label: 'aria-expanded', value: input.getAttribute('aria-expanded') ?? 'nicht gesetzt' },
         {
           label: 'aria-activedescendant',
-          value: ad ? (target ? `${ad} → ${target.textContent?.trim()}` : `${ad} → kein Element!`) : 'nicht gesetzt',
+          value: ad ? (target ? `→ ${target.textContent?.trim()}` : '→ kein Element!') : 'nicht gesetzt',
         },
-        { label: 'value', value: input.value ? `„${input.value}“` : 'leer' },
       ]);
     };
     const later = () => {
@@ -161,12 +161,13 @@ export function ComboboxLab() {
             {good ? <GoodCombo key={`g${run}`} /> : <div data-a11y-demo="bad"><BadCombo key={`b${run}`} /></div>}
           </div>
         }
+        aside={<DemoKeys stageRef={rootRef} keys={['b', '↓', '↑', 'Enter', 'Esc']} />}
         computed={computed}
         result={
           <div>
             <p className="cbx-say-title">Zuletzt angesagt (vereinfachte Ausgabe)</p>
             {lines.length === 0 ? (
-              <p className="cbx-say-empty">Noch nichts. Klick ins Feld.</p>
+              <p className="cbx-say-empty">Noch nichts. Geh ins Feld.</p>
             ) : (
               <p key={lines[0].id} className="cbx-say">
                 „{lines[0].text}“
@@ -400,23 +401,23 @@ function decide(input: Input, list: ListMode, count: Count): Outcome {
 const OUTCOMES: Record<Outcome, { title: string; reason: string; code?: string }> = {
   select: {
     title: 'Natives <select>',
-    reason: 'Bringt alles mit: Tastatur, Springen per Tippen, die Auswahl des Systems auf dem Handy, den Formularwert. Aussehen: base-select.',
+    reason: 'Bringt alles mit: Tastatur, Springen per Tippen, die Auswahl des Handys und den Formularwert.',
   },
   checkboxes: {
     title: 'Checkbox-Gruppe',
-    reason: 'Ein aufklappendes select multiple ist laut MDN in manchen Browsern schlecht bedienbar. Bei sehr vielen Optionen: Combobox mit Chips.',
+    reason: 'select multiple klappt nicht überall gut auf. Bei sehr vielen Optionen: Combobox mit Chips.',
   },
   'select-size': {
     title: '<select size="3">',
-    reason: 'Mit size über 1 ist die Liste offen, die Rolle wird listbox. Eine eigene Listbox lohnt sich nur für Extras wie Umsortieren.',
+    reason: 'Mit size über 1 ist die Liste offen. Eine eigene Listbox lohnt sich nur für Extras wie Umsortieren.',
   },
   'select-multiple': {
     title: '<select multiple>',
-    reason: 'Nativ, aber mit der Maus braucht man Strg, Cmd oder Shift. MDN rät: Schreib dazu, dass mehrere Werte gehen.',
+    reason: 'Nativ, aber mit der Maus braucht man Strg, Cmd oder Shift. Schreib dazu, dass mehrere Werte gehen.',
   },
   datalist: {
     title: '<input> + <datalist>',
-    reason: 'Nur Vorschläge, jede Eingabe bleibt erlaubt. Laut MDN zoomen sie nicht mit und werden nicht überall angesagt.',
+    reason: 'Nur Vorschläge, jede Eingabe bleibt erlaubt. Sie zoomen nicht mit und werden nicht überall angesagt.',
   },
   combobox: {
     title: 'Eigene Combobox (APG)',
@@ -427,7 +428,7 @@ const OUTCOMES: Record<Outcome, { title: string; reason: string; code?: string }
   },
   chips: {
     title: 'Combobox mit Chips',
-    reason: 'Kein natives Element, kein APG-Muster. Jeder Wert wird ein Chip mit Button zum Entfernen.',
+    reason: 'Kein natives Element, kein APG-Muster. Jeder Wert wird ein Chip.',
     code: `<li>Berlin <button type="button"
   aria-label="Berlin entfernen">
   ×</button></li>`,
@@ -472,7 +473,7 @@ export function ElementFinder() {
   }, [outcome, measure]);
 
   return (
-    <div className="cbx-mini">
+    <div className="cbx-mini cbx-finder">
       <Playground
         title="Welches Element passt?"
         task={<p>Drei Fragen, eine Empfehlung.</p>}
@@ -521,16 +522,15 @@ export function ElementFinder() {
                   <code>{o.code}</code>
                 </pre>
                 <p className="cbx-hint">
-                  Kein natives Element. Zum Ausprobieren:{' '}
-                  <Link href="/accessibility/combobox-listbox/#combobox-labor">Combobox-Labor</Link>.
+                  Zum Ausprobieren: <Link href="/accessibility/combobox-listbox/#combobox-labor">Combobox-Labor</Link>.
                 </p>
               </>
             )}
           </div>
         }
         computed={[
-          { label: 'Rolle', value: native ? role : 'combobox (ARIA)', hint: native ? 'vereinfacht (HTML-AAM)' : undefined },
-          { label: 'FormData', value: native ? sent : 'eigener Code', hint: native ? 'gemessen' : undefined },
+          { label: 'Rolle', value: native ? role : 'combobox (ARIA)' },
+          { label: 'FormData', value: native ? sent : 'eigener Code' },
         ]}
         result={<p>{o.reason}</p>}
         onReset={() => {

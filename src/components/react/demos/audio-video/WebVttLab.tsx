@@ -130,7 +130,7 @@ function Scene({ t }: { t: number }) {
   const open = t >= 12;
   const laughing = t >= 15;
   return (
-    <svg viewBox="0 26 320 150" className="a11yav-scene-svg" role="img" aria-label="Gezeichnetes Mini-Video: Mia am Tisch mit Laptop, rechts eine Tür.">
+    <svg viewBox="0 32 320 136" className="a11yav-scene-svg" role="img" aria-label="Gezeichnetes Mini-Video: Mia am Tisch mit Laptop, rechts eine Tür.">
       <rect width="320" height="180" fill="#f4ede4" />
       <rect y="140" width="320" height="40" fill="#d9c7b0" />
       {/* Tisch mit Laptop */}
@@ -222,11 +222,11 @@ export function WebVttLab() {
   // Gezählt mit dem eigenen Parser, nicht vom Browser
   const count =
     kind === 'descriptions'
-      ? `${overlapCount} von ${cues.length} Beschreibungen überlappen Sprache.`
+      ? `${overlapCount} von ${cues.length} überlappen Sprache.`
       : `${extra} von ${cues.length} Cues mit Geräusch oder Sprecher.`;
 
   const resultText: Record<Kind, string> = {
-    captions: 'Der Bote ist nicht im Bild, also steht sein Name im Text.',
+    captions: 'Der Bote ist nicht im Bild.',
     subtitles: 'Klingel, Tür und Lachen fehlen. Für Gehörlose reicht das nicht.',
     descriptions: 'Nur so erfährt man: Der Karton ist leer.',
   };

@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
-import { Icon } from '@/components/react/Icon';
+import { tabStops, VariantSwitch, type Variant } from '@/components/playground/MiniGoodBad';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
+import { Toggle } from '@/components/playground/controls';
 import '../../../../styles/demos/lange-listen.css';
 
 /*
@@ -10,8 +12,6 @@ import '../../../../styles/demos/lange-listen.css';
  * Was ein Screenreader sagen würde, ist eine eigene, stark vereinfachte Ausgabe und so beschriftet.
  * Kein Fokus wird festgehalten. Links in den Demos navigieren nicht (preventDefault).
  */
-
-type Variant = 'bad' | 'good';
 
 const noNav = (e: MouseEvent) => e.preventDefault();
 const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
@@ -26,7 +26,7 @@ function describeActive(root: HTMLElement | null): string {
   const a = document.activeElement;
   if (!a || a === document.body) return 'body (Fokus verloren)';
   const tag = a.tagName.toLowerCase();
-  if (!root || !root.contains(a)) return `${tag} außerhalb der Bühne`;
+  if (!root || !root.contains(a)) return `${tag} außerhalb`;
   if (a instanceof HTMLInputElement) return `input „${shortText(a.labels?.[0] ?? a)}“`;
   return `${tag} „${shortText(a)}“`;
 }
@@ -34,7 +34,13 @@ function describeActive(root: HTMLElement | null): string {
 /** Misst activeElement bei Fokuswechseln und nach jeder Änderung von deps */
 function useActiveElement(rootRef: RefObject<HTMLElement | null>, key: string) {
   const [active, setActive] = useState('–');
-  const measure = useCallback(() => setActive(describeActive(rootRef.current)), [rootRef]);
+  // „Fokus verloren“ stimmt nur, wenn der Fokus vorher in der Bühne war
+  const had = useRef(false);
+  const measure = useCallback(() => {
+    const a = document.activeElement;
+    if (a && rootRef.current?.contains(a)) had.current = true;
+    setActive((!a || a === document.body) && !had.current ? 'noch kein Fokus in der Demo' : describeActive(rootRef.current));
+  }, [rootRef]);
   useEffect(() => {
     let t: number | undefined;
     const later = () => {
@@ -56,51 +62,59 @@ function useActiveElement(rootRef: RefObject<HTMLElement | null>, key: string) {
   return active;
 }
 
-function VariantSwitch({ id, variant, onChange }: { id: string; variant: Variant; onChange: (v: Variant) => void }) {
-  return (
-    <fieldset className="gb-switch">
-      <legend className="sr-only">Variante der Demo</legend>
-      {(['bad', 'good'] as const).map((v) => (
-        <label key={v} className="gb-switch-opt" data-variant={v}>
-          <input type="radio" name={`${id}-variant`} value={v} checked={variant === v} onChange={() => onChange(v)} />
-          <Icon name={v === 'bad' ? 'cross' : 'check'} size={15} strokeWidth={2.5} />
-          {v === 'bad' ? 'Schlecht' : 'Gut'}
-        </label>
-      ))}
-    </fieldset>
-  );
+interface FrameProps {
+  title: string;
+  variant: Variant;
+  onVariant: (v: Variant) => void;
+  task: ReactNode;
+  /** Zusätzliches Bedienelement unter dem Umschalter */
+  control?: ReactNode;
+  children: ReactNode;
+  note: ReactNode;
+  onReset: () => void;
 }
 
-function Verdict({ ok }: { ok: boolean }) {
+function DemoFrame({ title, variant, onVariant, task, control, children, note, onReset }: FrameProps) {
   return (
-    <span className={`verdict verdict-${ok ? 'good' : 'bad'}`}>
-      <Icon name={ok ? 'check' : 'cross'} size={16} strokeWidth={2.5} />
-      {ok ? 'Gut:' : 'Schlecht:'}
-    </span>
-  );
-}
-
-function DemoFrame({ title, variant, onVariant, task, children, note }: { title: string; variant: Variant; onVariant: (v: Variant) => void; task: ReactNode; children: ReactNode; note: ReactNode }) {
-  const id = useId();
-  return (
-    <section className="gb not-prose ll-demo" aria-labelledby={`${id}-t`} data-pagefind-ignore>
-      <header className="gb-head">
-        <div className="min-w-0">
-          <p className="gb-kicker">
-            <Icon name="play" size={14} /> Ausprobieren
-          </p>
-          <h3 id={`${id}-t`} className="gb-title">
-            {title}
-          </h3>
-        </div>
-        <VariantSwitch id={id} variant={variant} onChange={onVariant} />
-      </header>
-      <p className="gb-task">{task}</p>
+    <MiniPlayground
+      title={title}
+      task={task}
+      controls={
+        <>
+          <VariantSwitch value={variant} onChange={onVariant} name={`ll-${title}`} />
+          {control}
+        </>
+      }
+      result={note}
+      onReset={() => {
+        onVariant('bad');
+        onReset();
+      }}
+    >
       {children}
-      <p className="ll-note">
-        <Verdict ok={variant === 'good'} /> {note}
-      </p>
-    </section>
+    </MiniPlayground>
+  );
+}
+
+/**
+ * Taste „Tab“ zum Antippen: setzt den echten Fokus auf den nächsten Tab-Stopp der Bühne und scrollt ihn ins Bild.
+ * KeyButtons aus MiniGoodBad scrollt absichtlich nicht, hier gehört das Scrollen zum Versuch.
+ */
+function TabKey({ stageRef }: { stageRef: RefObject<HTMLElement | null> }) {
+  const press = () => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const stops = tabStops(stage);
+    const next = stops[stops.indexOf(document.activeElement as HTMLElement) + 1] ?? stops[0];
+    if (!next) return;
+    next.setAttribute('data-kb-focus', '');
+    next.addEventListener('blur', () => next.removeAttribute('data-kb-focus'), { once: true });
+    next.focus();
+  };
+  return (
+    <button type="button" className="mgb-key ll-key" onMouseDown={(e) => e.preventDefault()} onClick={press}>
+      Tab
+    </button>
   );
 }
 
@@ -164,7 +178,7 @@ function SearchApp({ variant, debounce, rootRef }: { variant: Variant; debounce:
     const mo = new MutationObserver(() => {
       setChanges((c) => c + 1);
       const text = (el.textContent ?? '').trim();
-      if (text) setLog((l) => [...l, `„${text}“`].slice(-2));
+      if (text) setLog((l) => [...l, text].slice(-2));
     });
     mo.observe(el, { childList: true, characterData: true, subtree: true });
     return () => mo.disconnect();
@@ -231,7 +245,7 @@ function SearchApp({ variant, debounce, rootRef }: { variant: Variant; debounce:
           ['activeElement', active],
           ['Status-Region', good ? `${changes} Änderung${changes === 1 ? '' : 'en'}` : 'keine'],
           [
-            'Ausgabe (vereinfacht)',
+            'Ansage (ca.)',
             log.length ? (
               <ul className="ll-speech">
                 {log.map((s, i) => (
@@ -251,6 +265,7 @@ function SearchApp({ variant, debounce, rootRef }: { variant: Variant; debounce:
 export function LiveSearchDemo() {
   const [variant, setVariant] = useState<Variant>('bad');
   const [debounce, setDebounce] = useState(true);
+  const [run, setRun] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const good = variant === 'good';
   return (
@@ -260,24 +275,23 @@ export function LiveSearchDemo() {
       onVariant={setVariant}
       task={
         <>
-          Tipp langsam <kbd>ber</kbd>, dann <kbd>xyz</kbd>.
+          Tipp langsam <kbd>ber</kbd>, dann <kbd>xyz</kbd>. Wo ist der Fokus, und was wird angesagt?
         </>
       }
+      control={good && <Toggle label={`Ansage verzögern (${DEBOUNCE_MS} ms)`} checked={debounce} onChange={setDebounce} />}
+      onReset={() => {
+        setDebounce(true);
+        setRun((n) => n + 1);
+      }}
       note={
         good ? (
-          <>Fokus bleibt im Feld, die Zahl kommt per <code>role="status"</code>{debounce ? ', erst nach einer Pause.' : ', bei jedem Buchstaben.'}</>
+          <>Der Fokus bleibt im Feld. Die Zahl wird {debounce ? 'nach einer kurzen Pause' : 'bei jedem Buchstaben'} angesagt.</>
         ) : (
           <>Die Zahl ist nicht zu hören, und der Fokus springt aus dem Feld.</>
         )
       }
     >
-      <SearchApp key={`${variant}-${debounce}`} variant={variant} debounce={debounce} rootRef={rootRef} />
-      <div className="ll-opts">
-        <label className="ll-check">
-          <input type="checkbox" checked={debounce} disabled={!good} onChange={(e) => setDebounce(e.target.checked)} />
-          Ansage verzögern ({DEBOUNCE_MS} ms){good ? '' : ', nur bei Gut'}
-        </label>
-      </div>
+      <SearchApp key={`${variant}-${debounce}-${run}`} variant={variant} debounce={debounce} rootRef={rootRef} />
     </DemoFrame>
   );
 }
@@ -386,7 +400,7 @@ export function LoadMoreDemo() {
       focusIndex.current = count;
       setCount(next);
       setBusy(false);
-      setStatus(done ? `${next - count} weitere geladen. Alle ${GOOD_TOTAL} Meldungen sind da.` : `${next - count} weitere geladen, ${next} von ${GOOD_TOTAL}.`);
+      setStatus(done ? `${next - count} weitere geladen. Das sind alle ${GOOD_TOTAL}.` : `${next - count} weitere geladen, ${next} von ${GOOD_TOTAL}.`);
     }, 350);
   };
 
@@ -430,14 +444,15 @@ export function LoadMoreDemo() {
       onVariant={setVariant}
       task={
         <>
-          Unter der Liste steht „Impressum“. Drück <kbd>Tab</kbd> oder starte den Tab-Test.
+          Unter der Liste steht „Impressum“. Komm mit <kbd>Tab</kbd> dorthin oder starte den Tab-Test.
         </>
       }
+      onReset={reset}
       note={
         good ? (
-          <>Laden per Button. Danach Fokus auf dem ersten neuen Eintrag, Zahl per Statusmeldung.</>
+          <>Du lädst selbst nach. Der Fokus geht zum ersten neuen Eintrag, die Zahl kommt als Statusmeldung.</>
         ) : (
-          <>Am Ende lädt es von selbst nach, das Impressum rückt weg. (Hier ist nach {BAD_CAP} Schluss.)</>
+          <>Am Ende lädt es von selbst nach, das Impressum rückt weg. (In der Demo ist nach {BAD_CAP} Schluss.)</>
         )
       }
     >
@@ -475,28 +490,24 @@ export function LoadMoreDemo() {
           </p>
         )}
       </div>
-      <div className="ll-opts">
-        <div className="ll-btn-row">
-          <button ref={simRef} type="button" className="ll-btn ll-btn-alt" onClick={simulate} aria-disabled={running || undefined}>
-            Tab-Test: {SIM_TABS} × Tab
-          </button>
-          <button type="button" className="ll-btn ll-btn-ghost" onClick={reset}>
-            Zurücksetzen
-          </button>
-        </div>
+      <div className="ll-btn-row">
+        <TabKey stageRef={stageRef} />
+        <button ref={simRef} type="button" className="ll-btn ll-btn-alt" onClick={simulate} aria-disabled={running || undefined}>
+          Tab-Test: {SIM_TABS} × Tab
+        </button>
       </div>
       <Out
         rows={[
           ['activeElement', active],
-          ['Einträge im DOM', String(count)],
+          ['Einträge', String(count)],
           [
             'Tab-Test',
             running
               ? 'läuft …'
               : sim
                 ? sim.reachedAt
-                  ? <span className="ll-ok">Impressum nach {sim.reachedAt} × Tab erreicht</span>
-                  : <span className="ll-bad">Impressum nach {SIM_TABS} × Tab nicht erreicht, {sim.items} Einträge geladen</span>
+                  ? <span className="ll-ok">nach {sim.reachedAt} × Tab erreicht</span>
+                  : <span className="ll-bad">nicht erreicht, {sim.items} Einträge geladen</span>
                 : '–',
           ],
         ]}
@@ -509,12 +520,11 @@ export function LoadMoreDemo() {
 
 const TOTAL = 1000;
 const ROW = 32;
-const VIEW = 5;
+const VIEW = 4;
 const OVERSCAN = 2;
 const FAR = 400;
 
 interface VTest {
-  before: string;
   after: string;
   kept: boolean;
 }
@@ -544,13 +554,15 @@ export function VirtualListDemo() {
     };
   }, []);
 
-  useEffect(() => {
+  const reset = useCallback(() => {
     setFocused(null);
     setTest(null);
     setSpeech('–');
     boxRef.current?.scrollTo({ top: 0 });
     setScrollTop(0);
-  }, [variant]);
+  }, []);
+
+  useEffect(reset, [variant, reset]);
 
   const first = Math.floor(scrollTop / ROW);
   const start = Math.max(0, first - OVERSCAN);
@@ -598,13 +610,12 @@ export function VirtualListDemo() {
     const link = listRef.current?.querySelector<HTMLElement>('[data-index="2"]');
     link?.focus();
     await wait(80);
-    const before = describeActive(stageRef.current);
     box.scrollTop = FAR * ROW;
     await wait(200);
     if (!alive.current) return;
     const after = describeActive(stageRef.current);
     const kept = !!link && document.activeElement === link;
-    setTest({ before, after, kept });
+    setTest({ after, kept });
     setRunning(false);
     testRef.current?.focus();
   };
@@ -616,12 +627,15 @@ export function VirtualListDemo() {
       onVariant={setVariant}
       task={
         <>
-          Scroll und fokussier mit <kbd>Tab</kbd>.
+          Drück <kbd>Tab</kbd> und scroll dann weit nach unten. Oder starte den Fokus-Test.
         </>
       }
+      onReset={reset}
       note={
         good ? (
-          <>Position per <code>aria-posinset</code>/<code>aria-setsize</code>, die fokussierte Zeile bleibt.</>
+          <>
+            <code>aria-posinset</code> und <code>aria-setsize</code> nennen die echte Position. Die fokussierte Zeile bleibt.
+          </>
         ) : (
           <>Gezählt wird nur das DOM. Scrollt der Fokus weg, landet er auf <code>body</code>.</>
         )
@@ -653,23 +667,23 @@ export function VirtualListDemo() {
           </ul>
         </div>
       </div>
-      <div className="ll-opts">
-        <div className="ll-btn-row">
-          <button ref={testRef} type="button" className="ll-btn ll-btn-alt" onClick={runTest} aria-disabled={running || undefined}>
-            Fokus-Test starten
-          </button>
-        </div>
+      <div className="ll-btn-row">
+        <TabKey stageRef={stageRef} />
+        <button ref={testRef} type="button" className="ll-btn ll-btn-alt" onClick={runTest} aria-disabled={running || undefined}>
+          Fokus-Test starten
+        </button>
       </div>
       <Out
         rows={[
-          ['li im DOM', `${domCount} von ${TOTAL}${findable ? '' : ', „Eintrag 500“ fehlt (Strg+F findet ihn nicht)'}`],
+          ['li im DOM', `${domCount} von ${TOTAL}${findable ? '' : ', „500“ fehlt'}`],
           ['activeElement', active],
-          ['Ausgabe (vereinfacht)', speech],
+          ['Ansage (ca.)', speech],
           [
             'Test',
             running ? 'läuft …' : test ? (
               <span className={test.kept ? 'll-ok' : 'll-bad'}>
-                vorher {test.before}, danach {test.after}
+                {test.kept ? 'bleibt auf ' : 'springt auf '}
+                {test.after}
               </span>
             ) : (
               '–'

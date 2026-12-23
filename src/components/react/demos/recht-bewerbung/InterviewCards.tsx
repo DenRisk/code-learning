@@ -1,6 +1,7 @@
 'use client';
 
 import { useId, useState, type ReactNode } from 'react';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Icon } from '../../Icon';
 import '../../../../styles/demos/recht-bewerbung.css';
 
@@ -38,7 +39,7 @@ const CARDS: Card[] = [
         WCAG AA. Die Norm EN 301 549 übernimmt für Websites die Kriterien der Stufen A und AA. Für Behörden ist sie
         gelistet und bringt über die BITV 2.0 die Konformitätsvermutung. Für das BFSG ist sie die praktische Orientierung. Rechtlich ist WCAG AA nötig, aber nicht
         genug: Gesetz und Verordnung verlangen mehr, etwa Infos zur Barrierefreiheit. AAA ist für ganze Seiten oft nicht
-        erreichbar. Einzelne AAA-Kriterien kann man aber gezielt umsetzen.
+        erreichbar, einzelne Kriterien schon.
       </p>
     ),
   },
@@ -115,84 +116,48 @@ const CARDS: Card[] = [
   },
 ];
 
-/**
- * Lektion „Recht & Bewerbung“: Interview-Training mit Karten zum Aufdecken.
- */
+/** Lektion „Recht & Bewerbung“: Interview-Training, eine Frage pro Ansicht mit Musterantwort zum Aufdecken. */
 export default function InterviewCards() {
   const id = useId();
-  const [open, setOpen] = useState<Set<number>>(new Set());
+  const [index, setIndex] = useState(0);
+  const [open, setOpen] = useState(false);
+  const card = CARDS[index]!;
 
-  const toggle = (i: number) =>
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (next.has(i)) next.delete(i);
-      else next.add(i);
-      return next;
-    });
+  const go = (i: number) => {
+    setIndex((i + CARDS.length) % CARDS.length);
+    setOpen(false);
+  };
 
   return (
-    <section className="gb not-prose" aria-labelledby={`${id}-title`} data-pagefind-ignore>
-      <header className="gb-head">
-        <div className="min-w-0">
-          <p className="gb-kicker">
-            <Icon name="bulb" size={14} /> Interview-Training
-          </p>
-          <h3 id={`${id}-title`} className="gb-title">
-            Zehn typische Fragen im Bewerbungsgespräch
-          </h3>
-        </div>
-      </header>
-      <p className="gb-task">
-        Lies die Frage und antworte zuerst laut, in zwei bis drei Sätzen. Deck dann die Musterantwort auf und vergleiche.
-      </p>
-
-      <div className="rbw-panel">
-        <div className="rbw-toolbar">
-          <p className="rbw-count">
-            {open.size} von {CARDS.length} Antworten aufgedeckt
-          </p>
-          <div className="rbw-actions" style={{ marginTop: 0 }}>
-            <button type="button" className="rbw-btn rbw-btn--primary" onClick={() => setOpen(new Set(CARDS.map((_, i) => i)))}>
-              <Icon name="eye" size={16} />
-              Alle aufdecken
-            </button>
-            <button type="button" className="rbw-btn rbw-btn--ghost" onClick={() => setOpen(new Set())}>
-              <Icon name="reset" size={16} />
-              Alle verdecken
-            </button>
-          </div>
-        </div>
-
-        <ol className="rbw-cards">
-          {CARDS.map((card, i) => {
-            const isOpen = open.has(i);
-            const qId = `${id}-q-${i}`;
-            const aId = `${id}-a-${i}`;
-            return (
-              <li key={i} className="rbw-card" data-open={isOpen || undefined}>
-                <span className="rbw-card-num" aria-hidden="true">
-                  Frage {i + 1}
-                </span>
-                <h4 id={qId}>„{card.q}“</h4>
-                <button
-                  type="button"
-                  className="rbw-card-btn"
-                  aria-expanded={isOpen}
-                  aria-controls={aId}
-                  aria-describedby={qId}
-                  onClick={() => toggle(i)}
-                >
-                  <Icon name="chevronDown" size={16} strokeWidth={2.5} />
-                  Musterantwort
-                </button>
-                <div id={aId} className="rbw-answer" hidden={!isOpen}>
-                  {card.a}
-                </div>
-              </li>
-            );
-          })}
-        </ol>
+    <MiniPlayground
+      title="Zehn typische Fragen im Bewerbungsgespräch"
+      task="Antworte zuerst laut, in zwei bis drei Sätzen. Deck dann die Musterantwort auf."
+    >
+      <div className="rbw-pager">
+        <button type="button" className="rbw-btn" onClick={() => go(index - 1)}>
+          <Icon name="arrowLeft" size={16} />
+          Zurück
+        </button>
+        <span>
+          Frage {index + 1} von {CARDS.length}
+        </span>
+        <button type="button" className="rbw-btn" onClick={() => go(index + 1)}>
+          Weiter
+          <Icon name="arrowRight" size={16} />
+        </button>
       </div>
-    </section>
+      <div className="rbw-card">
+        <h4 className="rbw-h" aria-live="polite">
+          „{card.q}“
+        </h4>
+        <button type="button" className="rbw-btn" aria-expanded={open} aria-controls={`${id}-a`} onClick={() => setOpen(!open)}>
+          <Icon name="chevronDown" size={16} strokeWidth={2.5} />
+          Musterantwort
+        </button>
+        <div id={`${id}-a`} className="rbw-answer" hidden={!open}>
+          {card.a}
+        </div>
+      </div>
+    </MiniPlayground>
   );
 }

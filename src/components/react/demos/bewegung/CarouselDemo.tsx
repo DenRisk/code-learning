@@ -1,16 +1,17 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, type FocusEvent, type MouseEvent } from 'react';
-import GoodBadStage, { type Variant } from '../../GoodBadStage';
+import { flushSync } from 'react-dom';
+import { MiniGoodBad, type Variant } from '@/components/playground/MiniGoodBad';
 import { Icon } from '../../Icon';
 import MotionGate from './MotionGate';
 import { useSystemReducedMotion } from './useReducedMotion';
 import '../../../../styles/demos/bewegung.css';
 
 const SLIDES = [
-  { title: 'Kajak-Tour am Morgen', text: 'Zwei Stunden auf dem See, Boote inklusive.', link: 'Mehr zur Kajak-Tour', art: 'water' },
-  { title: 'Kletterkurs für Einsteiger', text: 'Sicher am Fels, mit Ausrüstung zum Ausleihen.', link: 'Mehr zum Kletterkurs', art: 'rock' },
-  { title: 'Herbstwanderung mit Picknick', text: '12 Kilometer durch den bunten Wald.', link: 'Mehr zur Wanderung', art: 'forest' },
+  { title: 'Kajak-Tour', text: 'Zwei Stunden auf dem See', link: 'Mehr zur Kajak-Tour', art: 'water' },
+  { title: 'Kletterkurs', text: 'Sicher am Fels', link: 'Mehr zum Kletterkurs', art: 'rock' },
+  { title: 'Herbstwanderung', text: '12 Kilometer im Wald', link: 'Mehr zur Wanderung', art: 'forest' },
 ] as const;
 
 type Art = (typeof SLIDES)[number]['art'];
@@ -47,9 +48,26 @@ function SlideArt({ art }: { art: Art }) {
 
 const noJump = (e: MouseEvent) => e.preventDefault();
 
+function SlideContent({ slide }: { slide: (typeof SLIDES)[number] }) {
+  return (
+    <>
+      <SlideArt art={slide.art} />
+      <div>
+        <p className="mo-slide-title">{slide.title}</p>
+        <p className="mo-slide-text">{slide.text}</p>
+        <a href="#" onClick={noJump}>
+          {slide.link}
+        </a>
+      </div>
+    </>
+  );
+}
+
 /* ---------------------------------------------------------------- Schlecht */
 
-function BadCarousel({ system }: { system: boolean | null }) {
+const BAD_DESCRIPTION = 'Alle 3 Sekunden rutscht die nächste Folie von rechts herein, endlos und ohne Pause-Button.';
+
+function BadCarousel({ system, onDecline }: { system: boolean | null; onDecline: (declined: boolean) => void }) {
   const [running, setRunning] = useState(false);
   const [stoppedOnce, setStoppedOnce] = useState(false);
   const [index, setIndex] = useState(0);
@@ -58,26 +76,19 @@ function BadCarousel({ system }: { system: boolean | null }) {
   useEffect(() => {
     if (!running) return;
     // Der Start-Button verschwindet: Fokus auf den Notausgang setzen
-    stopRef.current?.focus();
+    stopRef.current?.focus({ preventScroll: true });
     const timer = window.setInterval(() => setIndex((i) => (i + 1) % SLIDES.length), 3000);
     return () => window.clearInterval(timer);
   }, [running]);
 
   return (
-    <div data-motion-demo className="mo-carousel-wrap">
+    <div data-motion-demo className="mo-wrap">
       {/* Kein Pause-Button, keine Pause bei Hover oder Fokus, alle Links immer per Tab erreichbar */}
       <div className="mo-carousel mo-carousel--bad">
         <div className="mo-track" style={{ transform: `translateX(-${index * 100}%)` }}>
           {SLIDES.map((s) => (
             <div key={s.title} className="mo-slide-bad">
-              <SlideArt art={s.art} />
-              <div>
-                <p className="mo-slide-title">{s.title}</p>
-                <p className="mo-slide-text">{s.text}</p>
-                <a href="#" onClick={noJump}>
-                  {s.link}
-                </a>
-              </div>
+              <SlideContent slide={s} />
             </div>
           ))}
         </div>
@@ -89,34 +100,34 @@ function BadCarousel({ system }: { system: boolean | null }) {
       </div>
 
       {running ? (
-        <div className="mo-exit">
+        <div className="mo-gate mo-gate--exit">
           <p>
-            <strong>Notausgang dieser Lernseite</strong>, nicht Teil der Demo: Damit die Seite selbst 2.2.2 einhält, kannst du das schlechte
-            Karussell hier anhalten.
+            <strong>Notausgang</strong> der Lernseite, gehört nicht zum Karussell.
           </p>
           <button
             ref={stopRef}
             type="button"
-            className="btn btn-ghost mo-btn-light"
+            className="btn btn-ghost mo-btn mo-btn-light"
             onClick={() => {
               setRunning(false);
               setStoppedOnce(true);
             }}
           >
-            <Icon name="pause" size={16} /> Schlechtes Karussell anhalten
+            <Icon name="pause" size={16} /> Anhalten
           </button>
         </div>
       ) : (
-        <div className="mo-controls">
-          <MotionGate
-            systemReduced={system}
-            label="Karussell starten"
-            warning="Diese Variante schiebt die Folien alle 3 Sekunden seitlich weiter, endlos und ohne Pause-Button."
-            onPlay={() => setRunning(true)}
-            focusOnMount={stoppedOnce}
-            describe="Alle 3 Sekunden rutscht die nächste Folie von rechts herein. Es gibt keinen Pause-Button, und auch Maus oder Fokus halten nichts an. Die Links der unsichtbaren Folien bleiben per Tab erreichbar."
-          />
-        </div>
+        <MotionGate
+          systemReduced={system}
+          label="Starten"
+          warning="Es rutscht endlos."
+          onPlay={() => {
+            onDecline(false);
+            setRunning(true);
+          }}
+          onDecline={() => onDecline(true)}
+          focusOnMount={stoppedOnce}
+        />
       )}
     </div>
   );
@@ -124,18 +135,25 @@ function BadCarousel({ system }: { system: boolean | null }) {
 
 /* ---------------------------------------------------------------- Gut */
 
+type Stop = 'system' | 'focus' | 'button' | null;
+
+const STOP_TEXT: Record<Exclude<Stop, null>, string> = {
+  system: 'gestoppt, dein System meldet „Bewegung reduzieren“',
+  focus: 'gestoppt, der Fokus kam hinein',
+  button: 'gestoppt',
+};
+
 function GoodCarousel({ system }: { system: boolean | null }) {
   const id = useId();
   const rootRef = useRef<HTMLElement>(null);
   const [index, setIndex] = useState(0);
-  // null: Nutzer hat noch nichts entschieden, dann gilt die Systemeinstellung
-  const [userStopped, setUserStopped] = useState<boolean | null>(null);
+  // undefined: Noch nichts entschieden, dann gilt die Systemeinstellung
+  const [choice, setChoice] = useState<Stop | undefined>(undefined);
   const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
   const [onScreen, setOnScreen] = useState(false);
 
-  const stopped = userStopped ?? system !== false;
-  const playing = !stopped && !hovered && !focused && onScreen;
+  const stop: Stop = choice === undefined ? (system === false ? null : 'system') : choice;
+  const playing = !stop && !hovered && onScreen;
 
   // Nur laufen, solange das Karussell sichtbar ist
   useEffect(() => {
@@ -152,33 +170,30 @@ function GoodCarousel({ system }: { system: boolean | null }) {
     return () => window.clearInterval(timer);
   }, [playing]);
 
-  const onBlur = (e: FocusEvent<HTMLElement>) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
+  // Nur Tastaturfokus stoppt. Ein Mausklick auf den Button fokussiert ihn auch und würde sonst sofort wieder starten.
+  // flushSync: Der neue Button-Text steht schon da, bevor die Ansage der Demo ihn liest.
+  const onFocus = (e: FocusEvent<HTMLElement>) => {
+    if (!stop && !e.currentTarget.contains(e.relatedTarget as Node | null) && e.target.matches(':focus-visible, [data-kb-focus]')) flushSync(() => setChoice('focus'));
   };
 
-  let status = 'läuft';
-  if (stopped) status = userStopped === null && system ? 'gestoppt, weil dein System „Bewegung reduzieren“ meldet' : 'gestoppt';
-  else if (focused) status = 'pausiert, solange der Fokus im Karussell ist';
-  else if (hovered) status = 'pausiert, solange die Maus darüber ist';
-  else if (!onScreen) status = 'pausiert, solange das Karussell nicht sichtbar ist';
+  const status = stop ? STOP_TEXT[stop] : hovered ? 'pausiert, die Maus ist darüber' : 'läuft';
 
   return (
-    <div data-motion-demo className="mo-carousel-wrap">
+    <div data-motion-demo className="mo-wrap">
       <section
         ref={rootRef}
-        className="mo-carousel mo-carousel--good"
+        className="mo-carousel"
         aria-roledescription="Karussell"
         aria-label="Angebote"
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
-        onFocus={() => setFocused(true)}
-        onBlur={onBlur}
+        onPointerEnter={(e) => e.pointerType === 'mouse' && setHovered(true)}
+        onPointerLeave={() => setHovered(false)}
+        onFocusCapture={onFocus}
       >
         <div className="mo-carousel-bar">
           {/* Erstes Element: Pause/Start. Nur der Inhalt wechselt, der Button bleibt (Fokus bleibt erhalten) */}
-          <button type="button" className="btn btn-ghost mo-btn-light" onClick={() => setUserStopped(!stopped)}>
-            <Icon name={stopped ? 'play' : 'pause'} size={16} />
-            {stopped ? 'Automatischen Wechsel starten' : 'Automatischen Wechsel stoppen'}
+          <button type="button" className="btn btn-ghost mo-btn mo-btn-light" onClick={() => setChoice(stop ? null : 'button')}>
+            <Icon name={stop ? 'play' : 'pause'} size={16} />
+            {stop ? 'Wechsel starten' : 'Wechsel stoppen'}
           </button>
           <span className="mo-carousel-nav">
             <button type="button" className="mo-iconbtn" aria-label="Vorherige Folie" onClick={() => setIndex((i) => (i - 1 + SLIDES.length) % SLIDES.length)}>
@@ -200,20 +215,13 @@ function GoodCarousel({ system }: { system: boolean | null }) {
               aria-roledescription="Folie"
               aria-label={`${i + 1} von ${SLIDES.length}`}
             >
-              <SlideArt art={s.art} />
-              <div>
-                <p className="mo-slide-title">{s.title}</p>
-                <p className="mo-slide-text">{s.text}</p>
-                <a href="#" onClick={noJump}>
-                  {s.link}
-                </a>
-              </div>
+              <SlideContent slide={s} />
             </div>
           ))}
         </div>
       </section>
-      <p className="mo-log" aria-live="off">
-        Folie {index + 1} von {SLIDES.length} · Automatischer Wechsel: {status}
+      <p className="mo-log">
+        Folie {index + 1} von {SLIDES.length}. Wechsel: {status}
       </p>
     </div>
   );
@@ -224,7 +232,7 @@ function GoodCarousel({ system }: { system: boolean | null }) {
 const CHECKS = [
   'Sichtbarer Button zum Stoppen und Starten',
   'Pausiert, solange die Maus darüber ist',
-  'Pausiert, solange der Tastaturfokus darin ist',
+  'Stoppt, sobald der Tastaturfokus hineinkommt',
   'Startet nicht von selbst bei „Bewegung reduzieren“',
   'Nur die sichtbare Folie ist per Tab erreichbar',
   'Wechsel ohne Bewegung: Überblenden statt Schieben',
@@ -233,53 +241,42 @@ const CHECKS = [
 function Checklist({ variant }: { variant: Variant }) {
   const ok = variant === 'good';
   return (
-    <div className="mo-checks">
-      <p className="mo-checks-title">Prüfliste zu 2.2.2 und zur Bewegung</p>
-      <ul>
-        {CHECKS.map((c) => (
-          <li key={c} data-ok={ok || undefined}>
-            <Icon name={ok ? 'check' : 'cross'} size={16} strokeWidth={2.5} />
-            <span>
-              <span className="sr-only">{ok ? 'Erfüllt: ' : 'Nicht erfüllt: '}</span>
-              {c}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <ul className="mo-checks">
+      {CHECKS.map((c) => (
+        <li key={c} data-ok={ok || undefined}>
+          <Icon name={ok ? 'check' : 'cross'} size={16} strokeWidth={2.5} />
+          <span>
+            <span className="sr-only">{ok ? 'Erfüllt: ' : 'Nicht erfüllt: '}</span>
+            {c}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
 /**
- * Lektion „Bewegung“: Karussell mit Autoplay, schlecht (ohne Pause) und gut (Pause-Button, Hover- und Fokus-Pause, kein Autoplay bei reduce).
+ * Lektion „Bewegung“: Karussell mit Autoplay, schlecht (ohne Pause) und gut (Pause-Button, Hover-Pause, Stopp bei Tastaturfokus, kein Autoplay bei reduce).
  */
 export default function CarouselDemo() {
   const system = useSystemReducedMotion();
+  const [variant, setVariant] = useState<Variant>('bad');
+  const [declined, setDeclined] = useState(false);
   return (
-    <GoodBadStage
+    <MiniGoodBad
       title="Karussell mit Autoplay"
-      task={
-        <p>
-          Versuche, den Link auf der Folie „Kletterkurs“ zu erreichen, am besten per <kbd>Tab</kbd>. Im Screenreader-Fenster siehst du, wo der Fokus
-          gerade ist.
-        </p>
-      }
-      inspector="announce"
-      bad={<BadCarousel system={system} />}
+      task="Läuft es? Dann drück mehrmals Tab."
+      enter={false}
+      onVariant={(v) => {
+        setVariant(v);
+        setDeclined(false);
+      }}
+      onReset={() => setDeclined(false)}
+      bad={<BadCarousel system={system} onDecline={setDeclined} />}
       good={<GoodCarousel system={system} />}
-      badNote={
-        <>
-          Das Karussell läuft endlos weiter, auch beim Lesen und mit Fokus darin. Es gibt keine Möglichkeit zum Pausieren. Per{' '}
-          <kbd>Tab</kbd> landest du auf Links in Folien, die du gar nicht siehst.
-        </>
-      }
-      goodNote={
-        <>
-          Der Button zum Stoppen steht ganz vorn, und sein Text passt zum Zustand. Bei Maus darüber und bei Fokus darin pausiert das
-          Karussell. Bei „Bewegung reduzieren“ startet es gar nicht erst. Die Folien blenden über, statt zu rutschen.
-        </>
-      }
-      footer={(v) => <Checklist variant={v} />}
+      badNote={declined ? `Das würde passieren: ${BAD_DESCRIPTION}` : 'Es läuft auch beim Lesen weiter. Tab landet auf Links, die du nicht siehst.'}
+      goodNote="Tab stoppt den Wechsel und erreicht nur die sichtbare Folie."
+      details={[{ label: 'Prüfliste', content: <Checklist variant={variant} /> }]}
     />
   );
 }

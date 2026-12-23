@@ -312,13 +312,13 @@ export function SwipeSimulator() {
     <div className="msr-mini">
       <Playground
         title="Wisch-Simulator"
-        task={<p>Wisch mehrmals nach rechts, dann schalte auf „Gut“.</p>}
+        task={<p>Wisch nach rechts. Vergleich dann „Gut“.</p>}
         onReset={() => setS(SWIPE_START)}
         controls={
           <>
             <Segmented label="Markup" value={s.variant} options={VARIANTS} onChange={(v) => setS({ ...SWIPE_START, variant: v })} />
             <fieldset className="msr-gestures">
-              <legend className="pg-field-head">Wischen oder doppeltippen (simuliert)</legend>
+              <legend className="sr-only">Wischen oder doppeltippen (simuliert)</legend>
               <div className="msr-gesture-grid msr-gesture-grid--3">
                 <button type="button" className="msr-gesture" onClick={() => swipe(-1)}>
                   ← Links
@@ -354,7 +354,7 @@ export function SwipeSimulator() {
           { label: 'ohne Namen', value: String(noName) },
         ]}
         result={<Log lines={s.log} empty="Noch nicht gewischt." />}
-        note="Simulation, vereinfacht. Halte aus dem echten HTML, „unsichtbar“ per getBoundingClientRect."
+        note="Simulation. Halte = Stopps beim Wischen."
       />
     </div>
   );
@@ -448,7 +448,7 @@ export function RotorSimulator() {
     setS((prev) => {
       const i = prev.pos + dir;
       const word = dir === 1 ? 'Nach unten' : 'Nach oben';
-      const log = (text: string, pos = prev.pos): RotorState => ({ ...prev, pos, n: prev.n + 1, log: [...prev.log, { id: prev.n, text }].slice(-2) });
+      const log = (text: string, pos = prev.pos): RotorState => ({ ...prev, pos, n: prev.n + 1, log: [{ id: prev.n, text }] });
       if (hits.length === 0) return log(`${word}: Keine ${kindLabel} gefunden.`);
       if (i < 0) return log(`${word}: Erstes Element erreicht.`, 0);
       if (i >= hits.length) return log(`${word}: Keine weiteren ${kindLabel}.`);
@@ -459,7 +459,7 @@ export function RotorSimulator() {
     <div className="msr-mini">
       <Playground
         title="Rotor-Simulator"
-        task={<p>Wähl eine Rotor-Einstellung und wisch nach unten.</p>}
+        task={<p>Stell den Rotor ein und wisch nach unten.</p>}
         onReset={() => setS(ROTOR_START)}
         controls={
           <>
@@ -485,7 +485,7 @@ export function RotorSimulator() {
             </div>
           </div>
         }
-                result={
+        result={
           <>
             <Log lines={s.log} empty="Noch nicht gewischt." />
             <p className="msr-hits">
@@ -493,7 +493,7 @@ export function RotorSimulator() {
             </p>
           </>
         }
-        note="Simulation, vereinfacht. Bei TalkBack heißt das Lesesteuerung."
+        note="Simulation. In TalkBack: „Lesesteuerung“."
       />
     </div>
   );
@@ -503,9 +503,9 @@ export function RotorSimulator() {
 
 type VoiceVariant = 'same' | 'other' | 'starts';
 const VOICE_VARIANTS = [
-  { value: 'same', label: 'Name = Text' },
-  { value: 'other', label: 'Name anders' },
-  { value: 'starts', label: 'Text am Anfang' },
+  { value: 'same', label: '= Text' },
+  { value: 'other', label: 'anders' },
+  { value: 'starts', label: 'Text zuerst' },
 ] as const;
 
 const VOICE_CODE: Record<VoiceVariant, string> = {
@@ -560,17 +560,17 @@ export function VoiceCommandCheck() {
     );
 
   return (
-    <div className="msr-mini">
+    <div className="msr-mini msr-mini--voice">
       <Playground
         title="Sprachbefehl-Check"
-        task={<p>Sag (tippe) „Tippe auf Senden“. Probier alle drei Varianten.</p>}
+        task={<p>Welcher Name reagiert auf „Senden“?</p>}
         onReset={() => {
           setVariant('other');
           setCmd('Tippe auf Senden');
         }}
         controls={
           <>
-            <Segmented label="Button" value={variant} options={VOICE_VARIANTS} onChange={setVariant} />
+            <Segmented label="Name des Buttons" value={variant} options={VOICE_VARIANTS} onChange={setVariant} />
             <div className="pg-field">
               <label htmlFor={inputId} className="pg-field-head">
                 Sprachbefehl (als Text)
@@ -606,7 +606,7 @@ export function VoiceCommandCheck() {
           { label: '2.5.3 erfüllt', value: contains ? 'ja' : 'nein' },
         ]}
         result={verdict}
-        note="Simulation, vereinfacht: nur Textvergleich, nichts wird ausgeführt."
+        note="Simulation: vergleicht nur Text, führt nichts aus."
       />
     </div>
   );

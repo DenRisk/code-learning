@@ -8,6 +8,7 @@ import { Icon } from '../../Icon';
  * Er „spricht“ nicht wirklich, sondern zeigt Ansagen sichtbar in einem Log.
  * Das Log hat aria-live="off", damit echte Screenreader nichts doppelt vorlesen.
  * Bewusst vereinfacht: Echte Screenreader gehen mit Warteschlangen unterschiedlich um.
+ * Warteschlange und Verlauf sind begrenzt, damit die Demos auf einen Handy-Bildschirm passen.
  */
 
 export type Priority = 'polite' | 'assertive';
@@ -20,7 +21,7 @@ interface Utterance {
   kind: Kind;
 }
 
-export type LogKind = 'action' | 'change' | 'speech' | 'interrupted' | 'silent' | 'missed';
+export type LogKind = 'action' | 'change' | 'reading' | 'speech' | 'interrupted' | 'silent' | 'missed';
 
 interface LogEntry {
   id: number;
@@ -46,14 +47,17 @@ interface State {
 type Action =
   | { type: 'log'; kind: LogKind; text: string; priority?: Priority; now: number }
   | { type: 'say'; text: string; priority: Priority; kind: Kind; now: number }
+  | { type: 'read'; texts: string[]; now: number }
   | { type: 'done'; id: number; now: number }
   | { type: 'reset' };
 
 const INITIAL: State = { current: null, queue: [], log: [], t0: null, nextId: 1 };
-const MAX_LOG = 14;
+const MAX_LOG = 6;
+/** So viele Meldungen warten höchstens. Danach fällt die älteste weg. */
+const MAX_WAITING = 3;
 
-/** Grobe Sprechdauer: etwa 18 Zeichen pro Sekunde */
-const durationOf = (text: string) => Math.min(7000, Math.max(1300, text.length * 55));
+/** Grobe Sprechdauer: etwa 18 Zeichen pro Sekunde. Vorgelesene Sätze dauern länger, damit Zeit zum Tippen bleibt. */
+const durationOf = (u: Utterance) => Math.min(7000, Math.max(u.kind === 'reading' ? 2600 : 1300, u.text.length * 55));
 
 function addLog(s: State, kind: LogKind, text: string, now: number, priority?: Priority): State {
   const t0 = s.t0 ?? now;
@@ -62,8 +66,8 @@ function addLog(s: State, kind: LogKind, text: string, now: number, priority?: P
 }
 
 function start(s: State, u: Utterance, now: number): State {
-  const next = addLog(s, 'speech', u.text, now, u.priority);
-  return { ...next, current: { u, duration: durationOf(u.text) } };
+  const next = addLog(s, u.kind === 'reading' ? 'reading' : 'speech', u.text, now, u.priority);
+  return { ...next, current: { u, duration: durationOf(u) } };
 }
 
 function reducer(s: State, a: Action): State {
@@ -80,7 +84,20 @@ function reducer(s: State, a: Action): State {
       }
       // Höflich: sofort, wenn still. Sonst hinten anstellen.
       if (!base.current) return start(base, u, a.now);
-      return { ...base, queue: [...base.queue, u] };
+      // Dieselbe Meldung wartet schon: kein zweites Mal anstellen
+      if (base.queue.some((q) => q.text === u.text)) return base;
+      const waiting = base.queue.filter((q) => q.kind === 'message');
+      const queue = waiting.length < MAX_WAITING ? base.queue : base.queue.filter((q) => q !== waiting[0]);
+      return { ...base, queue: [...queue, u] };
+    }
+    case 'read': {
+      // Vorlesen beginnt immer von vorn: alte Sätze fallen weg
+      const texts = a.texts.map((text, i): Utterance => ({ id: s.nextId + i, text, priority: 'polite', kind: 'reading' }));
+      const queue = [...s.queue.filter((q) => q.kind !== 'reading'), ...texts];
+      const base = { ...s, nextId: s.nextId + texts.length };
+      if (base.current && base.current.u.kind !== 'reading') return { ...base, queue };
+      const [next, ...rest] = queue;
+      return next ? start({ ...base, current: null, queue: rest }, next, a.now) : base;
     }
     case 'done': {
       if (!s.current || s.current.u.id !== a.id) return s;
@@ -107,12 +124,19 @@ export function useSimReader() {
 
   useEffect(() => () => window.clearTimeout(silenceTimer.current), []);
 
-  const say = useCallback((text: string, priority: Priority = 'polite', kind: Kind = 'message') => {
+  const say = useCallback((text: string, priority: Priority = 'polite') => {
     window.clearTimeout(silenceTimer.current);
-    dispatch({ type: 'say', text, priority, kind, now: performance.now() });
+    dispatch({ type: 'say', text, priority, kind: 'message', now: performance.now() });
+  }, []);
+
+  /** Liest einen Absatz Satz für Satz vor */
+  const read = useCallback((texts: string[]) => {
+    dispatch({ type: 'read', texts, now: performance.now() });
   }, []);
 
   const note = useCallback((kind: LogKind, text: string) => {
+    // „Keine Ansage“ ist schon protokolliert, dann braucht es keinen zweiten Eintrag „Stille“
+    if (kind === 'missed') window.clearTimeout(silenceTimer.current);
     dispatch({ type: 'log', kind, text, now: performance.now() });
   }, []);
 
@@ -130,7 +154,7 @@ export function useSimReader() {
     dispatch({ type: 'reset' });
   }, []);
 
-  return { state, say, note, action, reset };
+  return { state, say, read, note, action, reset };
 }
 
 export type SimReader = ReturnType<typeof useSimReader>;
@@ -219,6 +243,7 @@ export function useLiveRegionObserver(rootRef: RefObject<HTMLElement | null>, ha
 const KIND_LABEL: Record<LogKind, string> = {
   action: 'Aktion',
   change: 'DOM',
+  reading: 'Liest',
   speech: 'Ansage',
   interrupted: 'Abgebrochen',
   silent: 'Stille',
@@ -229,71 +254,72 @@ const PRIORITY_LABEL: Record<Priority, string> = { polite: 'höflich', assertive
 
 const fmt = (ms: number) => `+${(ms / 1000).toFixed(1).replace('.', ',')} s`;
 
-interface PanelProps {
-  reader: SimReader;
-  /** Warteschlange anzeigen (für die polite/assertive-Demo) */
-  showQueue?: boolean;
-  emptyHint?: string;
+/** Die letzten Einträge des Verlaufs, neuester unten */
+export function SimLog({ reader, rows = 3, empty }: { reader: SimReader; rows?: number; empty: string }) {
+  const entries = reader.state.log.slice(-rows);
+  if (entries.length === 0) return <p className="lr-muted">{empty}</p>;
+  return (
+    <ol className="lr-log">
+      {entries.map((e) => (
+        <li key={e.id} data-kind={e.kind}>
+          <span className="lr-time">{fmt(e.at)}</span>
+          <span>
+            <span className="lr-kind">
+              {KIND_LABEL[e.kind]}
+              {e.kind === 'speech' && e.priority ? `, ${PRIORITY_LABEL[e.priority]}` : ''}:
+            </span>{' '}
+            <span className="lr-entry">{e.kind === 'speech' || e.kind === 'reading' || e.kind === 'interrupted' ? `„${e.text}“` : e.text}</span>
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
 }
 
-export function SimReaderPanel({ reader, showQueue = false, emptyHint }: PanelProps) {
-  const { state } = reader;
-  const cur = state.current;
+function ReaderTitle() {
   return (
-    <div className="lr-reader" aria-live="off">
-      <p className="lr-reader-title">
-        <Icon name="speaker" size={16} /> Simulierter Screenreader
-      </p>
+    <p className="lr-reader-title">
+      <Icon name="speaker" size={14} /> Simulierter Screenreader
+    </p>
+  );
+}
 
+/** Kasten mit den letzten drei Einträgen. Absichtlich keine Live-Region. */
+export function SimReaderPanel({ reader, empty }: { reader: SimReader; empty: string }) {
+  return (
+    <div className="lr-reader lr-reader--log" aria-live="off">
+      <ReaderTitle />
+      <SimLog reader={reader} empty={empty} />
+    </div>
+  );
+}
+
+/** Kasten mit laufender Ansage und Warteschlange. Absichtlich keine Live-Region. */
+export function SimQueuePanel({ reader }: { reader: SimReader }) {
+  const { current: cur, queue } = reader.state;
+  return (
+    <div className="lr-reader lr-reader--queue" aria-live="off">
+      <ReaderTitle />
       <div className="lr-now" data-speaking={cur ? cur.u.priority : undefined}>
-        <span className="lr-now-label">{cur ? `Spricht gerade (${PRIORITY_LABEL[cur.u.priority]})` : 'Spricht gerade'}</span>
-        <span className="lr-now-text">{cur ? `„${cur.u.text}“` : 'nichts'}</span>
+        <span className="lr-sub">Spricht gerade{cur && cur.u.kind === 'message' ? ` (${PRIORITY_LABEL[cur.u.priority]})` : ''}</span>
+        <span>{cur ? `„${cur.u.text}“` : 'nichts'}</span>
         <span className="lr-bar" aria-hidden="true">
           {cur && <span key={cur.u.id} className="lr-bar-fill" style={{ animationDuration: `${cur.duration}ms` }} />}
         </span>
       </div>
-
-      {showQueue && (
-        <div className="lr-queue">
-          <p className="lr-sub">Warteschlange</p>
-          {state.queue.length === 0 ? (
-            <p className="lr-muted">leer</p>
-          ) : (
-            <ol className="lr-queue-list">
-              {state.queue.map((u) => (
-                <li key={u.id}>
-                  <span className="lr-tag" data-priority={u.priority}>
-                    {u.kind === 'reading' ? 'Lesen' : PRIORITY_LABEL[u.priority]}
-                  </span>
-                  {u.text}
-                </li>
-              ))}
-            </ol>
-          )}
-        </div>
-      )}
-
-      <p className="lr-sub">Verlauf</p>
-      {state.log.length === 0 ? (
-        <p className="lr-muted">{emptyHint ?? 'Noch nichts passiert.'}</p>
+      <p className="lr-sub">Wartet</p>
+      {queue.length === 0 ? (
+        <p className="lr-muted">nichts</p>
       ) : (
-        <ol className="lr-log">
-          {state.log.map((e) => (
-            <li key={e.id} data-kind={e.kind}>
-              <span className="lr-time">{fmt(e.at)}</span>
-              <span className="lr-kind">
-                {KIND_LABEL[e.kind]}
-                {e.kind === 'speech' && e.priority ? `, ${PRIORITY_LABEL[e.priority]}` : ''}
-              </span>
-              <span className="lr-entry">{e.kind === 'speech' || e.kind === 'interrupted' ? `„${e.text}“` : e.text}</span>
+        <ol className="lr-queue-list">
+          {queue.map((u, i) => (
+            <li key={u.id}>
+              {i + 1}. {u.text}
+              {u.kind === 'message' && <span className="lr-tag">Meldung</span>}
             </li>
           ))}
         </ol>
       )}
-      <p className="lr-foot">
-        Nur eine Simulation. Diese Anzeige ist absichtlich keine Live-Region (<code>aria-live="off"</code>), damit dein
-        echter Screenreader nichts doppelt vorliest.
-      </p>
     </div>
   );
 }

@@ -1,14 +1,14 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import GoodBadStage from '../../GoodBadStage';
+import { useId, useState } from 'react';
+import { MiniGoodBad } from '@/components/playground/MiniGoodBad';
 import { Icon } from '../../Icon';
 import '../../../../styles/demos/aria.css';
 
 const FAQ = [
-  { q: 'Wie lange dauert der Versand?', a: 'In der Regel zwei bis drei Werktage innerhalb Deutschlands.' },
-  { q: 'Kann ich meine Bestellung zurückgeben?', a: 'Ja, innerhalb von 30 Tagen. Das Rücksendeetikett liegt dem Paket bei.' },
-  { q: 'Welche Zahlungsarten gibt es?', a: 'Rechnung, Lastschrift und Kreditkarte.' },
+  { q: 'Wann kommt mein Paket?', a: 'Zwei bis drei Werktage.' },
+  { q: 'Kann ich es zurückgeben?', a: 'Ja, innerhalb von 30 Tagen.' },
+  { q: 'Wie kann ich zahlen?', a: 'Rechnung und Kreditkarte.' },
 ];
 
 /**
@@ -17,110 +17,73 @@ const FAQ = [
  */
 export default function DisclosureDemo() {
   return (
-    <GoodBadStage
-      title="Akkordeon: div mit Rolle oder echter Button?"
-      inspector="announce"
-      task={
-        <p>
-          Beide Varianten sehen gleich aus. Klicke einmal in die Bühne und gehe dann mit <kbd>Tab</kbd> durch die Fragen.
-          Öffne eine Frage mit <kbd>Enter</kbd> oder der <kbd>Leertaste</kbd>. Rechts siehst du, was ein Screenreader
-          ungefähr vorliest.
-        </p>
-      }
+    <MiniGoodBad
+      title="div oder echter Button?"
+      task="Geh mit Tab durch die Fragen und öffne eine mit Enter. Vergleich dann „Gut“."
       bad={<BadFaq />}
       good={<GoodFaq />}
       badNote={
         <>
-          Die ersten zwei Fragen sind <code>&lt;div role="button" tabindex="0"&gt;</code>. Der Screenreader sagt zwar
-          „Schalter“, aber <kbd>Enter</kbd> und <kbd>Leertaste</kbd> tun nichts, und ob die Antwort offen ist, erfährt
-          niemand. Die dritte Frage ist ein <code>&lt;div&gt;</code> mit Klick-Handler: Per Tastatur kommst du gar nicht
-          hin. Die Rolle ist ein Versprechen, das hier keiner einlöst.
+          „Schalter“ ist ein leeres Versprechen: Enter tut nichts, ob offen oder zu, sagt niemand. Frage 3 erreicht Tab
+          gar nicht.
         </>
       }
       goodNote={
         <>
-          Jede Frage ist ein <code>&lt;button&gt;</code> in einer Überschrift. Fokus, <kbd>Enter</kbd> und{' '}
-          <kbd>Leertaste</kbd> gibt es gratis. <code>aria-expanded</code> meldet „eingeklappt“ oder „ausgeklappt“,{' '}
-          <code>aria-controls</code> zeigt auf die Antwort. Die Antwort ist mit <code>hidden</code> versteckt, solange sie
-          zu ist.
+          Ein echter <code>&lt;button&gt;</code>: Fokus und Enter gibt es gratis. <code>aria-expanded</code> meldet den
+          Zustand.
         </>
       }
+      details={[
+        {
+          label: 'So sind sie gebaut',
+          content: (
+            <>
+              <p>
+                <strong>Schlecht:</strong> Frage 1 und 2 sind <code>{'<div role="button" tabindex="0">'}</code> ohne
+                Tastatur-Code. Frage 3 ist ein <code>&lt;div&gt;</code>, das nur auf Klicks reagiert.
+              </p>
+              <p>
+                <strong>Gut:</strong> Jede Frage ist ein Button in einer Überschrift. <code>aria-controls</code> zeigt
+                auf die Antwort. Sie ist mit <code>hidden</code> versteckt, solange sie zu ist.
+              </p>
+            </>
+          ),
+        },
+      ]}
     />
   );
 }
 
 function BadFaq() {
-  const [open, setOpen] = useState<Set<number>>(new Set());
-  const [hint, setHint] = useState('');
-
-  const toggle = (i: number) =>
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (next.has(i)) next.delete(i);
-      else next.add(i);
-      return next;
-    });
-
-  // Kein echter Tastatur-Handler: Wir zeigen nur, dass der Tastendruck ins Leere geht.
-  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      setHint(`Du hast ${e.key === 'Enter' ? 'Enter' : 'die Leertaste'} gedrückt. Nichts passiert: Das div hat keinen Tastatur-Handler.`);
-    }
-  };
-
+  const [open, setOpen] = useState(-1);
   return (
-    <>
-      <div className="ar-faq">
-        {FAQ.map((item, i) => {
-          const isOpen = open.has(i);
-          // Absichtlich falsch: Frage 1 und 2 mit Rolle, aber ohne Tastatur. Frage 3 nur mit Klick.
-          const fakeButton = i < 2 ? { role: 'button', tabIndex: 0, onKeyDown: onKey } : {};
-          return (
-            <div key={i} className="ar-faq-item">
-              <div {...fakeButton} className="ar-faq-q" data-open={isOpen} onClick={() => toggle(i)}>
-                <span>{item.q}</span>
-                <Icon name="chevronDown" size={20} className="ar-faq-chevron" />
-              </div>
-              {isOpen && <div className="ar-faq-a">{item.a}</div>}
+    <div className="ar-faq">
+      {FAQ.map((item, i) => {
+        const isOpen = open === i;
+        // Absichtlich falsch: Frage 1 und 2 mit Rolle, aber ohne Tastatur. Frage 3 nur mit Klick.
+        const fakeButton = i < 2 ? { role: 'button', tabIndex: 0 } : {};
+        return (
+          <div key={i} className="ar-faq-item">
+            <div {...fakeButton} className="ar-faq-q" data-open={isOpen} onClick={() => setOpen(isOpen ? -1 : i)}>
+              <span>{item.q}</span>
+              <Icon name="chevronDown" size={20} className="ar-faq-chevron" />
             </div>
-          );
-        })}
-      </div>
-      <p className="ar-faq-hint" aria-live="off">
-        {hint}
-      </p>
-    </>
+            {isOpen && <div className="ar-faq-a">{item.a}</div>}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
 function GoodFaq() {
-  const [open, setOpen] = useState<Set<number>>(new Set());
-  const lastToggled = useRef<HTMLButtonElement | null>(null);
+  const [open, setOpen] = useState(-1);
   const id = useId();
-
-  const toggle = (i: number, btn: HTMLButtonElement) => {
-    lastToggled.current = btn;
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (next.has(i)) next.delete(i);
-      else next.add(i);
-      return next;
-    });
-  };
-
-  // Echte Screenreader melden den neuen Zustand sofort. Damit der Inspector das auch zeigt,
-  // stoßen wir ihn mit einem künstlichen focusin an. Der echte Fokus bewegt sich dabei nicht.
-  useEffect(() => {
-    const btn = lastToggled.current;
-    if (btn && document.activeElement === btn) {
-      btn.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-    }
-  }, [open]);
-
   return (
     <div className="ar-faq">
       {FAQ.map((item, i) => {
-        const isOpen = open.has(i);
+        const isOpen = open === i;
         const buttonId = `${id}-button-${i}`;
         const panelId = `${id}-panel-${i}`;
         return (
@@ -133,7 +96,7 @@ function GoodFaq() {
                 data-open={isOpen}
                 aria-expanded={isOpen}
                 aria-controls={panelId}
-                onClick={(e) => toggle(i, e.currentTarget)}
+                onClick={() => setOpen(isOpen ? -1 : i)}
               >
                 <span>{item.q}</span>
                 <Icon name="chevronDown" size={20} className="ar-faq-chevron" />

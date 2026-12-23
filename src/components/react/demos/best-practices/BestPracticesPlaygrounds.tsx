@@ -60,6 +60,7 @@ const fmtRatio = (r: number) => `${(Math.floor(r * 100) / 100).toLocaleString('d
 type Case = 'button' | 'icon' | 'field' | 'contrast';
 
 const BASE = `body{padding:12px}
+p{margin:0}
 .btn{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 16px;border:0;border-radius:20px;background:#c21366;color:#fff;font:600 15px system-ui,sans-serif;cursor:pointer}
 .btn svg{width:20px;height:20px}
 label{display:block;font-weight:600;margin-bottom:4px}
@@ -145,7 +146,7 @@ function measure(c: Case, doc: Document): ComputedValue[] {
   if (c === 'button') {
     const tab = (el as HTMLElement).tabIndex;
     return [
-      { label: 'tabIndex', value: String(tab), hint: tab >= 0 ? 'per Tab erreichbar' : 'nicht per Tab erreichbar' },
+      { label: 'tabIndex', value: String(tab), hint: tab >= 0 ? 'per Tab erreichbar' : 'kein Tab-Stopp' },
       { label: 'Rolle (abgeleitet)', value: el.tagName === 'BUTTON' ? 'button' : 'keine', hint: 'aus dem Element' },
     ];
   }
@@ -175,7 +176,7 @@ function measure(c: Case, doc: Document): ComputedValue[] {
   const r = contrast(fg, bgSafe);
   return [
     { label: 'Kontrast', value: fmtRatio(r), hint: 'aus getComputedStyle' },
-    { label: 'Ziel für normalen Text', value: r >= 4.5 ? 'erreicht' : 'verfehlt', hint: 'mindestens 4,5:1' },
+    { label: 'Ziel ab 4,5:1', value: r >= 4.5 ? 'erreicht' : 'verfehlt', hint: 'für normalen Text' },
   ];
 }
 

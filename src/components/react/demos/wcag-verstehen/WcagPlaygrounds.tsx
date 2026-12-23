@@ -35,7 +35,6 @@ interface Sc {
   id: ScId;
   name: string;
   level: 'A' | 'AA';
-  path: string;
   paras: Para[];
   brief: { goal: string; todo: string };
   excNote: string;
@@ -51,7 +50,6 @@ const SCS: Sc[] = [
     id: '1.4.11',
     name: 'Nicht-Text-Kontrast',
     level: 'AA',
-    path: '1 Wahrnehmbar › 1.4 Unterscheidbar',
     paras: [
       {
         segs: [
@@ -88,7 +86,7 @@ const SCS: Sc[] = [
     excNote: 'Drei Ausnahmen: inaktiv, vom Browser gestaltet, wesentliche Darstellung.',
     notes: [],
     terms: [
-      { de: 'Kontrastverhältnis', en: 'contrast ratio', def: 'WCAG-Formel, nie runden.' },
+      { de: 'Kontrastverhältnis', en: 'contrast ratio', def: 'Formel, nie runden.' },
       { de: 'Bedienelement', en: 'user interface component', def: 'wirkt als ein Steuerelement.' },
       { de: 'Zustand', en: 'state', def: 'z.B. Fokus, ausgewählt, offen.' },
       { de: 'wesentlich', en: 'essential', def: 'sonst ändert sich der Inhalt grundlegend.' },
@@ -106,7 +104,6 @@ const SCS: Sc[] = [
     id: '2.4.11',
     name: 'Fokus nicht verdeckt (Minimum)',
     level: 'AA',
-    path: '2 Bedienbar › 2.4 Navigierbar',
     paras: [
       {
         segs: [
@@ -136,7 +133,6 @@ const SCS: Sc[] = [
     id: '2.5.8',
     name: 'Zielgröße (Minimum)',
     level: 'AA',
-    path: '2 Bedienbar › 2.5 Eingabemodalitäten',
     paras: [
       {
         segs: [
@@ -256,7 +252,7 @@ export function ScExplorer() {
     <Mini>
       <Playground
         title="Kriterium zerlegen"
-        task={<p>Wähl Kriterium und Teil.</p>}
+        task={<p>Wähl aus. Der Text ist vereinfacht übersetzt.</p>}
         onReset={() => {
           setScId('1.4.11');
           setPart('core');
@@ -270,7 +266,6 @@ export function ScExplorer() {
         }
         preview={
           <article className="wcagv-sc" aria-label={`${sc.id} ${sc.name}, markiert: ${PARTS.find((p) => p.value === part)?.label}`}>
-            <p className="wcagv-path">{sc.path}</p>
             <p className="wcagv-sc-title">
               {sc.id} {sc.name} <span className="wcagv-level">{sc.level}</span>
             </p>
@@ -304,7 +299,6 @@ export function ScExplorer() {
             </div>
           </article>
         }
-        note="Vereinfachte Übersetzung."
       />
     </Mini>
   );
@@ -349,7 +343,7 @@ const CASES: Case[] = [
     situation: 'Kräftiger Text, die Fläche hebt sich kaum ab.',
     answer: 'pass',
     reason:
-      '3:1 gilt nur für das, was *nötig* ist, um das Bedienelement zu erkennen. Hier erkennt man den Button am Text, die Fläche ist nicht nötig. Den Text prüft 1.4.3.',
+      '3:1 gilt nur für das, was *nötig* ist, um das Bedienelement zu erkennen. Den Button erkennt man am Text. Dessen Kontrast prüft 1.4.3.',
     sceneLabel: 'Ein Button mit dem Text Weiter in kräftigem Blau. Seine Fläche ist fast so hell wie die Seite.',
   },
   {
@@ -497,16 +491,16 @@ function measure(root: HTMLElement, id: CaseId): ComputedValue[] {
   const pageBg = getComputedStyle(page).backgroundColor;
   const cs = getComputedStyle(target);
   if (id === 'input' || id === 'disabled') {
-    return [{ label: 'Rahmen zu Seite', value: fmtRatio(contrast(cs.borderTopColor, pageBg)), hint: 'getComputedStyle, Formel aus WCAG' }];
+    return [{ label: 'Rahmen zu Seite, gemessen', value: fmtRatio(contrast(cs.borderTopColor, pageBg)) }];
   }
   if (id === 'textbtn') {
     return [
-      { label: 'Fläche zu Seite', value: fmtRatio(contrast(cs.backgroundColor, pageBg)) },
-      { label: 'Text zu Fläche', value: fmtRatio(contrast(cs.color, cs.backgroundColor)) },
+      { label: 'Fläche zu Seite, gemessen', value: fmtRatio(contrast(cs.backgroundColor, pageBg)) },
+      { label: 'Text zu Fläche, gemessen', value: fmtRatio(contrast(cs.color, cs.backgroundColor)) },
     ];
   }
   if (id === 'deco') {
-    return [{ label: 'Welle zu Seite', value: fmtRatio(contrast(cs.stroke, pageBg)), hint: 'getComputedStyle, Formel aus WCAG' }];
+    return [{ label: 'Welle zu Seite, gemessen', value: fmtRatio(contrast(cs.stroke, pageBg)) }];
   }
   const cover = root.querySelector<HTMLElement>('[data-measure="cover"]');
   if (!cover) return [];
@@ -515,7 +509,7 @@ function measure(root: HTMLElement, id: CaseId): ComputedValue[] {
   const w = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
   const h = Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
   const pct = a.width * a.height > 0 ? Math.round(((w * h) / (a.width * a.height)) * 100) : 0;
-  return [{ label: 'Verdeckter Anteil des Links', value: `${pct} %`, hint: 'getBoundingClientRect' }];
+  return [{ label: 'Vom Link verdeckt, gemessen', value: `${pct} %` }];
 }
 
 export function PassFailChecker() {
@@ -544,7 +538,7 @@ export function PassFailChecker() {
           <strong>Laut WCAG: {verdictLabel(c.answer)}.</strong>{' '}
           {same && 'Wie deine Wahl.'}
           {ok && 'Deine Wahl ist gleichwertig.'}
-          {!same && !ok && `Du hast „${verdictLabel(choice)}“ gewählt.`}{' '}
+          {!same && !ok && 'Anders als deine Wahl.'}{' '}
           {c.reason.split('*').map((part, i) => (i % 2 === 1 ? <em key={i}>{part}</em> : part))}
         </p>
       </>

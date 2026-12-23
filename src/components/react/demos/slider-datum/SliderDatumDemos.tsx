@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type FocusEvent, type FormEvent, type KeyboardEvent, type PointerEvent } from 'react';
 import { Playground, type ComputedValue } from '@/components/playground/Playground';
 import { Segmented, Slider, Toggle } from '@/components/playground/controls';
+import { KeyButtons } from '@/components/playground/MiniGoodBad';
 import '../../../../styles/demos/slider-datum.css';
 
 /*
@@ -187,10 +188,10 @@ function measureSlider(root: HTMLElement | null): SliderMeasure {
   if (!el) return { stop: '–', role: '–', now: '–', text: '–' };
   const isInput = el instanceof HTMLInputElement;
   return {
-    stop: el.tabIndex >= 0 ? `ja (${el.tabIndex})` : `nein (${el.tabIndex})`,
+    stop: el.tabIndex >= 0 ? 'ja' : 'nein',
     role: isInput ? 'slider (implizit)' : (el.getAttribute('role') ?? 'keine (generic)'),
     now: isInput ? el.value : (el.getAttribute('aria-valuenow') ?? 'fehlt'),
-    text: el.getAttribute('aria-valuetext') ?? 'nicht gesetzt',
+    text: el.getAttribute('aria-valuetext') ?? 'fehlt',
   };
 }
 
@@ -204,6 +205,30 @@ function sayFor(el: HTMLElement): string {
   return `${name || 'unbeschriftet'}, Schieberegler, ${value}`;
 }
 
+const SLIDER_KEYS = [
+  { key: 'ArrowLeft', label: '←', name: 'Pfeil links' },
+  { key: 'ArrowRight', label: '→', name: 'Pfeil rechts' },
+  { key: 'Home', label: 'Pos1', name: undefined },
+  { key: 'End', label: 'Ende', name: undefined },
+] as const;
+
+/**
+ * Schickt eine Taste an das Element. Ein künstlicher Tastendruck bewegt einen nativen Regler nicht,
+ * das macht der Browser nur bei echten Tasten. Darum setzt die Demo dort den Wert selbst.
+ */
+function pressSliderKey(el: HTMLElement, key: (typeof SLIDER_KEYS)[number]['key']) {
+  const go = el.dispatchEvent(new window.KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }));
+  if (go && el instanceof HTMLInputElement && el.type === 'range') {
+    const v = Number(el.value);
+    if (key === 'ArrowLeft') el.stepDown();
+    else if (key === 'ArrowRight') el.stepUp();
+    else if (key === 'Home' && v > MIN) el.stepDown(v - MIN);
+    else if (key === 'End' && v < MAX) el.stepUp(MAX - v);
+    if (Number(el.value) !== v) el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  el.dispatchEvent(new window.KeyboardEvent('keyup', { key, code: key, bubbles: true, cancelable: true }));
+}
+
 export function SliderLab() {
   const uid = useId().replace(/:/g, '');
   const [variant, setVariant] = useState<SliderVariant>('bad');
@@ -211,24 +236,18 @@ export function SliderLab() {
   const [value, setValue] = useState(3);
   const [lastKey, setLastKey] = useState<string>('–');
   const [m, setM] = useState<SliderMeasure>({ stop: '–', role: '–', now: '–', text: '–' });
-  const [lines, setLines] = useState<{ id: number; text: string }[]>([]);
-  const counter = useRef(0);
+  const [said, setSaid] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
-
-  const say = useCallback((text: string) => {
-    if (!text) return;
-    setLines((l) => [...l.slice(-2), { id: ++counter.current, text }]);
-  }, []);
 
   // Messen nach jedem Rendern, das Wert oder Variante ändert
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       setM(measureSlider(rootRef.current));
       const el = rootRef.current?.querySelector<HTMLElement>('[data-sld-control]');
-      if (el && document.activeElement === el) say(sayFor(el));
+      if (el && document.activeElement === el) setSaid(sayFor(el));
     });
     return () => cancelAnimationFrame(frame);
-  }, [value, variant, valuetext, say]);
+  }, [value, variant, valuetext]);
 
   const readValue = () => {
     const el = rootRef.current?.querySelector<HTMLElement>('[data-sld-control]');
@@ -248,30 +267,36 @@ export function SliderLab() {
 
   const onFocus = (e: FocusEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
-    if (t.matches('[data-sld-control]')) say(sayFor(t));
-    else if (t instanceof HTMLButtonElement) say(`${t.getAttribute('aria-label') ?? t.textContent}, Schalter${t.disabled ? ', nicht verfügbar' : ''}`);
+    if (t.matches('[data-sld-control]')) setSaid(sayFor(t));
+    else if (t instanceof HTMLButtonElement) setSaid(`${t.getAttribute('aria-label') ?? t.textContent}, Schalter${t.disabled ? ', nicht verfügbar' : ''}`);
+  };
+
+  const pressKey = (k: (typeof SLIDER_KEYS)[number]) => {
+    const el = document.activeElement;
+    if (el instanceof HTMLElement && rootRef.current?.contains(el)) pressSliderKey(el, k.key);
+    else setLastKey(`${k.key}: kein Fokus`);
   };
 
   const dragAlt =
     variant === 'native'
-      ? 'ja, Klick auf die Spur (vom Browser)'
+      ? 'ja, Klick auf die Spur'
       : variant === 'apg'
         ? 'ja, Klick auf die Spur und − / +'
         : 'nein, nur Ziehen am Griff';
 
   const computed: ComputedValue[] = [
-    { label: 'Rolle · Tab-Stopp (tabIndex)', value: `${m.role} · ${m.stop}` },
-    { label: 'Wert · aria-valuetext', value: `${m.now} · ${m.text}` },
+    { label: 'Rolle · Tab', value: `${m.role} · ${m.stop}` },
+    { label: 'Wert · valuetext', value: `${m.now} · ${m.text}` },
     { label: 'Letzte Taste', value: lastKey },
   ];
 
   return (
-    <div className="sld-lab">
+    <div className="sld-lab sld-ohne-legende">
       <Playground
         title="Slider-Labor"
         task={
           <p>
-            Tab in den Regler, dann <kbd>←</kbd> <kbd>→</kbd> <kbd>Pos1</kbd> <kbd>Ende</kbd>.
+            Geh mit Tab zum Regler, dann die Pfeile.
           </p>
         }
         controls={
@@ -286,7 +311,7 @@ export function SliderLab() {
               ]}
               onChange={(v) => {
                 setVariant(v);
-                setLines([]);
+                setSaid('');
                 setLastKey('–');
               }}
             />
@@ -294,11 +319,21 @@ export function SliderLab() {
           </>
         }
         preview={
+          <>
           <div ref={rootRef} className="sld-preview" onKeyDownCapture={onKeyDownCapture} onFocus={onFocus}>
             {variant === 'native' && <NativeRating value={value} setValue={setValue} valuetext={valuetext} uid={uid} />}
             {variant === 'bad' && <BadRating value={value} setValue={setValue} />}
             {variant === 'apg' && <ApgRating value={value} setValue={setValue} valuetext={valuetext} uid={uid} />}
           </div>
+          <div className="sld-keys">
+            <KeyButtons key={variant} stageRef={rootRef} enter={false} onNoStop={() => setLastKey('Tab: kein Tab-Stopp')} />
+            {SLIDER_KEYS.map((k) => (
+              <button key={k.key} type="button" className="mgb-key" aria-label={k.name} onMouseDown={(e) => e.preventDefault()} onClick={() => pressKey(k)}>
+                {k.label}
+              </button>
+            ))}
+          </div>
+          </>
         }
         computed={computed}
         result={
@@ -306,16 +341,10 @@ export function SliderLab() {
             <p className="sld-say-title">Screenreader, vereinfachte Ausgabe</p>
             {variant === 'bad' ? (
               <p className="sld-say-empty">Nichts: kein Tab-Stopp, keine Rolle, kein Name.</p>
-            ) : lines.length === 0 ? (
-              <p className="sld-say-empty">Noch nichts. Tab in den Regler.</p>
+            ) : said ? (
+              <p className="sld-say">„{said}“</p>
             ) : (
-              <ol className="sld-say">
-                {lines.slice(-2).map((l, i, arr) => (
-                  <li key={l.id} data-latest={i === arr.length - 1 || undefined}>
-                    „{l.text}“
-                  </li>
-                ))}
-              </ol>
+              <p className="sld-say-empty">Noch nichts. Drück Tab.</p>
             )}
             <p className="sld-drag">
               <strong>Ohne Ziehen bedienbar?</strong> {dragAlt}
@@ -326,7 +355,7 @@ export function SliderLab() {
           setVariant('bad');
           setValuetext(true);
           setValue(3);
-          setLines([]);
+          setSaid('');
           setLastKey('–');
         }}
       />
@@ -411,16 +440,16 @@ function checkText(raw: string): { ok: string } | DateError {
 
 const PROS_CONS: Record<DateWay, { pro: string; con: string }> = {
   native: {
-    pro: 'Auswahl des Systems, Wert immer JJJJ-MM-TT.',
-    con: 'Anzeige und Bedienung je nach Browser anders.',
+    pro: 'Wert ist immer JJJJ-MM-TT.',
+    con: 'Je nach Browser anders.',
   },
   fields: {
-    pro: 'Ideal für bekannte Daten. Fehler treffen ein Feld.',
-    con: 'Drei Tab-Stopps, für Termine ohne Kalender mühsam.',
+    pro: 'Ideal für bekannte Daten.',
+    con: 'Drei Tab-Stopps, kein Kalender.',
   },
   text: {
-    pro: 'Ein Feld, schnell getippt, auch per Sprache.',
-    con: 'Großzügig parsen, Formathinweis ist Pflicht.',
+    pro: 'Schnell getippt, auch per Sprache.',
+    con: 'Der Formathinweis ist Pflicht.',
   },
 };
 
@@ -486,7 +515,7 @@ export function DateLab() {
       r = checkParts(get('day'), get('month'), get('year'));
     } else {
       const v = (form.elements.namedItem('bday-text') as HTMLInputElement).value;
-      setSent(`bday=${v === '' ? '""' : v}`);
+      setSent(`bday=${v === '' ? '""' : v.length > 12 ? `${v.slice(0, 11)}…` : v}`);
       r = checkText(v);
     }
     if ('ok' in r) {
@@ -513,7 +542,7 @@ export function DateLab() {
   ];
 
   return (
-    <div className="sld-lab">
+    <div className="sld-lab sld-ohne-legende">
       <Playground
         title="Datum: drei Wege"
         task={
@@ -539,7 +568,7 @@ export function DateLab() {
               <div className="sld-dfield">
                 <label htmlFor={`${uid}-n`}>Geburtsdatum</label>
                 <p id={hintId} className="sld-hint">
-                  Tag, Monat und Jahr. Das Format zeigt dein Browser.
+                  Das Format zeigt dein Browser.
                 </p>
                 <input
                   id={`${uid}-n`}

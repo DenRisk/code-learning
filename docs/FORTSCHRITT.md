@@ -178,6 +178,16 @@ Auftrag des Nutzers: Jede Demo passt auf einen Handy-Bildschirm. Umgesetzt für 
 - **Korrigiert:** falsche Stellen in alten Demos und Texten, z.B. `returnValue` nach Esc (Firefox und Chrome verschieden), Versionsnummern-Vergleich beim Stacking Context, Container-Demo mit falscher Breite, Start des Hintergrundbilds im Lademodell.
 - **Prüfung:** Skript spielt alle Reglerstellungen bei 375 px durch (Höhe, Überlauf, Konsole, axe hell und dunkel). Es tippt nicht in Textfelder. Safari wurde nicht geprüft. Demos mit echten Dateilisten der Seite sind im fertigen Build höher als im Testaufbau, sie wurden dort und live nachgemessen.
 
+### Kleine Demos für Accessibility (23. Dezember 2026)
+
+Auftrag des Nutzers: auch die zu hohen Demos in Accessibility kürzen. Von 38 Lektionen hatten 33 eine Demo über 640 px (bei 375 px Breite).
+
+- **Schlecht/Gut:** neuer Rahmen `MiniGoodBad` (`src/components/playground/MiniGoodBad.tsx`) mit Umschalter, Ansage-Feld und Tasten zum Antippen. Knapp zu hohe Demos blieben im alten Rahmen und wurden nur gekürzt.
+- **Tasten am Handy:** Verlangt eine Demo Tab, Enter, Esc oder Pfeile, gibt es dafür Knöpfe: `KeyButtons` (Tab, Enter) oder `DemoKeys` (`src/components/playground/DemoKeys.tsx`, auch Leertaste, Esc, Pfeile, Pos1, Ende, Buchstaben). Sie ahmen Tasten nach, eine Messung mit echter Tastatur ersetzen sie nicht.
+- **Checkliste in `testen`:** ein Bereich pro Ansicht. Speicherschlüssel und Format sind gleich geblieben.
+- **Korrigiert:** Karussell-Code in `bewegung` (ein Mausklick auf „Stoppen“ startete sofort wieder, jetzt `:focus-visible`), Text zur Farbsimulation passte nur zu Deuteranopie, Checkliste verlor im StrictMode den Stand, Zähler im Warenkorb von `aria`.
+- **Nicht geprüft:** Safari und echte Screenreader.
+
 ### Arbeitsweise mit Subagents
 
 Seit Runde 16 sparsam (Wunsch des Nutzers wegen Tokenverbrauchs): ein frischer Agent pro Lektion, höchstens zwei gleichzeitig (seit 11.12.2026 auf Wunsch des Nutzers fünf), höchstens ca. 50 Testfälle pro Playground; Karteikarten (`notes`) schreibt danach ein günstigeres Modell. Brief: Scratchpad `brief-runde17.md`.

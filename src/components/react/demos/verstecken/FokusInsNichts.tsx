@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { KeyButtons } from '@/components/playground/MiniGoodBad';
 import { Icon } from '@/components/react/Icon';
 import '../../../../styles/demos/a11y-verstecken.css';
 
@@ -9,6 +10,7 @@ import '../../../../styles/demos/a11y-verstecken.css';
  * Schlecht: Der Hintergrund bekommt aria-hidden="true". Seine Bedienelemente bleiben per Tab und Klick erreichbar.
  * Gut: Der Hintergrund bekommt inert. Tab, Klick und Screenreader erreichen nur noch das Panel.
  * Kein Fokus wird festgehalten: Tab führt aus der Demo hinaus, Escape und „Schließen“ schließen das Panel.
+ * Am Handy gibt es kein Tab und kein Esc: Die Knöpfe unter der Bühne setzen den echten Fokus und schicken Escape.
  * Die Bühne trägt data-a11y-demo="bad" bzw. "good" (schlechte Variante ist von axe ausgenommen).
  * „Jetzt messen“ ruft focus() auf jedem Kandidaten auf und prüft document.activeElement.
  */
@@ -94,6 +96,7 @@ export default function FokusInsNichts() {
   const [variant, setVariant] = useState<Variant>('bad');
   const [stops, setStops] = useState<Stop[] | null>(null);
   const measureRef = useRef<HTMLButtonElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const id = useId();
   const rootId = `${id}-shop`;
 
@@ -110,6 +113,15 @@ export default function FokusInsNichts() {
     }
     measureRef.current?.focus({ preventScroll: true });
     setStops(found);
+  };
+
+  // Escape an das fokussierte Element der Bühne schicken, sonst an das Panel
+  const pressEsc = () => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const active = document.activeElement;
+    const target = active && active !== stage && stage.contains(active) ? active : stage.querySelector('.vst-panel');
+    target?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
   };
 
   const bad = variant === 'bad';
@@ -136,16 +148,27 @@ export default function FokusInsNichts() {
         </fieldset>
       </header>
       <p className="gb-task vst-lab-task">
-        Drück <kbd>Tab</kbd> in der Mini-Seite. <kbd>Esc</kbd> schließt das Panel.
+        Drück mehrmals <kbd>Tab</kbd>, dann <kbd>Esc</kbd>.
       </p>
 
       <div
+        ref={stageRef}
         className="vst-fx-stage"
         data-a11y-demo={variant}
         role="group"
         aria-label={`Demo, Variante ${bad ? 'schlecht' : 'gut'}`}
       >
         <Shop key={variant} variant={variant} rootId={rootId} />
+      </div>
+
+      <div className="vst-keys">
+        <KeyButtons key={variant} stageRef={stageRef} enter={false} />
+        <button type="button" className="mgb-key" onMouseDown={(e) => e.preventDefault()} onClick={pressEsc}>
+          Esc
+        </button>
+        <button ref={measureRef} type="button" className="btn btn-ghost vst-measure" onClick={measure}>
+          Jetzt messen
+        </button>
       </div>
 
       <p className="vst-fx-note">
@@ -164,14 +187,9 @@ export default function FokusInsNichts() {
         )}
       </p>
 
-      <div className="vst-foot">
-        <div className="vst-foot-head">
-          <span className="vst-foot-title">Tab-Stopps</span>
-          <button ref={measureRef} type="button" className="btn btn-ghost vst-measure" onClick={measure}>
-            Jetzt messen
-          </button>
-        </div>
-        {stops && (
+      {stops && (
+        <div className="vst-foot">
+          <span className="vst-foot-title">Tab-Stopps, gemessen</span>
           <ol aria-label="Gemessen mit focus() und activeElement, in DOM-Reihenfolge">
             {stops.map((s, i) => (
               <li key={i}>
@@ -180,8 +198,8 @@ export default function FokusInsNichts() {
               </li>
             ))}
           </ol>
-        )}
-      </div>
+        </div>
+      )}
     </section>
   );
 }

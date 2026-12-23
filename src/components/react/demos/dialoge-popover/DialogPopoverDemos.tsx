@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from 'react';
+import { DemoKeys, isKeyFocus } from '@/components/playground/DemoKeys';
 import { Segmented } from '@/components/playground/controls';
 import '../../../../styles/playground.css';
 import '../../../../styles/demos/dialoge-popover.css';
@@ -12,6 +13,7 @@ import '../../../../styles/demos/dialoge-popover.css';
  * Rolle und Name sind vereinfacht berechnet (nur role, aria-labelledby, aria-label).
  * Die schlechten Varianten halten den Fokus nie fest und haben einen Ausweg.
  * Tastatur-Handler an document reagieren nur auf Escape und nur, solange die Demo etwas offen hat.
+ * Die Tasten zum Antippen stehen noch einmal in jeder Ebene, die den Rest sperrt oder beim Tippen daneben schließt.
  */
 
 /* ================================================================ Hilfen */
@@ -22,17 +24,20 @@ function shortText(el: Element): string {
   return t.length > 24 ? `${t.slice(0, 23)}…` : t;
 }
 
-const KINDS: Record<string, string> = { button: 'Button', h4: 'Überschrift', dialog: 'Dialog', a: 'Link', input: 'Feld' };
+// Buttons stehen ohne Art da, damit der Messwert am Handy in eine Zeile passt
+const KINDS: Record<string, string> = { button: '', dialog: 'Dialog', a: 'Link' };
 
 /** Kurze Beschreibung des fokussierten Elements */
 function describe(el: Element | null): string {
   if (!el || el === document.body || el === document.documentElement) return 'body (verloren)';
   const tag = el.tagName.toLowerCase();
-  const kind = el instanceof HTMLInputElement && el.type === 'checkbox' ? 'Checkbox' : KINDS[tag];
+  if (el instanceof HTMLInputElement && el.type === 'checkbox') return 'Checkbox';
+  if (tag === 'h4') return 'Überschrift';
+  const kind = KINDS[tag];
   // Container wie main oder section: nur der Tag, kein Textinhalt
-  if (!kind) return tag;
-  const name = el instanceof HTMLInputElement && el.labels?.[0] ? shortText(el.labels[0]) : shortText(el);
-  return `${kind}${name ? ` „${name}“` : ''}`;
+  if (kind === undefined) return tag;
+  const name = shortText(el);
+  return [kind, name && `„${name}“`].filter(Boolean).join(' ') || tag;
 }
 
 /** Vereinfacht: Rolle aus role oder dialog-Element, Name aus aria-labelledby oder aria-label */
@@ -50,7 +55,7 @@ function roleAndName(el: Element | null): string {
   }
   if (!name) name = el.getAttribute('aria-label')?.trim() ?? '';
   if (!role) return 'keine Rolle, kein Name';
-  return name ? `${role}, „${name}“` : `${role}, kein Name`;
+  return name ? `${role} „${name}“` : `${role}, kein Name`;
 }
 
 /** Versucht, ein Element per Skript zu fokussieren. Gibt den Fokus danach zurück. */
@@ -58,11 +63,15 @@ function canFocus(target: HTMLElement | null, restore: Element | null): boolean 
   if (!target) return false;
   target.focus({ preventScroll: true });
   const ok = document.activeElement === target;
-  if (ok && restore instanceof HTMLElement) restore.focus({ preventScroll: true });
+  if (ok && restore instanceof HTMLElement) {
+    // Safari fokussiert Buttons beim Klick nicht: Dann war body aktiv, und das Ziel gibt den Fokus wieder ab
+    if (restore === document.body) target.blur();
+    else restore.focus({ preventScroll: true });
+  }
   return ok;
 }
 
-function Meter({ rows, note }: { rows: { label: string; value: string }[]; note?: ReactNode }) {
+function Meter({ rows }: { rows: { label: string; value: string }[] }) {
   return (
     <div className="dpo-meter">
       <dl className="pg-computed">
@@ -75,7 +84,6 @@ function Meter({ rows, note }: { rows: { label: string; value: string }[]; note?
           </div>
         ))}
       </dl>
-      {note && <p className="dpo-meter-note">{note}</p>}
     </div>
   );
 }
@@ -93,6 +101,7 @@ interface DialogMeasure {
 const EMPTY_DIALOG: DialogMeasure = { roleName: '–', afterOpen: '–', background: '–', afterClose: '–' };
 type SetDialogMeasure = Dispatch<SetStateAction<DialogMeasure>>;
 
+const DIALOG_KEYS = ['Tab', 'Enter', 'Esc'] as const;
 const VARIANTS = [
   { value: 'bad', label: 'Schlecht: div' },
   { value: 'good', label: 'Gut: dialog' },
@@ -102,15 +111,13 @@ export function DialogLab() {
   const id = useId();
   const [variant, setVariant] = useState<'bad' | 'good'>('bad');
   const [m, setM] = useState<DialogMeasure>(EMPTY_DIALOG);
+  const stage = useRef<HTMLDivElement>(null);
   return (
     <section className="gb not-prose dpo-lab" aria-labelledby={`${id}-title`} data-pagefind-ignore>
       <header className="gb-head">
-        <div>
-          <p className="gb-kicker">Playground</p>
-          <h3 id={`${id}-title`} className="gb-title">
-            Dialog-Labor: Datei löschen
-          </h3>
-        </div>
+        <h3 id={`${id}-title`} className="gb-title">
+          Dialog-Labor: Datei löschen
+        </h3>
       </header>
       <p className="gb-task">
         Lösch per Tastatur, auch mal mit <kbd>Esc</kbd>.
@@ -118,9 +125,10 @@ export function DialogLab() {
       <div className="dpo-controls">
         <Segmented label="Variante" value={variant} options={VARIANTS} onChange={setVariant} />
       </div>
-      <div className="gb-stage dpo-stage dpo-dlg-stage" data-a11y-demo={variant}>
-        {variant === 'bad' ? <BadFiles key="bad" onMeasure={setM} /> : <GoodFiles key="good" onMeasure={setM} />}
+      <div ref={stage} className="gb-stage dpo-stage dpo-dlg-stage" data-a11y-demo={variant}>
+        {variant === 'bad' ? <BadFiles key="bad" onMeasure={setM} /> : <GoodFiles key="good" onMeasure={setM} stageRef={stage} />}
       </div>
+      <DemoKeys stageRef={stage} keys={DIALOG_KEYS} />
       <p className={`dpo-verdict dpo-verdict--${variant}`}>
         {variant === 'bad' ? (
           <>
@@ -134,7 +142,7 @@ export function DialogLab() {
       </p>
       <Meter
         rows={[
-          { label: 'Rolle, Name', value: m.roleName },
+          { label: 'Rolle', value: m.roleName },
           { label: 'Fokus offen', value: m.afterOpen },
           { label: 'Liste per focus()', value: m.background },
           { label: 'Fokus danach', value: m.afterClose },
@@ -263,7 +271,7 @@ function BadFiles({ onMeasure }: { onMeasure: SetDialogMeasure }) {
 
 /* ---------------------------------------------------------------- Gut */
 
-function GoodFiles({ onMeasure }: { onMeasure: SetDialogMeasure }) {
+function GoodFiles({ onMeasure, stageRef }: { onMeasure: SetDialogMeasure; stageRef: RefObject<HTMLElement | null> }) {
   const id = useId();
   const [files, setFiles] = useState(FILES);
   const [pending, setPending] = useState<string | null>(null);
@@ -359,6 +367,7 @@ function GoodFiles({ onMeasure }: { onMeasure: SetDialogMeasure }) {
             Löschen
           </button>
         </form>
+        <DemoKeys stageRef={stageRef} keys={DIALOG_KEYS} inside />
       </dialog>
     </div>
   );
@@ -388,6 +397,7 @@ export function PopoverLab() {
   const [mode, setMode] = useState<OpenMode>('popover');
   const [m, setM] = useState<LayerMeasure>(EMPTY_LAYER);
   const layer = useRef<HTMLElement | null>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const behind = useRef<HTMLButtonElement>(null);
 
@@ -469,12 +479,9 @@ export function PopoverLab() {
   return (
     <section className="gb not-prose dpo-lab" aria-labelledby={`${id}-title`} data-pagefind-ignore>
       <header className="gb-head">
-        <div>
-          <p className="gb-kicker">Playground</p>
-          <h3 id={`${id}-title`} className="gb-title">
-            Popover oder Dialog?
-          </h3>
-        </div>
+        <h3 id={`${id}-title`} className="gb-title">
+          Popover oder Dialog?
+        </h3>
       </header>
       <p className="gb-task">
         Öffne den Filter, drück <kbd>Tab</kbd> und dann <kbd>Esc</kbd>. Vergleich die drei Wege.
@@ -482,7 +489,7 @@ export function PopoverLab() {
       <div className="dpo-controls">
         <Segmented label="Öffnen mit" value={mode} options={MODES} onChange={setMode} />
       </div>
-      <div className="gb-stage dpo-stage" data-a11y-demo="good">
+      <div ref={stage} className="gb-stage dpo-stage" data-a11y-demo="good">
         <div className="dpo-row">
           {mode === 'popover' ? (
             <button type="button" ref={trigger} className="dpo-btn dpo-btn--solid" popoverTarget={`${id}-layer`}>
@@ -513,6 +520,7 @@ export function PopoverLab() {
             <button type="button" className="dpo-btn" popoverTarget={`${id}-layer`} popoverTargetAction="hide">
               Fertig
             </button>
+            <DemoKeys stageRef={stage} keys={DIALOG_KEYS} inside />
           </div>
         ) : (
           <dialog
@@ -527,9 +535,11 @@ export function PopoverLab() {
             <button type="button" className="dpo-btn" onClick={() => (layer.current as HTMLDialogElement | null)?.close()}>
               Fertig
             </button>
+            {mode === 'modal' && <DemoKeys stageRef={stage} keys={DIALOG_KEYS} inside />}
           </dialog>
         )}
       </div>
+      <DemoKeys stageRef={stage} keys={DIALOG_KEYS} />
       <Meter
         rows={[
           { label: 'Zustand', value: m.state },
@@ -567,6 +577,7 @@ export function TooltipLab() {
   const [mode, setMode] = useState<TipMode>('apg');
   const [open, setOpen] = useState(false);
   const [m, setM] = useState<TipMeasure>({ visible: '–', description: '–', gap: '–', last: '–' });
+  const stage = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const tip = useRef<HTMLSpanElement>(null);
   const hovering = useRef(false);
@@ -641,8 +652,8 @@ export function TooltipLab() {
     if (mode === 'apg') setOpen(true);
     requestAnimationFrame(() => {
       const v = tipVisible();
-      // :focus-visible: nur bei Tastatur-Fokus zählt der Test
-      if (!button.current?.matches(':focus-visible')) return measure();
+      // Nur bei Tastatur-Fokus zählt der Test
+      if (!button.current || !isKeyFocus(button.current)) return measure();
       setM((p) => ({
         ...p,
         last: v === null ? 'Tab: title zeigt nichts' : v ? 'Tab: Tooltip erscheint' : 'Tab: kein Tooltip',
@@ -674,12 +685,9 @@ export function TooltipLab() {
   return (
     <section className="gb not-prose dpo-lab" aria-labelledby={`${id}-title`} data-pagefind-ignore>
       <header className="gb-head">
-        <div>
-          <p className="gb-kicker">Playground</p>
-          <h3 id={`${id}-title`} className="gb-title">
-            Tooltip-Labor
-          </h3>
-        </div>
+        <h3 id={`${id}-title`} className="gb-title">
+          Tooltip-Labor
+        </h3>
       </header>
       <p className="gb-task">
         Maus auf „Speichern“, dann auf den Hinweis. Danach <kbd>Tab</kbd> und <kbd>Esc</kbd>.
@@ -687,7 +695,7 @@ export function TooltipLab() {
       <div className="dpo-controls">
         <Segmented label="Bauweise" value={mode} options={TIP_MODES} onChange={setMode} />
       </div>
-      <div className="gb-stage dpo-stage dpo-tip-stage" data-a11y-demo={mode === 'apg' ? 'good' : 'bad'} onMouseMove={later}>
+      <div ref={stage} className="gb-stage dpo-stage dpo-tip-stage" data-a11y-demo={mode === 'apg' ? 'good' : 'bad'} onMouseMove={later}>
         <p className="dpo-tip-intro">Entwurf „Sommerfest“</p>
         {mode === 'title' && (
           <button type="button" ref={button} className="dpo-btn dpo-btn--solid" title={TIP_TEXT} onFocus={onFocus} onBlur={onBlur}>
@@ -729,6 +737,7 @@ export function TooltipLab() {
           </span>
         )}
       </div>
+      <DemoKeys stageRef={stage} keys={['Tab', 'Esc']} />
       <Meter
         rows={[
           { label: 'Tooltip sichtbar', value: m.visible },

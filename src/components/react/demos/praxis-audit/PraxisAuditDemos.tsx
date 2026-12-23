@@ -7,6 +7,7 @@ import { Playground, type ComputedValue } from '@/components/playground/Playgrou
 import { announce, getName, getRole, roleLabel } from '@/lib/a11y';
 import { AXE_META, AXE_RESULT, CATEGORIES, FINDINGS, type Category } from './findings';
 import { BAD_PAGE, GOOD_PAGE } from './pages';
+import '../../../../styles/mini-goodbad.css';
 import '../../../../styles/demos/praxis-audit.css';
 
 /*
@@ -33,9 +34,10 @@ function Mini({ children }: { children: ReactNode }) {
 
 const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]';
 
-/** Elemente, die per Tab erreichbar sind (vereinfacht: tabIndex >= 0, sichtbar, nicht deaktiviert) */
+/** Elemente, die per Tab erreichbar sind (vereinfacht: tabIndex >= 0, sichtbar, nicht deaktiviert). Ein modaler Dialog sperrt den Rest. */
 function tabStops(doc: Document): HTMLElement[] {
-  return Array.from(doc.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+  const root = doc.querySelector('dialog:modal') ?? doc;
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
     (el) =>
       el.tabIndex >= 0 &&
       !(el as HTMLButtonElement).disabled &&
@@ -61,6 +63,9 @@ export function AuditPagePlayground({
   const [stops, setStops] = useState<number | null>(null);
   const [height, setHeight] = useState(900);
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  /** Zuletzt fokussiertes Element der Beispielseite. Null: Tab beginnt oben. */
+  const lastRef = useRef<HTMLElement | null>(null);
   const bannerRef = useRef(banner);
   const bound = useRef(new WeakSet<Document>());
 
@@ -79,6 +84,7 @@ export function AuditPagePlayground({
     const win = frame?.contentWindow as DemoWindow | null;
     if (!doc || !win || !doc.querySelector('h1') || bound.current.has(doc)) return;
     bound.current.add(doc);
+    lastRef.current = null;
     setFocus('noch nichts');
     setStops(tabStops(doc).length);
     const measure = () => setHeight(Math.ceil(doc.documentElement.getBoundingClientRect().height));
@@ -87,13 +93,14 @@ export function AuditPagePlayground({
     const RO = (win as unknown as { ResizeObserver: typeof ResizeObserver }).ResizeObserver;
     new RO(measure).observe(doc.documentElement);
     doc.addEventListener('focusin', (e) => {
+      lastRef.current = e.target as HTMLElement;
       setFocus(announce(e.target as Element) || '(ohne Rolle und Namen)');
       setStops(tabStops(doc).length);
     });
     doc.addEventListener('focusout', () => {
       setTimeout(() => {
         const a = doc.activeElement;
-        if (!a || a === doc.body) setFocus('nichts, Fokus liegt auf body');
+        if ((!a || a === doc.body) && lastRef.current) setFocus('nichts, Fokus liegt auf body');
       }, 0);
     });
     if (bannerRef.current) win.demo?.startBanner();
@@ -120,6 +127,45 @@ export function AuditPagePlayground({
     return () => (frame?.contentWindow as DemoWindow | null)?.demo?.stopBanner();
   }, [fixed]);
 
+  /**
+   * Taste „Tab“ zum Antippen: setzt den echten Fokus auf den nächsten Tab-Stopp der Beispielseite.
+   * Den Ring zeichnet nur die Seite selbst. Nach einem Fingertipp gilt :focus-visible nicht, darum trägt das
+   * Element data-kb-focus. Nur die reparierte Seite hat dafür eine Regel, die fehlerhafte bleibt ohne Ring.
+   */
+  const pressTab = () => {
+    const doc = frameRef.current?.contentDocument;
+    const box = scrollRef.current;
+    if (!doc || !box) return;
+    const list = tabStops(doc);
+    const active = doc.activeElement;
+    const last = lastRef.current?.ownerDocument === doc ? lastRef.current : null;
+    const from = active && active !== doc.body ? active : last;
+    let next = from
+      ? list.find((el) => from !== el && from.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+      : list[0];
+    if (!next && doc.querySelector('dialog:modal')) next = list[0];
+    if (!next) {
+      // Hinter dem letzten Stopp verlässt Tab die Seite. Der nächste Druck beginnt wieder oben.
+      lastRef.current = null;
+      (active as HTMLElement | null)?.blur();
+      setFocus('Ende: Tab verlässt die Seite');
+      return;
+    }
+    const el = next;
+    if (el !== active) {
+      el.setAttribute('data-kb-focus', '');
+      el.addEventListener('blur', () => el.removeAttribute('data-kb-focus'), { once: true });
+      el.focus({ preventScroll: true });
+    }
+    lastRef.current = el;
+    setFocus(announce(el) || '(ohne Rolle und Namen)');
+    // Nur den Ausschnitt scrollen, nicht die Lektion. Das iframe ist so hoch wie sein Inhalt.
+    const r = el.getBoundingClientRect();
+    if (r.top - 12 < box.scrollTop || r.bottom + 12 > box.scrollTop + box.clientHeight) {
+      box.scrollTop = r.top - (box.clientHeight - r.height) / 2;
+    }
+  };
+
   const reset = () => {
     setFixed(startFixed);
     setBanner(false);
@@ -128,10 +174,9 @@ export function AuditPagePlayground({
 
   const nodes = AXE_RESULT.reduce((sum, r) => sum + r.nodes, 0);
   const computed: ComputedValue[] = [
-    { label: 'Fokus (vereinfacht)', value: focus },
     { label: 'Per Tab erreichbar', value: stops === null ? '…' : `${stops} Elemente` },
     {
-      label: `axe ${AXE_META.version}, ${AXE_META.date}`,
+      label: `axe ${AXE_META.version}`,
       value: fixed ? '0 Verstöße' : `${AXE_RESULT.length} Regeln, ${nodes} Stellen`,
     },
   ];
@@ -139,6 +184,7 @@ export function AuditPagePlayground({
   const label = fixed ? 'reparierte Version' : 'fehlerhafte Version';
   const frame = (
     <div
+      ref={scrollRef}
       className="pxa-frame"
       role="region"
       tabIndex={0}
@@ -162,9 +208,9 @@ export function AuditPagePlayground({
         title={fixable ? 'Vorher und nachher' : 'Die Seite im Test'}
         task={
           fixable ? (
-            <p>Schalte die reparierte Version ein und prüf sie mit der Tastatur.</p>
+            <p>Geh beide Versionen mit Tab durch.</p>
           ) : (
-            <p>Bedien die Seite mit Maus und Tastatur. Unten steht, wo der Fokus ist.</p>
+            <p>Geh mit Tab durch die Seite. Siehst du immer, wo der Fokus ist?</p>
           )
         }
         onReset={reset}
@@ -175,7 +221,22 @@ export function AuditPagePlayground({
             <Toggle label="Banner wechselt" checked={banner} onChange={setBanner} />
           </div>
         }
-        preview={fixed ? frame : <div data-a11y-demo="bad">{frame}</div>}
+        preview={
+          <>
+            {fixed ? frame : <div data-a11y-demo="bad">{frame}</div>}
+            <div className="pxa-tabrow">
+              <div className="mgb-keys" role="group" aria-label="Tasten für die Demo">
+                {/* preventDefault: Der Fokus bleibt beim Antippen in der Beispielseite */}
+                <button type="button" className="mgb-key" onMouseDown={(e) => e.preventDefault()} onClick={pressTab}>
+                  Tab
+                </button>
+              </div>
+              <p>
+                <span>Fokus (vereinfacht):</span> <strong>{focus}</strong>
+              </p>
+            </div>
+          </>
+        }
         computed={computed}
       />
     </Mini>

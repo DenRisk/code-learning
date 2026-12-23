@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { Segmented, Select, Toggle } from '@/components/playground/controls';
-import { CodeView } from '@/components/playground/CodeView';
-import '../../../../styles/playground.css';
+import { Select, Toggle } from '@/components/playground/controls';
+import { VariantSwitch, type Variant } from '@/components/playground/MiniGoodBad';
+import { Facts, MiniCode, MiniPlayground } from '@/components/playground/MiniPlayground';
+import { DemoKeys } from '@/components/playground/DemoKeys';
 import '../../../../styles/demos/debugging-audits.css';
 
 /*
@@ -13,18 +14,12 @@ import '../../../../styles/demos/debugging-audits.css';
  * 2. AxeConfigLab: zeigt Playwright-Testcode für axe. Nichts wird ausgeführt. Die Regelzahlen sind mit
  *    axe.getRules() aus axe-core 4.14.1 gezählt (ohne Regeln mit den Tags experimental und deprecated).
  * 3. PrioritySorter: acht ausgedachte Audit-Befunde. Priorität = Schwere × Reichweite, Blocker zuerst.
- * Die schlechte Variante hält den Fokus nie fest. „Alle wiederherstellen“ setzt die Liste zurück.
+ * Die schlechte Variante hält den Fokus nie fest. „Zurücksetzen“ füllt die Liste wieder.
  */
 
 /* ================================================================ 1. Fokus-Detektiv */
 
 const ITEMS = ['Laufschuhe', 'Regenjacke', 'Trinkflasche'];
-
-type Variant = 'bad' | 'good';
-const VARIANTS = [
-  { value: 'bad', label: 'Schlecht' },
-  { value: 'good', label: 'Gut' },
-] as const satisfies readonly { value: Variant; label: string }[];
 
 interface LogEntry {
   n: number;
@@ -72,7 +67,7 @@ export function FocusDetective() {
   const push = useCallback((text: string, warn: boolean) => {
     counter.current += 1;
     const n = counter.current;
-    setLog((l) => [{ n, text, warn }, ...l].slice(0, 3));
+    setLog((l) => [{ n, text, warn }, ...l].slice(0, 2));
   }, []);
 
   const measure = useCallback(() => {
@@ -89,7 +84,7 @@ export function FocusDetective() {
       window.setTimeout(() => {
         const a = document.activeElement;
         if (!a || a === document.body) {
-          push(`${reason}: Fokus auf body, verloren`, true);
+          push(`${reason}: Fokus verloren`, true);
         }
         measure();
       }, 30);
@@ -144,23 +139,15 @@ export function FocusDetective() {
   const bad = variant === 'bad';
 
   return (
-    <section className="gb not-prose dba-lab" aria-labelledby={`${id}-t`} data-pagefind-ignore>
-      <header className="gb-head">
-        <div>
-          <p className="gb-kicker">Playground</p>
-          <h3 id={`${id}-t`} className="gb-title">
-            Fokus-Detektiv
-          </h3>
-        </div>
-      </header>
-      <p className="gb-task dba-task">
-        <kbd>Tab</kbd>, dann entfernen: Wo ist der Fokus?
-      </p>
-      <div className="dba-controls">
-        <Segmented label="Variante" value={variant} options={VARIANTS} onChange={restart} />
-        <Toggle label="Ursache zeigen" checked={showCause} onChange={setShowCause} />
-      </div>
-
+    <MiniPlayground
+      title="Fokus-Detektiv"
+      task="Entferne einen Eintrag. Wo ist der Fokus?"
+      controls={<VariantSwitch value={variant} onChange={restart} name={`${id}-variant`} />}
+      onReset={() => {
+        restart('bad');
+        setShowCause(false);
+      }}
+    >
       <div
         ref={root}
         className={`dba-stage${showCause ? ' dba-stage--cause' : ''}`}
@@ -218,7 +205,7 @@ export function FocusDetective() {
           <p className={`dba-cause-note dba-cause-note--${variant}`}>
             {bad ? (
               <>
-                Nach „Entfernen“ kein neuer Fokus → <code>body</code>
+                Kein neues Fokusziel → <code>body</code>
               </>
             ) : (
               <>
@@ -227,45 +214,38 @@ export function FocusDetective() {
             )}
           </p>
         )}
-        {items.length < ITEMS.length && (
-          <button type="button" className="dba-btn dba-btn--ghost" onClick={() => restart(variant)}>
-            Alle wiederherstellen
-          </button>
+      </div>
+
+      <div className="dba-tools">
+        <DemoKeys key={variant} stageRef={root} keys={['Tab', 'Enter']} />
+        <Toggle label="Ursache zeigen" checked={showCause} onChange={setShowCause} />
+      </div>
+
+      <dl className="dba-meter">
+        <div>
+          <dt>activeElement</dt>
+          <dd>{now.active}</dd>
+        </div>
+        <div>
+          <dt>sichtbar?</dt>
+          <dd>{now.visible}</dd>
+        </div>
+      </dl>
+      <div className="dba-log-box">
+        <p className="dba-log-title">Protokoll (focusin, neu oben)</p>
+        {log.length === 0 ? (
+          <p className="dba-log-empty">Noch kein Fokuswechsel.</p>
+        ) : (
+          <ol className="dba-log">
+            {log.map((e) => (
+              <li key={e.n} className={e.warn ? 'is-warn' : undefined}>
+                <span className="dba-log-n">{e.n}</span> {e.text}
+              </li>
+            ))}
+          </ol>
         )}
       </div>
-
-      <div className="dba-out">
-        <dl className="pg-computed dba-meter dba-meter--2">
-          <div>
-            <dt>activeElement</dt>
-            <dd>
-              <span className="pg-num">{now.active}</span>
-            </dd>
-          </div>
-          <div>
-            <dt>sichtbar?</dt>
-            <dd>
-              <span className="pg-num">{now.visible}</span>
-            </dd>
-          </div>
-        </dl>
-        <div>
-          <p className="pg-sub">Protokoll (focusin, neu oben)</p>
-          {log.length === 0 ? (
-            <p className="dba-log-empty">Noch kein Fokuswechsel.</p>
-          ) : (
-            <ol className="dba-log">
-              {log.map((e) => (
-                <li key={e.n} className={e.warn ? 'is-warn' : undefined}>
-                  <span className="dba-log-n">{e.n}</span> {e.text}
-                </li>
-              ))}
-            </ol>
-          )}
-        </div>
-      </div>
-
-    </section>
+    </MiniPlayground>
   );
 }
 
@@ -327,7 +307,6 @@ function buildAxeTest(set: TagSet, exclude: boolean, dialog: boolean): string {
 }
 
 export function AxeConfigLab() {
-  const id = useId();
   const [set, setSet] = useState<TagSet>('v20');
   const [exclude, setExclude] = useState(false);
   const [dialog, setDialog] = useState(false);
@@ -336,48 +315,59 @@ export function AxeConfigLab() {
   const gaps: string[] = [];
   if (set === 'v20') gaps.push('Regeln für WCAG 2.1 und 2.2 fehlen, etwa target-size (2.5.8).');
   if (set === 'bp') gaps.push('best-practice-Regeln sind keine WCAG-Kriterien. Ein Fund dort ist kein WCAG-Verstoß.');
-  if (exclude) gaps.push('#chat-widget wird gar nicht geprüft. Notier das als bekannte Lücke.');
+  if (exclude) gaps.push('Notier das Chat-Widget als bekannte Lücke.');
   if (!dialog) gaps.push('Der Dialog ist beim Scan zu. Sein Inhalt wird nie geprüft.');
 
   return (
-    <section className="gb not-prose dba-lab" aria-labelledby={`${id}-t`} data-pagefind-ignore>
-      <header className="gb-head">
-        <div>
-          <p className="gb-kicker">Playground</p>
-          <h3 id={`${id}-t`} className="gb-title">
-            axe-Test zusammenstellen
-          </h3>
-        </div>
-      </header>
-      <p className="gb-task dba-task">Was prüft der Test, was sieht er nie?</p>
-      <div className="dba-controls dba-controls--3">
-        <Select label="Tags" value={set} options={TAG_OPTIONS} onChange={setSet} />
-        <Toggle label="Chat-Widget ausschließen" checked={exclude} onChange={setExclude} />
-        <Toggle label="Auch mit offenem Dialog prüfen" checked={dialog} onChange={setDialog} />
-      </div>
-      <div className="dba-code">
-        <CodeView code={code} lang="text" label="Test (nur Anzeige)" />
-      </div>
-      <div className="dba-out">
-        <div className="pg-result dba-gaps">
-          <p className="dba-rules">
-            Regeln, die laufen: <span className="pg-num">{TAG_SETS[set].rules}</span> · Zustände: <span className="pg-num">{dialog ? 2 : 1}</span>
-          </p>
-          {gaps.length === 0 ? (
-            <p>Alle A- und AA-Regeln laufen, in zwei Zuständen. Den Rest prüfst du trotzdem von Hand.</p>
-          ) : (
-            <ul>
-              {gaps.map((g) => (
-                <li key={g}>{g}</li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
-      <p className="pg-note">
-        Regeln gezählt mit <code>axe.getRules()</code>, axe-core 4.14.1.
-      </p>
-    </section>
+    <MiniPlayground
+      title="axe-Test zusammenstellen"
+      task="Was prüft der Test, was sieht er nie?"
+      controls={
+        <>
+          <Select label="Tags" value={set} options={TAG_OPTIONS} onChange={setSet} />
+          <Toggle label="Chat-Widget ausschließen" checked={exclude} onChange={setExclude} />
+          <Toggle label="Auch mit offenem Dialog prüfen" checked={dialog} onChange={setDialog} />
+        </>
+      }
+      result={
+        gaps.length === 0 ? (
+          'Alle A- und AA-Regeln laufen, in zwei Zuständen. Den Rest prüfst du trotzdem von Hand.'
+        ) : (
+          <ul className="dba-gaps">
+            {gaps.map((g) => (
+              <li key={g}>{g}</li>
+            ))}
+          </ul>
+        )
+      }
+      details={[
+        {
+          label: 'Test-Code',
+          content: (
+            <>
+              <MiniCode code={code} lang="text" label="Test (nur Anzeige)" />
+              <p>
+                Die Zahl der Regeln stammt aus <code>axe.getRules()</code>, axe-core 4.14.1.
+              </p>
+            </>
+          ),
+        },
+      ]}
+      onReset={() => {
+        setSet('v20');
+        setExclude(false);
+        setDialog(false);
+      }}
+    >
+      <Facts
+        items={[
+          { label: 'Regeln, die laufen', value: TAG_SETS[set].rules },
+          { label: 'Geladene Seite', value: 'geprüft', tone: 'good' },
+          { label: 'Offener Dialog', value: dialog ? 'geprüft' : 'nie geprüft', tone: dialog ? 'good' : 'bad' },
+          { label: 'Chat-Widget', value: exclude ? 'ausgeschlossen' : 'geprüft', tone: exclude ? 'bad' : 'good' },
+        ]}
+      />
+    </MiniPlayground>
   );
 }
 
@@ -429,7 +419,7 @@ const FINDINGS: Finding[] = [
     title: 'Login-Fehler nur in Rot',
     sc: '1.4.1 Benutzung von Farbe, 3.3.1 Fehlerkennzeichnung',
     ref: { sev: '3', reach: '3' },
-    why: 'Wer Rot nicht erkennt oder nichts sieht, weiß nicht, was falsch ist. Der Login ist ein Kernprozess.',
+    why: 'Wer Rot nicht sieht, weiß nicht, was falsch ist. Der Login ist ein Kernprozess.',
   },
   {
     title: 'Tastaturfalle im Cookie-Banner',
@@ -462,7 +452,6 @@ type Rating = { sev: Sev; reach: Reach };
 const START: Rating[] = FINDINGS.map(() => ({ sev: '2', reach: '1' }));
 
 export function PrioritySorter() {
-  const id = useId();
   const [ratings, setRatings] = useState<Rating[]>(START);
   const [sel, setSel] = useState('0');
   const [example, setExample] = useState(false);
@@ -489,16 +478,20 @@ export function PrioritySorter() {
   };
 
   return (
-    <section className="gb not-prose dba-lab" aria-labelledby={`${id}-t`} data-pagefind-ignore>
-      <header className="gb-head">
-        <div>
-          <p className="gb-kicker">Playground</p>
-          <h3 id={`${id}-t`} className="gb-title">
-            Audit-Befunde priorisieren
-          </h3>
-        </div>
-      </header>
-      <p className="gb-task dba-task">Befund antippen, dann bewerten.</p>
+    <MiniPlayground
+      title="Audit-Befunde priorisieren"
+      task="Tipp einen Befund an und bewerte ihn."
+      controls={<Toggle label="Beispiel-Bewertung laden" checked={example} onChange={toggleExample} />}
+      result={
+        <>
+          <strong>Platz {rank} von 8</strong> · {cur.sev} × {cur.reach} = {cur.score}. Kriterium: {cur.f.sc}.{example && ` ${cur.f.why}`}
+        </>
+      }
+      onReset={() => {
+        toggleExample(false);
+        setSel('0');
+      }}
+    >
       <ol className="dba-rank" aria-label="Reihenfolge der Befunde">
         {order.map((x) => (
           <li key={x.k}>
@@ -511,29 +504,18 @@ export function PrioritySorter() {
               <span className="dba-rank-title">{x.f.title}</span>
               <span className={`dba-score${x.blocker ? ' is-blocker' : ''}`}>
                 <span className="sr-only">{x.blocker ? 'Blocker, Punkte: ' : 'Punkte: '}</span>
+                {x.blocker && <span aria-hidden="true">! </span>}
                 {x.score}
               </span>
             </button>
           </li>
         ))}
       </ol>
-      <div className="dba-controls dba-controls--sort">
-        <p className="dba-span dba-chosen">
-          Gewählt: <strong>{cur.f.title}</strong>
-        </p>
+      <div className="dba-rate" role="group" aria-label={`Bewertung: ${cur.f.title}`}>
         <Select label="Schwere" value={ratings[i].sev} options={SEV_OPTIONS} onChange={(v) => update({ sev: v })} />
         <Select label="Reichweite" value={ratings[i].reach} options={REACH_OPTIONS} onChange={(v) => update({ reach: v })} />
-        <div className="dba-span">
-          <Toggle label="Beispiel-Bewertung laden" checked={example} onChange={toggleExample} />
-        </div>
       </div>
-      <div className="pg-result dba-why">
-        <p>
-          <strong>Platz {rank} von 8</strong> · {cur.sev} × {cur.reach} = {cur.score}. Kriterium: {cur.f.sc}.
-        </p>
-        {example && <p>{cur.f.why}</p>}
-      </div>
-      <p className="pg-note">Ausgedachte Befunde. Rot = Blocker.</p>
-    </section>
+      <p className="dba-note">Ausgedachte Befunde. ! = Blocker, steht immer oben.</p>
+    </MiniPlayground>
   );
 }

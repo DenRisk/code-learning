@@ -1,9 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { Facts, MiniCode, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import { Segmented, Select, Toggle } from '@/components/playground/controls';
 import { getName, getRole } from '@/lib/a11y';
+import { DemoKeys } from '@/components/playground/DemoKeys';
 import '../../../../styles/demos/native-oder-eigen.css';
 
 /*
@@ -50,7 +52,7 @@ function useKeyProbe(containerRef: RefObject<HTMLElement | null>, target: () => 
     // React-State erst nach dem Event setzen: Ein Re-Render mitten im click würde eine kontrollierte
     // Checkbox auf ihren alten Wert zurücksetzen (Microtasks laufen zwischen den Listenern).
     const later = (fn: () => void) => window.setTimeout(fn, 0);
-    const push = (line: string) => later(() => setProbe((p) => ({ ...p, log: [...p.log.slice(-3), line] })));
+    const push = (line: string) => later(() => setProbe((p) => ({ ...p, log: [...p.log.slice(-2), line] })));
     const set = (k: KeyName, r: KeyResult) => later(() => setProbe((p) => (k === 'Enter' ? { ...p, enter: r } : { ...p, space: r })));
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -107,35 +109,12 @@ function resultText(r: KeyResult): string {
   return r === 'keydown' ? 'ja, beim Drücken' : 'ja, beim Loslassen';
 }
 
-/** Kurzform für enge Messwerte */
-function shortResult(r: KeyResult): string {
-  if (r === 'offen') return '–';
-  if (r === 'nein') return 'schaltet nicht';
-  return r === 'keydown' ? 'schaltet (Drücken)' : 'schaltet (Loslassen)';
-}
-
 /** Rolle: computedRole, falls der Browser es anbietet, sonst vereinfacht berechnet */
-function roleOf(el: Element | null): { value: string; hint: string } {
-  if (!el) return { value: '–', hint: '' };
+function roleOf(el: Element): string {
   const cr = (el as Element & { computedRole?: unknown }).computedRole;
-  if (typeof cr === 'string' && cr) return { value: cr, hint: 'vom Browser (computedRole)' };
+  if (typeof cr === 'string' && cr) return cr;
   const r = getRole(el);
-  return { value: r === 'generic' ? 'generic (keine)' : r, hint: 'vereinfacht berechnet' };
-}
-
-/** Zählt Fokuswechsel, damit Messwerte nach jedem Wechsel neu gelesen werden */
-function useFocusTick() {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const bump = () => setTick((t) => t + 1);
-    document.addEventListener('focusin', bump);
-    document.addEventListener('focusout', bump);
-    return () => {
-      document.removeEventListener('focusin', bump);
-      document.removeEventListener('focusout', bump);
-    };
-  }, []);
-  return tick;
+  return r === 'generic' ? 'generic (keine)' : r;
 }
 
 /* ================================================================ 1. Was der Browser schenkt */
@@ -148,8 +127,7 @@ export function GiftPlayground() {
   const boxRef = useRef<HTMLDivElement>(null);
   const elRef = useRef<HTMLElement | null>(null);
   const probe = useKeyProbe(boxRef, () => elRef.current, variant);
-  const tick = useFocusTick();
-  const [m, setM] = useState({ tab: '–', role: { value: '–', hint: '' }, name: '', focused: false });
+  const [m, setM] = useState({ tab: '–', role: '–', name: '' });
 
   // Erst nach dem Commit messen: dann steht das neue Element im DOM
   useEffect(() => {
@@ -159,9 +137,8 @@ export function GiftPlayground() {
       tab: el.tabIndex >= 0 ? `ja (tabIndex ${el.tabIndex})` : `nein (tabIndex ${el.tabIndex})`,
       role: roleOf(el),
       name: getName(el).name,
-      focused: document.activeElement === el,
     });
-  }, [variant, tick]);
+  }, [variant]);
   const bad = variant === 'div' || variant === 'role';
 
   const save = () => setSaved((n) => n + 1);
@@ -217,61 +194,61 @@ export function GiftPlayground() {
   const result: Record<GiftVariant, string> = {
     native: 'Alles gratis: Tab-Stopp, Rolle, Name, Enter beim Drücken, Leertaste beim Loslassen.',
     div: 'Nur die Maus geht. Tab überspringt das div, Enter und Leertaste erreichen es nie.',
-    role: 'Fokus und Rolle sind da, Enter und Leertaste tun nichts. In echt würde die Leertaste sogar scrollen (hier verhindert).',
+    role: 'Fokus und Rolle sind da, die Tasten tun nichts. Die Leertaste würde sogar scrollen, das verhindert die Demo.',
     full: 'Jetzt verhält es sich wie ein Button. Es fehlen noch disabled, Formular und Systemfarben.',
   };
 
   return (
-    <div className="noe-mini">
-      <Playground
-        title="Was der Browser schenkt"
-        task={
-          <p>
-            Wähl eine Variante. Drück <kbd>Tab</kbd> bis zu „Speichern“, dann <kbd>Enter</kbd> und <kbd>Leertaste</kbd>.
-          </p>
-        }
-        controls={
-          <Segmented<GiftVariant>
-            label="Gebaut als"
-            value={variant}
-            options={[
-              { value: 'native', label: 'button' },
-              { value: 'div', label: 'div' },
-              { value: 'role', label: '+ role' },
-              { value: 'full', label: 'Nachbau' },
-            ]}
-            onChange={(v) => {
-              setVariant(v);
-              setSaved(0);
-            }}
-          />
-        }
-        preview={
-          <div ref={boxRef} className="noe-preview" data-a11y-demo={bad ? 'bad' : undefined}>
-            <div className="noe-row">
-              {control}
-              <span className="noe-count">
-                Gespeichert: {saved}×
-              </span>
-            </div>
-            <ol className="noe-log" aria-label="Events, das neueste zuletzt">
-              {probe.log.length === 0 ? <li className="noe-log-empty">Noch keine Events</li> : probe.log.map((l, i) => <li key={`${i}-${l}`}>{l}</li>)}
-            </ol>
-          </div>
-        }
-        computed={[
-          { label: 'Tab-Stopp', value: m.tab, hint: m.focused ? 'hat gerade den Fokus' : undefined },
-          { label: 'Rolle, Name', value: `${m.role.value}, „${m.name}“`, hint: m.role.hint },
+    <MiniPlayground
+      title="Was der Browser schenkt"
+      task={
+        <>
+          Drück <kbd>Tab</kbd>, <kbd>Enter</kbd> und <kbd>Leertaste</kbd>. Wechsle dann die Bauweise.
+        </>
+      }
+      controls={
+        <Segmented<GiftVariant>
+          label="Gebaut als"
+          value={variant}
+          options={[
+            { value: 'native', label: 'button' },
+            { value: 'div', label: 'div' },
+            { value: 'role', label: '+ role' },
+            { value: 'full', label: 'Nachbau' },
+          ]}
+          onChange={(v) => {
+            setVariant(v);
+            setSaved(0);
+          }}
+        />
+      }
+      result={result[variant]}
+      onReset={() => {
+        setVariant('native');
+        setSaved(0);
+      }}
+    >
+      <div ref={boxRef} className="noe-preview" data-a11y-demo={bad ? 'bad' : undefined}>
+        <div className="noe-row">
+          {control}
+          <span className="noe-count">
+            Gespeichert: {saved}×
+          </span>
+        </div>
+        <ol className="noe-log" aria-label="Events, das neueste zuletzt">
+          {probe.log.length === 0 ? <li className="noe-log-empty">Noch keine Events</li> : probe.log.map((l, i) => <li key={`${i}-${l}`}>{l}</li>)}
+        </ol>
+      </div>
+      <DemoKeys key={variant} stageRef={boxRef} keys={['Tab', 'Enter', 'Leertaste']} report />
+      <Facts
+        items={[
+          { label: 'Tab-Stopp', value: m.tab },
+          { label: 'Rolle, Name', value: `${m.role}, „${m.name}“` },
           { label: 'Enter', value: resultText(probe.enter) },
           { label: 'Leertaste', value: resultText(probe.space) },
         ]}
-        result={<p>{result[variant]}</p>}
-        onReset={() => {
-          setVariant('native');
-          setSaved(0);
-        }}
       />
-    </div>
+    </MiniPlayground>
   );
 }
 
@@ -310,7 +287,7 @@ export function ToggleBuilder() {
   const id = useId();
   const probe = useKeyProbe(boxRef, () => elRef.current, `${kind}-${badName}`);
   const [state, setState] = useState('–');
-  const [role, setRole] = useState({ value: '–', hint: '' });
+  const [role, setRole] = useState('–');
 
   const label = badName ? `Benachrichtigungen ${on ? 'an' : 'aus'}` : 'Benachrichtigungen';
   const flip = () => setOn((v) => !v);
@@ -361,69 +338,69 @@ export function ToggleBuilder() {
 
   const keyHint: Record<ToggleKind, string> = {
     checkbox: 'Enter schaltet eine Checkbox nicht.',
-    pressed: 'Beide Tasten kommen vom button.',
-    switch: 'Enter ist beim Switch laut APG optional.',
+    pressed: 'Beide Tasten schalten.',
+    switch: 'Enter ist beim Switch optional.',
     inputswitch: 'Wie eine Checkbox: nur die Leertaste.',
   };
 
   return (
-    <div className="noe-mini">
-      <Playground
-        title="Ein Umschalter, vier Bauweisen"
-        task={
-          <p>
-            <kbd>Tab</kbd> zum Umschalter, dann <kbd>Leertaste</kbd> und <kbd>Enter</kbd>.
-          </p>
-        }
-        controls={
+    <MiniPlayground
+      title="Ein Umschalter, vier Bauweisen"
+      task={
+        <>
+          Drück <kbd>Tab</kbd>, dann <kbd>Leertaste</kbd> und <kbd>Enter</kbd>.
+        </>
+      }
+      controls={
+        <>
+          <Select<ToggleKind>
+            label="Gebaut als"
+            value={kind}
+            options={[
+              { value: 'checkbox', label: 'Checkbox (input)' },
+              { value: 'pressed', label: 'Toggle-Button (aria-pressed)' },
+              { value: 'switch', label: 'Switch auf button' },
+              { value: 'inputswitch', label: 'Switch auf input (role=switch)' },
+            ]}
+            onChange={(v) => {
+              setKind(v);
+              setOn(false);
+            }}
+          />
+          <Toggle label="Fehler: Name wechselt mit" checked={badName} onChange={setBadName} />
+        </>
+      }
+      result={
+        badName ? (
           <>
-            <Select<ToggleKind>
-              label="Gebaut als"
-              value={kind}
-              options={[
-                { value: 'checkbox', label: 'Checkbox (input)' },
-                { value: 'pressed', label: 'Toggle-Button (aria-pressed)' },
-                { value: 'switch', label: 'Switch auf button' },
-                { value: 'inputswitch', label: 'Switch auf input (role=switch)' },
-              ]}
-              onChange={(v) => {
-                setKind(v);
-                setOn(false);
-              }}
-            />
-            <Toggle label="Fehler: Name wechselt mit" checked={badName} onChange={setBadName} />
+            „{toggleAnnounce(kind, on, label)}“. Was gilt? Der Name muss fest bleiben.
           </>
-        }
-        preview={
-          <div ref={boxRef} className="noe-preview" data-a11y-demo={badName ? 'bad' : undefined}>
-            <div className="noe-row">{control}</div>
-            <pre className="noe-markup">
-              <code>{toggleMarkup(kind, on, label)}</code>
-            </pre>
-          </div>
-        }
-        computed={[
-          { label: 'Rolle (vereinfacht), Zustand', value: `${role.value}, ${state}` },
-          { label: 'Enter / Leertaste', value: `${shortResult(probe.enter)} / ${shortResult(probe.space)}` },
+        ) : (
+          <>
+            Ansage etwa: „{toggleAnnounce(kind, on, label)}“. {keyHint[kind]}
+          </>
+        )
+      }
+      details={[{ label: 'HTML', content: <MiniCode code={toggleMarkup(kind, on, label)} lang="html" /> }]}
+      onReset={() => {
+        setKind('pressed');
+        setOn(false);
+        setBadName(false);
+      }}
+    >
+      <div ref={boxRef} className="noe-preview" data-a11y-demo={badName ? 'bad' : undefined}>
+        <div className="noe-row">{control}</div>
+      </div>
+      <DemoKeys key={kind} stageRef={boxRef} keys={['Tab', 'Leertaste', 'Enter']} report />
+      <Facts
+        items={[
+          { label: 'Rolle (vereinfacht)', value: role },
+          { label: 'Zustand', value: state },
+          { label: 'Leertaste', value: resultText(probe.space) },
+          { label: 'Enter', value: resultText(probe.enter) },
         ]}
-        result={
-          badName ? (
-            <p>
-              Fehler: „{toggleAnnounce(kind, on, label)}“. Ist „{on ? 'an' : 'aus'}“ im Namen der Zustand oder nur Text? Laut APG bleibt der Name fest.
-            </p>
-          ) : (
-            <p>
-              Ansage, vereinfacht: „{toggleAnnounce(kind, on, label)}“. {keyHint[kind]}
-            </p>
-          )
-        }
-        onReset={() => {
-          setKind('pressed');
-          setOn(false);
-          setBadName(false);
-        }}
       />
-    </div>
+    </MiniPlayground>
   );
 }
 

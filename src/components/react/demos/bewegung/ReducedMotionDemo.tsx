@@ -1,11 +1,15 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import GoodBadStage from '../../GoodBadStage';
+import { MiniGoodBad } from '@/components/playground/MiniGoodBad';
+import { Toggle } from '@/components/playground/controls';
 import { Icon } from '../../Icon';
 import MotionGate from './MotionGate';
 import { useSystemReducedMotion } from './useReducedMotion';
 import '../../../../styles/demos/bewegung.css';
+
+const BAD_DESCRIPTION =
+  'Die Szene zoomt und kippt, die Hügel rutschen, die Karte fliegt sich drehend herein.';
 
 /**
  * Lektion „Bewegung“: Dieselbe Einblend-Animation, einmal ohne und einmal mit Rücksicht auf „Bewegung reduzieren“.
@@ -14,66 +18,78 @@ import '../../../../styles/demos/bewegung.css';
 export default function ReducedMotionDemo() {
   const system = useSystemReducedMotion();
   const [simulate, setSimulate] = useState(false);
-  const effective = simulate || system === true;
+  /** Was zuletzt abgespielt wurde. Leer: Der allgemeine Hinweis steht da. */
+  const [log, setLog] = useState('');
+  const reduce = simulate || system === true;
 
   return (
-    <GoodBadStage
+    <MiniGoodBad
       title="Bewegung reduzieren: ignoriert oder respektiert?"
-      task={
-        <>
-          <p>
-            Spiele die Animation in beiden Varianten ab. Schalte dann „Bewegung reduzieren simulieren“ ein und vergleiche noch einmal.
-          </p>
-          <div className="mo-panel">
-            <p className="mo-system">
-              <Icon name="info" size={18} />
-              <span>
-                Dein System meldet gerade:{' '}
-                {system === null ? (
-                  <strong>wird ermittelt …</strong>
-                ) : (
-                  <>
-                    <code>{system ? 'reduce' : 'no-preference'}</code>{' '}
-                    {system ? '(„Bewegung reduzieren“ ist an)' : '(keine Einstellung gesetzt)'}
-                  </>
-                )}
-              </span>
-            </p>
-            <label className="mo-switch">
-              <input type="checkbox" role="switch" checked={simulate} onChange={(e) => setSimulate(e.target.checked)} />
-              <span className="mo-switch-track" aria-hidden="true" />
-              <span className="mo-switch-label">Bewegung reduzieren simulieren</span>
-            </label>
-            <p className="mo-effective">
-              Die Demo verhält sich jetzt wie bei <code>{effective ? 'reduce' : 'no-preference'}</code>.
-            </p>
-          </div>
-        </>
-      }
+      task="Spiel beide Varianten ab."
       inspector="none"
-      bad={<MotionScene variant="bad" reduce={effective} system={system} />}
-      good={<MotionScene variant="good" reduce={effective} system={system} />}
-      badNote={
-        <>
-          Die Animation zoomt, dreht und verschiebt die ganze Szene, egal was eingestellt ist. Großflächiges Zoomen, Parallax und
-          Drehungen sind typische Auslöser für Schwindel und Übelkeit.
-        </>
+      controls={
+        system ? (
+          <p className="mo-system">
+            <Icon name="info" size={16} /> Dein System meldet <code>reduce</code>.
+          </p>
+        ) : (
+          <Toggle
+            label="„Bewegung reduzieren“ simulieren"
+            hint={system === null ? 'Dein System wird abgefragt.' : 'Dein System meldet no-preference.'}
+            checked={simulate}
+            onChange={(v) => {
+              setSimulate(v);
+              setLog('');
+            }}
+          />
+        )
       }
+      onVariant={() => setLog('')}
+      onReset={() => {
+        setSimulate(false);
+        setLog('');
+      }}
+      bad={<MotionScene variant="bad" reduce={reduce} system={system} onLog={setLog} />}
+      good={<MotionScene variant="good" reduce={reduce} system={system} onLog={setLog} />}
+      badNote={log || 'Alles zoomt und dreht sich, egal was eingestellt ist.'}
       goodNote={
-        <>
-          Ohne Einstellung gibt es ein kurzes, kleines Einblenden. Bei <code>reduce</code> ändert sich nur die Deckkraft. Die Info
-          „Hier ist etwas Neues“ kommt trotzdem an, aber nichts bewegt sich durch den Raum.
-        </>
+        log ||
+        (reduce
+          ? 'Mit „reduce“ ändert sich nur die Deckkraft. Die Nachricht kommt trotzdem an.'
+          : 'Ohne Einstellung gibt es ein kurzes, kleines Einblenden.')
       }
+      details={[
+        {
+          label: 'Beschreibung statt Bewegung',
+          content: (
+            <>
+              <p>
+                <strong>Schlecht:</strong> {BAD_DESCRIPTION} Alles gleichzeitig, etwa 1,5 Sekunden lang, auch bei{' '}
+                <code>reduce</code>.
+              </p>
+              <p>
+                <strong>Gut:</strong> Nur die Karte erscheint, in etwa 0,3 Sekunden. Ohne Einstellung wächst sie dabei minimal. Bei{' '}
+                <code>reduce</code> blendet sie nur ein.
+              </p>
+            </>
+          ),
+        },
+      ]}
     />
   );
 }
 
-function MotionScene({ variant, reduce, system }: { variant: 'bad' | 'good'; reduce: boolean; system: boolean | null }) {
+interface SceneProps {
+  variant: 'bad' | 'good';
+  reduce: boolean;
+  system: boolean | null;
+  onLog: (text: string) => void;
+}
+
+function MotionScene({ variant, reduce, system, onLog }: SceneProps) {
   const sceneRef = useRef<HTMLDivElement>(null);
   const hillsRef = useRef<SVGGElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
-  const [log, setLog] = useState('');
 
   const stopAll = () => {
     [sceneRef.current, hillsRef.current, cardRef.current].forEach((el) => el?.getAnimations().forEach((a) => a.cancel()));
@@ -97,10 +113,10 @@ function MotionScene({ variant, reduce, system }: { variant: 'bad' | 'good'; red
       ],
       timing,
     );
-    setLog(
+    onLog(
       reduce
-        ? 'Abgespielt: Zoom, Drehung und Parallax, obwohl „reduce“ aktiv ist. Die Einstellung wurde ignoriert.'
-        : 'Abgespielt: Zoom, Drehung und Parallax über die ganze Fläche.',
+        ? 'Abgespielt: Zoom, Drehung und Parallax, obwohl „reduce“ aktiv ist.'
+        : 'Abgespielt: Zoom, Drehung und Parallax über die ganze Fläche. Das kann schwindelig machen.',
     );
   };
 
@@ -111,18 +127,18 @@ function MotionScene({ variant, reduce, system }: { variant: 'bad' | 'good'; red
     if (reduce) {
       // Nur Deckkraft: keine Größen- oder Positionsänderung
       card.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, easing: 'ease-out' });
-      setLog('Abgespielt: nur Überblenden (Deckkraft), weil „reduce“ aktiv ist. Hintergrund bleibt still.');
+      onLog('Abgespielt: nur Überblenden, weil „reduce“ aktiv ist. Nichts bewegt sich durch den Raum.');
     } else {
       card.animate([{ opacity: 0, transform: 'scale(0.96)' }, { opacity: 1, transform: 'none' }], {
         duration: 320,
         easing: 'cubic-bezier(.23,1,.32,1)',
       });
-      setLog('Abgespielt: kurzes Einblenden mit ganz leichtem Vergrößern. Hintergrund bleibt still.');
+      onLog('Abgespielt: kurzes Einblenden mit ganz leichtem Vergrößern. Der Hintergrund bleibt still.');
     }
   };
 
   return (
-    <div data-motion-demo className="mo-scene-wrap">
+    <div data-motion-demo className="mo-wrap">
       <div className="mo-viewport">
         <div ref={sceneRef} className="mo-scene">
           <svg className="mo-landscape" viewBox="0 0 400 200" preserveAspectRatio="xMidYMax slice" aria-hidden="true" focusable="false">
@@ -136,29 +152,22 @@ function MotionScene({ variant, reduce, system }: { variant: 'bad' | 'good'; red
           <div ref={cardRef} className="mo-card">
             <p className="mo-card-kicker">Neu</p>
             <p className="mo-card-title">Herbsttouren sind online</p>
-            <p className="mo-card-text">Kajak, Klettern, Wandern</p>
           </div>
         </div>
       </div>
-
-      <div className="mo-controls">
-        {variant === 'bad' ? (
-          <MotionGate
-            systemReduced={system}
-            label="Animation abspielen"
-            warning="Diese Variante zoomt und dreht die ganze Szene etwa 1,5 Sekunden lang. Wenn dir bei Bewegung schnell schwindelig wird, lies stattdessen die Beschreibung."
-            onPlay={playBad}
-            describe="Die Szene startet stark vergrößert und gekippt, die Hügel rutschen seitlich durch, und die Karte fliegt sich drehend von unten links herein. Alles gleichzeitig, auch bei „Bewegung reduzieren“."
-          />
-        ) : (
-          <button type="button" className="btn btn-primary" onClick={playGood}>
-            <Icon name="play" size={16} /> Animation abspielen
-          </button>
-        )}
-        <p className="mo-log" aria-live="off">
-          {log || 'Noch nichts abgespielt.'}
-        </p>
-      </div>
+      {variant === 'bad' ? (
+        <MotionGate
+          systemReduced={system}
+          label="Abspielen"
+          warning="Zoom und Drehung."
+          onPlay={playBad}
+          onDecline={() => onLog(`Das würde passieren: ${BAD_DESCRIPTION}`)}
+        />
+      ) : (
+        <button type="button" className="btn btn-primary mo-btn mo-play" onClick={playGood}>
+          <Icon name="play" size={16} /> Abspielen
+        </button>
+      )}
     </div>
   );
 }

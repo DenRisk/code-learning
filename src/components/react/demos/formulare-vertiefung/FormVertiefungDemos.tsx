@@ -71,7 +71,7 @@ type Mode = 'input' | 'blur' | 'submit';
 type Field = 'email' | 'zip';
 
 const MODES = [
-  { value: 'input', label: 'Tippen' },
+  { value: 'input', label: 'Beim Tippen' },
   { value: 'blur', label: 'Verlassen' },
   { value: 'submit', label: 'Absenden' },
 ] as const satisfies readonly { value: Mode; label: string }[];
@@ -116,8 +116,7 @@ export function ErrorTimingPlayground() {
   const [summary, setSummary] = useState<{ field: Field; message: string }[]>([]);
   const [status, setStatus] = useState('');
   const [typingAnnouncements, setTypingAnnouncements] = useState(0);
-  const [measure, setMeasure] = useState({ email: '', zip: '', focus: '' });
-  const formRef = useRef<HTMLFormElement>(null);
+  const [measure, setMeasure] = useState({ email: '', zip: '' });
   const { lines, add, clear } = useLog(1);
 
   const reset = (next: Mode = mode) => {
@@ -131,32 +130,15 @@ export function ErrorTimingPlayground() {
   };
 
   const remeasure = useCallback(() => {
-    const form = formRef.current;
-    if (!form) return;
     const attr = (f: Field) => document.getElementById(idsFor(uid)[f])?.getAttribute('aria-invalid') ?? '–';
-    const ae = document.activeElement;
-    setMeasure({ email: attr('email'), zip: attr('zip'), focus: ae && form.contains(ae) ? short(ae) : `außerhalb: ${short(ae)}` });
+    setMeasure({ email: attr('email'), zip: attr('zip') });
   }, [uid]);
 
-  // Nach jedem Rendern neu messen, dazu bei Fokuswechseln
+  // Nach jedem Rendern neu messen
   useEffect(() => {
     const frame = requestAnimationFrame(remeasure);
     return () => cancelAnimationFrame(frame);
   });
-  useEffect(() => {
-    let frame = 0;
-    const later = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(remeasure);
-    };
-    document.addEventListener('focusin', later);
-    document.addEventListener('focusout', later);
-    return () => {
-      cancelAnimationFrame(frame);
-      document.removeEventListener('focusin', later);
-      document.removeEventListener('focusout', later);
-    };
-  }, [remeasure]);
 
   const onChange = (field: Field, value: string) => {
     setValues((v) => ({ ...v, [field]: value }));
@@ -238,16 +220,16 @@ export function ErrorTimingPlayground() {
   };
 
   return (
-    <div className="fvt-mini">
+    <div className="fvt-mini fvt-timing">
       <Playground
         title="Fehler-Timing"
         // Die Aufgabe steht im Lektionstext direkt darüber, das spart Höhe am Handy
         task={null}
         onReset={() => reset()}
-        controls={<Segmented label="Prüfen beim …" value={mode} options={MODES} onChange={(m) => reset(m)} />}
+        controls={<Segmented label="Zeitpunkt der Prüfung" value={mode} options={MODES} onChange={(m) => reset(m)} />}
         preview={
           <div className="fvt-stage" data-a11y-demo={mode === 'input' ? 'bad' : undefined}>
-            <form ref={formRef} noValidate onSubmit={onSubmit} onFocus={onFocus} className="fvt-form">
+            <form noValidate onSubmit={onSubmit} onFocus={onFocus} className="fvt-form">
               <div id={ids.summary} tabIndex={-1} role="group" aria-labelledby={ids.sumTitle} className="fvt-summary" hidden={summary.length === 0}>
                 <h4 id={ids.sumTitle}>{summary.length === 1 ? '1 Fehler im Formular' : `${summary.length} Fehler im Formular`}</h4>
                 <ul>
@@ -286,7 +268,6 @@ export function ErrorTimingPlayground() {
         }
         computed={[
           { label: 'aria-invalid', value: `E-Mail ${measure.email} · PLZ ${measure.zip}` },
-          { label: 'Fokus', value: measure.focus || '…' },
         ]}
       />
     </div>
@@ -493,7 +474,7 @@ function WizardInspector({ rootId, variant }: { rootId: string; variant: Variant
   return (
     <dl className="fvt-measure">
       <div>
-        <dt>document.activeElement</dt>
+        <dt>activeElement</dt>
         <dd>{focus}</dd>
       </div>
       <div>
@@ -524,14 +505,12 @@ export function WizardDemo() {
         good={<Wizard variant="good" rootId={rootId} />}
         badNote={
           <>
-            Der Fokus bleibt auf „Weiter“, der neue Schritt wird nicht vorgelesen. Punkte statt Text, Fehler ohne Verknüpfung, „Zurück“
-            löscht die Eingaben.
+            Der Fokus bleibt auf „Weiter“, der neue Schritt wird nicht vorgelesen. „Zurück“ löscht die Eingaben.
           </>
         }
         goodNote={
           <>
-            Fokus auf die neue Überschrift, <code>aria-current=&quot;step&quot;</code> in der Liste. Fehler führen ins Feld, „Zurück“
-            behält die Daten.
+            Fokus auf der neuen Überschrift, bei Fehlern im Feld. „Zurück“ behält alles.
           </>
         }
         footer={(v) => <WizardInspector rootId={rootId} variant={v} />}
@@ -673,7 +652,7 @@ export function PasswordToggleDemo() {
         inspector="none"
         task={
           <p>
-            Tab zum Auge, schalte um. Probier <kbd>Strg</kbd>+<kbd>V</kbd>.
+            Tippe aufs Auge. Füg dann etwas ein.
           </p>
         }
         bad={<PasswordField variant="bad" rootId={rootId} />}

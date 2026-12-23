@@ -328,7 +328,7 @@ export function TargetSizeLab() {
   if (m) {
     const dist = `Mitten ${de(m.dist)} px auseinander`;
     if (m.aa === 'size') explain = 'Alle Ziele haben mindestens 24 px. Der Abstand ist für 2.5.8 egal.';
-    else if (m.aa === 'spacing') explain = `Kleiner als 24 px, aber die Kreise treffen nichts (${dist}). Die Abstands-Ausnahme greift.`;
+    else if (m.aa === 'spacing') explain = `Kleiner als 24 px, aber die Kreise treffen nichts (${dist}).`;
     else explain = `Kleiner als 24 px, und die Kreise überschneiden sich (${dist}).`;
     explain += m.aaa ? ' Auch 2.5.5 ist erfüllt.' : ' 2.5.5 braucht 44 px, ohne Abstands-Ausnahme.';
   }
@@ -337,7 +337,7 @@ export function TargetSizeLab() {
     <div className="tgs-mini">
       <Playground
         title="Zielgröße und Abstand"
-        task={<p>Ändere Größe und Abstand der drei Buttons.</p>}
+        task={<p>Ändere beides. Gestrichelt: 24-px-Kreise.</p>}
         onReset={() => {
           setSize(20);
           setGap(4);
@@ -376,7 +376,7 @@ export function TargetSizeLab() {
           { label: '2.5.5 (AAA)', value: aaaText },
         ]}
         result={<p>{explain}</p>}
-        note="Vereinfacht: Geprüft werden nur diese drei Buttons. Gestrichelt: die 24-px-Kreise."
+        note="Vereinfacht: Geprüft werden nur diese drei."
       />
     </div>
   );
@@ -523,12 +523,12 @@ export function GestureAltLab() {
       ? [
           { label: 'Zoom', value: `${de(zoom, 2)}×` },
           { label: 'Zeiger', value: String(fingers) },
-          { label: 'Letzte Eingabe', value: lastMap ?? '–' },
+          { label: 'Eingabe', value: lastMap ?? '–' },
         ]
       : [
           { label: 'Einträge', value: String(items.length) },
-          { label: 'Wischweg', value: drag ? `${de(drag.dx, 0)} px (ab −${SWIPE_LIMIT})` : '–' },
-          { label: 'Letzte Eingabe', value: lastList ?? '–' },
+          { label: 'Wischweg', value: drag ? `${de(drag.dx, 0)} px` : '–' },
+          { label: 'Eingabe', value: lastList ?? '–' },
         ];
 
   let result: string;
@@ -539,7 +539,7 @@ export function GestureAltLab() {
   } else {
     result = showAlt
       ? 'Wischen bleibt Abkürzung. Der Button löscht per Tipp, Klick oder Tastatur.'
-      : 'Löschen nur per Wischen nach links, ohne Alternative: Verstoß gegen 2.5.1.';
+      : `Löschen nur per Wischen (ab ${SWIPE_LIMIT} px), ohne Alternative: Verstoß gegen 2.5.1.`;
   }
 
   return (
@@ -637,6 +637,7 @@ export function GestureAltLab() {
                     <button ref={emptyRef} type="button" className="tgs-btn" onClick={() => {
                         focusAfterDelete.current = -1;
                         setItems(ITEMS);
+                        setLastList(null);
                         setStatus('');
                       }}>
                       Einträge zurückholen

@@ -324,11 +324,11 @@ export function BreadcrumbBuilder() {
     const before = second ? getComputedStyle(second, '::before').content : 'none';
     const span = second?.querySelector('.nvt-sep');
     let sepText: string;
-    if (span) sepText = span.getAttribute('aria-hidden') === 'true' ? '<span aria-hidden="true">/</span> im DOM' : '<span>/</span> im DOM, ohne aria-hidden';
-    else if (before && before !== 'none' && before !== 'normal' && before !== '""') sepText = `::before mit content: ${before}`;
-    else sepText = '::before ohne Text (nur Rahmen)';
+    if (span) sepText = span.getAttribute('aria-hidden') === 'true' ? 'Text, mit aria-hidden' : 'Text, ohne aria-hidden';
+    else if (before && before !== 'none' && before !== 'normal' && before !== '""') sepText = `::before, content: ${before}`;
+    else sepText = '::before ohne Text';
     const cur = nav.querySelector('[aria-current]');
-    const current = cur ? `${cur.tagName.toLowerCase()} „${textOf(cur)}“, aria-current="${cur.getAttribute('aria-current')}"` : 'kein Element';
+    const current = cur ? `${cur.getAttribute('aria-current')} (${cur.tagName.toLowerCase()} „${textOf(cur)}“)` : 'kein Element';
 
     // Vereinfachte Ausgabe: geht die Einträge durch, wie eine Leseansicht es grob tun würde
     const parts: string[] = [`Navigation „${nav.getAttribute('aria-label')}“`, `Liste, ${lis.length} Einträge`];
@@ -337,12 +337,13 @@ export function BreadcrumbBuilder() {
         const s = li.querySelector('.nvt-sep');
         if (s && s.getAttribute('aria-hidden') !== 'true') parts.push('„Schrägstrich“');
         const c = getComputedStyle(li, '::before').content;
-        if (!s && c && c !== 'none' && c !== 'normal' && c !== '""') parts.push('„Schrägstrich“ (je nach Browser)');
+        if (!s && c && c !== 'none' && c !== 'normal' && c !== '""') parts.push('„Schrägstrich“*');
       }
       const a = li.querySelector('a');
       if (a) parts.push(`Link ${textOf(a)}${a.getAttribute('aria-current') === 'page' ? ', aktuelle Seite' : ''}`);
       else parts.push(textOf(li).replace(/^\/\s*/, ''));
     });
+    if (parts.some((p) => p.endsWith('*'))) parts.push('(* je nach Browser)');
     setM({ items: lis.length, sep: sepText, current, speech: parts.join(' · ') });
   }, [sep, last]);
 
@@ -362,7 +363,7 @@ export function BreadcrumbBuilder() {
           </h3>
         </div>
       </header>
-      <p className="gb-task">Wähl Trennzeichen und letzten Eintrag. Was landet in der Ansage?</p>
+      <p className="gb-task">Stell um: Was landet in der Ansage?</p>
 
       <div className="nvt-opts">
         <label className="nvt-field">
@@ -423,7 +424,7 @@ export function BreadcrumbBuilder() {
             <dt>aria-current</dt>
             <dd>{m?.current ?? '–'}</dd>
           </div>
-          <div>
+          <div className="nvt-wide">
             <dt>Ausgabe (vereinfacht)</dt>
             <dd className="nvt-speech">{m?.speech ?? '–'}</dd>
           </div>

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Segmented } from '@/components/playground/controls';
+import { KeyButtons } from '@/components/playground/MiniGoodBad';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/kognitive-barrierefreiheit.css';
 
@@ -11,6 +12,8 @@ import '../../../../styles/demos/kognitive-barrierefreiheit.css';
  *    mit einer eigenen, vereinfachten Regel (Silben = Gruppen von Vokalen).
  * 2. OnInputLab: Auswahlfeld, das sofort „die Seite wechselt“, gegen Auswahlfeld mit Button (3.2.2).
  *    Gezählt werden echte change-Ereignisse und der echte document.activeElement. Der Seitenwechsel ist simuliert.
+ *    „Tab“ und „↓“ gibt es auch als Knöpfe fürs Handy. Der Knopf „↓“ wählt die nächste Option und löst change aus,
+ *    wie es manche Browser bei der echten Taste tun.
  * 3. TimeoutLab: Sitzung mit Zeitlimit (2.2.1, 2.2.6). Zeiten verkürzt, Start nur per Klick.
  * Nichts wird gesendet oder gespeichert. Kein Fokus wird festgehalten.
  */
@@ -155,7 +158,7 @@ export function TextSimplifyLab() {
           </div>
         }
         computed={[
-          { label: 'Wörter pro Satz', value: `Ø ${fmt(a.avg)}` },
+          { label: 'Wörter je Satz', value: `Ø ${fmt(a.avg)}` },
           { label: 'Längster Satz', value: `${a.max} Wörter` },
           { label: 'Lange Wörter', value: `${a.long} von ${a.words}` },
         ]}
@@ -169,7 +172,7 @@ export function TextSimplifyLab() {
               'Jeder Satz eine Zeile, Zahl als Ziffer. Ungeprüfter Entwurf: Leichte Sprache prüft die Zielgruppe.'}
           </p>
         }
-        note="Markiert: 4 oder mehr Silben, vereinfacht gezählt (jede Vokalgruppe = 1 Silbe)."
+        note="Markiert: ab 4 Silben, grob gezählt."
       />
     </div>
   );
@@ -192,17 +195,24 @@ export function OnInputLab() {
   const [page, setPage] = useState<Country>('de');
   const [changes, setChanges] = useState(0);
   const [loads, setLoads] = useState(0);
+  // „↓“ gedrückt, aber der Fokus stand nicht auf dem Auswahlfeld
+  const [missed, setMissed] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const selectRef = useRef<HTMLSelectElement>(null);
   const titleRef = useRef<HTMLParagraphElement>(null);
   const focusNext = useRef(false);
   const { focus, update } = useFocusIn(rootRef);
 
   const reset = (next: Variant = variant) => {
+    // Neue Runde: Der Fokus beginnt wieder außerhalb der Mini-Seite
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && rootRef.current?.contains(active)) active.blur();
     setVariant(next);
     setChoice('de');
     setPage('de');
     setChanges(0);
     setLoads(0);
+    setMissed(false);
   };
 
   // Simulierter Seitenwechsel: neuer Inhalt, der Fokus springt an den Anfang der „neuen Seite“
@@ -224,6 +234,22 @@ export function OnInputLab() {
     go(choice);
   };
 
+  // Knopf für „↓“: ein künstlicher Tastendruck ändert den Wert nicht von selbst, deshalb macht das die Demo
+  const pressDown = () => {
+    const sel = selectRef.current;
+    if (!sel || document.activeElement !== sel) {
+      setMissed(true);
+      return;
+    }
+    const init = { key: 'ArrowDown', code: 'ArrowDown', bubbles: true, cancelable: true };
+    if (sel.dispatchEvent(new KeyboardEvent('keydown', init)) && sel.selectedIndex < sel.options.length - 1) {
+      sel.selectedIndex += 1;
+      sel.dispatchEvent(new Event('input', { bubbles: true }));
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    sel.dispatchEvent(new KeyboardEvent('keyup', init));
+  };
+
   const p = countryOf(page);
   const selectId = `kgb-${uid}-land`;
 
@@ -233,16 +259,27 @@ export function OnInputLab() {
         title="Auswahl ohne Überraschung"
         task={
           <p>
-            Tab zum Feld „Land“, dann <kbd>↓</kbd>. Danach „Gut“.
+            Drück <kbd>Tab</kbd>, dann <kbd>↓</kbd>. Danach „Gut“.
           </p>
         }
         onReset={() => reset('bad')}
-        controls={<Segmented label="Variante" value={variant} options={VARIANTS} onChange={(v) => reset(v)} />}
+        controls={
+          <>
+            <Segmented label="Variante" value={variant} options={VARIANTS} onChange={(v) => reset(v)} />
+            <div className="kgb-keys">
+              <KeyButtons key={variant} stageRef={rootRef} enter={false} />
+              <button type="button" className="mgb-key" aria-label="Pfeil nach unten" onMouseDown={(e) => e.preventDefault()} onClick={pressDown}>
+                ↓
+              </button>
+            </div>
+          </>
+        }
         preview={
           <div ref={rootRef} className="kgb-site" data-a11y-demo={variant}>
             <form className="kgb-site-bar" onSubmit={onSubmit}>
               <label htmlFor={selectId}>Land</label>
               <select
+                ref={selectRef}
                 id={selectId}
                 className="kgb-select"
                 value={choice}
@@ -250,6 +287,7 @@ export function OnInputLab() {
                   const v = e.target.value as Country;
                   setChoice(v);
                   setChanges((n) => n + 1);
+                  setMissed(false);
                   if (variant === 'bad') go(v); // schlecht: jede Änderung wechselt sofort die Seite
                 }}
               >
@@ -280,7 +318,9 @@ export function OnInputLab() {
         ]}
         result={
           <p>
-            {variant === 'bad'
+            {missed && !focus.startsWith('select')
+              ? '↓ wirkt nicht: Der Fokus steht nicht auf dem Feld „Land“. Drück zuerst Tab.'
+              : variant === 'bad'
               ? loads > 0
                 ? 'Jede Änderung lädt eine neue Seite, der Fokus springt weg. Verstoß gegen 3.2.2.'
                 : 'Je nach Browser löst schon ein Pfeiltastendruck ein change-Ereignis aus.'
@@ -289,7 +329,7 @@ export function OnInputLab() {
                 : 'Blättern ändert nur die Auswahl. Erst der Button wechselt die Seite.'}
           </p>
         }
-        note="Simulation: Es lädt keine echte Seite. Der Fokus springt an den Anfang des neuen Inhalts."
+        note="Simulation: Es lädt keine echte Seite. Der Knopf „↓“ ist nachgebaut."
       />
     </div>
   );

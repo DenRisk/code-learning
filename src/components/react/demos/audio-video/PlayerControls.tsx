@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FocusEvent } from 'react';
 import { Segmented } from '@/components/playground/controls';
+import { KeyButtons } from '@/components/playground/MiniGoodBad';
 import { Playground } from '@/components/playground/Playground';
 import '../../../../styles/demos/audio-video.css';
 
@@ -72,6 +73,7 @@ export function PlayerControls() {
   const barRef = useRef<HTMLDivElement>(null);
   const [stats, setStats] = useState({ tabStops: 0, named: 0, total: 3, pressed: '–' });
   const [focusText, setFocusText] = useState('');
+  const [noStop, setNoStop] = useState(false);
 
   // Messen im echten DOM der Vorschau
   const measure = useCallback(() => {
@@ -99,8 +101,13 @@ export function PlayerControls() {
     if (el && barRef.current?.contains(el)) setFocusText(simpleAnnouncement(el));
   }, [playing, muted, cc]);
 
+  const changeVersion = (v: Version) => {
+    setVersion(v);
+    setNoStop(false);
+  };
+
   const reset = () => {
-    setVersion('bad');
+    changeVersion('bad');
     setPlaying(false);
     setMuted(false);
     setCc(true);
@@ -151,10 +158,11 @@ export function PlayerControls() {
               { value: 'bad', label: 'Schlecht: div' },
               { value: 'good', label: 'Gut: button' },
             ]}
-            onChange={setVersion}
+            onChange={changeVersion}
           />
         }
         preview={
+          <>
           <div className="a11yav-player">
             <div className="a11yav-player-screen" aria-hidden="true">
               <span className="a11yav-player-state">{playing ? 'läuft' : 'pausiert'}{muted ? ' · stumm' : ''}</span>
@@ -162,6 +170,8 @@ export function PlayerControls() {
             </div>
             {version === 'bad' ? controlsBad : controlsGood}
           </div>
+          <KeyButtons key={version} stageRef={barRef} onNoStop={() => setNoStop(true)} />
+          </>
         }
         computed={[
           { label: 'Tab-Stopps (tabIndex ≥ 0)', value: `${stats.tabStops} von ${stats.total}` },
@@ -171,10 +181,12 @@ export function PlayerControls() {
         result={
           <p>
             {version === 'bad'
-              ? 'Die Maus geht. Per Tab kommst du nicht hinein, ohne Rolle und Namen gibt es nichts anzusagen.'
+              ? noStop
+                ? 'Tab findet keinen Knopf. Ohne Rolle und Namen gibt es auch nichts anzusagen.'
+                : 'Antippen und Maus gehen. Und mit Tab?'
               : focusText
                 ? `Vereinfachte Ausgabe: „${focusText}“`
-                : 'Tab hinein, dann steht hier eine vereinfachte Ausgabe. Enter und Leertaste schalten.'}
+                : 'Drück Tab. Dann steht hier eine vereinfachte Ausgabe.'}
           </p>
         }
       />

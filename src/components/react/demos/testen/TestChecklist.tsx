@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
+import { Select } from '@/components/playground/controls';
 import { Icon } from '../../Icon';
 import '../../../../styles/demos/testen.css';
 
@@ -126,7 +128,7 @@ const GROUPS: Group[] = [
       },
       {
         id: 'keyboard',
-        text: 'Alles ist per Tastatur erreichbar und bedienbar, es gibt keine Tastaturfalle.',
+        text: 'Alles ist per Tastatur erreichbar und bedienbar, ohne Tastaturfalle.',
         how: (
           <>
             Maus weglegen. Mit <kbd>Tab</kbd> und <kbd>Shift</kbd>+<kbd>Tab</kbd> durch die Seite. Links mit{' '}
@@ -139,13 +141,13 @@ const GROUPS: Group[] = [
       },
       {
         id: 'focus-visible',
-        text: 'Der Fokus ist immer sichtbar und nicht von Sticky-Elementen verdeckt.',
+        text: 'Der Fokus ist immer sichtbar, nichts verdeckt ihn.',
         how: 'Weißt du bei jedem Tab-Schritt, wo du bist? Achte besonders auf Elemente direkt unter einem Sticky-Header oder hinter einem Cookie-Banner.',
         wcag: '2.4.7, 2.4.11',
       },
       {
         id: 'order',
-        text: 'Die Fokus-Reihenfolge folgt der Lesereihenfolge. Dialoge halten den Fokus und geben ihn zurück.',
+        text: 'Der Fokus folgt der Lesereihenfolge. Dialoge halten ihn und geben ihn zurück.',
         how: (
           <>
             Springt der Fokus quer über die Seite? Verdächtig sind <code>tabindex</code>-Werte ab 1. Bei Dialogen: Fokus rein,
@@ -210,122 +212,105 @@ function writeStored(ids: string[]) {
   }
 }
 
+const GROUP_OPTIONS = GROUPS.map((g, i) => ({ value: String(i), label: `${i + 1}. ${g.title}` }));
+
 /**
- * Lektion „Testen“: Prüf-Checkliste zum Abhaken. Der Stand bleibt in diesem Browser gespeichert.
+ * Lektion „Testen“: Prüf-Checkliste zum Abhaken, ein Bereich pro Ansicht.
+ * Ist eine Anleitung offen, zeigt die Liste nur diesen Punkt. So bleibt alles auf einem Bildschirm.
+ * Der Stand bleibt in diesem Browser gespeichert.
  */
 export default function TestChecklist() {
   const id = useId();
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [open, setOpen] = useState<Set<string>>(new Set());
-  const loaded = useRef(false);
-
-  // Speichern erst, nachdem geladen wurde. Dieser Effekt steht bewusst vor dem Laden.
-  useEffect(() => {
-    if (loaded.current) writeStored([...checked]);
-  }, [checked]);
+  const [groupIndex, setGroupIndex] = useState(0);
+  const [open, setOpen] = useState<string | null>(null);
 
   // Erst nach dem Hydrieren laden, damit Server- und Client-Markup gleich sind.
   useEffect(() => {
     setChecked(new Set(readStored()));
-    loaded.current = true;
   }, []);
 
-  const toggleIn = (set: Set<string>, key: string) => {
-    const next = new Set(set);
+  // Gespeichert wird direkt bei der Änderung, nicht in einem Effekt. Sonst löscht der
+  // doppelte Effekt-Lauf im StrictMode (npm run dev) den Stand vor dem Laden.
+  const save = (next: Set<string>) => {
+    setChecked(next);
+    writeStored([...next]);
+  };
+  const toggle = (key: string) => {
+    const next = new Set(checked);
     if (next.has(key)) next.delete(key);
     else next.add(key);
-    return next;
+    save(next);
+  };
+  const go = (i: number) => {
+    setGroupIndex(i);
+    setOpen(null);
   };
 
   const total = ALL_IDS.length;
   const done = checked.size;
-  const pct = Math.round((done / total) * 100);
+  const group = GROUPS[groupIndex]!;
+  const nextIndex = (groupIndex + 1) % GROUPS.length;
+  const items = open === null ? group.items : group.items.filter((i) => i.id === open);
 
   return (
-    <section className="gb not-prose" aria-labelledby={`${id}-title`} data-pagefind-ignore>
-      <header className="gb-head">
-        <div className="min-w-0">
-          <p className="gb-kicker">
-            <Icon name="list" size={14} /> Zum Abhaken
-          </p>
-          <h3 id={`${id}-title`} className="gb-title">
-            Prüf-Checkliste vor dem Merge
-          </h3>
-        </div>
-      </header>
-      <p className="gb-task">
-        {total} Punkte, die du an einem Feature in rund einer Viertelstunde durchgehen kannst. Unter „Wie prüfe ich das?“
-        steht jeweils der Handgriff. Dein Stand wird nur in diesem Browser gespeichert.
-      </p>
-
-      <div className="tst-panel">
-        <div className="tst-progress">
-          <p className="tst-progress-text" id={`${id}-progress`}>
-            {done} von {total} Punkten geprüft
-          </p>
-          <span className="tst-small">{pct} %</span>
-          <div className="tst-bar" aria-hidden="true" data-complete={done === total || undefined}>
-            <span style={{ width: `${pct}%` }} />
-          </div>
-        </div>
-        {done === total && <p className="tst-done-msg">Alles geprüft. Jetzt noch Menschen mit Behinderung testen lassen, wenn du kannst.</p>}
-
-        {GROUPS.map((group, gi) => (
-          <fieldset key={group.title} className="tst-group">
-            <legend>{group.title}</legend>
-            <ul className="tst-items">
-              {group.items.map((item) => {
-                const isChecked = checked.has(item.id);
-                const isOpen = open.has(item.id);
-                const textId = `${id}-${gi}-${item.id}-text`;
-                const panelId = `${id}-${gi}-${item.id}-how`;
-                return (
-                  <li key={item.id} className="tst-item" data-checked={isChecked || undefined}>
-                    <div className="tst-row">
-                      <label className="tst-check">
-                        <input type="checkbox" checked={isChecked} onChange={() => setChecked((s) => toggleIn(s, item.id))} />
-                        <span className="tst-check-text" id={textId}>
-                          {item.text}
-                        </span>
-                      </label>
-                      <button
-                        type="button"
-                        className="tst-how-btn"
-                        aria-expanded={isOpen}
-                        aria-controls={panelId}
-                        aria-describedby={textId}
-                        onClick={() => setOpen((s) => toggleIn(s, item.id))}
-                      >
-                        <Icon name="chevronDown" size={16} strokeWidth={2.5} />
-                        Wie prüfe ich das?
-                      </button>
-                    </div>
-                    <div id={panelId} className="tst-how" hidden={!isOpen}>
-                      <p>{item.how}</p>
-                      {item.wcag && <p className="tst-how-wcag">WCAG {item.wcag}</p>}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          </fieldset>
-        ))}
-
-        <div className="tst-actions">
-          <button type="button" className="tst-btn tst-btn--ghost" onClick={() => setChecked(new Set())}>
-            <Icon name="reset" size={16} />
-            Alle Haken entfernen
-          </button>
-          <button
-            type="button"
-            className="tst-btn tst-btn--ghost"
-            onClick={() => setOpen((s) => (s.size === total ? new Set() : new Set(ALL_IDS)))}
-          >
-            <Icon name="chevronDown" size={16} />
-            {open.size === total ? 'Alle Hinweise zuklappen' : 'Alle Hinweise aufklappen'}
-          </button>
-        </div>
+    <MiniPlayground
+      title="Prüf-Checkliste vor dem Merge"
+      task={done < total && 'Rund eine Viertelstunde. Dein Stand bleibt nur in diesem Browser gespeichert.'}
+      controls={<Select label="Bereich" value={String(groupIndex)} options={GROUP_OPTIONS} onChange={(v) => go(Number(v))} />}
+      result={
+        <>
+          <strong>
+            {done === total ? `Alle ${total} Punkte geprüft.` : `${done} von ${total} Punkten geprüft.`}
+          </strong>{' '}
+          {done === total && 'Lass jetzt noch Menschen mit Behinderung testen, wenn du kannst.'}
+          <span className="sr-only"> Bereich: {group.title}.</span>
+        </>
+      }
+    >
+      <ul className="tst-items" aria-label={group.title}>
+        {items.map((item) => {
+          const isOpen = open === item.id;
+          const textId = `${id}-${item.id}-text`;
+          const panelId = `${id}-${item.id}-how`;
+          return (
+            <li key={item.id} className="tst-item" data-checked={checked.has(item.id) || undefined}>
+              <div className="tst-row">
+                <label className="tst-check">
+                  <input type="checkbox" checked={checked.has(item.id)} onChange={() => toggle(item.id)} />
+                  <span id={textId}>{item.text}</span>
+                </label>
+                <button
+                  type="button"
+                  className="tst-how-btn"
+                  aria-expanded={isOpen}
+                  aria-controls={panelId}
+                  aria-describedby={textId}
+                  onClick={() => setOpen(isOpen ? null : item.id)}
+                >
+                  <span>
+                    Wie<span className="sr-only"> prüfe ich das</span>?
+                  </span>
+                  <Icon name="chevronDown" size={14} strokeWidth={2.5} />
+                </button>
+              </div>
+              <div id={panelId} className="tst-how" hidden={!isOpen}>
+                <p>{item.how}</p>
+                {item.wcag && <p className="tst-how-wcag">WCAG {item.wcag}</p>}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="tst-actions">
+        <button type="button" className="tst-btn" onClick={() => save(new Set())}>
+          Alle Haken entfernen
+        </button>
+        <button type="button" className="tst-btn" onClick={() => go(nextIndex)}>
+          {nextIndex === 0 ? 'Zum Anfang' : 'Weiter'}
+          <Icon name="arrowRight" size={16} />
+        </button>
       </div>
-    </section>
+    </MiniPlayground>
   );
 }

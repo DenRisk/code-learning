@@ -1,157 +1,143 @@
 'use client';
 
-import { useState, type CSSProperties, type ReactNode } from 'react';
-import GoodBadStage from '../../GoodBadStage';
+import { useId, useState, type ReactNode } from 'react';
+import { MiniGoodBad, type Variant } from '@/components/playground/MiniGoodBad';
+import { Segmented } from '@/components/playground/controls';
+import '../../../../styles/demos/grundlagen.css';
 
-type Condition = 'sun' | 'blur' | 'nomouse';
+type Situation = 'sun' | 'blur' | 'nomouse';
 
-const CONDITIONS: { id: Condition; label: string; hint: string }[] = [
-  { id: 'sun', label: 'Grelles Sonnenlicht', hint: 'Kontraste verblassen' },
-  { id: 'blur', label: 'Unscharf sehen', hint: 'Brille vergessen' },
-  { id: 'nomouse', label: 'Maus kaputt', hint: 'Nur Tastatur' },
-];
+const SITUATIONS = [
+  { value: 'sun', label: 'Sonne' },
+  { value: 'blur', label: 'Unscharf' },
+  { value: 'nomouse', label: 'Ohne Maus' },
+] as const;
+
+const NOTES: Record<Situation, Record<Variant, ReactNode>> = {
+  sun: {
+    bad: 'Grelles Licht schluckt Kontraste. Preis und Button sind blass und verschwinden fast.',
+    good: 'Kräftige Kontraste bleiben lesbar, auch wenn das Licht stört.',
+  },
+  blur: {
+    bad: 'Ohne Brille verschwimmt kleine, blasse Schrift zuerst. Den Button erkennst du kaum.',
+    good: 'Größere Schrift und kräftige Farben erkennst du auch unscharf noch.',
+  },
+  nomouse: {
+    bad: (
+      <>
+        Tab erreicht nichts, denn der „Button“ ist nur ein <code>&lt;div&gt;</code>.
+      </>
+    ),
+    good: (
+      <>
+        Echte <code>&lt;button&gt;</code>-Elemente erreichst du mit Tab, und Enter löst sie aus.
+      </>
+    ),
+  },
+};
 
 /**
- * Lektion 1: Einschränkungen selbst erleben.
- * Dieselbe Produktkarte, schlecht und gut gebaut, unter simulierten Bedingungen.
+ * Lektion Grundlagen: Einschränkungen selbst erleben.
+ * Dieselbe Produktkarte, schlecht und gut gebaut, in drei simulierten Situationen.
  */
 export default function SituationSimulator() {
-  const [active, setActive] = useState<Set<Condition>>(new Set(['sun']));
-  const [cart, setCart] = useState(0);
-
-  const toggle = (id: Condition) =>
-    setActive((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-
-  const filter = [active.has('sun') ? 'contrast(0.42) brightness(1.32)' : '', active.has('blur') ? 'blur(1.4px)' : '']
-    .filter(Boolean)
-    .join(' ');
-
-  const wrap = (node: ReactNode) => (
-    <div className="sim-wrap">
-      <div style={{ filter: filter || undefined, transition: 'filter 300ms ease' } as CSSProperties}>{node}</div>
-      {active.has('nomouse') && (
-        <div className="sim-nomouse" aria-hidden="true" onPointerDown={(e) => e.preventDefault()}>
-          <span>Maus aus. Nutze <kbd>Tab</kbd> und <kbd>Enter</kbd>.</span>
-        </div>
-      )}
+  const [situation, setSituation] = useState<Situation>('sun');
+  const wrap = (card: ReactNode) => (
+    <div className="sit-wrap" data-situation={situation}>
+      <div className="sit-view">{card}</div>
+      {situation === 'nomouse' && <div className="sit-nomouse" aria-hidden="true" onPointerDown={(e) => e.preventDefault()} />}
     </div>
   );
-
   return (
-    <GoodBadStage
+    <MiniGoodBad
       title="Dieselbe Produktkarte, zwei Bauweisen"
-      task={
-        <>
-          <p>Schalte Situationen ein, die jedem passieren können. Versuche dann, den Rucksack in den Warenkorb zu legen.</p>
-          <fieldset className="sim-conditions">
-            <legend className="sr-only">Simulierte Situationen</legend>
-            {CONDITIONS.map((c) => (
-              <label key={c.id} className="sim-toggle">
-                <input type="checkbox" checked={active.has(c.id)} onChange={() => toggle(c.id)} />
-                <span className="sim-toggle-track" aria-hidden="true" />
-                <span>
-                  <span className="font-semibold text-fg">{c.label}</span>
-                  <span className="block text-[13px]">{c.hint}</span>
-                </span>
-              </label>
-            ))}
-          </fieldset>
-        </>
-      }
-      bad={wrap(<BadCard onAdd={() => setCart((n) => n + 1)} />)}
-      good={wrap(<GoodCard onAdd={() => setCart((n) => n + 1)} cart={cart} />)}
-      badNote={
-        <>
-          Hellgrauer Text auf Weiß verschwindet im Sonnenlicht. Der „Button“ ist ein <code>&lt;div&gt;</code>: ohne Maus
-          kommst du nie hin, und der Screenreader sagt nur den Text. Das Herz-Icon hat keinen Namen und ist winzig.
-        </>
-      }
-      goodNote={
-        <>
-          Kräftige Kontraste bleiben lesbar, auch wenn das Licht stört. Echte <code>&lt;button&gt;</code>-Elemente
-          erreichst du mit <kbd>Tab</kbd>, sie haben einen Namen und mindestens 44 × 44 px Fläche.
-        </>
-      }
+      task="Wähle eine Situation und leg den Rucksack in den Warenkorb. Vergleich dann „Gut“."
+      controls={<Segmented label="Simulierte Situation" value={situation} options={SITUATIONS} onChange={setSituation} />}
+      inspector={situation === 'nomouse' ? 'announce' : 'none'}
+      bad={wrap(<BadCard />)}
+      good={wrap(<GoodCard />)}
+      badNote={NOTES[situation].bad}
+      goodNote={NOTES[situation].good}
+      onReset={() => setSituation('sun')}
+      details={[
+        {
+          label: 'So sind sie gebaut',
+          content: (
+            <>
+              <p>
+                <strong>Schlecht:</strong> Hellgrauer, kleiner Text auf Weiß. Der „Button“ ist ein{' '}
+                <code>&lt;div&gt;</code>, der Screenreader sagt nur den Text. Das Herz hat keinen Namen und ist winzig.
+              </p>
+              <p>
+                <strong>Gut:</strong> Kräftige Farben und größere Schrift. Beide Buttons sind echte{' '}
+                <code>&lt;button&gt;</code>-Elemente mit Namen und mindestens 44 px hoch und breit.
+              </p>
+            </>
+          ),
+        },
+      ]}
     />
   );
 }
 
-function BadCard({ onAdd }: { onAdd: () => void }) {
+// Absichtlich schlecht: blasse Farben, div statt Button, Herz ohne Namen
+function BadCard() {
   const [added, setAdded] = useState(false);
   return (
-    <div className="sim-card">
-      <div className="sim-img sim-img--bad" aria-hidden="true">
+    <div className="sit-card sit-card--bad">
+      <div className="sit-head">
         <Backpack />
-      </div>
-      <div className="flex items-start justify-between gap-2">
-        <div style={{ fontWeight: 600, fontSize: 18 }}>Wanderrucksack 28 L</div>
-        <div style={{ cursor: 'pointer', color: '#cdbfd3', fontSize: 14, width: 16, height: 16, lineHeight: '16px' }} onClick={() => {}}>
-          ♡
+        <div className="sit-text">
+          <div className="sit-name">Wanderrucksack 28 L</div>
+          <div className="sit-info">1,1 kg, mit Laptopfach</div>
         </div>
+        <div className="sit-heart">♡</div>
       </div>
-      <div style={{ color: '#c4b8c8', fontSize: 13 }}>Wasserabweisend, 1,1 kg, Laptopfach</div>
-      <div style={{ color: '#e7a3bd', fontSize: 22, fontWeight: 700, marginTop: 8 }}>89,00 €</div>
-      <div style={{ color: '#cfc4d2', fontSize: 12 }}>Versandkostenfrei ab 50 €</div>
-      <div
-        className="sim-fakebtn"
-        onClick={() => {
-          setAdded(true);
-          onAdd();
-        }}
-      >
+      <div className="sit-price">89,00 €</div>
+      <div className="sit-buy" onClick={() => setAdded(true)}>
         {added ? 'Im Warenkorb' : 'In den Warenkorb'}
       </div>
     </div>
   );
 }
 
-function GoodCard({ onAdd, cart }: { onAdd: () => void; cart: number }) {
+function GoodCard() {
+  const id = useId();
   const [fav, setFav] = useState(false);
-  const [added, setAdded] = useState(false);
+  const [count, setCount] = useState(0);
   return (
-    <article className="sim-card" aria-labelledby="sim-good-title">
-      <div className="sim-img" aria-hidden="true">
+    <article className="sit-card sit-card--good" aria-labelledby={id}>
+      <div className="sit-head">
         <Backpack />
-      </div>
-      <div className="flex items-start justify-between gap-2">
-        <h4 id="sim-good-title" style={{ fontWeight: 700, fontSize: 18, fontFamily: 'inherit', letterSpacing: 0 }}>
-          Wanderrucksack 28 L
-        </h4>
-        <button type="button" className="sim-iconbtn" aria-pressed={fav} onClick={() => setFav((f) => !f)}>
+        <div className="sit-text">
+          <h4 id={id} className="sit-name">
+            Wanderrucksack 28 L
+          </h4>
+          <p className="sit-info">1,1 kg, mit Laptopfach</p>
+        </div>
+        <button type="button" className="sit-heart" aria-pressed={fav} onClick={() => setFav((f) => !f)}>
           <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill={fav ? '#d6186f' : 'none'} stroke="#d6186f" strokeWidth="2">
             <path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z" />
           </svg>
           <span className="sr-only">Merken</span>
         </button>
       </div>
-      <p style={{ color: '#5b4a63', fontSize: 15 }}>Wasserabweisend, 1,1 kg, Laptopfach</p>
-      <p style={{ color: '#1e1226', fontSize: 22, fontWeight: 800, marginTop: 8 }}>89,00 €</p>
-      <p style={{ color: '#5b4a63', fontSize: 14 }}>Versandkostenfrei ab 50 €</p>
-      <button
-        type="button"
-        className="sim-btn"
-        onClick={() => {
-          setAdded(true);
-          onAdd();
-        }}
-      >
-        {added ? 'Noch einen in den Warenkorb' : 'In den Warenkorb'}
+      <div className="sit-row">
+        <p className="sit-price">89,00 €</p>
+        <p role="status" className="sit-status">
+          {count > 0 ? `Im Warenkorb: ${count}` : ''}
+        </p>
+      </div>
+      <button type="button" className="sit-buy" onClick={() => setCount((n) => n + 1)}>
+        In den Warenkorb
       </button>
-      <p role="status" style={{ marginTop: 8, fontSize: 14, color: '#0e5c4b', fontWeight: 600, minHeight: 21 }}>
-        {added ? `Im Warenkorb: ${cart} ${cart === 1 ? 'Rucksack' : 'Rucksäcke'}` : ''}
-      </p>
     </article>
   );
 }
 
 function Backpack() {
   return (
-    <svg viewBox="0 0 120 90" width="120" height="90">
+    <svg className="sit-img" viewBox="28 6 64 80" width="35" height="44" aria-hidden="true">
       <rect x="34" y="18" width="52" height="64" rx="16" fill="#6b2a8c" />
       <rect x="42" y="46" width="36" height="26" rx="8" fill="#ff8a5b" />
       <path d="M48 18c0-8 24-8 24 0" fill="none" stroke="#2a1236" strokeWidth="5" strokeLinecap="round" />

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { Playground, type ComputedValue } from '@/components/playground/Playground';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Toggle } from '@/components/playground/controls';
 import { getDescription, getName, getRole, getStates } from '@/lib/a11y';
 import '../../../../styles/demos/screenreader-accessibility-tree.css';
@@ -96,99 +96,86 @@ export default function TreeToggles() {
   const id = useId();
   const hintId = `${id}-hint`;
   const rootRef = useRef<HTMLDivElement>(null);
-  const btnRef = useRef<HTMLDivElement>(null);
-  const hintRef = useRef<HTMLParagraphElement>(null);
   const [o, setO] = useState<Opts>(START);
   const [lines, setLines] = useState<Line[]>([]);
-  const [values, setValues] = useState<ComputedValue[]>([]);
 
   const set = (key: keyof Opts) => (v: boolean) => setO((prev) => ({ ...prev, [key]: v }));
 
-  // Nach jedem Rendern: Baum und Werte aus dem echten DOM neu berechnen
+  // Nach jeder Änderung: Baum aus dem echten DOM neu berechnen
   useEffect(() => {
     const root = rootRef.current;
-    const btn = btnRef.current;
-    const hint = hintRef.current;
-    if (!root || !btn || !hint) return;
+    if (!root) return;
     const out: Line[] = [];
     walk(root, 0, out);
     setLines(out);
-    setValues([{ label: 'display von p (gemessen)', value: getComputedStyle(hint).display }]);
   }, [o]);
 
   return (
-    <div className="srt-mini">
-      <Playground
-        title="DOM und Baum"
-        task={<p>Schalte Attribute ein und vergleiche.</p>}
-        onReset={() => setO(START)}
-        controls={
-          <div className="srt-toggles">
-            <Toggle label="role=button" checked={o.role} onChange={set('role')} />
-            <Toggle label="aria-label" checked={o.label} onChange={set('label')} />
-            <Toggle label="describedby" checked={o.desc} onChange={set('desc')} />
-            <Toggle label="p hidden" checked={o.hidden} onChange={set('hidden')} />
-          </div>
-        }
-        preview={
-          <div className="srt-card" data-a11y-demo="bad" ref={rootRef} inert>
-            <h3 className="srt-card-h">Newsletter</h3>
-            <div
-              ref={btnRef}
-              className="srt-card-btn"
-              role={o.role ? 'button' : undefined}
-              tabIndex={o.role ? 0 : undefined}
-              aria-label={o.label ? 'Newsletter abonnieren' : undefined}
-              aria-describedby={o.desc ? hintId : undefined}
-            >
-              Abonnieren
-            </div>
-            <p id={hintId} ref={hintRef} className="srt-card-hint" hidden={o.hidden}>
-              Einmal pro Woche, jederzeit kündbar.
-            </p>
-          </div>
-        }
-        aside={
-          <div className="srt-split">
-            <div className="srt-tree-box">
-              <p className="srt-tree-title">DOM (dein HTML)</p>
-              <DomView o={o} />
-            </div>
-            <div className="srt-tree-box">
-              <p className="srt-tree-title">Accessibility Tree (vereinfachte Regeln)</p>
-              <ul className="srt-tree" aria-label="Accessibility Tree, vereinfacht">
-                {lines.map((l, i) => (
-                  <li key={i} className={`srt-line srt-${l.kind}`} style={{ paddingInlineStart: `${l.depth * 14}px` }}>
-                    {l.kind === 'node' && (
-                      <>
-                        <span className="srt-role">{l.role}</span>
-                        {l.name && <span className="srt-name"> „{l.name}“</span>}
-                        {l.level && <span className="srt-meta"> Ebene {l.level}</span>}
-                        {l.states.length > 0 && <span className="srt-meta"> {l.states.join(', ')}</span>}
-                        {l.desc && <span className="srt-desc">Beschreibung: „{l.desc}“</span>}
-                      </>
-                    )}
-                    {l.kind === 'text' && <span className="srt-text">Text „{l.text}“</span>}
-                    {l.kind === 'flat' && (
-                      <span className="srt-dim">
-                        {l.tag}: {l.reason}, aufgelöst
-                      </span>
-                    )}
-                    {l.kind === 'gone' && (
-                      <span className="srt-dim">
-                        <s>{l.tag}</s> entfernt ({l.reason})
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        }
-        computed={values}
-        result={<Result o={o} />}
-              />
-    </div>
+    <MiniPlayground
+      title="DOM und Baum"
+      task="Schalte Attribute ein und vergleiche."
+      controls={
+        <div className="srt-toggles">
+          <Toggle label="role=button" checked={o.role} onChange={set('role')} />
+          <Toggle label="aria-label" checked={o.label} onChange={set('label')} />
+          <Toggle label="describedby" checked={o.desc} onChange={set('desc')} />
+          <Toggle label="p hidden" checked={o.hidden} onChange={set('hidden')} />
+        </div>
+      }
+      result={<Result o={o} />}
+      onReset={() => setO(START)}
+    >
+      <div className="srt-card" data-a11y-demo="bad" ref={rootRef} inert>
+        <h3 className="srt-card-h">Newsletter</h3>
+        <div
+          className="srt-card-btn"
+          role={o.role ? 'button' : undefined}
+          tabIndex={o.role ? 0 : undefined}
+          aria-label={o.label ? 'Newsletter abonnieren' : undefined}
+          aria-describedby={o.desc ? hintId : undefined}
+        >
+          Abonnieren
+        </div>
+        <p id={hintId} className="srt-card-hint" hidden={o.hidden}>
+          Einmal pro Woche.
+        </p>
+      </div>
+      <div className="srt-split">
+        <div className="srt-tree-box">
+          <p className="srt-tree-title">DOM (dein HTML)</p>
+          <DomView o={o} />
+        </div>
+        <div className="srt-tree-box">
+          <p className="srt-tree-title">Accessibility Tree (vereinfacht)</p>
+          <ul className="srt-tree" aria-label="Accessibility Tree, vereinfacht">
+            {lines.map((l, i) => (
+              <li key={i} className={`srt-line srt-${l.kind}`} style={{ paddingInlineStart: `${l.depth * 14}px` }}>
+                {l.kind === 'node' && (
+                  <>
+                    <span className="srt-role">{l.role}</span>
+                    {l.name && <span className="srt-name"> „{l.name}“</span>}
+                    {l.level && <span className="srt-meta"> Ebene {l.level}</span>}
+                    {l.states.length > 0 && <span className="srt-meta"> {l.states.join(', ')}</span>}
+                    {l.desc && <span className="srt-desc">Beschreibung: „{l.desc}“</span>}
+                  </>
+                )}
+                {l.kind === 'text' && <span className="srt-text">Text „{l.text}“</span>}
+                {l.kind === 'flat' && (
+                  <span className="srt-dim">
+                    {l.tag}: {l.reason}, aufgelöst
+                  </span>
+                )}
+                {l.kind === 'gone' && (
+                  <span className="srt-dim">
+                    <s>{l.tag}</s> entfernt ({l.reason})
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </MiniPlayground>
   );
 }
 

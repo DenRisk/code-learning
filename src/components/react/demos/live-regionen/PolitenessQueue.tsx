@@ -1,97 +1,52 @@
 'use client';
 
-import { useId } from 'react';
-import { Icon } from '../../Icon';
-import { SimReaderPanel, useSimReader } from './sim-reader';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
+import { SimLog, SimQueuePanel, useSimReader } from './sim-reader';
 import '../../../../styles/demos/live-regionen.css';
 
-const READING = [
-  'Willkommen im Editor für deinen Newsletter.',
-  'Heute geht es um barrierefreie Formulare.',
-  'Jedes Feld braucht ein sichtbares Label.',
-];
+const READING = ['Willkommen im Newsletter-Editor.', 'Heute geht es um Formulare.', 'Jedes Feld braucht ein Label.'];
 
 /**
  * Lektion Live-Regionen: polite gegen assertive.
  * Der simulierte Screenreader liest einen Absatz. Neue Meldungen reihen sich ein oder unterbrechen.
  * Es gibt hier keine echten Live-Regionen: Die Buttons füttern nur die Simulation.
+ * `result` ist ein echter role="status" und ändert sich deshalb absichtlich nie.
  */
 export default function PolitenessQueue() {
-  const id = useId();
   const reader = useSimReader();
 
-  const readParagraph = () => {
-    reader.note('action', 'Du lässt den Absatz vorlesen');
-    READING.forEach((t) => reader.say(t, 'polite', 'reading'));
-  };
-
-  const saveDraft = () => {
-    reader.note('action', 'Entwurf gespeichert: Text in role="status"');
-    reader.say('Entwurf gespeichert.', 'polite');
-  };
-
-  const dropConnection = () => {
-    reader.note('action', 'Verbindung weg: Text in role="alert"');
-    reader.say('Verbindung verloren. Änderungen werden nicht gespeichert.', 'assertive');
-  };
-
   return (
-    <section className="gb not-prose" aria-labelledby={`${id}-title`} data-pagefind-ignore>
-      <header className="gb-head">
-        <div className="min-w-0">
-          <p className="gb-kicker">
-            <Icon name="play" size={14} /> Ausprobieren
-          </p>
-          <h3 id={`${id}-title`} className="gb-title">
-            Höflich oder sofort: die Warteschlange
-          </h3>
-        </div>
-      </header>
-
-      <div className="gb-task">
-        <p>
-          Lass zuerst den Absatz vorlesen. Löse dann, während noch gelesen wird, beide Meldungen aus. Beobachte, wann
-          welche Meldung drankommt.
-        </p>
+    <MiniPlayground
+      title="Höflich oder sofort: die Warteschlange"
+      task="Starte das Vorlesen und löse währenddessen beide Meldungen aus."
+      result="„Entwurf gespeichert“ wartet, bis der Absatz fertig ist. „Verbindung verloren“ bricht den aktuellen Satz ab."
+      details={[
+        {
+          label: 'Verlauf',
+          content: (
+            <>
+              <div className="lr-reader" aria-live="off">
+                <SimLog reader={reader} rows={6} empty="Noch nichts passiert." />
+              </div>
+              <p>Das ist ein vereinfachtes Modell. Echte Screenreader gehen mit der Warteschlange etwas unterschiedlich um.</p>
+            </>
+          ),
+        },
+      ]}
+      onReset={reader.reset}
+    >
+      <div className="lr-actions">
+        <button type="button" className="lr-btn lr-btn--soft" onClick={() => reader.read(READING)}>
+          Absatz vorlesen
+        </button>
+        <button type="button" className="lr-btn" onClick={() => reader.say('Entwurf gespeichert.', 'polite')}>
+          Entwurf speichern <small>status, höflich</small>
+        </button>
+        <button type="button" className="lr-btn lr-btn--alert" onClick={() => reader.say('Verbindung verloren.', 'assertive')}>
+          Verbindung trennen <small>alert, sofort</small>
+        </button>
       </div>
-
-      <div className="lr-queue-body">
-        <div className="lr-stage">
-          <div className="lr-control">
-            <button type="button" className="lr-btn lr-btn--soft" onClick={readParagraph}>
-              <Icon name="play" size={16} /> Absatz vorlesen lassen
-            </button>
-            <p className="lr-control-hint">Drei Sätze landen in der Warteschlange.</p>
-          </div>
-          <div className="lr-control">
-            <button type="button" className="lr-btn" onClick={saveDraft}>
-              Entwurf speichern
-            </button>
-            <p className="lr-control-hint">
-              Meldung in <code>role="status"</code>, also höflich (<code>polite</code>): Sie stellt sich hinten an.
-            </p>
-          </div>
-          <div className="lr-control">
-            <button type="button" className="lr-btn lr-btn--alert" onClick={dropConnection}>
-              Verbindung trennen
-            </button>
-            <p className="lr-control-hint">
-              Meldung in <code>role="alert"</code>, also bestimmt (<code>assertive</code>): Sie unterbricht sofort.
-            </p>
-          </div>
-          <button type="button" className="lr-reset" onClick={reader.reset}>
-            <Icon name="reset" size={16} /> Zurücksetzen
-          </button>
-        </div>
-        <SimReaderPanel reader={reader} showQueue emptyHint="Starte mit „Absatz vorlesen lassen“." />
-      </div>
-
-      <div className="gb-note">
-        <strong>Was du siehst:</strong> „Entwurf gespeichert“ wartet, bis der Absatz fertig ist. Die Verbindungswarnung
-        bricht den aktuellen Satz ab. Deshalb gilt: <code>role="status"</code> für fast alles,{' '}
-        <code>role="alert"</code> nur für echte Probleme. Vereinfacht: Echte Screenreader gehen mit der Warteschlange je
-        nach Programm etwas anders um.
-      </div>
-    </section>
+      <SimQueuePanel reader={reader} />
+    </MiniPlayground>
   );
 }

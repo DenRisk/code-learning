@@ -64,12 +64,13 @@ Texte in diesen Feldern sind Mini-Markdown: Absätze, `- ` Listen, `` `code` ``,
 Bausteine in `src/components/playground/`:
 
 - **`MiniPlayground`** (für alle neuen Demos): kompakter Rahmen mit Titel, einem Satz Aufgabe, 1–3 Reglern, Vorschau und einem kurzen Ergebnis. Messwerte, Code und längere Erklärung sind zugeklappt (`details`). Dazu `Facts` (Liste „Name: Wert“), `MiniCode` und `MiniViews` (zwei Ansichten am selben Platz). Muster: `demos/css/RenderTreeDemos.tsx`.
+- **`MiniGoodBad`** (Schlecht/Gut-Vergleich, vor allem Accessibility): `MiniPlayground` mit Umschalter und kurzem Fazit je Variante. Dazu `AnnounceBox` mit `useAnnounceLog` (ungefähre Ansage), `TreeBox`, `KeyButtons` (Tab, Enter). Braucht eine Demo auch Leertaste, Esc, Pfeile, Pos1 oder Ende: `DemoKeys` (oder `KeyStage` mit Rahmen) in `playground/DemoKeys.tsx`. In modalen Dialogen kommen die Tasten mit `inside` noch einmal nach innen, außen sind sie gesperrt. Muster: `demos/aria/DisclosureDemo.tsx`.
 - `Playground` (älterer, langer Rahmen, nur noch in bestehenden Demos): Aufgabe, Reglern, Vorschau, „Vom Browser berechnet“, „Was passiert gerade?“, aktuellem Code, Zurücksetzen und Kopieren.
 - `Slider`, `Select`, `Segmented`, `Toggle`: native Formularelemente.
 - `LivePreview`: iframe mit `sandbox="allow-same-origin"` ohne `allow-scripts`. Eingegebenes HTML kann kein JavaScript ausführen, keine Formulare abschicken und keine anderen Fenster oder die Hauptseite navigieren. Das iframe selbst darf laut Spezifikation aber navigieren (Klick auf einen Link). Demos mit Links rufen deshalb `preventDefault()` auf Klicks auf `a[href]` auf. Die Seite liest über `onRender(doc)` Werte aus der Vorschau.
 - `CodeView`: Code mit Hervorhebung und Kopieren für Code, der sich live ändert.
 
-Regeln: Eine Kernaussage pro Demo. Schalter und Ergebnis passen bei 375 px Breite zusammen auf einen Bildschirm: höchstens 640 px hoch, in jedem Zustand. Lieber zwei bis vier kleine Demos direkt an der passenden Textstelle als eine große am Ende. Echtes HTML/CSS statt nachgebauter Bilder. Alles per Tastatur bedienbar. Bewegung nur hinter `prefers-reduced-motion: no-preference`. Auf 375px Breite testen.
+Regeln: Eine Kernaussage pro Demo. Schalter und Ergebnis passen bei 375 px Breite zusammen auf einen Bildschirm: höchstens 640 px hoch, in jedem Zustand. Lieber zwei bis vier kleine Demos direkt an der passenden Textstelle als eine große am Ende. Echtes HTML/CSS statt nachgebauter Bilder. Alles per Tastatur bedienbar. Jede Taste, die eine Demo verlangt, gibt es auch als Knopf zum Antippen, denn Handys haben kein Tab. Bewegung nur hinter `prefers-reduced-motion: no-preference`. Auf 375px Breite testen.
 
 ### Wie viel testen?
 

@@ -188,8 +188,9 @@ export const GOOD_PAGE = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kursanmeldung: Italienisch für den Urlaub – VHS Musterstadt</title>
 <style>${BASE_CSS}
-:focus-visible { outline: 3px solid #b3006b; outline-offset: 2px; }
-.top :focus-visible { outline-color: #ffffff; }
+/* data-kb-focus setzt der Tab-Knopf der Demo, denn nach einem Fingertipp gilt :focus-visible nicht */
+:focus-visible, [data-kb-focus] { outline: 3px solid #b3006b; outline-offset: 2px; }
+.top :focus-visible, .top [data-kb-focus] { outline-color: #ffffff; }
 .skip { position: absolute; left: 8px; top: -60px; padding: 8px 12px; border-radius: 6px; background: #ffffff; color: #1d4f6e; font-weight: 700; }
 .skip:focus { top: 8px; }
 h2 { margin: 16px 0 4px; font-size: 17px; }

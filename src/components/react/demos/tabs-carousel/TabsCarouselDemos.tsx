@@ -1,14 +1,16 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
-import GoodBadStage, { type Variant } from '../../GoodBadStage';
+import { DemoKeys, KeyStage, isKeyFocus } from '@/components/playground/DemoKeys';
+import { type Variant } from '@/components/playground/MiniGoodBad';
+import { Facts } from '@/components/playground/MiniPlayground';
 import { Segmented } from '@/components/playground/controls';
 import '../../../../styles/demos/tabs-carousel.css';
 
 /*
  * Demos für accessibility/tabs-carousel.
  * Gemessen wird am echten DOM: tabIndex, aria-selected, aria-live, hidden, document.activeElement,
- * performance.now() und matchMedia. Simuliert sind nur die Ladezeit der Tab-Inhalte und die
+ * und performance.now(). Simuliert sind nur die Ladezeit der Tab-Inhalte und die
  * Screenreader-Ansagen (vereinfachte Ausgabe).
  * Kein Fokus wird festgehalten: Tab und Shift + Tab führen immer aus den Demos hinaus.
  * Tastatur-Handler hängen nur an der Demo selbst, nie an document.
@@ -24,14 +26,12 @@ function textOf(el: Element): string {
 
 /** Kurze Beschreibung des fokussierten Elements für die Messwerte */
 function describe(el: Element | null, root: Element | null): string {
-  if (!el || el === document.body) return 'body (Fokus verloren oder außerhalb)';
-  if (root && !root.contains(el)) return 'außerhalb der Demo';
+  if (!el || el === document.body) return 'body';
+  if (root && !root.contains(el)) return 'außerhalb';
   const tag = el.tagName.toLowerCase();
-  const role = el.getAttribute('role');
-  // Vereinfacht: implizite Rolle nur für button und a[href]
+  // Rolle, sonst der Tag. Vereinfacht: implizite Rolle nur für button und a[href]
   const implicit = tag === 'button' ? 'button' : tag === 'a' && el.hasAttribute('href') ? 'link' : '';
-  const r = role ? `role="${role}"` : implicit ? `(${implicit})` : '(keine Rolle)';
-  return `${tag} ${r} „${textOf(el)}“`;
+  return `${(el.getAttribute('role') ?? implicit) || tag} „${textOf(el)}“`;
 }
 
 const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]';
@@ -46,9 +46,9 @@ function countTabStops(root: Element): number {
 /* ================================================================ 1. Tabs-Labor */
 
 const TABS = [
-  { id: 'desc', label: 'Beschreibung', text: 'Leichte Regenjacke, wasserdicht und atmungsaktiv. Passt gefaltet in die Jackentasche.' },
-  { id: 'size', label: 'Maße', text: 'Rückenlänge 72 cm, Gewicht 340 g. Erhältlich in den Größen S bis XXL.' },
-  { id: 'care', label: 'Pflege', text: 'Bei 30 Grad waschen, nicht in den Trockner. Danach an der Luft trocknen lassen.' },
+  { id: 'desc', label: 'Beschreibung', text: 'Leichte Regenjacke, wasserdicht und atmungsaktiv.' },
+  { id: 'size', label: 'Maße', text: 'Rückenlänge 72 cm, Gewicht 340 g. Größen S bis XXL.' },
+  { id: 'care', label: 'Pflege', text: 'Bei 30 Grad waschen, an der Luft trocknen lassen.' },
 ] as const;
 
 type Mode = 'auto' | 'manual';
@@ -173,32 +173,22 @@ function GoodTabs({ mode, onLoad }: { mode: Mode; onLoad: () => void }) {
 
 interface TabsMeasure {
   stops: number;
-  tabs: { label: string; selected: string }[];
+  selected: string;
   focus: string;
-  panel: string;
 }
 
-function TabsFoot({ variant, mode, setMode, loads, resetLoads }: { variant: Variant; mode: Mode; setMode: (m: Mode) => void; loads: number; resetLoads: () => void }) {
+function TabsFoot({ variant, mode, loads }: { variant: Variant; mode: Mode; loads: number }) {
   const [m, setM] = useState<TabsMeasure | null>(null);
-
-  useEffect(() => {
-    resetLoads();
-  }, [variant, mode, resetLoads]);
 
   useEffect(() => {
     let frame = 0;
     const measure = () => {
       const root = document.getElementById('tbc-tabs-root');
       if (!root) return;
-      const panels = [...root.querySelectorAll<HTMLElement>('[data-panel]')].filter((p) => !p.hidden);
       setM({
         stops: countTabStops(root),
-        tabs: [...root.querySelectorAll('[data-tab]')].map((t) => ({
-          label: t.getAttribute('data-tab') ?? '',
-          selected: t.getAttribute('aria-selected') ?? 'fehlt',
-        })),
+        selected: root.querySelector('[aria-selected="true"]')?.textContent ?? 'fehlt',
         focus: describe(document.activeElement, root),
-        panel: panels.map((p) => p.dataset.panel).join(', ') || 'keins',
       });
     };
     const later = () => {
@@ -220,84 +210,78 @@ function TabsFoot({ variant, mode, setMode, loads, resetLoads }: { variant: Vari
   }, [variant, mode]);
 
   return (
-    <div className="tbc-foot">
-      {variant === 'good' && (
-        <div className="tbc-foot-mode">
-          <Segmented
-            label="Aktivierung"
-            value={mode}
-            options={[
-              { value: 'auto', label: 'Automatisch' },
-              { value: 'manual', label: 'Von Hand' },
-            ]}
-            onChange={setMode}
-          />
-        </div>
-      )}
-      <dl className="tbc-dl tbc-dl--3">
-        <div>
-          <dt>Tab-Stopps</dt>
-          <dd className="tbc-big">{m?.stops ?? '–'}</dd>
-        </div>
-        <div>
-          <dt>Geladen</dt>
-          <dd className="tbc-big">{loads}</dd>
-        </div>
-        <div>
-          <dt>Panel</dt>
-          <dd>{m?.panel ?? '–'}</dd>
-        </div>
-        <div className="tbc-wide">
-          <dt>aria-selected</dt>
-          <dd>
-            <ul className="tbc-chips">
-              {m?.tabs.map((t) => (
-                <li key={t.label} data-on={t.selected === 'true' || undefined}>
-                  {t.label}: {t.selected}
-                </li>
-              ))}
-            </ul>
-          </dd>
-        </div>
-        <div className="tbc-wide">
-          <dt>Fokus</dt>
-          <dd className="tbc-mono">{m?.focus ?? '–'}</dd>
-        </div>
-      </dl>
-    </div>
+    <Facts
+      items={[
+        { label: 'Tab-Stopps', value: m?.stops ?? '–' },
+        { label: 'Inhalte geladen', value: `${loads} ×` },
+        { label: <code>aria-selected=&quot;true&quot;</code>, value: m?.selected ?? '–' },
+        { label: 'Fokus', value: m?.focus ?? '–' },
+      ]}
+    />
   );
 }
 
+const TAB_KEYS = ['Tab', 'Enter', '←', '→', 'Pos1', 'Ende'] as const;
+
 export function TabsLab() {
+  const [variant, setVariant] = useState<Variant>('bad');
   const [mode, setMode] = useState<Mode>('auto');
   const [loads, setLoads] = useState(0);
+  const stage = useRef<HTMLDivElement>(null);
   const onLoad = useCallback(() => setLoads((n) => n + 1), []);
-  const resetLoads = useCallback(() => setLoads(0), []);
 
   return (
     <div className="tbc-lab">
-      <GoodBadStage
+      <KeyStage
         title="Tabs"
-        inspector="none"
         task={
-          <p>
-            <kbd>Tab</kbd> hinein, <kbd>Enter</kbd>. Bei „Gut“ auch <kbd>←</kbd> <kbd>→</kbd> <kbd>Pos1</kbd> <kbd>Ende</kbd>.
-          </p>
+          <>
+            Drück <kbd>Tab</kbd> und <kbd>Enter</kbd>. Bei „Gut“ auch <kbd>←</kbd> und <kbd>→</kbd>.
+          </>
         }
+        variant={variant}
+        onVariant={(v) => {
+          setVariant(v);
+          setLoads(0);
+        }}
+        stageRef={stage}
+        controls={
+          variant === 'good' && (
+            <Segmented
+              label="Aktivierung"
+              value={mode}
+              options={[
+                { value: 'auto', label: 'Automatisch' },
+                { value: 'manual', label: 'Von Hand' },
+              ]}
+              onChange={(m) => {
+                setMode(m);
+                setLoads(0);
+              }}
+            />
+          )
+        }
+        keys={<DemoKeys stageRef={stage} keys={TAB_KEYS} />}
         bad={<BadTabs onLoad={onLoad} />}
         good={<GoodTabs mode={mode} onLoad={onLoad} />}
         badNote={
           <>
-            Nur per Maus: <kbd>Enter</kbd> tut nichts, jeder Tab ist ein Tab-Stopp. Ohne Rollen und <code>aria-selected</code> fehlt die Auswahl.
+            Nur per Maus: <kbd>Enter</kbd> tut nichts. Jeder Tab ist ein Tab-Stopp, und die Auswahl ist nur zu sehen.
           </>
         }
         goodNote={
           <>
-            Ein Tab-Stopp für die Leiste, einer fürs Panel. Automatisch lädt jede Pfeiltaste, von Hand erst <kbd>Enter</kbd>.
+            Ein Tab-Stopp für die Leiste, einer fürs Panel.{' '}
+            {mode === 'auto' ? 'Jede Pfeiltaste lädt sofort.' : (<>Erst <kbd>Enter</kbd> lädt.</>)}
           </>
         }
-        footer={(v) => <TabsFoot variant={v} mode={mode} setMode={setMode} loads={loads} resetLoads={resetLoads} />}
-      />
+        onReset={() => {
+          setMode('auto');
+          setLoads(0);
+        }}
+      >
+        <TabsFoot variant={variant} mode={mode} loads={loads} />
+      </KeyStage>
     </div>
   );
 }
@@ -305,16 +289,14 @@ export function TabsLab() {
 /* ================================================================ 2. Carousel-Labor */
 
 const SLIDES = [
-  { id: 'kajak', title: 'Kajak am Morgen', text: 'Zwei Stunden auf dem See.' },
-  { id: 'klettern', title: 'Klettern für Einsteiger', text: 'Ausrüstung zum Ausleihen.' },
-  { id: 'wandern', title: 'Herbstwanderung', text: '12 Kilometer mit Picknick.' },
+  { id: 'kajak', title: 'Kajak', text: 'Zwei Stunden auf dem See.' },
+  { id: 'klettern', title: 'Klettern', text: 'Ausrüstung zum Ausleihen.' },
+  { id: 'wandern', title: 'Wandern', text: '12 Kilometer mit Picknick.' },
 ] as const;
 
 const MS = { bad: 2000, good: 5000 } as const; // Zeit pro Folie in dieser Demo
 
 interface LogEntry {
-  id: number;
-  live: string;
   text: string;
 }
 
@@ -323,18 +305,6 @@ interface CarouselProps {
   running: boolean;
   setRunning: (r: boolean) => void;
   onChange: (index: number, live: string, auto: boolean) => void;
-}
-
-function useReducedMotion() {
-  const [reduce, setReduce] = useState(false);
-  useEffect(() => {
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const update = () => setReduce(mq.matches);
-    update();
-    mq.addEventListener('change', update);
-    return () => mq.removeEventListener('change', update);
-  }, []);
-  return reduce;
 }
 
 function Carousel({ variant, running, setRunning, onChange }: CarouselProps) {
@@ -371,7 +341,7 @@ function Carousel({ variant, running, setRunning, onChange }: CarouselProps) {
 
   // Gut: Tastaturfokus im Carousel stoppt die Automatik, bis man sie selbst wieder startet
   const onFocus = (e: FocusEvent<HTMLElement>) => {
-    if (good && (e.target as HTMLElement).matches(':focus-visible')) setRunning(false);
+    if (good && isKeyFocus(e.target)) setRunning(false);
   };
   const onPointer = (e: PointerEvent<HTMLElement>, on: boolean) => {
     if (e.pointerType === 'mouse') setHover(on);
@@ -460,28 +430,9 @@ function Carousel({ variant, running, setRunning, onChange }: CarouselProps) {
   );
 }
 
-function CarouselFoot({
-  variant,
-  running,
-  setRunning,
-  reset,
-  log,
-  perSlide,
-}: {
-  variant: Variant;
-  running: boolean;
-  setRunning: (r: boolean) => void;
-  reset: () => void;
-  log: LogEntry[];
-  perSlide: number | null;
-}) {
-  const reduce = useReducedMotion();
+function CarouselFoot({ variant, log, perSlide }: { variant: Variant; log: LogEntry | null; perSlide: number | null }) {
   const [focus, setFocus] = useState('–');
   const [live, setLive] = useState('–');
-
-  useEffect(() => {
-    reset();
-  }, [variant, reset]);
 
   useEffect(() => {
     let frame = 0;
@@ -506,55 +457,31 @@ function CarouselFoot({
   }, [variant]);
 
   return (
-    <div className="tbc-foot">
-      <div className="tbc-foot-row">
-        <button type="button" className="tbc-demo-btn" onClick={() => setRunning(!running)}>
-          {running ? 'Demo anhalten' : 'Demo starten'}
-        </button>
-        <span className="tbc-foot-hint">
-          Weniger Bewegung: <strong>{reduce ? 'an' : 'aus'}</strong>
-        </span>
-      </div>
-      <dl className="tbc-dl">
-        <div>
-          <dt>Zeit pro Folie</dt>
-          <dd className="tbc-big">{perSlide === null ? '–' : `${(perSlide / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} s`}</dd>
-        </div>
-        <div>
-          <dt>aria-live</dt>
-          <dd className="tbc-big tbc-mono">{live}</dd>
-        </div>
-        <div className="tbc-wide">
-          <dt>Fokus</dt>
-          <dd className="tbc-mono">{focus}</dd>
-        </div>
-      </dl>
-      <p className="tbc-log-title">Ansagen (vereinfachte Ausgabe)</p>
-      {log.length === 0 ? (
-        <p className="tbc-foot-hint">Noch kein Wechsel.</p>
-      ) : (
-        <ol className="tbc-log">
-          {log.map((l) => (
-            <li key={l.id} data-live={l.live}>
-              <span className="tbc-mono">{l.live}</span> {l.text}
-            </li>
-          ))}
-        </ol>
-      )}
-    </div>
+    <Facts
+      items={[
+        {
+          label: 'Zeit pro Folie',
+          value: perSlide === null ? '–' : `${(perSlide / 1000).toLocaleString('de-DE', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} s`,
+        },
+        { label: <code>aria-live</code>, value: live },
+        { label: 'Fokus', value: focus },
+        { label: 'Ansage, etwa', value: log?.text ?? 'noch kein Wechsel' },
+      ]}
+    />
   );
 }
 
 export function CarouselLab() {
+  const [variant, setVariant] = useState<Variant>('bad');
   const [running, setRunning] = useState(false);
-  const [log, setLog] = useState<LogEntry[]>([]);
+  const [log, setLog] = useState<LogEntry | null>(null);
   const [perSlide, setPerSlide] = useState<number | null>(null);
   const lastAt = useRef<number | null>(null);
-  const counter = useRef(0);
+  const stage = useRef<HTMLDivElement>(null);
 
   const reset = useCallback(() => {
     setRunning(false);
-    setLog([]);
+    setLog(null);
     setPerSlide(null);
     lastAt.current = null;
   }, []);
@@ -565,13 +492,7 @@ export function CarouselLab() {
     if (auto && lastAt.current !== null) setPerSlide(now - lastAt.current);
     lastAt.current = auto ? now : null;
     const title = SLIDES[index].title;
-    const text =
-      live === 'off'
-        ? 'still, keine Ansage'
-        : live === 'assertive'
-          ? `„${title}“ (unterbricht)`
-          : `„${title}“ (wartet)`;
-    setLog((l) => [...l.slice(-1), { id: ++counter.current, live, text }]);
+    setLog({ text: live === 'off' ? 'still' : live === 'assertive' ? `„${title}“, unterbricht` : `„${title}“, wartet` });
   }, []);
 
   // Zeitmessung neu beginnen, wenn die Automatik startet
@@ -581,28 +502,46 @@ export function CarouselLab() {
 
   return (
     <div className="tbc-lab">
-      <GoodBadStage
+      <KeyStage
         title="Carousel"
-        inspector="none"
         task={
-          <p>
-            Demo starten, dann mit <kbd>Tab</kbd> ins Carousel und warten.
-          </p>
+          <>
+            Starte die Automatik, geh mit <kbd>Tab</kbd> auf den Link in der Folie und warte.
+          </>
+        }
+        variant={variant}
+        onVariant={(v) => {
+          setVariant(v);
+          reset();
+        }}
+        stageRef={stage}
+        keys={
+          <div className="tbc-keys">
+            {variant === 'bad' && (
+              // Kein Teil des Musters: Die schlechte Variante hat selbst keinen Stopp-Button
+              <button type="button" className="tbc-demo-btn" onClick={() => setRunning(!running)}>
+                {running ? 'Demo anhalten' : 'Demo starten'}
+              </button>
+            )}
+            <DemoKeys stageRef={stage} keys={['Tab', 'Enter']} />
+          </div>
         }
         bad={<Carousel variant="bad" running={running} setRunning={setRunning} onChange={onChange} />}
         good={<Carousel variant="good" running={running} setRunning={setRunning} onChange={onChange} />}
         badNote={
           <>
-            Kein Stopp-Button, kein Halt bei Fokus. <code>assertive</code> unterbricht ständig, der Fokus fällt auf <code>body</code>. Pfeile ohne Namen.
+            Kein Stopp-Button, kein Halt bei Fokus. Beim Wechsel fällt der Fokus auf <code>body</code>, und jede Folie unterbricht.
           </>
         }
         goodNote={
           <>
-            Stopp-Button zuerst, Fokus stoppt, Maus pausiert. Beim Drehen <code>aria-live=&quot;off&quot;</code>, sonst <code>polite</code>.
+            Fokus stoppt das Drehen, die Maus pausiert es. Beim Drehen bleibt es still.
           </>
         }
-        footer={(v) => <CarouselFoot variant={v} running={running} setRunning={setRunning} reset={reset} log={log} perSlide={perSlide} />}
-      />
+        onReset={reset}
+      >
+        <CarouselFoot variant={variant} log={log} perSlide={perSlide} />
+      </KeyStage>
     </div>
   );
 }

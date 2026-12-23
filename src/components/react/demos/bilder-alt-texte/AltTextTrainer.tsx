@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Icon } from '../../Icon';
 import { ChartScene, LogoScene, ProductScene, SearchScene, SignScene, WaveScene } from './scenes';
 import '../../../../styles/demos/bilder-alt-texte.css';
@@ -18,7 +19,7 @@ interface Situation {
   scene: ReactNode;
   options: Option[];
   answer: number;
-  /** Merksatz nach dem Prüfen */
+  /** Merksatz nach der Antwort */
   lesson: ReactNode;
 }
 
@@ -81,7 +82,7 @@ const SITUATIONS: Situation[] = [
   },
   {
     title: 'Balkendiagramm mit Tabelle',
-    context: 'Ein Diagramm zum Umsatz pro Quartal. Die genauen Zahlen stehen in der Tabelle darunter.',
+    context: 'Umsatz pro Quartal 2026. Die Zahlen stehen in der Tabelle darunter.',
     scene: <ChartScene />,
     options: [
       { alt: 'Diagramm', why: 'Die eigentliche Aussage fehlt komplett.' },
@@ -118,88 +119,71 @@ function AltCode({ alt }: { alt: string | null }) {
   return <code>alt="{alt}"</code>;
 }
 
+/** Eine Antwort nach dem Antippen: Zeichen, Wort, Alt-Text und Begründung */
+function Verdict({ option, right }: { option: Option; right: boolean }) {
+  return (
+    <div className="alt-verdict" data-state={right ? 'right' : 'wrong'}>
+      <Icon name={right ? 'check' : 'cross'} size={16} strokeWidth={2.75} />
+      <p>
+        <strong>{right ? 'Richtig:' : 'Nicht ganz:'}</strong> <AltCode alt={option.alt} />
+        <br />
+        {clean(option.why)}
+      </p>
+    </div>
+  );
+}
+
 /**
  * Lektion „Bilder & Alt-Texte“: Sechs Bilder im Kontext, jeweils den besten Alt-Text wählen.
+ * Nach der Antwort steht die Erklärung am Platz der Antworten, damit alles auf einen Bildschirm passt.
  */
 export default function AltTextTrainer() {
   const id = useId();
   const [step, setStep] = useState(0);
   const [choice, setChoice] = useState<(number | null)[]>(() => SITUATIONS.map(() => null));
-  const [checked, setChecked] = useState<boolean[]>(() => SITUATIONS.map(() => false));
-  const [done, setDone] = useState(false);
-  const [nudge, setNudge] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const scoreRef = useRef<HTMLParagraphElement>(null);
-  const navigated = useRef(false);
+  const nextRef = useRef<HTMLButtonElement>(null);
+  /** Wohin der Fokus nach einer Aktion geht, wenn der geklickte Button verschwindet */
+  const focusNext = useRef<'heading' | 'next' | null>(null);
 
-  const s = SITUATIONS[step];
-  const picked = choice[step];
-  const isChecked = checked[step];
-  const isRight = picked === s.answer;
-  const score = SITUATIONS.reduce((sum, sit, i) => sum + (checked[i] && choice[i] === sit.answer ? 1 : 0), 0);
+  const done = step >= SITUATIONS.length;
+  const s = SITUATIONS[Math.min(step, SITUATIONS.length - 1)]!;
+  const picked = done ? null : choice[step]!;
+  const isRight = (i: number) => choice[i] === SITUATIONS[i]!.answer;
+  const score = SITUATIONS.filter((_, i) => isRight(i)).length;
 
-  // Nach dem Blättern den Fokus auf die neue Überschrift setzen (nur nach einer Aktion, nicht beim Laden)
   useEffect(() => {
-    if (!navigated.current) return;
-    if (done) scoreRef.current?.focus();
-    else headingRef.current?.focus();
-  }, [step, done]);
+    if (!focusNext.current) return;
+    const el = focusNext.current === 'next' ? nextRef.current : (scoreRef.current ?? headingRef.current);
+    focusNext.current = null;
+    el?.focus({ preventScroll: true });
+  }, [step, choice]);
 
-  const go = (next: number) => {
-    navigated.current = true;
-    setNudge(false);
-    if (next >= SITUATIONS.length) setDone(true);
-    else setStep(next);
+  const answer = (i: number) => {
+    focusNext.current = 'next';
+    setChoice((c) => c.map((v, j) => (j === step ? i : v)));
   };
-
+  const next = () => {
+    focusNext.current = 'heading';
+    setStep(step + 1);
+  };
   const restart = () => {
-    navigated.current = true;
     setChoice(SITUATIONS.map(() => null));
-    setChecked(SITUATIONS.map(() => false));
-    setDone(false);
     setStep(0);
   };
 
-  const check = () => {
-    if (picked === null) {
-      setNudge(true);
-      return;
-    }
-    setNudge(false);
-    setChecked((c) => c.map((v, i) => (i === step ? true : v)));
-  };
-
-  const dotState = (i: number) => {
-    if (!done && i === step) return 'current';
-    if (!checked[i]) return undefined;
-    return choice[i] === SITUATIONS[i].answer ? 'right' : 'wrong';
-  };
-
   return (
-    <section className="gb not-prose" aria-labelledby={`${id}-title`} data-pagefind-ignore>
-      <header className="gb-head">
-        <div className="min-w-0">
-          <p className="gb-kicker">
-            <Icon name="play" size={14} /> Ausprobieren
-          </p>
-          <h3 id={`${id}-title`} className="gb-title">
-            Alt-Text-Trainer
-          </h3>
-        </div>
-      </header>
-      <p className="gb-task">
-        Sechs Bilder, sechs Situationen. Wähle jeweils den besten Alt-Text. Achte dabei auf den Zweck des Bildes im Kontext, nicht nur
-        darauf, was zu sehen ist.
-      </p>
-
+    <MiniPlayground title="Alt-Text-Trainer" onReset={restart}>
       <div className="alt-progress">
         <span className="alt-dots" aria-hidden="true">
           {SITUATIONS.map((_, i) => (
-            <span key={i} className="alt-dot" data-state={dotState(i)} />
+            <span key={i} className="alt-dot" data-state={choice[i] === null ? (i === step ? 'current' : undefined) : isRight(i) ? 'right' : 'wrong'} />
           ))}
         </span>
-        <span>{done ? 'Auswertung' : `Situation ${step + 1} von ${SITUATIONS.length}`}</span>
-        <span>· {score} richtig</span>
+        <span>
+          {done ? 'Auswertung' : `Bild ${step + 1} von ${SITUATIONS.length}`}, {score} richtig
+        </span>
       </div>
 
       {done ? (
@@ -208,101 +192,59 @@ export default function AltTextTrainer() {
             Du hast {score} von {SITUATIONS.length} richtig.
           </p>
           <ol>
-            {SITUATIONS.map((sit, i) => {
-              const right = checked[i] && choice[i] === sit.answer;
-              return (
-                <li key={sit.title} data-state={right ? 'right' : 'wrong'}>
-                  <Icon name={right ? 'check' : 'cross'} size={16} strokeWidth={2.5} />
-                  <span>
-                    <span className="sr-only">{right ? 'Richtig: ' : 'Falsch oder offen: '}</span>
-                    <strong>{sit.title}:</strong> <AltCode alt={sit.options[sit.answer].alt} />
-                  </span>
-                </li>
-              );
-            })}
+            {SITUATIONS.map((sit, i) => (
+              <li key={sit.title} className="alt-verdict" data-state={isRight(i) ? 'right' : 'wrong'}>
+                <Icon name={isRight(i) ? 'check' : 'cross'} size={16} strokeWidth={2.75} />
+                <span>
+                  <span className="sr-only">{isRight(i) ? 'Richtig: ' : 'Falsch: '}</span>
+                  <strong>{sit.title}:</strong> <AltCode alt={sit.options[sit.answer]!.alt} />
+                </span>
+              </li>
+            ))}
           </ol>
-          <div className="alt-actions">
-            <button type="button" className="btn btn-primary" onClick={restart}>
-              <Icon name="reset" size={18} /> Noch mal von vorn
-            </button>
-          </div>
         </div>
       ) : (
-        <div className="alt-body">
-          <div className="alt-scene">
+        <>
+          {/* Nach der Antwort zeigt das CSS nur noch das Bild selbst, klein neben der Überschrift */}
+          <div className="alt-scene" data-answered={picked !== null || undefined}>
             <h4 ref={headingRef} tabIndex={-1} className="alt-scene-heading" id={`${id}-sit`}>
               {s.title}
             </h4>
-            <p className="alt-scene-context">{s.context}</p>
+            {picked === null && <p className="alt-scene-context">{s.context}</p>}
             {s.scene}
           </div>
-
-          <div>
-            <fieldset className="alt-fieldset" key={step}>
-              <legend>Welcher Alt-Text passt am besten?</legend>
-              {s.options.map((o, i) => {
-                const state = isChecked ? (i === s.answer ? 'right' : i === picked ? 'wrong' : undefined) : undefined;
-                return (
-                  <label key={i} className="quiz-option" data-state={state}>
-                    <input
-                      type="radio"
-                      name={`${id}-opt-${step}`}
-                      value={i}
-                      checked={picked === i}
-                      disabled={isChecked}
-                      onChange={() => {
-                        setNudge(false);
-                        setChoice((c) => c.map((v, j) => (j === step ? i : v)));
-                      }}
-                    />
-                    <span className="alt-option-text">
-                      <AltCode alt={o.alt} />
-                      {state === 'right' && <span className="sr-only"> (richtige Antwort)</span>}
-                      {state === 'wrong' && <span className="sr-only"> (deine Antwort, falsch)</span>}
-                    </span>
-                  </label>
-                );
-              })}
-            </fieldset>
-
-            <div className="alt-feedback" role="status">
-              {nudge && !isChecked && <p className="alt-feedback-inner is-wrong">Wähle zuerst eine Antwort aus.</p>}
-              {isChecked && picked !== null && (
-                <div className={`alt-feedback-inner ${isRight ? 'is-right' : 'is-wrong'}`}>
-                  <p>
-                    <strong>{isRight ? 'Richtig.' : 'Nicht ganz.'}</strong> {clean(s.options[picked].why)}
-                  </p>
-                  {!isRight && (
-                    <p>
-                      Besser: <AltCode alt={s.options[s.answer].alt} />. {clean(s.options[s.answer].why)}
-                    </p>
-                  )}
-                  <p>
-                    <strong>Merke:</strong> {s.lesson}
-                  </p>
-                </div>
-              )}
+          {picked === null && (
+            <div className="alt-options" role="group" aria-labelledby={`${id}-q`}>
+              <p id={`${id}-q`} className="alt-question">
+                Welcher Alt-Text passt am besten?
+              </p>
+              {s.options.map((o, i) => (
+                <button key={`${step}-${i}`} type="button" className="alt-option" onClick={() => answer(i)}>
+                  <AltCode alt={o.alt} />
+                </button>
+              ))}
             </div>
-
-            <div className="alt-actions">
-              {step > 0 && (
-                <button type="button" className="btn btn-ghost" onClick={() => go(step - 1)}>
-                  <Icon name="arrowLeft" size={18} /> Zurück
-                </button>
-              )}
-              {isChecked ? (
-                <button type="button" className="btn btn-primary" onClick={() => go(step + 1)}>
-                  {step === SITUATIONS.length - 1 ? 'Zur Auswertung' : 'Nächste Situation'} <Icon name="arrowRight" size={18} />
-                </button>
-              ) : (
-                <button type="button" className="btn btn-primary" onClick={check}>
-                  <Icon name="check" size={18} /> Antwort prüfen
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+          )}
+        </>
       )}
-    </section>
+
+      {/* Bleibt immer im DOM, damit die Rückmeldung angesagt wird */}
+      <div className="alt-feedback" role="status">
+        {picked !== null && (
+          <>
+            <Verdict option={s.options[picked]!} right={picked === s.answer} />
+            {picked !== s.answer && <Verdict option={s.options[s.answer]!} right />}
+            <p>
+              <strong>Merke:</strong> {s.lesson}
+            </p>
+          </>
+        )}
+      </div>
+      {picked !== null && (
+        <button ref={nextRef} type="button" className="btn btn-primary alt-next" onClick={next}>
+          {step === SITUATIONS.length - 1 ? 'Zur Auswertung' : 'Nächstes Bild'} <Icon name="arrowRight" size={18} />
+        </button>
+      )}
+    </MiniPlayground>
   );
 }

@@ -65,7 +65,7 @@ function next(from: number, test: (i: number) => boolean): number {
 }
 
 function press(s: State, key: Key): State {
-  const add = (line: string, patch: Partial<State> = {}): State => ({ ...s, ...patch, n: s.n + 1, log: [...s.log, { id: s.n, text: line }].slice(-3) });
+  const add = (line: string, patch: Partial<State> = {}): State => ({ ...s, ...patch, n: s.n + 1, log: [...s.log, { id: s.n, text: line }].slice(-2) });
   const item = s.pos >= 0 ? ITEMS[s.pos] : undefined;
 
   // Tab funktioniert in beiden Modi gleich: Fokus zum nächsten Bedienelement
@@ -87,7 +87,7 @@ function press(s: State, key: Key): State {
       }
     }
     if (key === 'down') return add('Pfeil ↓: geht ans Feld, nicht an den Screenreader');
-    if (key === 'enter') return add('Enter: geht ans Feld (in einem echten Formular: abschicken)');
+    if (key === 'enter') return add('Enter: geht ans Feld, würde sonst absenden');
     return s;
   }
 
@@ -107,7 +107,7 @@ function press(s: State, key: Key): State {
   }
   if (key === 'enter') {
     if (item?.kind === 'edit') return add(`Enter: Fokusmodus. ${speak(item, s.values)}`, { mode: 'focus' });
-    if (item?.kind === 'button') return add('Enter: Senden wird ausgelöst (Simulation, nichts wird verschickt)');
+    if (item?.kind === 'button') return add('Enter: Senden wird ausgelöst (nur simuliert)');
     return add('Enter: hier gibt es nichts zu bedienen');
   }
   if (key === 'esc') return add('Esc: Du bist schon im Lesemodus');
@@ -116,7 +116,7 @@ function press(s: State, key: Key): State {
 
 export default function ModeSimulator() {
   const [s, setS] = useState<State>(START);
-  const target = s.mode === 'focus' ? 'das Formularfeld' : 'den Screenreader';
+  const target = s.mode === 'focus' ? 'ans Formularfeld' : 'an den Screenreader';
 
   return (
     <div className="srt-mini">
@@ -145,7 +145,7 @@ export default function ModeSimulator() {
           <div className="srt-sim" data-mode={s.mode}>
             <p className="srt-mode">
               <span className="srt-mode-badge">{s.mode === 'browse' ? 'Lesemodus' : 'Fokusmodus'}</span>
-              <span className="srt-mode-text">Tasten gehen an {target}</span>
+              <span className="srt-mode-text">Tasten {target}</span>
             </p>
             <ol className="srt-sim-page">
               {ITEMS.map((item, i) => (
@@ -177,7 +177,7 @@ export default function ModeSimulator() {
             </div>
           </div>
         }
-        note="Simulation nach dem Prinzip von NVDA. Echte Ausgaben klingen anders."
+        note="Vereinfacht, nach dem Vorbild von NVDA."
       />
     </div>
   );

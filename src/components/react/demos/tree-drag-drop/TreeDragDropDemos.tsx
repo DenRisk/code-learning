@@ -8,8 +8,9 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import GoodBadStage, { type Variant } from '../../GoodBadStage';
-import { Playground } from '@/components/playground/Playground';
+import { DemoKeys, KeyStage } from '@/components/playground/DemoKeys';
+import { type Variant } from '@/components/playground/MiniGoodBad';
+import { Facts, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Toggle } from '@/components/playground/controls';
 import '../../../../styles/demos/tree-drag-drop.css';
 
@@ -29,6 +30,7 @@ interface Node {
   children?: Node[];
 }
 
+// Klein genug, dass auch der ganz aufgeklappte Baum auf einen Handy-Bildschirm passt
 const TREE: Node[] = [
   {
     id: 'src',
@@ -37,16 +39,12 @@ const TREE: Node[] = [
       {
         id: 'components',
         label: 'components',
-        children: [
-          { id: 'button', label: 'Button.js' },
-          { id: 'dialog', label: 'Dialog.js' },
-        ],
+        children: [{ id: 'button', label: 'Button.js' }],
       },
       { id: 'index', label: 'index.js' },
     ],
   },
   { id: 'public', label: 'public', children: [{ id: 'logo', label: 'logo.svg' }] },
-  { id: 'package', label: 'package.json' },
   { id: 'readme', label: 'README.md' },
 ];
 
@@ -87,6 +85,7 @@ export function FileTreePlayground() {
   const [last, setLast] = useState('');
   const [measure, setMeasure] = useState({ focus: '', expandedAttr: '', stops: '' });
   const treeRef = useRef<HTMLUListElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const pendingFocus = useRef<string | null>(null);
   const typed = useRef({ text: '', time: 0 });
 
@@ -105,8 +104,6 @@ export function FileTreePlayground() {
     if (follow) setSelectedId(id);
     setLast(note);
   };
-
-  const labelOf = (id: string) => flat.find((f) => f.node.id === id)?.node.label ?? id;
 
   const toggle = (id: string, open: boolean) =>
     setExpanded((prev) => {
@@ -137,9 +134,9 @@ export function FileTreePlayground() {
           toggle(cur.node.id, true);
           setLast(`→ hat ${name} geöffnet. Der Fokus bleibt.`);
         } else if (isOpen) {
-          moveFocus(cur.node.children![0].id, `→ auf offenem Ordner: Fokus geht zum ersten Kind.`);
+          moveFocus(cur.node.children![0].id, '→ auf offenem Ordner: Fokus geht zum ersten Kind.');
         } else {
-          setLast('→ auf einer Datei (Endknoten): nichts passiert.');
+          setLast('→ auf einer Datei: nichts passiert.');
         }
         break;
       case 'ArrowLeft':
@@ -147,9 +144,9 @@ export function FileTreePlayground() {
           toggle(cur.node.id, false);
           setLast(`← hat ${name} geschlossen. Der Fokus bleibt.`);
         } else if (cur.parent) {
-          moveFocus(cur.parent.id, `← auf geschlossenem Knoten oder Datei: Fokus geht zum Elternknoten.`);
+          moveFocus(cur.parent.id, '←: Fokus geht zum Elternknoten.');
         } else {
-          setLast('← auf geschlossenem Knoten der obersten Ebene: nichts passiert.');
+          setLast('← ganz oben auf geschlossenem Knoten: nichts passiert.');
         }
         break;
       case 'Home':
@@ -161,7 +158,7 @@ export function FileTreePlayground() {
       case 'Enter':
       case ' ':
         setSelectedId(cur.node.id);
-        setLast(`${e.key === ' ' ? 'Leertaste' : 'Enter'}: ${name} ausgewählt (aria-selected="true").`);
+        setLast(`${e.key === ' ' ? 'Leertaste' : 'Enter'}: ${name} ist jetzt ausgewählt.`);
         break;
       case '*': {
         const sibs = siblingsOf(cur.node.id) ?? [];
@@ -170,7 +167,7 @@ export function FileTreePlayground() {
           sibs.forEach((s) => s.children && next.add(s.id));
           return next;
         });
-        setLast('*: alle Geschwister-Ordner dieser Ebene geöffnet. Der Fokus bleibt.');
+        setLast('*: alle Ordner dieser Ebene offen. Der Fokus bleibt.');
         break;
       }
       default: {
@@ -282,17 +279,15 @@ export function FileTreePlayground() {
       );
     });
 
-  const selectedLabel = selectedId ? labelOf(selectedId) : null;
-
   return (
     <div className="tdd-mini">
-      <Playground
+      <MiniPlayground
         title="Ein Dateibaum per Tastatur"
         task={
-          <p>
-            In den Baum klicken, dann <kbd>↓</kbd> <kbd>→</kbd> <kbd>←</kbd> <kbd>Pos1</kbd> <kbd>Ende</kbd> <kbd>*</kbd>{' '}
-            <kbd>r</kbd>. <kbd>Enter</kbd> wählt aus.
-          </p>
+          <>
+            Drück <kbd>↓</kbd> <kbd>→</kbd> <kbd>←</kbd>, <kbd>Enter</kbd>, <kbd>*</kbd> und <kbd>r</kbd>. Ganz unten steht, was die
+            Taste gemacht hat.
+          </>
         }
         controls={
           <Toggle
@@ -304,36 +299,30 @@ export function FileTreePlayground() {
             }}
           />
         }
-        preview={
-          <div className="tdd-preview">
-            <p id="tdd-tree-label" className="tdd-lbl">
-              Projektdateien
-            </p>
-            <ul ref={treeRef} role="tree" aria-labelledby="tdd-tree-label" className="tdd-tree" onKeyDown={onKeyDown}>
-              {renderNodes(TREE)}
-            </ul>
-          </div>
-        }
-        computed={[
-          { label: 'Fokus, Ebene aus DOM', value: measure.focus },
-          { label: 'aria-expanded', value: measure.expandedAttr },
-          { label: 'Tab-Stopps im Tree', value: measure.stops },
-        ]}
-        result={
-          <p>
-            {last || 'Noch keine Taste gedrückt.'}{' '}
-            {selectedLabel ? `Ausgewählt: „${selectedLabel}“.` : 'Noch nichts ausgewählt.'}
-          </p>
-        }
+        result={last || 'Noch keine Taste gedrückt.'}
         onReset={reset}
-      />
+      >
+        <div ref={stage} className="tdd-preview">
+          <ul ref={treeRef} role="tree" aria-label="Projektdateien" className="tdd-tree" onKeyDown={onKeyDown}>
+            {renderNodes(TREE)}
+          </ul>
+        </div>
+        <DemoKeys stageRef={stage} keys={['↓', '↑', '→', '←', 'Enter', '*', 'r']} />
+        <Facts
+          items={[
+            { label: 'Fokus', value: measure.focus },
+            { label: <code>aria-expanded</code>, value: measure.expandedAttr },
+            { label: 'Tab-Stopps im Tree', value: measure.stops },
+          ]}
+        />
+      </MiniPlayground>
     </div>
   );
 }
 
 /* ================================================================ 2. Sortierbare Liste */
 
-const TASKS = ['Angebot prüfen', 'Rechnung schreiben', 'Kunden anrufen', 'Bericht lesen'];
+const TASKS = ['Einkaufen', 'Kochen', 'Abwaschen', 'Aufräumen'];
 
 function move<T>(arr: T[], from: number, to: number): T[] {
   const next = [...arr];
@@ -504,7 +493,7 @@ function GoodSortable({ listId, statusId }: { listId: string; statusId: string }
       say(`„${task}“ abgelegt an ${pos(items, task)}.`);
     } else {
       setGrabbed({ task, from: items.indexOf(task) });
-      say(`„${task}“ gegriffen, ${pos(items, task)}. Pfeiltasten verschieben, Leertaste legt ab, Escape bricht ab.`);
+      say(`„${task}“ gegriffen, ${pos(items, task)}.`);
     }
   };
 
@@ -519,7 +508,7 @@ function GoodSortable({ listId, statusId }: { listId: string; statusId: string }
       focusAfter.current = { task, part: 'grip' };
       setItems(next);
       setGrabbed(null);
-      say(`Verschieben abgebrochen. „${task}“ wieder an ${pos(next, task)}.`);
+      say(`Abgebrochen. „${task}“ wieder an ${pos(next, task)}.`);
     }
   };
 
@@ -614,15 +603,13 @@ function GoodSortable({ listId, statusId }: { listId: string; statusId: string }
 }
 
 function SortInspector({ variant, listId, statusId }: { variant: Variant; listId: string; statusId: string }) {
-  const [m, setM] = useState({ order: '', focus: '', said: '', stops: 0 });
+  const [m, setM] = useState({ focus: '', said: '', stops: 0 });
 
   useEffect(() => {
     let frame = 0;
     const run = () => {
       const list = document.getElementById(listId);
       if (!list) return;
-      const rows = [...list.querySelectorAll<HTMLElement>('[data-task]')];
-      const order = rows.map((r) => (r.dataset.task ?? '').split(' ')[0]).join(', ');
       const stops = [...list.querySelectorAll<HTMLElement>('button, a[href], input, [tabindex]')].filter(
         (el) => el.tabIndex >= 0,
       ).length;
@@ -631,7 +618,7 @@ function SortInspector({ variant, listId, statusId }: { variant: Variant; listId
       if (ae && list.contains(ae)) focus = ae.getAttribute('aria-label') ?? ae.textContent ?? '';
       const status = document.getElementById(statusId);
       const said = status?.textContent?.trim() || '';
-      setM({ order, focus, said, stops });
+      setM({ focus, said, stops });
     };
     const later = () => {
       cancelAnimationFrame(frame);
@@ -654,56 +641,43 @@ function SortInspector({ variant, listId, statusId }: { variant: Variant; listId
   }, [variant, listId, statusId]);
 
   return (
-    <dl className="tdd-foot">
-      <div>
-        <dt>DOM-Reihenfolge</dt>
-        <dd>{m.order}</dd>
-      </div>
-      <div className="tdd-half">
-        <dt>Fokus</dt>
-        <dd>{m.focus}</dd>
-      </div>
-      <div className="tdd-half">
-        <dt>Per Tastatur</dt>
-        <dd>
-          {m.stops > 0 ? 'ja' : 'nein'}, {m.stops} Tab-Stopps
-        </dd>
-      </div>
-      <div>
-        <dt>Ansage (vereinfacht)</dt>
-        <dd>{variant === 'bad' ? 'keine Live-Region' : m.said || 'noch keine'}</dd>
-      </div>
-    </dl>
+    <Facts
+      items={[
+        { label: 'Tab-Stopps', value: m.stops },
+        { label: 'Fokus', value: m.focus },
+        { label: 'Ansage, etwa', value: variant === 'bad' ? 'keine Live-Region' : m.said || 'noch keine' },
+      ]}
+    />
   );
 }
+
+const SORT_KEYS = ['Tab', 'Leertaste', '↑', '↓', 'Esc'] as const;
 
 export function SortableLab() {
   const listId = 'tdd-sort-list';
   const statusId = 'tdd-sort-status';
+  const [variant, setVariant] = useState<Variant>('bad');
+  const stage = useRef<HTMLDivElement>(null);
   return (
     <div className="tdd-mini">
-      <GoodBadStage
+      <KeyStage
         title="Sortierbare Liste"
-        inspector="none"
         task={
-          <p>
-            Zieh eine Aufgabe. Dann probier <kbd>Tab</kbd>.
-          </p>
+          <>
+            Zieh eine Aufgabe. Drück danach <kbd>Tab</kbd>.
+          </>
         }
+        variant={variant}
+        onVariant={setVariant}
+        stageRef={stage}
+        keys={<DemoKeys stageRef={stage} keys={SORT_KEYS} />}
         bad={<BadSortable listId={listId} />}
         good={<GoodSortable listId={listId} statusId={statusId} />}
-        badNote={
-          <>
-            Nur Ziehen, keine Ansage. Verstößt gegen 2.1.1 und 2.5.7.
-          </>
-        }
-        goodNote={
-          <>
-            Drei Wege. Der Fokus bleibt, eine Live-Region sagt die Position an.
-          </>
-        }
-        footer={(v) => <SortInspector variant={v} listId={listId} statusId={statusId} />}
-      />
+        badNote="Nur Ziehen, keine Ansage. Verstößt gegen 2.1.1 und 2.5.7."
+        goodNote="Drei Wege, und der Fokus bleibt dran."
+      >
+        <SortInspector variant={variant} listId={listId} statusId={statusId} />
+      </KeyStage>
     </div>
   );
 }

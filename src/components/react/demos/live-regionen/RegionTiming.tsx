@@ -1,9 +1,8 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
-import GoodBadStage from '../../GoodBadStage';
-import { SimReaderPanel, describeRegion, useLiveRegionObserver, useSimReader } from './sim-reader';
-import '../../../../styles/demos/live-regionen.css';
+import { useEffect, useRef, useState } from 'react';
+import { LiveDemo } from './LiveDemo';
+import { describeRegion, useLiveRegionObserver, type SimReader } from './sim-reader';
 
 /**
  * Lektion Live-Regionen: der häufigste Fehler.
@@ -12,67 +11,45 @@ import '../../../../styles/demos/live-regionen.css';
  */
 export default function RegionTiming() {
   return (
-    <GoodBadStage
+    <LiveDemo
       title="Erst da sein, dann ändern"
-      inspector="none"
-      task={
-        <p>
-          Klicke ein paar Mal auf „Notiz speichern“. Die DOM-Ansicht zeigt, was im HTML passiert. Rechts siehst du, ob der
-          simulierte Screenreader etwas ansagt. Die Regionen hier sind nur nachgebaut, damit dein echter Screenreader
-          ruhig bleibt.
-        </p>
-      }
-      bad={<Notes variant="bad" />}
-      good={<Notes variant="good" />}
-      badNote={
-        <>
-          Bei jedem Klick wird ein neues <code>&lt;p role="status"&gt;</code> mitsamt Text eingefügt. Für den
-          Screenreader ist das keine Änderung einer beobachteten Region, sondern einfach ein neues Element. Viele
-          Screenreader sagen dann nichts.
-        </>
-      }
-      goodNote={
-        <>
-          Das leere <code>&lt;p role="status"&gt;</code> steht schon beim Laden im DOM. Beim Klick ändert sich nur sein
-          Text. Das ist ein echtes Update, und es wird angesagt. Vorher kurz leeren hilft, wenn dieselbe Meldung zweimal
-          kommt.
-        </>
-      }
+      task="Speichere die Notiz und schau, was im HTML passiert. Vergleich dann „Gut“."
+      empty="Tipp auf „Notiz speichern“."
+      stage={(variant, reader) => <Notes variant={variant} reader={reader} />}
+      badNote="Jeder Klick fügt ein neues Element samt Text ein. Das ist keine Änderung in einer bekannten Region."
+      goodNote="Das leere Element steht schon beim Laden da. Der Klick ändert nur seinen Text, und das wird angesagt."
     />
   );
 }
 
 const now = () => new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-function Notes({ variant }: { variant: 'bad' | 'good' }) {
-  const id = useId();
-  const reader = useSimReader();
+function Notes({ variant, reader }: { variant: 'bad' | 'good'; reader: SimReader }) {
   const appRef = useRef<HTMLDivElement>(null);
   const [saves, setSaves] = useState(0);
   const [message, setMessage] = useState('');
-  const [note, setNote] = useState('Milch, Brot, Kaffee');
   const timer = useRef<number | undefined>(undefined);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   useLiveRegionObserver(appRef, {
     onChange: (region, text, priority) => {
-      reader.note('change', `Text in ${describeRegion(region)} ändert sich`);
+      reader.note('change', `neuer Text in ${describeRegion(region)}`);
       reader.say(text, priority);
     },
     onInserted: (region) => {
-      reader.note('missed', `${describeRegion(region)} kam samt Text neu ins DOM. Viele Screenreader schweigen hier.`);
+      reader.note('missed', `${describeRegion(region)} ist samt Text neu. Viele Screenreader schweigen.`);
     },
   });
 
   const save = () => {
-    reader.action('Du aktivierst „Notiz speichern“');
+    reader.action('„Notiz speichern“');
     const text = `Gespeichert um ${now()}`;
+    setSaves((n) => n + 1);
     if (variant === 'bad') {
-      setSaves((n) => n + 1);
       setMessage(text);
     } else {
-      setSaves((n) => n + 1);
+      // Erst leeren, dann setzen: hilft, wenn dieselbe Meldung zweimal kommt
       setMessage('');
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => setMessage(text), 60);
@@ -83,44 +60,37 @@ function Notes({ variant }: { variant: 'bad' | 'good' }) {
   const dom =
     variant === 'bad'
       ? saves === 0
-        ? '<!-- noch kein Element im DOM -->'
-        : `<p role="status">${message}</p>\n<!-- bei jedem Klick neu eingefügt -->`
-      : `<p role="status">${message}</p>\n<!-- ${saves === 0 ? 'von Anfang an da, noch leer' : 'dasselbe Element, nur der Text ist neu'} -->`;
+        ? '<!-- noch nichts da -->'
+        : `<p role="status">${message}</p>\n<!-- jedes Mal neu -->`
+      : `<p role="status">${message}</p>\n<!-- ${saves === 0 ? 'schon da, noch leer' : 'nur der Text ist neu'} -->`;
 
   return (
-    <div className="lr-split">
-      <div className="lr-notes">
-        <div ref={appRef} className="lr-notes-app">
-          <label htmlFor={`${id}-note`} className="lr-label">
-            Einkaufsnotiz
-          </label>
-          <textarea id={`${id}-note`} className="lr-textarea" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
-          <button type="button" className="lr-btn" onClick={save}>
-            Notiz speichern
-          </button>
-          <div className="lr-saved-slot">
-            {variant === 'bad'
-              ? saves > 0 && (
-                  // key wechselt: React baut das Element bei jedem Klick neu
-                  <p key={saves} className="lr-saved" data-sim-live="polite" data-sim-label='role="status"'>
-                    {message}
-                  </p>
-                )
-              : (
-                  <p className="lr-saved" data-sim-live="polite" data-sim-label='role="status"'>
-                    {message}
-                  </p>
-                )}
-          </div>
-        </div>
-        <div className="lr-dom">
-          <p className="lr-dom-title">DOM-Ansicht</p>
-          <pre className="lr-dom-code">
-            <code>{dom}</code>
-          </pre>
+    <>
+      <div ref={appRef}>
+        <button type="button" className="lr-btn" onClick={save}>
+          Notiz speichern
+        </button>
+        <div className="lr-saved-slot">
+          {variant === 'bad' ? (
+            saves > 0 && (
+              // key wechselt: React baut das Element bei jedem Klick neu
+              <p key={saves} className="lr-saved" data-sim-live="polite" data-sim-label='role="status"'>
+                {message}
+              </p>
+            )
+          ) : (
+            <p className="lr-saved" data-sim-live="polite" data-sim-label='role="status"'>
+              {message}
+            </p>
+          )}
         </div>
       </div>
-      <SimReaderPanel reader={reader} emptyHint="Klicke auf „Notiz speichern“." />
-    </div>
+      <div className="lr-dom">
+        <p className="lr-dom-title">HTML dazu</p>
+        <pre className="lr-dom-code">
+          <code>{dom}</code>
+        </pre>
+      </div>
+    </>
   );
 }

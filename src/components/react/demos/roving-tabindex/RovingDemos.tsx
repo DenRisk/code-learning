@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import GoodBadStage, { type Variant } from '../../GoodBadStage';
-import { Playground } from '@/components/playground/Playground';
+import { DemoKeys, KeyStage } from '@/components/playground/DemoKeys';
+import { type Variant } from '@/components/playground/MiniGoodBad';
+import { Facts, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Segmented, Toggle } from '@/components/playground/controls';
 import '../../../../styles/demos/roving-tabindex.css';
 
@@ -19,7 +20,7 @@ function textOf(el: Element): string {
   const label = el.getAttribute('aria-label');
   const raw = label ?? el.textContent ?? '';
   const t = raw.replace(/\s+/g, ' ').trim();
-  return t.length > 32 ? `${t.slice(0, 30)}…` : t;
+  return t.length > 18 ? `${t.slice(0, 17)}…` : t;
 }
 
 /** Sehr kurze Beschreibung für die kompakten Messwerte */
@@ -163,35 +164,42 @@ function ToolbarInspector({ variant, barId }: { variant: Variant; barId: string 
   );
 }
 
+const TOOLBAR_KEYS = ['Tab', '←', '→', 'Pos1', 'Ende'] as const;
+
 export function ToolbarDemo() {
   const barId = 'rov-toolbar-demo';
+  const [variant, setVariant] = useState<Variant>('bad');
+  const stage = useRef<HTMLDivElement>(null);
   return (
     <div className="rov-mini">
-    <GoodBadStage
-      title="Toolbar: Tab-Stopps zählen"
-      inspector="none"
-      task={
-        <p>
-          <kbd>Tab</kbd> bis „Speichern“, zähl mit. Bei „Gut“ dann <kbd>←</kbd> <kbd>→</kbd> <kbd>Pos1</kbd>{' '}
-          <kbd>Ende</kbd>.
-        </p>
-      }
-      bad={<Editor variant="bad" barId={barId} />}
-      good={<Editor variant="good" barId={barId} />}
-      badNote={
-        <>
-          Jeder Button ist ein Tab-Stopp, bei 20 Werkzeugen wären es 20. Kein WCAG-Verstoß, aber mühsam. Ohne{' '}
-          <code>role=&quot;toolbar&quot;</code> fehlt auch die Gruppe.
-        </>
-      }
-      goodNote={
-        <>
-          Ein Tab-Stopp. Die Pfeiltasten verschieben <code>tabindex=&quot;0&quot;</code>. Mit <kbd>Shift</kbd> +{' '}
-          <kbd>Tab</kbd> zurück landest du auf dem zuletzt benutzten Button.
-        </>
-      }
-      footer={(v) => <ToolbarInspector variant={v} barId={barId} />}
-    />
+      <KeyStage
+        title="Toolbar: Tab-Stopps zählen"
+        task={
+          <>
+            Drück <kbd>Tab</kbd> bis „Speichern“ und zähl mit. Bei „Gut“ dann <kbd>←</kbd> und <kbd>→</kbd>.
+          </>
+        }
+        variant={variant}
+        onVariant={setVariant}
+        stageRef={stage}
+        keys={<DemoKeys stageRef={stage} keys={TOOLBAR_KEYS} />}
+        bad={<Editor variant="bad" barId={barId} />}
+        good={<Editor variant="good" barId={barId} />}
+        badNote={
+          <>
+            Jeder Button ist ein Tab-Stopp. Kein WCAG-Verstoß, aber mühsam. Ohne <code>role=&quot;toolbar&quot;</code> fehlt auch
+            die Gruppe.
+          </>
+        }
+        goodNote={
+          <>
+            Ein Tab-Stopp. Die Pfeile verschieben <code>tabindex=&quot;0&quot;</code>. Kommst du zurück, landest du auf dem zuletzt
+            benutzten Button.
+          </>
+        }
+      >
+        <ToolbarInspector variant={variant} barId={barId} />
+      </KeyStage>
     </div>
   );
 }
@@ -209,7 +217,9 @@ function useTypeAhead() {
   return (char: string, current: number): number => {
     const now = Date.now();
     const s = state.current;
-    s.text = now - s.time > 500 ? char.toLowerCase() : s.text + char.toLowerCase();
+    const c = char.toLowerCase();
+    // Derselbe Buchstabe noch einmal: weiter zur nächsten Option damit, statt nach „bb“ zu suchen
+    s.text = now - s.time > 500 || s.text === c ? c : s.text + c;
     s.time = now;
     // Ein einzelner Buchstabe sucht ab der nächsten Option, ein längeres Wort ab der aktuellen
     const start = s.text.length === 1 ? current + 1 : current;
@@ -224,11 +234,12 @@ function useTypeAhead() {
 export function ListboxPlayground() {
   const [technique, setTechnique] = useState<Technique>('ad');
   const [scroll, setScroll] = useState(true);
-  const [active, setActive] = useState(3);
+  const [active, setActive] = useState(0);
   const [focusNow, setFocusNow] = useState('');
   const [visible, setVisible] = useState('');
   const [attr, setAttr] = useState('');
   const listRef = useRef<HTMLUListElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const interacted = useRef(false);
   const typeAhead = useTypeAhead();
   const ad = technique === 'ad';
@@ -267,7 +278,7 @@ export function ListboxPlayground() {
       const opt = document.getElementById(optId(active));
       if (!list || !opt) return;
       const ae = document.activeElement;
-      setFocusNow(ae && list.contains(ae) ? short(ae) : `außerhalb: ${short(ae)}`);
+      setFocusNow(ae && list.contains(ae) ? short(ae) : 'außerhalb der Liste');
       setAttr(list.getAttribute('aria-activedescendant') ?? 'nicht gesetzt');
       const lr = list.getBoundingClientRect();
       const or = opt.getBoundingClientRect();
@@ -295,19 +306,18 @@ export function ListboxPlayground() {
     interacted.current = false;
     setTechnique('ad');
     setScroll(true);
-    setActive(3);
+    setActive(0);
     listRef.current?.scrollTo({ top: 0 });
   };
 
   return (
     <div className="rov-mini">
-    <Playground
+    <MiniPlayground
       title="Wo ist der Fokus wirklich?"
       task={
-        <p>
-          In die Liste klicken, dann <kbd>↓</kbd> <kbd>↑</kbd>. Type-ahead: <kbd>b</kbd> <kbd>r</kbd> springt zu
-          „Bremen“.
-        </p>
+        <>
+          Geh mit <kbd>Tab</kbd> in die Liste, dann <kbd>↓</kbd> und <kbd>↑</kbd>. <kbd>b</kbd> springt zum nächsten Ort mit b.
+        </>
       }
       controls={
         <>
@@ -323,15 +333,23 @@ export function ListboxPlayground() {
               interacted.current = false;
             }}
           />
-          <Toggle
-            label="scrollIntoView()"
-            checked={scroll}
-            onChange={setScroll}
-          />
+          {ad && <Toggle label="scrollIntoView()" checked={scroll} onChange={setScroll} />}
         </>
       }
-      preview={
-        <div className="rov-preview">
+      result={
+        ad ? (
+          <>
+            Der Fokus bleibt auf der Liste{scroll ? ', nur das Attribut wandert.' : '. Drück Ende: Niemand scrollt mit.'}
+          </>
+        ) : (
+          <>
+            Der Fokus sitzt auf der Option. <code>focus()</code> scrollt sie selbst ins Bild.
+          </>
+        )
+      }
+      onReset={reset}
+    >
+        <div ref={stage} className="rov-preview">
           <p id="rov-city-label" className="rov-lbl">
             Stadt
           </p>
@@ -359,26 +377,15 @@ export function ListboxPlayground() {
             ))}
           </ul>
         </div>
-      }
-      computed={[
-        { label: 'activeElement', value: focusNow },
-        { label: 'aria-activedescendant', value: attr },
-        { label: 'Option sichtbar?', value: visible },
-      ]}
-      result={
-        ad ? (
-          <p>
-            Der Fokus bleibt auf der Liste, nur das Attribut wandert.{' '}
-            {scroll ? 'scrollIntoView() hält sie im Bild.' : 'Drück Ende, dann Pos1.'}
-          </p>
-        ) : (
-          <p>
-            Der Fokus sitzt auf der Option. <code>focus()</code> scrollt selbst, der Schalter ist hier egal.
-          </p>
-        )
-      }
-      onReset={reset}
-    />
+        <DemoKeys stageRef={stage} keys={['Tab', '↓', '↑', 'b', 'Pos1', 'Ende']} />
+        <Facts
+          items={[
+            { label: <code>activeElement</code>, value: focusNow },
+            { label: <code>aria-activedescendant</code>, value: attr },
+            { label: 'Option sichtbar?', value: visible },
+          ]}
+        />
+    </MiniPlayground>
     </div>
   );
 }
@@ -393,6 +400,13 @@ const MAILS = [
 type Scope = 'everywhere' | 'list';
 const SPOKEN = 'alles klar';
 
+/** Wo der Fokus beim Drücken war, kurz genug für eine Zeile */
+function describePress(target: Element): string {
+  const id = Number(target.closest('[data-mail]')?.getAttribute('data-mail'));
+  const mail = MAILS.find((m) => m.id === id);
+  return mail ? `„a“ in der Liste, bei ${mail.from}` : `„a“ auf „${textOf(target)}“`;
+}
+
 export function ShortcutPlayground() {
   const [enabled, setEnabled] = useState(true);
   const [scope, setScope] = useState<Scope>('everywhere');
@@ -400,6 +414,7 @@ export function ShortcutPlayground() {
   const [last, setLast] = useState('');
   const [fired, setFired] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<HTMLButtonElement>(null);
   const focusAfter = useRef<number | null>(null);
 
@@ -430,7 +445,7 @@ export function ShortcutPlayground() {
     const target = e.target as Element;
     const r = press(e.key, target, mails);
     if (e.key.toLowerCase() === 'a') {
-      setLast(`„a“ auf ${short(target)}`);
+      setLast(target === e.currentTarget ? '„a“ ohne Fokus' : describePress(target));
       setFired((f) => f + (r.hit ? 1 : 0));
     }
     if (r.hit) {
@@ -452,7 +467,7 @@ export function ShortcutPlayground() {
     focusAfter.current = null;
     setMails(list);
     setFired((f) => f + hits);
-    setLast(`Simulation: ${hits} × ausgelöst`);
+    setLast(`Simulation, ${hits} Treffer`);
   };
 
   const reset = () => {
@@ -467,29 +482,37 @@ export function ShortcutPlayground() {
 
   return (
     <div className="rov-mini">
-    <Playground
+    <MiniPlayground
       title="Kürzel aus einer Taste"
       task={
-        <p>
-          <kbd>a</kbd> archiviert. Die Simulation tippt <q>{SPOKEN}</q> wie eine Spracheingabe.
-        </p>
+        <>
+          <kbd>a</kbd> archiviert. „Sprache simulieren“ tippt <q>{SPOKEN}</q> Buchstabe für Buchstabe.
+        </>
       }
       controls={
         <>
           <Toggle label="Kürzel a an" checked={enabled} onChange={setEnabled} />
           <Segmented<Scope>
-            label="Wo reagiert a?"
+            label="a wirkt"
             value={scope}
             options={[
-              { value: 'everywhere', label: 'Überall' },
-              { value: 'list', label: 'Nur in der Liste' },
+              { value: 'everywhere', label: 'überall' },
+              { value: 'list', label: 'nur in der Liste' },
             ]}
             onChange={setScope}
           />
         </>
       }
-      preview={
-        <div className="rov-preview" onKeyDown={onKeyDown}>
+      result={
+        <>
+          {state === 'on' && 'Jedes „a“ im Satz archiviert. Erlaubt nur, weil es den Ausschalter gibt.'}
+          {state === 'focus' && 'Wirkt nur mit Fokus in der Liste. Das ist die Lösung „nur bei Fokus“.'}
+          {state === 'off' && 'Das ist die Lösung „abschalten“. Der Button bleibt.'}
+        </>
+      }
+      onReset={reset}
+    >
+        <div ref={stage} className="rov-preview" onKeyDown={onKeyDown}>
           {mails.length ? (
             <ul ref={listRef} className="rov-mails" aria-label="Posteingang">
               {mails.map((m) => (
@@ -521,20 +544,14 @@ export function ShortcutPlayground() {
             </button>
           </div>
         </div>
-      }
-      computed={[
-        { label: 'Nachrichten', value: `${mails.length} von ${MAILS.length}, ${fired} × ausgelöst` },
-        { label: 'Letzter Druck', value: last || '–' },
-      ]}
-      result={
-        <p>
-          {state === 'on' && 'Jedes „a“ im Satz archiviert. Erlaubt nur, weil es den Ausschalter gibt (2.1.4).'}
-          {state === 'focus' && 'Wirkt nur mit Fokus in der Liste: Lösung „nur bei Fokus“ (2.1.4).'}
-          {state === 'off' && 'Aus: Lösung „abschalten“ (2.1.4). Der Button bleibt.'}
-        </p>
-      }
-      onReset={reset}
-    />
+        <DemoKeys stageRef={stage} keys={['Tab', 'Enter', 'a']} anywhere />
+        <Facts
+          items={[
+            { label: 'Kürzel ausgelöst', value: `${fired} ×` },
+            { label: 'Letzter Druck', value: last || '–' },
+          ]}
+        />
+    </MiniPlayground>
     </div>
   );
 }

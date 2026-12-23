@@ -73,8 +73,8 @@ const SPOTS: Spot[] = [
     label: '4 E-Mail-Feld',
     code: '<input type="email" placeholder="E-Mail-Adresse">',
     bad: true,
-    text: 'Der Placeholder ersetzt das Label. Beim Tippen ist er weg, und er hat oft zu wenig Kontrast.',
-    fix: '<label for="mail">E-Mail-Adresse</label>\n<input id="mail" type="email" autocomplete="email">',
+    text: 'Placeholder statt Label: Beim Tippen ist er weg, und er hat oft zu wenig Kontrast.',
+    fix: '<label for="mail">E-Mail-Adresse</label>\n<input id="mail" type="email">',
     lesson: { href: '/accessibility/formulare/', title: 'Barrierefreie Formulare' },
   },
   {
@@ -99,9 +99,9 @@ const SPOTS: Spot[] = [
     label: '7 Button „Abonnieren“',
     code: '<button type="submit" disabled>Abonnieren</button>',
     bad: true,
-    text: 'Gesperrt, bis alles stimmt. Niemand erfährt, was fehlt. Per Tab ist der Button gar nicht erreichbar.',
-    fix: '<button type="submit">Abonnieren</button>\n<!-- beim Klick prüfen und Fehler als Text zeigen -->',
-    lesson: { href: '/accessibility/formulare-vertiefung/', title: 'Fehlermeldungen, mehrstufige Formulare und Anmeldung' },
+    text: 'Gesperrt, bis alles stimmt: Niemand erfährt, was fehlt. Tab überspringt den Button.',
+    fix: '<button type="submit">Abonnieren</button>\n<!-- Klick: prüfen, Fehler als Text -->',
+    lesson: { href: '/accessibility/formulare-vertiefung/', title: 'Fehlermeldungen' },
   },
   {
     id: 'more',
@@ -363,7 +363,7 @@ export function OverlaySimulation() {
     <Mini>
       <Playground
         title="Was eine Overlay-Leiste ändert"
-        task={<p>Vergleiche die Messwerte mit und ohne Leiste.</p>}
+        task={<p>Vergleiche die drei Ansichten.</p>}
         onReset={() => setMode('original')}
         controls={
           <Segmented
@@ -372,7 +372,7 @@ export function OverlaySimulation() {
             options={[
               { value: 'original', label: 'Original' },
               { value: 'overlay', label: 'Mit Overlay' },
-              { value: 'fixed', label: 'Code repariert' },
+              { value: 'fixed', label: 'Repariert' },
             ]}
             onChange={setMode}
           />

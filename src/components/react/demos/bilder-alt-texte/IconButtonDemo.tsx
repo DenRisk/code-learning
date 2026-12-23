@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import GoodBadStage from '../../GoodBadStage';
+import { MiniGoodBad } from '@/components/playground/MiniGoodBad';
 import '../../../../styles/demos/bilder-alt-texte.css';
 
 /* Eigene Icons (nicht in icons.ts). In der schlechten Variante absichtlich ohne aria-hidden. */
@@ -89,29 +89,31 @@ function GoodToolbar() {
  */
 export default function IconButtonDemo() {
   return (
-    <GoodBadStage
+    <MiniGoodBad
       title="Icon-Buttons: Was hört man?"
-      task={
-        <p>
-          Klicke in die Demo und drücke mehrmals <kbd>Tab</kbd>. Rechts siehst du, was ein Screenreader beim Fokus ungefähr vorliest.
-          Vergleiche dann mit der guten Variante.
-        </p>
-      }
-      inspector="announce"
+      task="Drück mehrmals Tab und lies die Ansage. Vergleich dann „Gut“."
+      enter={false}
       bad={<BadToolbar />}
       good={<GoodToolbar />}
-      badNote={
-        <>
-          Die Lupe hat keinen Namen: Man hört nur „Schalter“. Beim Warenkorb ist die Zahl „2“ der einzige Text. Das Herz ist ein{' '}
-          <code>&lt;div&gt;</code> mit Klick-Handler: per <kbd>Tab</kbd> kommst du gar nicht hin.
-        </>
-      }
-      goodNote={
-        <>
-          Drei saubere Muster: <code>aria-label="Suchen"</code>, ein visuell versteckter Text „Warenkorb, 2 Artikel“ und sichtbarer Text
-          „Merken“. Die SVGs haben überall <code>aria-hidden="true"</code>, denn der Name kommt vom Button.
-        </>
-      }
+      badNote="Die Lupe hat keinen Namen. Beim Warenkorb hört man nur die Zahl. Das Herz erreicht Tab gar nicht."
+      goodNote="Jeder Button sagt, was er tut. Alle drei sind mit Tab erreichbar."
+      details={[
+        {
+          label: 'So sind sie gebaut',
+          content: (
+            <>
+              <p>
+                <strong>Schlecht:</strong> Lupe und Warenkorb sind Buttons mit einem SVG ohne Text. Das Herz ist ein{' '}
+                <code>&lt;div&gt;</code> mit Klick-Handler.
+              </p>
+              <p>
+                <strong>Gut:</strong> Die Lupe hat <code>aria-label="Suchen"</code>. Der Warenkorb hat den versteckten Text „Warenkorb, 2
+                Artikel“, das Herz den sichtbaren Text „Merken“. Alle SVGs haben <code>aria-hidden="true"</code>.
+              </p>
+            </>
+          ),
+        },
+      ]}
     />
   );
 }

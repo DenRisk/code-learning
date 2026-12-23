@@ -11,6 +11,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { DemoKeys } from '@/components/playground/DemoKeys';
 import { Segmented } from '@/components/playground/controls';
 import { announce, getRole } from '@/lib/a11y';
 import '../../../../styles/playground.css';
@@ -33,7 +34,7 @@ function textOf(el: Element): string {
 
 /** Kurze Beschreibung für die Messwerte */
 function short(el: Element | null, root?: Element | null): string {
-  if (!el || el === document.body) return 'body (Fokus verloren)';
+  if (!el || el === document.body) return 'body';
   const tag = el.tagName.toLowerCase();
   const role = el.getAttribute('role');
   const outside = root && !root.contains(el) ? ', außerhalb' : '';
@@ -101,14 +102,14 @@ interface Line {
 }
 
 /** Vereinfachte Ausgabe: Fokuswechsel, geänderter Zustand am fokussierten Element, Statusmeldungen */
-function useAnnounceLog(rootRef: RefObject<HTMLElement | null>, key: unknown): Line[] {
-  const [lines, setLines] = useState<Line[]>([]);
+function useAnnounceLog(rootRef: RefObject<HTMLElement | null>, key: unknown): Line | null {
+  const [line, setLine] = useState<Line | null>(null);
   const counter = useRef(0);
   useEffect(() => {
-    setLines([]);
+    setLine(null);
     const root = rootRef.current;
     if (!root) return;
-    const push = (text: string) => setLines((l) => [...l.slice(-2), { id: ++counter.current, text }]);
+    const push = (text: string) => setLine({ id: ++counter.current, text });
     const onFocus = (e: FocusEvent) => {
       const el = e.target as Element;
       if (el && el !== root) push(say(el));
@@ -129,7 +130,7 @@ function useAnnounceLog(rootRef: RefObject<HTMLElement | null>, key: unknown): L
       root.removeEventListener('focusin', onFocus);
     };
   }, [rootRef, key]);
-  return lines;
+  return line;
 }
 
 function Meter({ rows }: { rows: { label: string; value: string }[] }) {
@@ -147,21 +148,13 @@ function Meter({ rows }: { rows: { label: string; value: string }[] }) {
   );
 }
 
-function Log({ lines, empty }: { lines: Line[]; empty: ReactNode }) {
+function Log({ line, empty }: { line: Line | null; empty: ReactNode }) {
   return (
     <div className="mnu-log">
-      <p className="mnu-log-title">Vereinfachte Ausgabe</p>
-      {lines.length === 0 ? (
-        <p className="mnu-log-empty">{empty}</p>
-      ) : (
-        <ol>
-          {lines.map((l, i) => (
-            <li key={l.id} data-latest={i === lines.length - 1 || undefined}>
-              {l.text}
-            </li>
-          ))}
-        </ol>
-      )}
+      <p className="mnu-log-title">Zuletzt angesagt, ungefähr</p>
+      <p key={line?.id} className={line ? 'mnu-log-line' : 'mnu-log-empty'}>
+        {line ? `„${line.text}“` : empty}
+      </p>
     </div>
   );
 }
@@ -171,12 +164,9 @@ function Lab({ title, task, children }: { title: string; task: ReactNode; childr
   return (
     <section className="gb not-prose mnu-lab" aria-labelledby={`${id}-t`} data-pagefind-ignore>
       <header className="gb-head">
-        <div>
-          <p className="gb-kicker">Playground</p>
-          <h3 id={`${id}-t`} className="gb-title">
-            {title}
-          </h3>
-        </div>
+        <h3 id={`${id}-t`} className="gb-title">
+          {title}
+        </h3>
       </header>
       <p className="gb-task">{task}</p>
       {children}
@@ -431,7 +421,7 @@ export function NavOrMenuPlayground() {
     { stops: '–', expanded: '–' },
     pattern,
   );
-  const lines = useAnnounceLog(rootRef, pattern);
+  const line = useAnnounceLog(rootRef, pattern);
 
   return (
     <Lab
@@ -448,6 +438,7 @@ export function NavOrMenuPlayground() {
       <div ref={rootRef} className="gb-stage mnu-stage" data-a11y-demo="good">
         {pattern === 'nav' ? <DisclosureNav key="nav" label="Shop" /> : <ActionMenu key="menu" />}
       </div>
+      <DemoKeys stageRef={rootRef} keys={pattern === 'nav' ? ['Tab', 'Enter', 'Esc'] : ['Tab', 'Enter', '↓', '↑', 'Esc']} />
       <Meter
         rows={[
           { label: 'Tab-Stopps jetzt', value: live.stops },
@@ -455,7 +446,7 @@ export function NavOrMenuPlayground() {
           { label: 'Fokus nach Esc', value: afterEsc },
         ]}
       />
-      <Log lines={lines} empty="Noch nichts. Geh mit Tab in die Vorschau." />
+      <Log line={line} empty="Noch nichts. Drück Tab." />
     </Lab>
   );
 }
@@ -547,6 +538,7 @@ export function HoverMenuLab() {
       <div ref={rootRef} className="gb-stage mnu-stage" data-a11y-demo={variant}>
         {variant === 'bad' ? <HoverOnlyNav key="bad" /> : <DisclosureNav key="good" label="Shop, Disclosure" />}
       </div>
+      <DemoKeys stageRef={rootRef} keys={['Tab', 'Enter']} />
       <p className={`mnu-verdict mnu-verdict--${variant}`}>
         {variant === 'bad' ? (
           <>
@@ -576,6 +568,7 @@ const PANELS = [
   { value: 'disclosure', label: 'Aufklappen' },
   { value: 'dialog', label: 'Modaler Dialog' },
 ] as const;
+const PANEL_KEYS = ['Tab', 'Enter', 'Esc'] as const;
 const MAIN_LINKS = ['Start', 'Produkte', 'Angebote', 'Hilfe'] as const;
 
 function Burger() {
@@ -706,6 +699,7 @@ export function HamburgerPlayground() {
                   Menü schließen
                 </button>
                 <nav aria-label="Hauptmenü">{links}</nav>
+                <DemoKeys stageRef={rootRef} keys={PANEL_KEYS} inside />
               </dialog>
             </>
           )}
@@ -717,6 +711,7 @@ export function HamburgerPlayground() {
           </p>
         </div>
       </div>
+      <DemoKeys stageRef={rootRef} keys={PANEL_KEYS} />
       <Meter
         rows={[
           { label: 'aria-expanded', value: live.expanded },

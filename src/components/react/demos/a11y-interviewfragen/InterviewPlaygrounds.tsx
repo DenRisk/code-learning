@@ -69,7 +69,7 @@ export function QuestionTrainer() {
     <Mini>
       <Playground
         title="Fragen-Trainer"
-        task={<>Frage laut beantworten, dann aufklappen. Markierungen werden nicht gespeichert.</>}
+        task={<>Antworte laut, dann klapp die Antwort auf.</>}
         controls={
           <>
             <div className="aif-filters">
@@ -135,7 +135,7 @@ export function QuestionTrainer() {
                 </div>
                 <div className="aif-mark">
                   <Segmented
-                    label="Deine Einschätzung"
+                    label="Deine Einschätzung (nicht gespeichert)"
                     value={marks[q.id] ?? 'offen'}
                     options={MARK_OPTIONS}
                     onChange={(v) => setMarks((m) => ({ ...m, [q.id]: v }))}

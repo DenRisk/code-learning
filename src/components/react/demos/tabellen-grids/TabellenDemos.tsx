@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import GoodBadStage, { type Variant } from '../../GoodBadStage';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { VariantSwitch, type Variant } from '@/components/playground/MiniGoodBad';
+import { Facts, MiniPlayground } from '@/components/playground/MiniPlayground';
 import { Playground } from '@/components/playground/Playground';
 import { Segmented } from '@/components/playground/controls';
+import { DemoKeys } from '@/components/playground/DemoKeys';
 import '../../../../styles/demos/tabellen-grids.css';
 
 /*
@@ -39,10 +41,6 @@ function useLiveMeasure(getEl: () => HTMLElement | null, measure: () => void, de
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
-}
-
-function Foot({ children }: { children: ReactNode }) {
-  return <div className="tg-foot">{children}</div>;
 }
 
 /* ================================================================ 1. Sortierbare Tabelle */
@@ -158,33 +156,33 @@ function GoodSortTable() {
   );
 }
 
-function SortInspector({ variant, stageId }: { variant: Variant; stageId: string }) {
+function SortInspector({ variant, stageRef }: { variant: Variant; stageRef: RefObject<HTMLElement | null> }) {
   const [sorts, setSorts] = useState<string[]>([]);
   const [focusable, setFocusable] = useState(0);
   const [status, setStatus] = useState('');
   useLiveMeasure(
-    () => document.getElementById(stageId),
+    () => stageRef.current,
     () => {
-      const root = document.getElementById(stageId);
+      const root = stageRef.current;
       const ths = [...(root?.querySelectorAll('thead th') ?? [])];
       const withSort = ths.filter((th) => th.hasAttribute('aria-sort'));
       setSorts(withSort.length ? withSort.map((th) => `${th.textContent?.replace(/[▲▼♢]/g, '').trim()} = ${th.getAttribute('aria-sort')}`) : ['an keinem Kopf']);
       setFocusable(ths.filter((th) => (th as HTMLElement).tabIndex >= 0 || th.querySelector('button, a[href], [tabindex]')).length);
       const st = root?.querySelector('[role="status"]');
-      setStatus(st ? st.textContent?.trim() || '(leer, wartet)' : 'keine Live-Region');
+      setStatus(st ? (st.textContent?.trim() ? 'gefüllt' : 'leer, wartet') : 'keine Live-Region');
     },
-    [variant, stageId],
+    [variant],
   );
 
   return (
-    <Foot>
+    <div className="tg-foot">
       <p>
         <span className="tg-foot-title">aria-sort: </span>
         <span className="tg-mono">{sorts.join(' · ')}</span>
       </p>
       <p>
         <span className="tg-foot-title">Per Tab erreichbare Köpfe: </span>
-        <span className="tg-big">
+        <span className="tg-mono">
           {focusable} von {COLS.length}
         </span>
       </p>
@@ -192,45 +190,57 @@ function SortInspector({ variant, stageId }: { variant: Variant; stageId: string
         <span className="tg-foot-title">Statusmeldung: </span>
         <span className="tg-mono">{status}</span>
       </p>
-    </Foot>
+    </div>
   );
 }
 
 export function SortTableDemo() {
-  const stageId = 'tg-sort-stage';
+  const [variant, setVariant] = useState<Variant>('bad');
+  const [run, setRun] = useState(0);
   return (
-    <div className="tg-mini">
-      <GoodBadStage
-        title="Sortieren"
-        inspector="none"
-        task={
-          <p>
-            Per Maus nach Preis sortieren, dann mit <kbd>Tab</kbd> versuchen.
-          </p>
-        }
-        bad={
-          <div id={stageId}>
-            <BadSortTable />
-          </div>
-        }
-        good={
-          <div id={stageId}>
-            <GoodSortTable />
-          </div>
-        }
-        badNote={
+    <MiniPlayground
+      title="Sortieren"
+      task="Sortiere mit dem Finger, dann mit Tab."
+      controls={<VariantSwitch value={variant} onChange={setVariant} name="tg-sort-variant" />}
+      result={
+        variant === 'bad' ? (
           <>
-            Nur per Maus. Richtung nur als Bild und Farbe, kein <code>aria-sort</code>.
+            Nur per Maus oder Finger. Die Richtung ist nur ein Bild, <code>aria-sort</code> fehlt.
           </>
-        }
-        goodNote={
+        ) : (
           <>
-            Button im Kopf, <code>aria-sort</code> an einer Spalte, Statusmeldung.
+            Ein Button im Kopf, <code>aria-sort</code> an einer Spalte und eine Statusmeldung.
           </>
-        }
-        footer={(v) => <SortInspector variant={v} stageId={stageId} />}
-      />
-    </div>
+        )
+      }
+      onReset={() => {
+        setVariant('bad');
+        setRun((r) => r + 1);
+      }}
+    >
+      <SortStage key={`${variant}-${run}`} variant={variant} />
+    </MiniPlayground>
+  );
+}
+
+// Eigene Komponente: Umschalten und Zurücksetzen beginnen mit einer frischen Tabelle
+function SortStage({ variant }: { variant: Variant }) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <div
+        ref={stageRef}
+        className="mgb-stage"
+        data-variant={variant}
+        data-a11y-demo={variant}
+        role="group"
+        aria-label={`Demo, Variante ${variant === 'bad' ? 'schlecht' : 'gut'}`}
+      >
+        {variant === 'bad' ? <BadSortTable /> : <GoodSortTable />}
+      </div>
+      <DemoKeys stageRef={stageRef} keys={['Tab', 'Enter']} report />
+      <SortInspector variant={variant} stageRef={stageRef} />
+    </>
   );
 }
 
@@ -239,6 +249,8 @@ export function SortTableDemo() {
 const EVENTS = ['Teamrunde', 'Workshop', 'Sommerfest'];
 const ACTIONS = ['Ja', 'Nein', 'Merken'] as const;
 type Mode = 'table' | 'grid';
+const TABLE_KEYS = ['Tab'] as const;
+const GRID_KEYS = ['Tab', '←', '↑', '↓', '→', 'Pos1', 'Ende'] as const;
 
 export function TableOrGridPlayground() {
   const [mode, setMode] = useState<Mode>('table');
@@ -246,7 +258,6 @@ export function TableOrGridPlayground() {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [tabs, setTabs] = useState<number | null>(null);
   const [stops, setStops] = useState(0);
-  const [where, setWhere] = useState('außerhalb');
   const counting = useRef(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
@@ -302,13 +313,6 @@ export function TableOrGridPlayground() {
       if (!t) return;
       const focusables = [...t.querySelectorAll<HTMLElement>('button, [tabindex]')];
       setStops(focusables.filter((el) => el.tabIndex >= 0).length);
-      const ae = document.activeElement as HTMLElement | null;
-      const cell = ae && t.contains(ae) ? ae.closest<HTMLElement>('[data-r]') : null;
-      if (cell) {
-        const r = Number(cell.dataset.r);
-        const c = Number(cell.dataset.c);
-        setWhere(`Z. ${r + 1}, Sp. ${c + 1}: ${c === 0 ? EVENTS[r] : `„${ACTIONS[c - 1]}“`}`);
-      } else setWhere(ae && wrapRef.current?.contains(ae) ? `Button „${ae.textContent}“` : 'außerhalb');
     },
     [mode, pos],
   );
@@ -322,15 +326,11 @@ export function TableOrGridPlayground() {
   };
 
   return (
-    <div className="tg-mini">
-      <Playground
-        title="Tabelle oder Grid?"
-        task={
-          <p>
-            „Davor“ klicken, <kbd>Tab</kbd> bis „Danach“. Im Grid: Pfeiltasten, <kbd>Pos1</kbd>, <kbd>Ende</kbd>.
-          </p>
-        }
-        controls={
+    <MiniPlayground
+      title="Tabelle oder Grid?"
+      task="Wie oft drückst du Tab bis „Danach“?"
+      controls={
+        <div className="tg-mode">
           <Segmented<Mode>
             label="Umsetzung"
             value={mode}
@@ -345,82 +345,78 @@ export function TableOrGridPlayground() {
               counting.current = false;
             }}
           />
-        }
-        preview={
-          <div ref={wrapRef} className="tg-stage" onKeyDown={onWrapKey}>
-            <button type="button" className="tg-edge" data-edge="start">
-              Davor
-            </button>
-            <table
-              ref={tableRef}
-              className="tg-table tg-events"
-              role={grid ? 'grid' : undefined}
-              aria-labelledby={capId}
-              onKeyDown={onGridKey}
-            >
-              <caption id={capId}>Termine</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Termin</th>
-                  <th scope="col" colSpan={3}>
-                    Antwort
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {EVENTS.map((ev, r) => (
-                  <tr key={ev}>
-                    <th
-                      scope="row"
+        </div>
+      }
+      result={grid ? 'Ein Tab-Stopp. Pfeile, Pos1 und Ende bewegen den Fokus bis zum Rand.' : 'Jeder Button ist ein Tab-Stopp. Bei 100 Zeilen wird das mühsam.'}
+      onReset={reset}
+    >
+      <div ref={wrapRef} className="tg-stage" onKeyDown={onWrapKey}>
+        <button type="button" className="tg-edge" data-edge="start">
+          Davor
+        </button>
+        <table
+          ref={tableRef}
+          className="tg-table tg-events"
+          role={grid ? 'grid' : undefined}
+          aria-labelledby={capId}
+          onKeyDown={onGridKey}
+        >
+          <caption id={capId} className="sr-only">
+            Termine
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Termin</th>
+              <th scope="col" colSpan={3}>
+                Antwort
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {EVENTS.map((ev, r) => (
+              <tr key={ev}>
+                <th
+                  scope="row"
+                  data-r={r}
+                  data-c={0}
+                  tabIndex={grid ? (pos.r === r && pos.c === 0 ? 0 : -1) : undefined}
+                  onFocus={() => grid && setPos({ r, c: 0 })}
+                >
+                  {ev}
+                  {answers[ev] && <span className="tg-answer"> ({answers[ev]})</span>}
+                </th>
+                {ACTIONS.map((a, i) => (
+                  <td key={a}>
+                    <button
+                      type="button"
+                      className="tg-cell-btn"
                       data-r={r}
-                      data-c={0}
-                      tabIndex={grid ? (pos.r === r && pos.c === 0 ? 0 : -1) : undefined}
-                      onFocus={() => grid && setPos({ r, c: 0 })}
+                      data-c={i + 1}
+                      tabIndex={grid ? (pos.r === r && pos.c === i + 1 ? 0 : -1) : undefined}
+                      onFocus={() => grid && setPos({ r, c: i + 1 })}
+                      onClick={() => answer(r, a)}
                     >
-                      {ev}
-                      {answers[ev] && <span className="tg-answer"> ({answers[ev]})</span>}
-                    </th>
-                    {ACTIONS.map((a, i) => (
-                      <td key={a}>
-                        <button
-                          type="button"
-                          className="tg-cell-btn"
-                          data-r={r}
-                          data-c={i + 1}
-                          tabIndex={grid ? (pos.r === r && pos.c === i + 1 ? 0 : -1) : undefined}
-                          onFocus={() => grid && setPos({ r, c: i + 1 })}
-                          onClick={() => answer(r, a)}
-                        >
-                          {a}
-                          <span className="sr-only">, {ev}</span>
-                        </button>
-                      </td>
-                    ))}
-                  </tr>
+                      {a}
+                      <span className="sr-only">, {ev}</span>
+                    </button>
+                  </td>
                 ))}
-              </tbody>
-            </table>
-            <button type="button" className="tg-edge" data-edge="end" onFocus={onEnd}>
-              Danach
-            </button>
-          </div>
-        }
-        computed={[
-          { label: 'Tab-Stopps · Tabs gezählt', value: `${stops} · ${tabs === null ? '–' : `${tabs} ×`}` },
-          { label: 'Fokus', value: where },
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <button type="button" className="tg-edge" data-edge="end" onFocus={onEnd}>
+          Danach
+        </button>
+      </div>
+      <DemoKeys key={mode} stageRef={wrapRef} keys={grid ? GRID_KEYS : TABLE_KEYS} />
+      <Facts
+        items={[
+          { label: 'Tab-Stopps in der Tabelle', value: stops },
+          { label: 'Von „Davor“ aus gezählt', value: tabs === null ? '–' : `${tabs} × Tab` },
         ]}
-        result={
-          grid ? (
-            <p>
-              Ein Tab-Stopp. Pfeile innen, am Rand kein Umbruch.
-            </p>
-          ) : (
-            <p>Jeder Button ein Tab-Stopp. Bei 100 Zeilen mühsam.</p>
-          )
-        }
-        onReset={reset}
       />
-    </div>
+    </MiniPlayground>
   );
 }
 
@@ -530,6 +526,7 @@ export function ResponsiveTablePlayground() {
             )}
           </div>
         }
+        aside={scroll && <DemoKeys stageRef={boxRef} keys={['Tab', '←', '→']} report />}
         computed={[
           { label: 'display der table', value: display },
           { label: 'role-Attribute', value: roles },

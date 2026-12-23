@@ -43,7 +43,7 @@ const QUESTIONS: { value: Question; label: string; doc: Doc }[] = [
       name: 'ARIA in HTML',
       kind: 'normativ',
       status: 'W3C Recommendation',
-      reader: 'Entwickler und Prüftools (Validatoren)',
+      reader: 'Entwickler und Prüftools',
       reason: (
         <>
           Eine Tabelle pro Element: erlaubte Rollen und <code>aria-*</code>-Attribute. Für <code>&lt;a href&gt;</code> sind z.B.{' '}
@@ -180,7 +180,7 @@ export function DocFinderPlayground() {
     <Mini>
       <Playground
         title="Welches Dokument hilft mir?"
-        task={<p>Wähl eine Frage. Du siehst, wo die Antwort steht und wie verbindlich sie ist.</p>}
+        task={<p>Wähl eine Frage. Wo steht die Antwort?</p>}
         onReset={() => setQ('a-role')}
         previewLabel="Antwort"
         controls={
