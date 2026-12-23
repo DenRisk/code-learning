@@ -1,27 +1,21 @@
 'use client';
 
-import Link from 'next/link';
-import { Fragment, useId, useRef, useState, type ReactNode } from 'react';
-import { CodeView } from '@/components/playground/CodeView';
-import { Icon } from '@/components/react/Icon';
-import '../../../../styles/demos/performance-abschlusstest.css';
+import { FinalTest, TextMeasure, rich, type FinalArea, type FinalKind } from '@/components/react/FinalTest';
 
 /*
  * Abschließender Wissenstest Performance (Lektion performance/performance-abschlusstest).
+ * Hier stehen nur die Fragen, die Bedienung liefert components/react/FinalTest.tsx.
  * Keine Punkte außer „x von y“, kein Timer, nichts wird gespeichert.
  * Zwei Fragen messen nach dem Prüfen im Browser nach. Dafür läuft nur fester Code aus dieser Datei.
  * Eingaben der Besucher werden nie ausgeführt.
  */
 
-type Kind = 'Einfachauswahl' | 'Mehrfachauswahl' | 'Richtig oder falsch' | 'Vorhersage' | 'Fehlersuche';
-
 interface Question {
   id: string;
   lesson: string;
-  kind: Kind;
+  kind: FinalKind;
   q: string;
   code?: string;
-  codeLang?: 'html' | 'text';
   options: string[];
   answer: number[];
   explain: string;
@@ -69,6 +63,39 @@ const LESSONS: Record<string, string> = {
   'performance/performance-antipatterns': 'Antipatterns und Mythen',
   'performance/performance-audit': 'Eine Seite prüfen und verbessern, auch auf schwachen Geräten',
   'performance/performance-interviewfragen': 'Typische Performance-Interviewfragen',
+};
+
+/** Kurze Namen für die Auswertung, dieselben wie in der Tabelle der Lektion */
+const SHORT: Record<string, string> = {
+  'performance/performance-arten': 'Performance-Arten',
+  'performance/core-web-vitals': 'Core Web Vitals',
+  'performance/metriken-lab-feld': 'FCP, TTFB, TBT',
+  'performance/devtools-performance': 'Performance-Panel',
+  'performance/performance-apis': 'Timing-APIs',
+  'performance/request-weg': 'Request-Weg',
+  'performance/waterfalls-prioritaeten': 'Waterfalls',
+  'performance/http-caching': 'HTTP-Caching',
+  'performance/cache-busting': 'Cache Busting',
+  'performance/service-worker-cache': 'Service Worker',
+  'performance/bildformate': 'Bildformate',
+  'performance/lcp-bild-layout-shifts': 'LCP-Bild und Layout Shifts',
+  'performance/schrift-performance': 'Schriften',
+  'performance/hauptthread-long-tasks': 'Long Tasks',
+  'performance/inp-verbessern': 'INP verbessern',
+  'performance/events-effizient': 'Debounce und Throttle',
+  'performance/speicher-memory-leaks': 'Memory Leaks',
+  'performance/third-party-skripte': 'Drittanbieter',
+  'performance/bundle-groesse': 'Bundle-Größe',
+  'performance/code-splitting': 'Code Splitting',
+  'performance/csr-ssr-ssg': 'CSR, SSR, SSG',
+  'performance/hydration-streaming': 'Hydration',
+  'performance/navigation-bfcache': 'bfcache',
+  'performance/requests-planen': 'Requests planen',
+  'performance/grosse-datenmengen': 'Große Datenmengen',
+  'performance/gefuehlte-performance': 'Gefühlte Performance',
+  'performance/performance-antipatterns': 'Antipatterns',
+  'performance/performance-audit': 'Audit',
+  'performance/performance-interviewfragen': 'Interviewfragen',
 };
 
 const TRUE_FALSE = ['Richtig', 'Falsch'];
@@ -130,7 +157,6 @@ const AREAS: Area[] = [
         code: `Task 1:  50 ms
 Task 2:  90 ms
 Task 3: 260 ms`,
-        codeLang: 'text',
         options: ['250 ms', '400 ms', '300 ms', '210 ms'],
         answer: [0],
         explain:
@@ -163,7 +189,6 @@ Task 3: 260 ms`,
         q: 'Die Seite hatte schon drei Layout Shifts. Was gibt dieser Code aus?',
         code: `const shifts = performance.getEntriesByType('layout-shift');
 console.log(shifts.length);`,
-        codeLang: 'text',
         options: ['0', '3', '`undefined`', 'Einen `TypeError`'],
         answer: [0],
         explain:
@@ -218,7 +243,6 @@ console.log(shifts.length);`,
         q: 'Die Antwort liegt im Browser-Cache. Auf dem Server hat sich die Datei nicht geändert. Was passiert beim nächsten Aufruf?',
         code: `Cache-Control: no-cache
 ETag: "v42"`,
-        codeLang: 'text',
         options: [
           'Der Browser fragt mit `If-None-Match: "v42"` nach. Der Server antwortet `304 Not Modified` ohne Body.',
           'Der Browser nutzt die Antwort ohne jede Anfrage.',
@@ -238,7 +262,6 @@ ETag: "v42"`,
   Cache-Control: max-age=31536000, immutable
 /assets/app.3f2a9c.js
   Cache-Control: no-cache`,
-        codeLang: 'text',
         options: [
           'Die Regeln sind vertauscht. Das HTML ohne Hash braucht `no-cache`, die Datei mit Hash im Namen `max-age=31536000, immutable`.',
           'Nichts. HTML ändert sich selten, darum darf es ein Jahr gelten.',
@@ -303,7 +326,6 @@ ETag: "v42"`,
         code: `<img src="/hero.avif" alt="Neue Kollektion"
      loading="lazy" fetchpriority="high"
      width="1200" height="600">`,
-        codeLang: 'html',
         options: [
           '`loading="lazy"`. Der Browser wartet mit dem Laden, bis das Layout zeigt, dass das Bild im Viewport liegt.',
           '`fetchpriority="high"`. Es macht das Bild langsamer, weil alle anderen Dateien warten müssen.',
@@ -324,7 +346,6 @@ ETag: "v42"`,
 <style>
   img { width: 100%; height: auto; }
 </style>`,
-        codeLang: 'html',
         options: ['400 × 300 px', '400 × 0 px, bis das Bild da ist', '800 × 600 px', '400 × 600 px'],
         answer: [0],
         explain:
@@ -427,23 +448,22 @@ ETag: "v42"`,
         id: 'interval-leak',
         lesson: 'performance/speicher-memory-leaks',
         kind: 'Fehlersuche',
-        q: 'Nach jedem Routenwechsel wächst der Speicher, und im Network-Panel tauchen immer mehr Requests auf. Wo steckt der Fehler?',
+        q: 'Nach jedem Routenwechsel wächst der Speicher, und es laufen immer mehr Requests. Warum?',
         code: `@Component({ selector: 'app-ticker', template: '…' })
 export class TickerComponent implements OnInit {
   ngOnInit() {
     setInterval(() => this.refresh(), 1000);
   }
 }`,
-        codeLang: 'text',
         options: [
-          'Das Intervall läuft nach dem Zerstören der Komponente weiter und hält sie fest. Die ID merken und beim Zerstören `clearInterval` aufrufen, z.B. mit `DestroyRef.onDestroy`.',
+          'Das Intervall läuft weiter, wenn die Komponente weg ist, und hält sie fest. `clearInterval` fehlt.',
           '`setInterval` darf in Angular nur im Konstruktor stehen.',
-          'Der Garbage Collector räumt die Komponente auf, sobald die Route wechselt. Der Fehler liegt woanders.',
-          '`ngOnInit` läuft bei jedem Change-Detection-Durchlauf neu.',
+          'Der Garbage Collector räumt die Komponente zu langsam auf.',
+          '`ngOnInit` läuft bei jeder Change Detection neu.',
         ],
         answer: [0],
         explain:
-          'Ein laufender Timer ist erreichbar, und sein Callback zeigt auf die Komponente. Also bleibt sie im Speicher, auch wenn sie längst nicht mehr angezeigt wird. Jede Anmeldung braucht ein Gegenstück: Timer, Listener, Abos und Observer beim Aushängen beenden.',
+          'Ein laufender Timer ist erreichbar, und sein Callback zeigt auf die Komponente. Also bleibt sie im Speicher, auch wenn sie längst nicht mehr angezeigt wird. Jede Anmeldung braucht ein Gegenstück: Timer, Listener, Abos und Observer beim Aushängen beenden, in Angular z.B. mit `DestroyRef.onDestroy`.',
       },
       {
         id: 'fassade',
@@ -488,16 +508,14 @@ export class TickerComponent implements OnInit {
         q: 'Nach dem Build fehlen in deiner UI-Bibliothek die Styles. Warum?',
         code: `// package.json
 { "name": "ui-kit", "sideEffects": false }
-
 // button.js
 import './button.css';
 export function Button() { /* … */ }`,
-        codeLang: 'text',
         options: [
           '`"sideEffects": false` erlaubt dem Bundler, den CSS-Import wegzulassen. Richtig wäre z.B. `"sideEffects": ["*.css"]`.',
           'CSS-Dateien dürfen in JavaScript nie importiert werden.',
-          '`sideEffects` gilt nur für CommonJS, der Fehler liegt woanders.',
-          'Der Bundler entfernt CSS immer, wenn keine Klasse daraus im JavaScript vorkommt.',
+          '`sideEffects` gilt nur für CommonJS.',
+          'Der Bundler entfernt CSS-Importe immer.',
         ],
         answer: [0],
         explain:
@@ -512,7 +530,6 @@ export function Button() { /* … */ }`,
   const { openEditor } = await import('./editor.js');
   openEditor();
 });`,
-        codeLang: 'text',
         options: [
           'Einmal, beim ersten Klick. Danach kommt das Modul aus dem Speicher.',
           'Dreimal, bei jedem Klick einmal.',
@@ -592,7 +609,6 @@ export function Button() { /* … */ }`,
         code: `export function Stand() {
   return <p>Stand: {new Date().toLocaleTimeString()}</p>;
 }`,
-        codeLang: 'text',
         options: [
           'Server und Browser rendern verschiedene Uhrzeiten. Der erste Render im Browser passt nicht zum Server-HTML.',
           '`<p>` darf in React keine geschweiften Klammern enthalten.',
@@ -611,7 +627,6 @@ export function Button() { /* … */ }`,
         code: `window.addEventListener('pageshow', (event) => {
   if (event.persisted) refreshCart();
 });`,
-        codeLang: 'text',
         options: [
           'Wenn die Seite per Zurück oder Vor aus dem bfcache zurückkommt',
           'Bei jedem normalen Laden der Seite',
@@ -653,7 +668,6 @@ const newsP = getJson('/api/news');
 const user = await userP;
 const orders = await getJson('/api/orders?u=' + user.id);
 const news = await newsP;`,
-        codeLang: 'text',
         options: ['etwa 600 ms', 'etwa 1100 ms', 'etwa 800 ms', 'etwa 500 ms'],
         answer: [0],
         explain:
@@ -814,238 +828,22 @@ for (const area of AREAS) {
   });
 }
 
-const ALL = AREAS.flatMap((a) => a.questions);
-const sameSet = (a: number[], b: number[]) => a.length === b.length && a.every((x) => b.includes(x));
-const href = (lesson: string) => `/${lesson}/`;
-
-/** Mini-Markdown: `code` und *kursiv*. Nur für die festen Texte in dieser Datei. */
-function rich(text: string): ReactNode {
-  return text.split(/(`[^`]+`|\*[^*]+\*)/).map((part, i) => {
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 1) return <code key={i}>{part.slice(1, -1)}</code>;
-    if (part.startsWith('*') && part.endsWith('*') && part.length > 1) return <em key={i}>{part.slice(1, -1)}</em>;
-    return <Fragment key={i}>{part}</Fragment>;
-  });
-}
+const TEST: FinalArea[] = AREAS.map((a) => ({
+  id: a.id,
+  title: a.title,
+  questions: a.questions.map((q) => ({
+    id: q.id,
+    kind: q.kind,
+    q: rich(q.q),
+    code: q.code ? [q.code] : undefined,
+    options: q.options.map((o) => rich(o)),
+    answer: q.answer,
+    explain: <p>{rich(q.explain)}</p>,
+    lessons: [{ href: `/${q.lesson}/`, title: LESSONS[q.lesson], short: SHORT[q.lesson] }],
+    measure: q.measure && <TextMeasure run={q.measure} label={q.measureLabel} />,
+  })),
+}));
 
 export default function PerformanceFinalTest() {
-  const baseId = useId();
-  const [picked, setPicked] = useState<Record<string, number[]>>({});
-  const [checked, setChecked] = useState<Record<string, boolean>>({});
-  const [measured, setMeasured] = useState<Record<string, string>>({});
-  const feedbackRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const summaryRef = useRef<HTMLHeadingElement>(null);
-  const topRef = useRef<HTMLParagraphElement>(null);
-
-  const isRight = (q: Question) => sameSet(picked[q.id] ?? [], q.answer);
-
-  const runMeasure = (q: Question): [string, string] | null => {
-    if (!q.measure) return null;
-    try {
-      return [q.id, q.measure()];
-    } catch (err) {
-      return [q.id, `Messung nicht möglich: ${err instanceof Error ? err.message : String(err)}`];
-    }
-  };
-
-  const check = (ids: string[], focus: 'feedback' | 'summary') => {
-    if (ids.length === 0) return;
-    setChecked((c) => ({ ...c, ...Object.fromEntries(ids.map((id) => [id, true])) }));
-    const results = ids.map((id) => runMeasure(ALL.find((q) => q.id === id)!)).filter((r): r is [string, string] => r !== null);
-    if (results.length) setMeasured((m) => ({ ...m, ...Object.fromEntries(results) }));
-    // Fokus erst nach dem Rendern verschieben, der Prüfen-Button verschwindet
-    window.setTimeout(() => {
-      if (focus === 'feedback') feedbackRefs.current[ids[0]]?.focus();
-      else summaryRef.current?.focus();
-    }, 0);
-  };
-
-  const choose = (q: Question, oi: number) => {
-    const multiple = q.answer.length > 1;
-    setPicked((p) => {
-      const sel = p[q.id] ?? [];
-      const next = !multiple ? [oi] : sel.includes(oi) ? sel.filter((x) => x !== oi) : [...sel, oi];
-      return { ...p, [q.id]: next };
-    });
-  };
-
-  const reset = () => {
-    setPicked({});
-    setChecked({});
-    setMeasured({});
-    window.setTimeout(() => topRef.current?.focus(), 0);
-  };
-
-  const checkedCount = ALL.filter((q) => checked[q.id]).length;
-  const rightCount = ALL.filter((q) => checked[q.id] && isRight(q)).length;
-  const pendingIds = ALL.filter((q) => !checked[q.id] && (picked[q.id]?.length ?? 0) > 0).map((q) => q.id);
-
-  let number = 0;
-
-  return (
-    <div className="quiz pat">
-      <p ref={topRef} tabIndex={-1} className="pat-intro">
-        {ALL.length} Fragen in {AREAS.length} Bereichen. Prüf jede Antwort einzeln oder am Ende alle zusammen. Nichts wird gespeichert.
-      </p>
-      <nav aria-label="Bereiche des Tests" className="pat-nav">
-        <ul>
-          {AREAS.map((a) => (
-            <li key={a.id}>
-              <a href={`#pat-${a.id}`}>
-                {a.title} <span className="pat-nav-count">({a.questions.length})</span>
-              </a>
-            </li>
-          ))}
-          <li>
-            <a href="#pat-auswertung">Auswertung</a>
-          </li>
-        </ul>
-      </nav>
-
-      {AREAS.map((area) => {
-        const start = number + 1;
-        return (
-          <section key={area.id} className="pat-area" aria-labelledby={`pat-${area.id}`}>
-            <h3 id={`pat-${area.id}`} className="pat-area-title">
-              {area.title}
-            </h3>
-            <ol className="pat-list" start={start}>
-              {area.questions.map((q) => {
-                number += 1;
-                const n = number;
-                const name = `${baseId}-${q.id}`;
-                const multiple = q.answer.length > 1;
-                const isChecked = Boolean(checked[q.id]);
-                const sel = picked[q.id] ?? [];
-                const right = isRight(q);
-                return (
-                  <li key={q.id} className="card pat-q">
-                    <fieldset>
-                      <legend className="pat-legend">
-                        <span className="quiz-kind">{q.kind}</span>
-                        <span className="pat-num">{n}.</span> <span className="quiz-q">{rich(q.q)}</span>
-                        {multiple && <span className="pat-multi">Mehrere Antworten können richtig sein.</span>}
-                      </legend>
-                      {q.code && (
-                        <div className="pat-code">
-                          <CodeView code={q.code} lang={q.codeLang ?? 'text'} label={`Code zu Frage ${n}`} />
-                        </div>
-                      )}
-                      <div className="pat-options">
-                        {q.options.map((opt, oi) => {
-                          const id = `${name}-o${oi}`;
-                          const isPicked = sel.includes(oi);
-                          const isAnswer = q.answer.includes(oi);
-                          const state = !isChecked ? '' : isAnswer ? 'right' : isPicked ? 'wrong' : '';
-                          return (
-                            <label key={oi} htmlFor={id} className="quiz-option" data-state={state || undefined}>
-                              <input
-                                id={id}
-                                type={multiple ? 'checkbox' : 'radio'}
-                                name={name}
-                                checked={isPicked}
-                                disabled={isChecked}
-                                onChange={() => choose(q, oi)}
-                              />
-                              <span className="quiz-opt flex-1">{rich(opt)}</span>
-                              {state === 'right' && (
-                                <span className="verdict verdict-good">
-                                  <Icon name="check" size={16} strokeWidth={2.5} /> {isPicked ? 'Richtig' : 'Wäre richtig'}
-                                </span>
-                              )}
-                              {state === 'wrong' && (
-                                <span className="verdict verdict-bad">
-                                  <Icon name="cross" size={16} strokeWidth={2.5} /> Deine Wahl
-                                </span>
-                              )}
-                            </label>
-                          );
-                        })}
-                      </div>
-                      {!isChecked ? (
-                        <div className="pat-actions">
-                          <button type="button" className="btn btn-ghost" disabled={sel.length === 0} onClick={() => check([q.id], 'feedback')}>
-                            Antwort prüfen
-                          </button>
-                        </div>
-                      ) : (
-                        <div
-                          ref={(el) => {
-                            feedbackRefs.current[q.id] = el;
-                          }}
-                          tabIndex={-1}
-                          className={`quiz-feedback pat-feedback ${right ? 'is-right' : 'is-wrong'}`}
-                        >
-                          <p>
-                            <strong>{right ? 'Richtig.' : 'Nicht ganz.'}</strong> {rich(q.explain)}
-                          </p>
-                          {measured[q.id] && (
-                            <div className="pat-measure">
-                              <p className="pat-measure-label">Nachgeprüft ({q.measureLabel ?? 'in deinem Browser gemessen'}):</p>
-                              <pre>{measured[q.id]}</pre>
-                            </div>
-                          )}
-                          <p className="pat-lesson">
-                            Lektion: <Link href={href(q.lesson)}>{LESSONS[q.lesson]}</Link>
-                          </p>
-                        </div>
-                      )}
-                    </fieldset>
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-        );
-      })}
-
-      <section className="card pat-summary" aria-labelledby="pat-auswertung">
-        <h3 id="pat-auswertung" ref={summaryRef} tabIndex={-1} className="pat-area-title">
-          Auswertung
-        </h3>
-        <p aria-live="polite" className="pat-total">
-          {checkedCount === 0
-            ? 'Noch keine Antwort geprüft.'
-            : `${rightCount} von ${checkedCount} geprüften Fragen richtig. ${ALL.length - checkedCount} von ${ALL.length} noch offen.`}
-        </p>
-        <div className="pat-summary-actions">
-          <button type="button" className="btn btn-ghost" disabled={pendingIds.length === 0} onClick={() => check(pendingIds, 'summary')}>
-            Alle beantworteten Fragen prüfen{pendingIds.length > 0 ? ` (${pendingIds.length})` : ''}
-          </button>
-          {checkedCount > 0 && (
-            <button type="button" className="btn btn-ghost" onClick={reset}>
-              <Icon name="reset" size={16} /> Test zurücksetzen
-            </button>
-          )}
-        </div>
-        <ul className="pat-area-results">
-          {AREAS.map((area) => {
-            const done = area.questions.filter((q) => checked[q.id]);
-            const ok = done.filter(isRight).length;
-            const repeat = [...new Set(done.filter((q) => !isRight(q)).map((q) => q.lesson))];
-            return (
-              <li key={area.id} className="pat-area-result">
-                <p className="pat-area-name">
-                  <strong>{area.title}</strong>{' '}
-                  <span className="pat-area-score">{done.length === 0 ? 'noch nicht geprüft' : `${ok} von ${done.length} richtig`}</span>
-                </p>
-                {repeat.length > 0 && (
-                  <>
-                    <p className="pat-repeat-label">Wiederholen lohnt sich:</p>
-                    <ul className="pat-repeat">
-                      {repeat.map((l) => (
-                        <li key={l}>
-                          <Link href={href(l)}>{LESSONS[l]}</Link>
-                        </li>
-                      ))}
-                    </ul>
-                  </>
-                )}
-                {done.length > 0 && repeat.length === 0 && <p className="pat-repeat-label">Alle geprüften Fragen richtig.</p>}
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-    </div>
-  );
+  return <FinalTest name="Performance" areas={TEST} />;
 }

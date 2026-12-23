@@ -85,7 +85,7 @@ Fertig in voller Struktur (Text, Grafik, Codebeispiele, Interviewfragen, Übunge
 | `css/css-debugging` | 7 kaputte Layouts mit 5 Diagnose-Werkzeugen (Boxen, Computed-Werte, Vorfahren mit Stacking Context/Scroll-Container/Containing Block, überbreite Elemente, Trefferprüfung), Korrektur wählen und neu messen; ca. 150 Fälle |
 | `css/css-architektur-begruenden` | Antwortschema und 4 Szenarien; „Wie robust ist deine Architektur?“: Layers, Scoping, Tokens, Legacy-Position an einer Mini-App, Änderungswünsche (Theme, Fremd-CSS, Überschreiben) gemessen; 91 Fälle |
 | `html/html-abschlusstest` | 55 Fragen in 8 Bereichen über 40 HTML-Lektionen, eine Frage pro Seite (seit 23.12.2026, wie beim Angular-Test); 23 mit „Nachgeprüft“-Ausgabe aus festen Snippets (DOMParser, kurz eingehängte Elemente); Auswertung je Bereich mit Wiederholungs-Links, nichts gespeichert; ca. 60 Fälle |
-| `css/css-abschlusstest` | 44 neue Fragen in 11 Bereichen über alle 45 damaligen CSS-Lektionen; 39 mit „Im Browser nachmessen“ (Sandbox-iframe ohne Skripte); Auswertung je Bereich; 59 Fälle |
+| `css/css-abschlusstest` | 44 neue Fragen in 11 Bereichen über alle 45 damaligen CSS-Lektionen; 39 mit Ansicht „Messung“ (Sandbox-iframe ohne Skripte); eine Frage pro Seite; Auswertung je Bereich; 59 Fälle |
 | `css/flex-wrap` | Zeilen-Messer: eigener Zeilenumbruch und Flex-Auflösung pro Zeile, Zeilenhöhen und align-content gegen Messung, Effekt der letzten Zeile, `wrap balance` (experimentell); 101 Fälle |
 | `css/flexbox-aufgaben` | 10 Praxisaufgaben; „Löse die Aufgabe“: eigenes CSS nur in LivePreview (ohne `</style`, `url(`, `@import`, Backslashes), Zielbedingungen gemessen; 114 Fälle |
 | `css/grid-linien-bereiche` | grid-template-areas-Editor: eigener Parser nach Spezifikation gegen Urteil des Browsers (CSSOM), Linien und Namen aus gemessenen Spuren, Auflösung von grid-area vorhergesagt und gemessen; ca. 60 Fälle |
@@ -154,7 +154,7 @@ Geplante Runden (je sechs Lektionen; seit 23.12.2026 sind HTML und CSS komplett)
 18. Rendering und HTML-Inhalte: ✓ `css/containment`, ✓ `css/critical-css-devtools` (vorgezogen), ✓ `html/ueberschriften`, `html/listen`, `html/bilder`, `html/picture-formate`
 19. ✓ erledigt: HTML Medien und native Elemente: `html/audio-video`, `html/svg`, `html/details-summary`, `html/popover`, `html/progress-meter`, `html/template-slot`
 20. ✓ erledigt: HTML Rest (5): `html/contenteditable`, `html/title-meta-viewport`, `html/canonical-open-graph`, `html/strukturierte-daten`, `html/valides-html`
-Runden 18–20 (HTML, 23.12.2026): 15 Lektionen mit 1.770–2.190 Wörtern, je 10–12 Karteikarten, 1–2 Demos und 2 Grafiken, ohne `<Stufe>` wie die übrigen HTML-Lektionen. Browserverhalten in Chromium 153 geprüft, Karten und Quizantworten je Runde von einem zweiten Agenten gegen die Lektion gelesen. `html/html-abschlusstest` hat 15 Fragen dazubekommen (jetzt 55, eine je neuer Lektion) und zeigt jetzt eine Frage pro Seite. Nach dem Prüfen lässt sich zwischen Aufgabe, Erklärung und Messung umschalten. Der CSS-Abschlusstest deckt weiter nur die Lektionen ab, die es bei seiner Erstellung gab.
+Runden 18–20 (HTML, 23.12.2026): 15 Lektionen mit 1.770–2.190 Wörtern, je 10–12 Karteikarten, 1–2 Demos und 2 Grafiken, ohne `<Stufe>` wie die übrigen HTML-Lektionen. Browserverhalten in Chromium 153 geprüft, Karten und Quizantworten je Runde von einem zweiten Agenten gegen die Lektion gelesen. `html/html-abschlusstest` hat 15 Fragen dazubekommen (jetzt 55, eine je neuer Lektion) und zeigt jetzt eine Frage pro Seite. Nach dem Prüfen lässt sich zwischen Aufgabe, Erklärung und Messung umschalten. Die Tests zu CSS und Performance laufen seit 23.12.2026 genauso, die Bedienung liegt für alle drei in `components/react/FinalTest.tsx`. Der CSS-Abschlusstest deckt weiter nur die Lektionen ab, die es bei seiner Erstellung gab.
 
 - **W3C-Validator offline (Stand 23.12.2026):** `validator.w3.org` ist nach einem Einbruch über den Nu Html Checker abgeschaltet. `html/valides-html` hat dazu einen datierten Hinweis: entfernen, sobald der Dienst zurück ist. `html/content-modelle` und `html/html-best-practices` verweisen ebenfalls auf den Dienst.
 - `accessibility/slider-datum`: `progress` und `meter` zeigten wegen des Basis-Stylesheets graue Balken ohne Animation, behoben mit `all: revert`.
@@ -336,7 +336,7 @@ Kursplan: `src/data/curriculum/performance.ts` (8 Gruppen, 32 Lektionen). **Komp
 | `performance/performance-antipatterns` | Mythos oder Fakt?, Finde das Antipattern |
 | `performance/performance-audit` | Audit-Fahrplan nach Symptom, CPU-Verlangsamung (Modell), Vorher/Nachher-Beispiel |
 | `performance/performance-interviewfragen` | Wo anfangen? (Symptom → Schritte) |
-| `performance/performance-abschlusstest` | 42 Fragen aus allen 8 Bereichen, Auswertung pro Bereich |
+| `performance/performance-abschlusstest` | 42 Fragen aus allen 8 Bereichen, eine Frage pro Seite, Auswertung pro Bereich |
 
 Hinweise: Der Browser-Pane läuft oft versteckt
 

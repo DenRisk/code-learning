@@ -1,9 +1,7 @@
 'use client';
 
-import Link from 'next/link';
-import { useId, useState, type ReactNode } from 'react';
-import { CodeView } from '@/components/playground/CodeView';
-import { Icon } from '@/components/react/Icon';
+import { useState, type ReactNode } from 'react';
+import { FinalTest, type FinalArea, type FinalKind } from '@/components/react/FinalTest';
 import { cssGroups } from '@/data/curriculum/css';
 import '../../../../styles/demos/css-abschlusstest.css';
 
@@ -11,17 +9,16 @@ import '../../../../styles/demos/css-abschlusstest.css';
  * Lektion „Abschließender Wissenstest“ (css/css-abschlusstest).
  *
  * 44 Fragen über alle CSS-Lektionen, gruppiert nach den Kategorien des Kursplans.
+ * Hier stehen Fragen und Messung, die Bedienung liefert components/react/FinalTest.tsx.
  * Keine Punkte außer einem schlichten „x von y“, kein Timer, nichts wird gespeichert.
  *
- * Fragen mit messbarer Antwort haben eine Messung: Nach dem Prüfen rendert ein iframe den festen Code der Frage
+ * Fragen mit messbarer Antwort haben eine Messung: In der Ansicht „Messung“ rendert ein iframe den festen Code der Frage
  * (sandbox="allow-same-origin" ohne allow-scripts) und die Seite liest das Ergebnis mit getComputedStyle,
  * getBoundingClientRect, matchMedia, scrollTop oder getAnimations aus. Der Code steht fest in dieser Datei,
  * Eingaben der Besucherin werden nie ausgeführt oder eingefügt.
  */
 
 /* ------------------------------------------------------------------ Typen */
-
-type Kind = 'Einfachauswahl' | 'Mehrfachauswahl' | 'Richtig oder falsch' | 'Vorhersage' | 'Fehlersuche';
 
 interface CodeBlock {
   lang: 'css' | 'html' | 'text';
@@ -48,10 +45,12 @@ interface Measure {
 interface Question {
   id: string;
   area: string;
-  kind: Kind;
+  kind: FinalKind;
   q: ReactNode;
   code?: CodeBlock[];
   options: ReactNode[];
+  /** Kurze Antworten zweispaltig */
+  columns?: boolean;
   answer: number[];
   why: ReactNode;
   /** Slugs der Lektionen, die die Frage prüft */
@@ -65,7 +64,6 @@ const C = ({ children }: { children: ReactNode }) => <code>{children}</code>;
 
 const outline = cssGroups.flatMap((g) => g.outline ?? []);
 const lessonTitle = (slug: string) => outline.find((l) => l.slug === slug)?.title ?? slug;
-const lessonHref = (slug: string) => `/css/${slug}/`;
 
 // Knoten aus dem iframe: kein instanceof, getComputedStyle des iframe-Fensters (siehe docs/FORTSCHRITT.md)
 const $ = (doc: Document, sel: string) => doc.querySelector(sel)!;
@@ -118,8 +116,7 @@ const Q3_HTML = `<div class="a">A</div>
 const Q4_CSS = `.row { width: 200px; }
 .item {
   display: inline-block;
-  width: 100px;
-  height: 40px;
+  width: 100px; height: 40px;
 }`;
 const Q4_HTML = `<div class="row">
   <span class="item">1</span>
@@ -244,18 +241,13 @@ const Q17_HTML = `<div class="stage">
 </div>`;
 
 const Q18_CSS = `.scroller {
-  height: 150px;
-  overflow: auto;
+  height: 150px; overflow: auto;
 }
-.head {
-  position: sticky;
-  top: 0;
-  margin: 0;
-}
+.head { position: sticky; top: 0; }
 .rest { height: 400px; }`;
 const Q18_HTML = `<div class="scroller">
   <div class="wrap">
-    <h3 class="head">Kopf</h3>
+    <div class="head">Kopf</div>
   </div>
   <div class="rest">Inhalt</div>
 </div>`;
@@ -266,25 +258,20 @@ const Q19_CSS = `.card {
   background: #fff3c4;
 }
 .deko {
-  position: absolute;
-  inset: 8px;
-  z-index: -1;
-  background: #c21366;
+  position: absolute; inset: 8px;
+  z-index: -1; background: #c21366;
 }`;
 const Q19_HTML = `<div class="card">
-  <div class="deko"></div>
-  Text
+  <div class="deko"></div> Text
 </div>`;
 
 const Q20_CSS = `.wrap { display: flow-root; }
 .float {
   float: left;
-  width: 80px;
-  height: 100px;
+  width: 80px; height: 100px;
 }
 .next {
-  clear: left;
-  margin-top: 20px;
+  clear: left; margin-top: 20px;
 }`;
 const Q20_HTML = `<div class="wrap">
   <div class="float"></div>
@@ -348,14 +335,12 @@ const Q25_HTML = `<div class="grid">
 </div>`;
 
 const Q26_CSS = `.grid {
-  display: grid;
-  width: 500px;
+  display: grid; width: 500px;
   grid-template-columns: fit-content(150px) 1fr;
 }
 .chip {
   display: inline-block;
-  width: 100px;
-  height: 20px;
+  width: 100px; height: 20px;
 }`;
 const Q26_HTML = `<div class="grid">
   <div><span class="chip"></span> <span class="chip"></span></div>
@@ -375,12 +360,10 @@ const Q27_HTML = `<div class="grid">
 </div>`;
 
 const Q28_CSS = `.a, .b { width: 340px; gap: 10px; }
-
-/* Variante A: Flexbox */
+/* A: Flexbox */
 .a { display: flex; flex-wrap: wrap; }
 .a > div { flex: 1 1 150px; }
-
-/* Variante B: Grid */
+/* B: Grid */
 .b {
   display: grid;
   grid-template-columns:
@@ -398,12 +381,10 @@ const Q29_QUERIES = ['(min-width: 768px)', '(max-width: 767px)', '(width < 768px
 const Q30_CSS = `.wrap {
   container-type: inline-size;
   box-sizing: border-box;
-  width: 400px;
-  padding: 20px;
+  width: 400px; padding: 20px;
 }
 .half {
-  width: 50cqi;
-  height: 20px;
+  width: 50cqi; height: 20px;
 }`;
 const Q30_HTML = `<div class="wrap">
   <div class="half"></div>
@@ -425,13 +406,11 @@ const Q31_HTML = `<button class="btn">Speichern</button>`;
 
 const Q32_CSS = `.panel {
   will-change: transform;
-  margin-top: 60px;
-  height: 100px;
+  margin-top: 60px; height: 100px;
 }
 .toast {
   position: fixed;
-  top: 0;
-  left: 0;
+  top: 0; left: 0;
 }`;
 const Q32_HTML = `<div class="panel">
   <div class="toast">Hinweis</div>
@@ -466,9 +445,7 @@ const Q36_HTML = `<div class="p-4">Inhalt</div>`;
 
 const Q37_CSS = `/* globales CSS */
 .sidebar { color: navy; }
-
-/* Komponenten-CSS, von Angular umgeschrieben
-   (so sieht die Ausgabe aus, vereinfacht) */
+/* Komponente, Ausgabe vereinfacht */
 .title[_ngcontent-ng-c1] { font-weight: 700; }`;
 const Q37_HTML = `<aside class="sidebar">
   <app-card _nghost-ng-c1>
@@ -1026,8 +1003,8 @@ const QUESTIONS: Question[] = [
     q: <>Ist die magentafarbene Fläche <C>.deko</C> zu sehen?</>,
     code: [css(Q19_CSS), html(Q19_HTML)],
     options: [
-      'Ja, hinter dem Text, aber über dem gelben Hintergrund der Karte.',
-      <>Nein. Sie liegt hinter dem Hintergrund der Karte, weil <C>.card</C> keinen Stacking Context bildet.</>,
+      'Ja, hinter dem Text, aber über dem Gelb der Karte.',
+      <>Nein. Sie liegt hinter dem Gelb, weil <C>.card</C> keinen Stacking Context bildet.</>,
       'Ja, über allem.',
     ],
     answer: [1],
@@ -1057,6 +1034,7 @@ const QUESTIONS: Question[] = [
     q: <>Wie weit liegt die Oberkante von <C>.next</C> unter der Oberkante von <C>.wrap</C>?</>,
     code: [css(Q20_CSS), html(Q20_HTML)],
     options: ['100px', '120px', '20px'],
+    columns: true,
     answer: [0],
     why: (
       <p>
@@ -1082,6 +1060,7 @@ const QUESTIONS: Question[] = [
     q: <>Wie weit liegt die Oberkante von <C>.end</C> unter der Oberkante von <C>.wrap</C>?</>,
     code: [css(Q21_CSS), html(Q21_HTML)],
     options: ['0px', '40px', '80px', '120px'],
+    columns: true,
     answer: [2],
     why: (
       <p>
@@ -1213,7 +1192,8 @@ const QUESTIONS: Question[] = [
     kind: 'Vorhersage',
     q: <>Wie breit ist die erste Spalte?</>,
     code: [css(Q26_CSS), html(Q26_HTML)],
-    options: ['100px', '150px', 'So breit wie beide Chips nebeneinander (gut 200px)', '250px'],
+    options: ['100px', '150px', 'gut 200px', '250px'],
+    columns: true,
     answer: [1],
     why: (
       <p>
@@ -1267,9 +1247,10 @@ const QUESTIONS: Question[] = [
     id: 'letzte-zeile-flex-grid',
     area: 'grid',
     kind: 'Vorhersage',
-    q: <>Wie breit ist jeweils die dritte Karte?</>,
+    q: <>Wie breit ist jeweils die dritte Karte in px?</>,
     code: [css(Q28_CSS), html(Q28_HTML)],
-    options: ['A 340px, B 165px', 'A 165px, B 165px', 'A 340px, B 340px', 'A 165px, B 340px'],
+    options: ['A 340, B 165', 'A 165, B 165', 'A 340, B 340', 'A 165, B 340'],
+    columns: true,
     answer: [0],
     why: (
       <p>
@@ -1761,7 +1742,7 @@ function MeasureFrame({ m, answer, label }: { m: Measure; answer: number[]; labe
             <p>
               <strong>Gemessen in deinem Browser:</strong> {res.text}
             </p>
-            {match === true && <p>Das passt zur Antwort oben.</p>}
+            {match === true && <p>Das passt zur richtigen Antwort.</p>}
             {match === false && (
               <p>
                 <strong>Abweichung:</strong> Dein Browser misst etwas anderes als die Erklärung. Die Erklärung beschreibt das
@@ -1781,204 +1762,76 @@ function MeasureFrame({ m, answer, label }: { m: Measure; answer: number[]; labe
 
 /* ------------------------------------------------------------------ Test */
 
-const AREAS = cssGroups
+/** Kurze Namen für die Auswertung, damit jeder Bereich in eine Zeile passt */
+const AREA_SHORT: Record<string, string> = {
+  'selektoren-kaskade': 'Selektoren und Kaskade',
+  positionierung: 'Position und Dokumentfluss',
+  animation: 'Animationen',
+  architektur: 'CSS-Architektur',
+  rendering: 'Rendering und Performance',
+  interview: 'Interviewwissen',
+};
+const SHORT: Record<string, string> = {
+  'syntax-einbindung': 'Syntax',
+  'box-model': 'Box Model',
+  display: 'display',
+  einheiten: 'Einheiten',
+  'intrinsische-groessen': 'Intrinsische Größen',
+  'overflow-umbruch': 'Overflow',
+  selektoren: 'Selektoren',
+  'pseudoklassen-pseudoelemente': 'Pseudoklassen',
+  spezifitaet: 'Spezifität',
+  kaskade: 'Kaskade',
+  vererbung: 'Vererbung',
+  'has-selektor': ':has()',
+  'cascade-layers': 'Cascade Layers',
+  'normal-flow': 'Normal Flow',
+  position: 'position',
+  sticky: 'sticky',
+  'stacking-context': 'Stacking Context',
+  verstecken: 'Verstecken',
+  'flexbox-grundlagen': 'Flexbox-Grundlagen',
+  'flex-groessen': 'flex-grow und Co.',
+  'flex-min-width': 'Mindestgröße',
+  'grid-grundlagen': 'Grid-Grundlagen',
+  'grid-fr-minmax': 'fr und minmax()',
+  'responsive-grundlagen': 'Media Queries',
+  'container-queries': 'Container Queries',
+  transitions: 'Transitions',
+  'performante-animationen': 'Performante Animationen',
+  'supports-fallbacks': '@supports',
+  'stylesheets-strukturieren': 'BEM und Struktur',
+  'utility-first': 'Utility-First',
+  'scoping-ansaetze': 'Scoping',
+  'css-antipatterns': 'Antipatterns',
+  'render-tree': 'Render Tree',
+  'rendering-pipeline': 'Rendering-Pipeline',
+  'layout-thrashing': 'Layout Thrashing',
+  'css-debugging': 'Debugging',
+  'css-architektur-begruenden': 'Architektur begründen',
+  'css-interviewfragen': 'Interviewfragen',
+};
+
+const TEST: FinalArea[] = cssGroups
   .filter((g) => QUESTIONS.some((q) => q.area === g.id))
-  .map((g) => ({ id: g.id, title: g.title, questions: QUESTIONS.filter((q) => q.area === g.id) }));
+  .map((g) => ({
+    id: g.id,
+    title: g.title,
+    short: AREA_SHORT[g.id],
+    questions: QUESTIONS.filter((q) => q.area === g.id).map((q) => ({
+      id: q.id,
+      kind: q.kind,
+      q: q.q,
+      code: q.code?.map((c) => c.code),
+      options: q.options,
+      columns: q.columns,
+      answer: q.answer,
+      explain: q.why,
+      lessons: q.lessons.map((slug) => ({ href: `/css/${slug}/`, title: lessonTitle(slug), short: SHORT[slug] })),
+      measure: q.measure && <MeasureFrame m={q.measure} answer={q.answer} label={`Frage ${QUESTIONS.indexOf(q) + 1}`} />,
+    })),
+  }));
 
 export default function CssFinalTest() {
-  const baseId = useId();
-  const [picked, setPicked] = useState<number[][]>(() => QUESTIONS.map(() => []));
-  const [checked, setChecked] = useState<boolean[]>(() => QUESTIONS.map(() => false));
-  const [measured, setMeasured] = useState<number[]>(() => QUESTIONS.map(() => 0));
-
-  const idx = (q: Question) => QUESTIONS.indexOf(q);
-  const isRight = (i: number) => sameSet(picked[i], QUESTIONS[i].answer);
-  const answered = checked.filter(Boolean).length;
-  const correct = QUESTIONS.filter((_, i) => checked[i] && isRight(i)).length;
-  const pending = picked.filter((p, i) => p.length > 0 && !checked[i]).length;
-
-  const choose = (qi: number, oi: number, multiple: boolean) =>
-    setPicked((p) =>
-      p.map((sel, i) => {
-        if (i !== qi) return sel;
-        if (!multiple) return [oi];
-        return sel.includes(oi) ? sel.filter((x) => x !== oi) : [...sel, oi];
-      }),
-    );
-
-  const checkOne = (qi: number) => setChecked((c) => c.map((v, i) => (i === qi ? true : v)));
-  const checkAll = () => setChecked((c) => c.map((v, i) => v || picked[i].length > 0));
-  const reset = () => {
-    setPicked(QUESTIONS.map(() => []));
-    setChecked(QUESTIONS.map(() => false));
-    setMeasured(QUESTIONS.map(() => 0));
-  };
-
-  return (
-    <div className="cat-test">
-      <nav className="cat-nav" aria-label="Bereiche des Tests">
-        <p className="cat-nav-title">Bereiche</p>
-        <ul>
-          {AREAS.map((a) => (
-            <li key={a.id}>
-              <a href={`#cat-${a.id}`}>
-                {a.title} <span className="cat-count">({a.questions.length})</span>
-              </a>
-            </li>
-          ))}
-        </ul>
-      </nav>
-
-      {AREAS.map((area) => (
-        <section key={area.id} className="cat-area" aria-labelledby={`cat-${area.id}`}>
-          <h3 id={`cat-${area.id}`} className="cat-area-title">
-            {area.title}
-          </h3>
-          <ol className="cat-list">
-            {area.questions.map((q) => {
-              const qi = idx(q);
-              const name = `${baseId}-q${qi}`;
-              const multiple = q.kind === 'Mehrfachauswahl';
-              const done = checked[qi];
-              const right = isRight(qi);
-              return (
-                <li key={q.id} className="card cat-q">
-                  <fieldset>
-                    <legend className="cat-legend">
-                      <span className="quiz-kind">{q.kind}</span>
-                      <span className="cat-num">{qi + 1}.</span> {q.q}
-                      {multiple && <span className="cat-multi">Mehrere Antworten können richtig sein.</span>}
-                    </legend>
-                    {q.code?.map((c, ci) => (
-                      <div key={ci} className="cat-code">
-                        <CodeView code={c.code} lang={c.lang} label={c.label ?? (c.lang === 'css' ? 'CSS' : c.lang === 'html' ? 'HTML' : 'Code')} />
-                      </div>
-                    ))}
-                    <div className="cat-options">
-                      {q.options.map((opt, oi) => {
-                        const id = `${name}-o${oi}`;
-                        const isPicked = picked[qi].includes(oi);
-                        const isAnswer = q.answer.includes(oi);
-                        const state = !done ? '' : isAnswer ? 'right' : isPicked ? 'wrong' : '';
-                        return (
-                          <label key={oi} htmlFor={id} className="quiz-option" data-state={state || undefined}>
-                            <input
-                              id={id}
-                              type={multiple ? 'checkbox' : 'radio'}
-                              name={name}
-                              checked={isPicked}
-                              disabled={done}
-                              onChange={() => choose(qi, oi, multiple)}
-                            />
-                            <span className="flex-1">{opt}</span>
-                            {state === 'right' && (
-                              <span className="verdict verdict-good">
-                                <Icon name="check" size={16} strokeWidth={2.5} /> {isPicked ? 'Richtig' : 'Wäre richtig'}
-                              </span>
-                            )}
-                            {state === 'wrong' && (
-                              <span className="verdict verdict-bad">
-                                <Icon name="cross" size={16} strokeWidth={2.5} /> Deine Wahl
-                              </span>
-                            )}
-                          </label>
-                        );
-                      })}
-                    </div>
-                    <div className="cat-actions">
-                      {!done && (
-                        <button type="button" className="btn btn-ghost" disabled={picked[qi].length === 0} onClick={() => checkOne(qi)}>
-                          Antwort prüfen
-                        </button>
-                      )}
-                      <div role="status" className="w-full">
-                        {done && (
-                          <div className={`quiz-feedback rich ${right ? 'is-right' : 'is-wrong'}`}>
-                            <p>
-                              <strong>{right ? 'Richtig.' : 'Nicht ganz.'}</strong>
-                            </p>
-                            {q.why}
-                            <p>
-                              Lektion:{' '}
-                              {q.lessons.map((s, li) => (
-                                <span key={s}>
-                                  {li > 0 && ', '}
-                                  <Link href={lessonHref(s)}>{lessonTitle(s)}</Link>
-                                </span>
-                              ))}
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                      {done && q.measure && (
-                        <div className="w-full">
-                          <button
-                            type="button"
-                            className="btn btn-ghost"
-                            onClick={() => setMeasured((ms) => ms.map((v, i) => (i === qi ? v + 1 : v)))}
-                            data-measure={q.id}
-                          >
-                            {measured[qi] ? 'Noch einmal messen' : 'Im Browser nachmessen'}
-                          </button>
-                          {measured[qi] > 0 && <MeasureFrame key={measured[qi]} m={q.measure} answer={q.answer} label={`Frage ${qi + 1}`} />}
-                        </div>
-                      )}
-                    </div>
-                  </fieldset>
-                </li>
-              );
-            })}
-          </ol>
-        </section>
-      ))}
-
-      <div className="card cat-summary">
-        <h3 className="cat-area-title">Auswertung</h3>
-        <div className="cat-summary-actions">
-          <button type="button" className="btn btn-ghost" disabled={pending === 0} onClick={checkAll}>
-            Alle beantworteten Fragen prüfen{pending > 0 ? ` (${pending})` : ''}
-          </button>
-          {(answered > 0 || pending > 0) && (
-            <button type="button" className="btn btn-ghost" onClick={reset}>
-              <Icon name="reset" size={16} /> Test zurücksetzen
-            </button>
-          )}
-        </div>
-        <p aria-live="polite" className="cat-total">
-          {answered === 0
-            ? `${QUESTIONS.length} Fragen. Noch keine geprüft.`
-            : `${correct} von ${answered} geprüften Fragen richtig.`}
-        </p>
-        {answered > 0 && (
-          <ul className="cat-areas">
-            {AREAS.map((area) => {
-              const qs = area.questions.map(idx).filter((i) => checked[i]);
-              const wrong = qs.filter((i) => !isRight(i));
-              const lessons = Array.from(new Set(wrong.flatMap((i) => QUESTIONS[i].lessons)));
-              return (
-                <li key={area.id}>
-                  <strong>{area.title}:</strong>{' '}
-                  {qs.length === 0
-                    ? 'noch nicht geprüft.'
-                    : `${qs.length - wrong.length} von ${qs.length} geprüften richtig.`}
-                  {lessons.length > 0 && (
-                    <>
-                      {' '}
-                      Wiederholen lohnt sich:{' '}
-                      {lessons.map((s, li) => (
-                        <span key={s}>
-                          {li > 0 && ', '}
-                          <Link href={lessonHref(s)}>{lessonTitle(s)}</Link>
-                        </span>
-                      ))}
-                    </>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-    </div>
-  );
+  return <FinalTest name="CSS" areas={TEST} />;
 }

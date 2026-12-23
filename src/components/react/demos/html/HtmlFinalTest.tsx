@@ -1,26 +1,20 @@
 'use client';
 
-import Link from 'next/link';
-import { Fragment, useId, useRef, useState, type ReactNode } from 'react';
-import { Icon } from '@/components/react/Icon';
+import { FinalTest, TextMeasure, rich, type FinalArea, type FinalKind } from '@/components/react/FinalTest';
 import { getName, getRole } from '../../../../lib/a11y';
-import '../../../../styles/demos/html-abschlusstest.css';
 
 /*
  * Abschließender Wissenstest HTML (Lektion html/html-abschlusstest).
- * Eine Frage pro Seite, Zurück/Weiter, am Ende eine Auswertung pro Bereich.
- * Nach dem Prüfen: umschaltbare Ansichten Aufgabe, Erklärung und (falls vorhanden) Messung.
+ * Hier stehen nur die Fragen, die Bedienung liefert components/react/FinalTest.tsx.
  * Keine Punkte außer „x von y“, kein Timer, nichts wird gespeichert.
  * Manche Fragen messen nach dem Prüfen im Browser nach. Dafür laufen nur feste Code-Schnipsel
  * aus dieser Datei (DOMParser oder losgelöste Elemente). Eingaben der Besucher werden nie ausgeführt.
  */
 
-type Kind = 'Einfachauswahl' | 'Mehrfachauswahl' | 'Richtig oder falsch' | 'Vorhersage' | 'Fehlersuche';
-
 interface Question {
   id: string;
   lesson: string;
-  kind: Kind;
+  kind: FinalKind;
   q: string;
   code?: string;
   options: string[];
@@ -33,9 +27,6 @@ interface Question {
   /** Wie der Wert entsteht, z.B. „gemessen“ oder „vereinfacht berechnet“ */
   measureLabel?: string;
 }
-
-/** Nach dem Prüfen zeigt jede Frage eine dieser Ansichten, so passt alles auf einen Handy-Bildschirm */
-type View = 'task' | 'explain' | 'measure';
 
 interface Area {
   id: string;
@@ -1208,292 +1199,23 @@ console.log(JSON.parse(json).name);`,
   },
 ];
 
-const ALL = AREAS.flatMap((a) => a.questions.map((q) => ({ ...q, areaId: a.id })));
-const FIRST_OF_AREA: Record<string, number> = Object.fromEntries(AREAS.map((a) => [a.id, ALL.findIndex((q) => q.areaId === a.id)]));
-const SUMMARY = ALL.length;
-const sameSet = (a: number[], b: number[]) => a.length === b.length && a.every((x) => b.includes(x));
-const href = (lesson: string) => `/${lesson}/`;
-
-/** Mini-Markdown: `code` und *kursiv*. Nur für die festen Texte in dieser Datei. */
-function rich(text: string): ReactNode {
-  return text.split(/(`[^`]+`|\*[^*]+\*)/).map((part, i) => {
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 1) return <code key={i}>{part.slice(1, -1)}</code>;
-    if (part.startsWith('*') && part.endsWith('*') && part.length > 1) return <em key={i}>{part.slice(1, -1)}</em>;
-    return <Fragment key={i}>{part}</Fragment>;
-  });
-}
+const TEST: FinalArea[] = AREAS.map((a) => ({
+  id: a.id,
+  title: a.title,
+  questions: a.questions.map((q) => ({
+    id: q.id,
+    kind: q.kind,
+    q: rich(q.q),
+    code: q.code ? [q.code] : undefined,
+    options: q.options.map((o) => rich(o)),
+    columns: q.columns,
+    answer: q.answer,
+    explain: <p>{rich(q.explain)}</p>,
+    lessons: [{ href: `/${q.lesson}/`, title: LESSONS[q.lesson], short: SHORT[q.lesson] }],
+    measure: q.measure && <TextMeasure run={q.measure} label={q.measureLabel} />,
+  })),
+}));
 
 export default function HtmlFinalTest() {
-  const baseId = useId();
-  const [index, setIndex] = useState(0);
-  const [picked, setPicked] = useState<Record<string, number[]>>({});
-  const [checked, setChecked] = useState<Record<string, boolean>>({});
-  const [measured, setMeasured] = useState<Record<string, string>>({});
-  const [view, setView] = useState<View>('task');
-  const [openArea, setOpenArea] = useState<string | null>(null);
-  const posRef = useRef<HTMLParagraphElement>(null);
-  const feedbackRef = useRef<HTMLDivElement>(null);
-  const summaryRef = useRef<HTMLHeadingElement>(null);
-
-  const isRight = (q: Question) => sameSet(picked[q.id] ?? [], q.answer);
-  // Fokus erst nach dem Rendern verschieben
-  const focusLater = (el: () => HTMLElement | null) => window.setTimeout(() => el()?.focus(), 0);
-
-  const go = (next: number, focus = true) => {
-    const target = Math.max(0, Math.min(SUMMARY, next));
-    setIndex(target);
-    setView('task');
-    if (focus) focusLater(() => (target === SUMMARY ? summaryRef.current : posRef.current));
-  };
-
-  const choose = (q: Question, oi: number) => {
-    const multiple = q.answer.length > 1;
-    setPicked((p) => {
-      const sel = p[q.id] ?? [];
-      const next = !multiple ? [oi] : sel.includes(oi) ? sel.filter((x) => x !== oi) : [...sel, oi];
-      return { ...p, [q.id]: next };
-    });
-  };
-
-  const check = (q: Question) => {
-    setChecked((c) => ({ ...c, [q.id]: true }));
-    if (q.measure) {
-      let value: string;
-      try {
-        value = q.measure();
-      } catch (err) {
-        value = `Messung nicht möglich: ${err instanceof Error ? err.message : String(err)}`;
-      }
-      setMeasured((m) => ({ ...m, [q.id]: value }));
-    }
-    setView('explain');
-    focusLater(() => feedbackRef.current);
-  };
-
-  const restart = () => {
-    setPicked({});
-    setChecked({});
-    setMeasured({});
-    setOpenArea(null);
-    go(0);
-  };
-
-  const checkedCount = ALL.filter((q) => checked[q.id]).length;
-  const rightCount = ALL.filter((q) => checked[q.id] && isRight(q)).length;
-  const current = index < SUMMARY ? ALL[index] : null;
-  const multiple = current !== null && current.answer.length > 1;
-  const isDone = current !== null && Boolean(checked[current.id]);
-  const views: [View, string][] = [
-    ['task', 'Aufgabe'],
-    ['explain', 'Erklärung'],
-    ...(current && measured[current.id] ? [['measure', 'Messung'] as [View, string]] : []),
-  ];
-  const selectId = `${baseId}-area`;
-
-  return (
-    <section className="card hat not-prose" aria-label="Abschlusstest HTML">
-      <div className="hat-top">
-        <label htmlFor={selectId} className="sr-only">
-          Bereich wählen
-        </label>
-        <select
-          id={selectId}
-          className="hat-select"
-          value={current ? current.areaId : 'summary'}
-          onChange={(e) => go(e.target.value === 'summary' ? SUMMARY : FIRST_OF_AREA[e.target.value], false)}
-        >
-          {AREAS.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.title}
-            </option>
-          ))}
-          <option value="summary">Auswertung</option>
-        </select>
-        <p ref={posRef} tabIndex={-1} className="hat-pos">
-          {current ? (
-            <>
-              <span aria-hidden="true">
-                {index + 1}/{ALL.length}
-              </span>
-              <span className="sr-only">
-                Frage {index + 1} von {ALL.length}
-              </span>
-            </>
-          ) : null}
-        </p>
-      </div>
-
-      {current ? (
-        <Fragment key={current.id}>
-          {isDone && (
-            <div className="hat-views" role="group" aria-label="Ansicht">
-              {views.map(([v, label]) => (
-                <button key={v} type="button" className="hat-view" aria-pressed={view === v} onClick={() => setView(v)}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {(!isDone || view === 'task') && (
-            <fieldset className="hat-fieldset">
-              <legend className="hat-q">
-                <span className="hat-kind">
-                  {current.kind}
-                  {multiple && current.kind !== 'Mehrfachauswahl' ? ' (mehrere Antworten)' : ''}:
-                </span>{' '}
-                {rich(current.q)}
-              </legend>
-              {current.code && (
-                <pre className="hat-code" tabIndex={0}>
-                  <code>{current.code}</code>
-                </pre>
-              )}
-              <div className={current.columns ? 'hat-options hat-options-2' : 'hat-options'}>
-                {current.options.map((opt, oi) => {
-                  const id = `${baseId}-${current.id}-o${oi}`;
-                  const isPicked = (picked[current.id] ?? []).includes(oi);
-                  const isAnswer = current.answer.includes(oi);
-                  const state = !isDone ? '' : isAnswer ? 'right' : isPicked ? 'wrong' : '';
-                  // Nach dem Prüfen bleiben nur die eigene Wahl und die richtige Antwort sichtbar
-                  if (isDone && !state) return null;
-                  return (
-                    <label key={oi} htmlFor={id} className="quiz-option hat-option" data-state={state || undefined}>
-                      <input
-                        id={id}
-                        type={multiple ? 'checkbox' : 'radio'}
-                        name={`${baseId}-${current.id}`}
-                        checked={isPicked}
-                        disabled={isDone}
-                        onChange={() => choose(current, oi)}
-                      />
-                      <span className="hat-opt">{rich(opt)}</span>
-                      {state === 'right' && (
-                        <span className="hat-mark hat-mark-good">
-                          <Icon name="check" size={16} strokeWidth={2.5} />
-                          <span className="sr-only">{isPicked ? 'richtig gewählt' : 'wäre richtig'}</span>
-                        </span>
-                      )}
-                      {state === 'wrong' && (
-                        <span className="hat-mark hat-mark-bad">
-                          <Icon name="cross" size={16} strokeWidth={2.5} />
-                          <span className="sr-only">deine Wahl, falsch</span>
-                        </span>
-                      )}
-                    </label>
-                  );
-                })}
-              </div>
-            </fieldset>
-          )}
-
-          {isDone && view === 'explain' && (
-            <div ref={feedbackRef} tabIndex={-1} className={`quiz-feedback hat-feedback ${isRight(current) ? 'is-right' : 'is-wrong'}`}>
-              <p>
-                <strong>{isRight(current) ? 'Richtig.' : 'Nicht ganz.'}</strong> {multiple ? 'Diese Antworten stimmen:' : 'Diese Antwort stimmt:'}
-              </p>
-              <ul className="hat-answers">
-                {current.answer.map((oi) => (
-                  <li key={oi}>{rich(current.options[oi])}</li>
-                ))}
-              </ul>
-              <p>{rich(current.explain)}</p>
-              <p className="hat-lesson">
-                Lektion: <Link href={href(current.lesson)}>{LESSONS[current.lesson]}</Link>
-              </p>
-            </div>
-          )}
-
-          {isDone && view === 'measure' && measured[current.id] && (
-            <div className="hat-measure">
-              <p className="hat-measure-label">Nachgeprüft ({current.measureLabel ?? 'in deinem Browser gemessen'}):</p>
-              <pre>{measured[current.id]}</pre>
-            </div>
-          )}
-
-          <div className="hat-nav">
-            <button type="button" className="btn btn-ghost hat-btn" disabled={index === 0} onClick={() => go(index - 1)}>
-              Zurück
-            </button>
-            {!isDone && (
-              <button
-                type="button"
-                className="btn btn-primary hat-btn"
-                disabled={(picked[current.id]?.length ?? 0) === 0}
-                onClick={() => check(current)}
-              >
-                Prüfen
-              </button>
-            )}
-            <button
-              type="button"
-              className={`btn hat-btn ${isDone ? 'btn-primary' : 'btn-ghost'}`}
-              onClick={() => go(index + 1)}
-            >
-              {index === ALL.length - 1 ? 'Auswertung' : 'Weiter'}
-            </button>
-          </div>
-        </Fragment>
-      ) : (
-        <div className="hat-summary">
-          <h3 ref={summaryRef} tabIndex={-1} className="hat-summary-title">
-            Auswertung
-          </h3>
-          <p className="hat-total" aria-live="polite">
-            {checkedCount === 0 ? 'Noch keine Antwort geprüft.' : `${rightCount} von ${checkedCount} geprüften Fragen richtig.${rightCount < checkedCount ? ' Tipp auf einen Bereich, um zu sehen, was du wiederholen solltest.' : ''}`}
-          </p>
-          <ul className="hat-areas">
-            {AREAS.map((area) => {
-              const done = area.questions.filter((q) => checked[q.id]);
-              const ok = done.filter(isRight).length;
-              const repeat = [...new Set(done.filter((q) => !isRight(q)).map((q) => q.lesson))];
-              const score = done.length === 0 ? 'offen' : `${ok} von ${done.length}`;
-              const listId = `${baseId}-rep-${area.id}`;
-              const expanded = openArea === area.id;
-              return (
-                <li key={area.id} className="hat-area">
-                  {repeat.length > 0 ? (
-                    <button
-                      type="button"
-                      className="hat-row hat-row-btn"
-                      aria-expanded={expanded}
-                      aria-controls={expanded ? listId : undefined}
-                      onClick={() => setOpenArea(expanded ? null : area.id)}
-                    >
-                      <span className="hat-area-name">{area.title}</span>
-                      <span className="hat-score">{score}</span>
-                      <Icon name="chevronDown" size={16} className={expanded ? 'hat-chev is-open' : 'hat-chev'} />
-                    </button>
-                  ) : (
-                    <p className="hat-row">
-                      <span className="hat-area-name">{area.title}</span>
-                      <span className="hat-score">{score}</span>
-                    </p>
-                  )}
-                  {repeat.length > 0 && expanded && (
-                    <div id={listId} className="hat-repeat-box">
-                      {repeat.map((l, i) => (
-                        <Fragment key={l}>
-                          {i > 0 && ' · '}
-                          <Link href={href(l)}>{SHORT[l] ?? LESSONS[l]}</Link>
-                        </Fragment>
-                      ))}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-          <div className="hat-nav">
-            <button type="button" className="btn btn-ghost hat-btn" onClick={() => go(ALL.length - 1)}>
-              Zurück
-            </button>
-            <button type="button" className="btn btn-ghost hat-btn" disabled={checkedCount === 0} onClick={restart}>
-              <Icon name="reset" size={16} /> Neu starten
-            </button>
-          </div>
-        </div>
-      )}
-    </section>
-  );
+  return <FinalTest name="HTML" areas={TEST} />;
 }
