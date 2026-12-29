@@ -5,6 +5,7 @@
 import type { Lesson, LessonData } from './content';
 import { highlight } from './highlight';
 import { md, mdInline } from './mini-md';
+import { withPlaceholders } from './preview-media';
 
 type Code = NonNullable<LessonData['interview'][number]['code']>;
 
@@ -53,9 +54,16 @@ function previewFor(...candidates: { html?: Code; css?: Code }[]): NotePreview |
     if (!html || html.lang !== 'html') continue;
     if (css && css.lang !== 'css') continue;
     const markup = css ? stripStyles(html.code) : html.code;
-    if (showable(markup)) return { html: markup, css: css?.code ?? '' };
+    if (showable(markup)) return safePreview({ html: markup, css: css?.code ?? '' });
   }
   return undefined;
+}
+
+/** Ohne eigenes CSS passt sich ein Platzhalterbild der Breite an. Sonst entscheidet das CSS des Beispiels. */
+function safePreview({ html, css }: NotePreview): NotePreview {
+  const markup = withPlaceholders(html);
+  const plain = markup !== html && !css && !/<style|\sstyle=/i.test(html);
+  return { html: markup, css: plain ? 'img, video { max-width: 100%; height: auto; }\naudio, iframe { max-width: 100%; }' : css };
 }
 
 export async function lessonNotes(lesson: Lesson): Promise<LessonNotes> {
@@ -68,7 +76,7 @@ export async function lessonNotes(lesson: Lesson): Promise<LessonNotes> {
           html: mdInline(n.point),
           explainHtml: md(n.explain),
           code: n.code ? await code(n.code) : undefined,
-          preview: n.preview,
+          preview: n.preview && safePreview(n.preview),
         })),
       )
     : data.cheatsheet.map((c) => ({ html: mdInline(c) }));
