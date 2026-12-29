@@ -5,6 +5,7 @@ import { cssGroups } from './curriculum/css';
 import { htmlGroups } from './curriculum/html';
 import { javascriptGroups } from './curriculum/javascript';
 import { performanceGroups } from './curriculum/performance';
+import { reactGroups } from './curriculum/react';
 import { typescriptGroups } from './curriculum/typescript';
 import type { TopicGroup } from './types';
 
@@ -100,11 +101,12 @@ export const topics: Topic[] = [
     id: 'react',
     title: 'React',
     subtitle: 'Komponenten & Zustand',
-    description: 'Hooks, Rendering, Server Components und saubere Datenflüsse.',
+    description:
+      'React 19 von Grund auf und in der Tiefe: Komponenten, State, Rendering, Effects, eigene Hooks, Formulare, Daten laden, Performance und Server Components. Mit Demos in echtem React.',
     short: 'Komponentenbasierte UI-Entwicklung mit Hooks.',
     icon: 'atom',
-    status: 'planned',
-    groups: [],
+    status: 'active',
+    groups: reactGroups,
   },
   {
     id: 'performance',

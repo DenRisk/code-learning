@@ -1,0 +1,911 @@
+---
+title: Server State mit TanStack Query
+navTitle: Server State mit TanStack Query
+topic: react
+group: daten
+summary: 'Warum Daten vom Server anderer State sind, wie useQuery sie in einem gemeinsamen Cache hält, was der Query Key bestimmt, worin sich staleTime und gcTime unterscheiden und wie die Seite nach dem Speichern aktuell bleibt.'
+level: Fortgeschritten
+tags: [TanStack Query, Server State, Cache, staleTime, useMutation]
+cheatsheet:
+  - 'Interview: **Server State** gehört dem Server. Im Browser liegt nur eine Kopie, und die kann veralten.'
+  - '`useQuery({ queryKey, queryFn })` lädt, speichert im Cache und teilt Request und Daten zwischen allen Komponenten mit demselben Key.'
+  - 'Die `queryFn` muss bei Fehlern werfen. Mit `fetch` heißt das: `res.ok` prüfen.'
+  - 'In den `queryKey` gehört alles, was die Anfrage bestimmt: ID, Filter, Seite. Fehlt etwas, landen verschiedene Daten im selben Eintrag.'
+  - 'Interview: `staleTime` sagt, wie lange Daten als frisch gelten (Standard 0). `gcTime` sagt, wie lange ein **unbenutzter** Eintrag im Cache bleibt (Standard 5 Minuten).'
+  - 'Interview: `isPending` heißt, es gibt noch keine Daten. `isFetching` heißt, es läuft gerade eine Anfrage, auch im Hintergrund.'
+  - 'Veraltete Daten laden neu, wenn eine Komponente erscheint, der Tab wieder sichtbar wird oder das Netz zurückkommt.'
+  - 'Nach dem Speichern mit `useMutation` ruft `onSuccess` `invalidateQueries` auf. Kopiere Daten aus der Query nicht in `useState`.'
+notes:
+  - point: '**Server State** ist eine Kopie von Daten, die dem Server gehören.'
+    explain: 'Andere können das Original jederzeit ändern, ohne dass deine Seite davon erfährt. Deshalb braucht die Kopie Regeln: Wie lange gilt sie, und wann wird sie neu geladen? Eigener State wie ein offenes Menü kennt diese Fragen nicht.'
+    code:
+      lang: tsx
+      code: |
+        import { useState } from 'react';
+        declare function useQuery<T>(o: { queryFn: () => Promise<T>; [option: string]: unknown }): { data?: T; isPending: boolean };
+        declare function loadProduct(id: number): Promise<{}>;
+        function Demo({ id }: { id: number }) {
+        // ---cut---
+        // eigener State: nur dein Code ändert ihn
+        const [isOpen, setIsOpen] = useState(false);
+
+        // Server State: eine Kopie aus dem Cache
+        const { data } = useQuery({
+          queryKey: ['product', id],
+          queryFn: () => loadProduct(id),
+        });
+        // ---cut-after---
+        }
+  - point: '`useQuery` braucht einen Key und eine Funktion, die ein Promise zurückgibt.'
+    explain: 'Der `queryKey` ist die Adresse im Cache, die `queryFn` holt die Daten. Alle Komponenten mit demselben Key teilen sich einen Eintrag. Fragen zwei gleichzeitig, geht nur ein Request hinaus.'
+    code:
+      lang: tsx
+      code: |
+        declare function useQuery<T>(o: { queryFn: () => Promise<T>; [option: string]: unknown }): { data?: T; isPending: boolean };
+        declare function loadProduct(id: number): Promise<{}>;
+        // ---cut---
+        function useProduct(id: number) {
+          return useQuery({
+            queryKey: ['product', id],
+            queryFn: () => loadProduct(id),
+          });
+        }
+  - point: 'Der `QueryClient` enthält den Cache. Die App braucht genau einen, der nicht bei jedem Render neu entsteht.'
+    explain: 'In einer reinen Client-App legst du ihn außerhalb der Komponente an. Entsteht er im Rumpf der Komponente, ist der Cache nach jedem Render wieder leer. Bei Server-Rendering gehört er in den State, damit sich Nutzer keinen Cache teilen.'
+    code:
+      lang: tsx
+      code: |
+        declare class QueryClient {}
+        declare function QueryClientProvider(props: {
+          client: QueryClient;
+          children: React.ReactNode;
+        }): React.ReactNode;
+        declare function Shop(): React.ReactNode;
+        // ---cut---
+        const queryClient = new QueryClient();
+
+        const app = (
+          <QueryClientProvider client={queryClient}>
+            <Shop />
+          </QueryClientProvider>
+        );
+  - point: 'Die `queryFn` muss bei einem Fehler werfen. `fetch` tut das bei 404 und 500 nicht von selbst.'
+    explain: 'Ohne die Prüfung von `res.ok` hält TanStack Query die Fehlerantwort für gültige Daten und speichert sie im Cache. Erst der geworfene Fehler führt zu Wiederholungen und am Ende zu `isError`.'
+    code:
+      lang: tsx
+      code: |
+        async function loadProduct(id: number) {
+          const res = await fetch(`/products/${id}`);
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          return res.json();
+        }
+  - point: 'In den `queryKey` gehört jeder Wert, der sich ändern kann und die Anfrage bestimmt.'
+    explain: 'Fehlt hier `page`, liegen alle Seiten unter derselben Adresse, und beim Blättern lädt nichts neu. Steht `page` im Key, bekommt jede Seite ihren eigenen Eintrag, und ein Wechsel lädt von selbst.'
+    code:
+      lang: tsx
+      code: |
+        declare function useQuery<T>(o: { queryFn: () => Promise<T>; [option: string]: unknown }): { data?: T; isPending: boolean };
+        declare function loadProducts(page: number): Promise<{}>;
+        function useDemo(page: number) {
+        // ---cut---
+        useQuery({
+          queryKey: ['products', { page }],
+          queryFn: () => loadProducts(page),
+        });
+        // ---cut-after---
+        }
+  - point: '`staleTime` sagt, wie lange Daten als frisch gelten. Der Standard ist 0.'
+    explain: 'Frische Daten kommen aus dem Cache, ohne dass ein Request startet. Danach sind sie veraltet: Sie werden weiter angezeigt, aber beim nächsten Anlass im Hintergrund neu geladen. Veraltet heißt nicht gelöscht.'
+    code:
+      lang: tsx
+      code: |
+        declare function useQuery<T>(o: { queryFn: () => Promise<T>; [option: string]: unknown }): { data?: T; isPending: boolean };
+        declare function loadCategories(): Promise<{}>;
+        function useDemo() {
+        // ---cut---
+        useQuery({
+          queryKey: ['categories'],
+          queryFn: loadCategories,
+          staleTime: 10 * 60 * 1000, // 10 Minuten
+        });
+        // ---cut-after---
+        }
+  - point: '`gcTime` sagt, wie lange ein Eintrag im Cache bleibt, den keine Komponente mehr benutzt.'
+    explain: 'Der Standard ist 5 Minuten. Die Zeit läuft erst, wenn die letzte Komponente mit diesem Key verschwunden ist. Kommt vorher jemand zurück, sind die Daten sofort da. Danach beginnt der Besuch wieder mit der Ladeanzeige.'
+  - point: '`isPending` heißt: noch keine Daten. `isFetching` heißt: Gerade läuft eine Anfrage.'
+    explain: 'Beim ersten Laden sind meist beide `true`. Lädt ein Eintrag im Hintergrund neu, ist nur `isFetching` `true`, und die alten Daten bleiben stehen. Die große Ladeanzeige hängt deshalb an `isPending`.'
+    code:
+      lang: tsx
+      code: |
+        type Props = {
+          isPending: boolean;
+          isFetching: boolean;
+          data: { name: string };
+        };
+        function View({ isPending, isFetching, data }: Props) {
+        // ---cut---
+        if (isPending) return <p>Lädt …</p>;
+        return (
+          <>
+            <h2>{data.name}</h2>
+            {isFetching && <p>Wird aktualisiert …</p>}
+          </>
+        );
+        // ---cut-after---
+        }
+  - point: 'Scheitert eine Query, versucht TanStack Query es im Browser noch dreimal, bevor `isError` kommt.'
+    explain: 'Die Pausen dazwischen sind 1, 2 und 4 Sekunden lang. Beim ersten Laden steht also mindestens 7 Sekunden die Ladeanzeige da. Mit `retry` änderst du die Zahl. Mutationen werden nicht von selbst wiederholt.'
+  - point: 'Nach dem Speichern markiert `invalidateQueries` die passenden Einträge als veraltet.'
+    explain: 'Einträge, die gerade auf der Seite benutzt werden, laden sofort neu. Die anderen laden, wenn sie wieder gebraucht werden. Es passen alle Keys, die so beginnen, hier also auch `["products", { page: 2 }]`.'
+    code:
+      lang: tsx
+      code: |
+        declare function useMutation<V>(o: { mutationFn: (v: V) => Promise<unknown>; onSuccess?: () => unknown }): { mutate: (v: V) => void; isPending: boolean };
+        declare function useQueryClient(): { invalidateQueries: (o: { queryKey: unknown[] }) => Promise<void> };
+        declare function savePrice(cents: number): Promise<void>;
+        function useDemo() {
+        // ---cut---
+        const queryClient = useQueryClient();
+        const mutation = useMutation({
+          mutationFn: savePrice,
+          onSuccess: () =>
+            queryClient.invalidateQueries({
+              queryKey: ['products'],
+            }),
+        });
+        // ---cut-after---
+          return mutation;
+        }
+  - point: 'Kopiere `data` nicht in `useState`. Die Kopie erfährt nichts von neuen Daten.'
+    explain: 'Der Startwert zählt nur beim ersten Render, und da ist `data` meist noch `undefined`. In einem Formular speicherst du nur, was der Nutzer selbst eingegeben hat. Solange das `null` ist, gilt der Wert aus der Query.'
+    code:
+      lang: tsx
+      code: |
+        import { useState } from 'react';
+        function useDemo(data: { name: string }) {
+        // ---cut---
+        const [draft, setDraft] =
+          useState<string | null>(null);
+        const name = draft ?? data.name;
+        // ---cut-after---
+          return { name, setDraft };
+        }
+terms:
+  - { term: 'Server State', definition: 'Daten, die dem Server gehören. Im Browser liegt eine Kopie, die ohne dein Zutun veralten kann.' }
+  - { term: 'Query', definition: 'Eine lesende Anfrage mit ihrem Eintrag im Cache, erkennbar an ihrem Key.' }
+  - { term: 'Query Key', definition: 'Array, das einen Eintrag im Cache eindeutig bezeichnet, etwa `["product", 1]`.' }
+  - { term: 'staleTime', definition: 'Wie lange geladene Daten als frisch gelten. Standard: 0 Millisekunden.' }
+  - { term: 'gcTime', definition: 'Wie lange ein unbenutzter Eintrag im Cache bleibt, bevor er gelöscht wird. Standard: 5 Minuten.' }
+  - { term: 'stale-while-revalidate', definition: 'Alte Daten sofort zeigen und im Hintergrund neue holen.' }
+  - { term: 'Mutation', definition: 'Eine schreibende Anfrage: anlegen, ändern oder löschen.' }
+  - { term: 'Invalidieren', definition: 'Einträge im Cache als veraltet markieren, damit sie neu geladen werden.' }
+related:
+  - react/daten-laden
+  - react/suspense-use
+  - react/actions
+  - react/state-strategie
+  - react/state-struktur
+  - performance/requests-planen
+  - performance/http-caching
+interview:
+  - question: 'Was ist Server State, und warum reicht dafür useState oder ein globaler Store nicht?'
+    level: Professional
+    kind: Zusammenhang
+    short: |
+      Server State sind Daten, die dem Server gehören. Im Browser habe ich nur eine Kopie, und andere können das Original ändern. Deshalb muss jemand entscheiden, wann die Kopie veraltet ist, wann neu geladen wird und wie sich Komponenten Anfragen teilen. Genau das nimmt mir TanStack Query ab.
+    detail: |
+      Speichern könnte ich die Daten auch in `useState` oder in einem Store wie Redux. Dann schreibe ich aber Laden, Fehler, Aktualisieren und Aufräumen selbst.
+
+      Eigener State bleibt, wo er ist: ein offenes Menü, der Text im Suchfeld, das Theme. Nach dem Umzug der Serverdaten bleibt davon laut Doku meist nur wenig global übrig.
+    pitfalls:
+      - 'TanStack Query als Ersatz für jeden State zu nennen. Es verwaltet Daten vom Server, keinen reinen UI-State.'
+    followups:
+      - 'Brauchst du dann noch Redux oder Zustand? Nur wenn nach dem Umzug noch viel gemeinsamer State übrig ist, der nicht vom Server kommt.'
+  - question: 'Was ist der Unterschied zwischen staleTime und gcTime?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      `staleTime` entscheidet, ob neu geladen wird. Solange die Daten frisch sind, kommen sie ohne Request aus dem Cache. `gcTime` entscheidet, wann gelöscht wird. Sie läuft erst, wenn keine Komponente den Eintrag mehr benutzt. Die Standardwerte sind 0 und 5 Minuten.
+    detail: |
+      Mit den Standardwerten passiert beim Zurückkehren nach einer Minute beides: Die alten Daten sind sofort da, weil der Eintrag noch lebt. Und es läuft eine Anfrage im Hintergrund, weil die Daten veraltet sind.
+
+      In der Praxis stelle ich fast nur `staleTime` ein, passend dazu, wie oft sich die Daten ändern. Kategorien dürfen länger frisch bleiben als ein Lagerbestand.
+    pitfalls:
+      - 'Zu sagen, nach Ablauf der `staleTime` würden die Daten gelöscht oder sofort neu geladen. Beides stimmt nicht: Es braucht einen Anlass.'
+    followups:
+      - 'Was passiert, wenn `gcTime` kürzer ist als `staleTime`? Ein unbenutzter Eintrag wird gelöscht, obwohl er noch frisch wäre. Der nächste Besuch lädt dann von vorn.'
+  - question: 'Wann nimmst du isPending und wann isFetching?'
+    level: Junior
+    kind: Vergleich
+    short: |
+      `isPending` heißt, es gibt noch keine Daten. Daran hängt die große Ladeanzeige. `isFetching` ist bei jeder laufenden Anfrage `true`, auch beim Aktualisieren im Hintergrund. Daran hängt höchstens ein kleiner Hinweis, denn die alten Daten stehen ja noch da.
+    detail: |
+      Mit `enabled: false` und leerem Cache ist `isPending` `true`, obwohl nichts lädt. Für diesen Fall gibt es `isLoading`. Es ist nur `true`, wenn Daten fehlen und gerade eine Anfrage läuft.
+    pitfalls:
+      - 'Die ganze Seite bei `isFetching` durch einen Spinner zu ersetzen. Dann verschwindet der Inhalt bei jedem Aktualisieren.'
+    followups:
+      - 'Wann lädt eine Query im Hintergrund? Wenn die Daten veraltet sind und eine Komponente erscheint, der Tab wieder sichtbar wird oder das Netz zurückkommt.'
+  - question: 'Nach dem Speichern zeigt die Liste noch die alten Daten. Woran liegt das, und was tust du?'
+    level: Professional
+    kind: Debugging
+    code:
+      lang: tsx
+      code: |
+        declare function useQuery<T>(o: { queryFn: () => Promise<T>; [option: string]: unknown }): { data?: T; isPending: boolean };
+        declare function useMutation<V>(o: { mutationFn: (v: V) => Promise<unknown>; onSuccess?: () => unknown }): { mutate: (v: V) => void; isPending: boolean };
+        declare function useQueryClient(): { invalidateQueries: (o: { queryKey: unknown[] }) => Promise<void> };
+        type Product = { id: number; name: string };
+        declare function loadProducts(): Promise<Product[]>;
+        declare function saveProduct(product: Product): Promise<void>;
+        function useProductList() {
+        // ---cut---
+        const { data } = useQuery({
+          queryKey: ['products'],
+          queryFn: loadProducts,
+          staleTime: 60_000,
+        });
+        const mutation = useMutation({ mutationFn: saveProduct });
+        // ---cut-after---
+          return { data, mutation };
+        }
+    short: |
+      Der Cache weiß nichts vom Speichern. Seine Daten gelten noch als frisch, und ohne Anlass lädt er nicht neu. Ich rufe in `onSuccess` der Mutation `invalidateQueries` mit dem Key `['products']` auf. Das markiert den Eintrag als veraltet und lädt ihn neu, weil die Liste ihn gerade benutzt.
+    detail: |
+      Der Key wirkt als Anfang: `['products']` trifft auch `['products', { page: 2 }]`. Ein Detail unter `['product', 1]` trifft er nicht, das muss ich zusätzlich invalidieren.
+
+      Gebe ich das Promise aus `onSuccess` zurück, bleibt die Mutation so lange `isPending`, bis die neuen Daten da sind.
+    pitfalls:
+      - 'Nur `staleTime` auf 0 zu setzen. Auch dann lädt nach dem Speichern nichts, solange kein Anlass kommt.'
+    followups:
+      - 'Und wenn der Server das geänderte Produkt zurückschickt? Dann kann ich es mit `setQueryData` direkt in den Cache schreiben.'
+  - question: 'Wann würdest du TanStack Query nicht einsetzen?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Wenn das Framework die Daten schon auf dem Server lädt und die Seite danach kaum aktualisiert. Oder wenn eine kleine Client-App nur eine einzelne Anfrage hat. Dann reicht das Framework oder ein sauberer eigener Hook. Den Cache hole ich mir, wenn mehrere Stellen dieselben Daten brauchen und sie aktuell bleiben müssen.
+    detail: |
+      Die Doku von TanStack Query rät bei neuen Apps mit Server Components selbst, mit den Mitteln des Frameworks zu beginnen. Beides zusammen lohnt sich zum Beispiel, wenn eine bestehende App umzieht oder das Framework einen Fall nicht abdeckt.
+
+      Mischt man beides, muss klar sein, wem die Daten gehören. Zeigt eine Server Component dieselben Daten wie eine Query, laufen sie auseinander, sobald die Query im Browser neu lädt.
+    pitfalls:
+      - 'Eine Bibliothek für jede App zu fordern. Entscheidend ist, ob Cache und Aktualität ein Problem sind.'
+    followups:
+      - 'Welche Fragen stellst du vorher? Wie viele Stellen brauchen die Daten, wie oft ändern sie sich, und gibt es schon einen Weg über den Server?'
+exercises:
+  - title: 'Wie viele Requests?'
+    difficulty: Einfach
+    task: |
+      Eine Produktseite benutzt die Query unten. `gcTime` steht auf dem Standard. Jede Antwort ist nach einer halben Sekunde da, der Tab bleibt die ganze Zeit offen.
+
+      Ein Nutzer öffnet die Seite um 10:00 Uhr und verlässt sie um 10:01 Uhr. Um 10:01:30 Uhr, um 10:05 Uhr und um 10:20 Uhr öffnet er sie wieder, jeweils für zehn Sekunden. Was sieht er jedes Mal zuerst, und wann läuft ein Request?
+    start:
+      lang: tsx
+      code: |
+        declare function useQuery<T>(o: { queryFn: () => Promise<T>; [option: string]: unknown }): { data?: T; isPending: boolean };
+        declare function loadProduct(id: number): Promise<{}>;
+        function useProduct(id: number) {
+          return (
+        // ---cut---
+        useQuery({
+          queryKey: ['product', id],
+          queryFn: () => loadProduct(id),
+          staleTime: 2 * 60 * 1000, // 2 Minuten
+        })
+        // ---cut-after---
+          );
+        }
+    goal: |
+      Für jeden der vier Besuche: Ladeanzeige oder Daten, Request ja oder nein.
+    hint: |
+      Zwei Fragen pro Besuch: Gibt es den Eintrag noch? Wenn ja, wie alt sind seine Daten?
+    solution:
+      lang: tsx
+      code: |
+        // 10:00:00  Lädt …   Request (Cache ist leer)
+        // 10:01:30  Daten    kein Request (90 s alt, frisch)
+        // 10:05:00  Daten    Request im Hintergrund
+        // 10:20:00  Lädt …   Request (Eintrag gelöscht)
+    explanation: |
+      **10:01:30 Uhr:** Die Daten sind 90 Sekunden alt, also noch frisch. Der Cache antwortet allein.
+
+      **10:05 Uhr:** Der letzte Besuch endete um 10:01:40 Uhr. Der Eintrag war gut drei Minuten unbenutzt und ist noch da. Seine Daten sind aber fünf Minuten alt und damit veraltet. Die alten erscheinen sofort, die neuen kommen im Hintergrund.
+
+      **10:20 Uhr:** Seit fast 15 Minuten hat niemand den Eintrag benutzt. Nach 5 Minuten wurde er gelöscht, der Besuch beginnt von vorn.
+
+      Es sind drei Requests.
+  - title: 'Drei Fehler in der Suche'
+    difficulty: Mittel
+    task: |
+      Diese Liste soll Produkte nach einem Suchwort zeigen. Sie zeigt aber dauerhaft „0 Treffer“, egal was der Server schickt. Selbst wenn du das behebst, bleiben zwei weitere Fehler. Findest du alle drei?
+    start:
+      lang: tsx
+      code: |
+        import { useState } from 'react';
+        type Product = { id: number; name: string };
+        declare function useQuery<T>(o: { queryKey: unknown[]; queryFn: () => Promise<T> }): { data: T | undefined };
+        // ---cut---
+        function SearchResults({ term }: { term: string }) {
+          const { data } = useQuery<Product[]>({
+            queryKey: ['search'],
+            queryFn: async () => {
+              const res = await fetch(`/api/search?q=${term}`);
+              return res.json();
+            },
+          });
+          const [products] = useState(data ?? []);
+          return <p>{products.length} Treffer</p>;
+        }
+    goal: |
+      Drei Fehler mit je einem Satz und eine korrigierte Fassung.
+    hint: |
+      Welchen Wert hat `data` beim ersten Render? Was unterscheidet die Suche nach „mouse“ von der nach „keyboard“ im Cache? Und was passiert bei einem Status 500?
+    solution:
+      lang: tsx
+      code: |
+        type Product = { id: number; name: string };
+        type Query<T> = { isPending: true; isError: false; data?: T } | { isPending: false; isError: true; data?: T } | { isPending: false; isError: false; data: T };
+        declare function useQuery<T>(o: { queryKey: unknown[]; queryFn: () => Promise<T> }): Query<T>;
+        // ---cut---
+        function SearchResults({ term }: { term: string }) {
+          const { isPending, isError, data } = useQuery({
+            queryKey: ['search', term],
+            queryFn: async (): Promise<Product[]> => {
+              const q = encodeURIComponent(term);
+              const res = await fetch(`/api/search?q=${q}`);
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              return res.json();
+            },
+          });
+          if (isPending) return <p>Lädt …</p>;
+          if (isError) return <p>Suche fehlgeschlagen.</p>;
+          return <p>{data.length} Treffer</p>;
+        }
+    explanation: |
+      **1. Die Kopie in `useState`.** Beim ersten Render ist `data` noch `undefined`, also beginnt der State mit einer leeren Liste. Spätere Daten ändern ihn nicht mehr. Lies `data` direkt.
+
+      **2. `term` fehlt im Key.** Alle Suchwörter teilen sich einen Eintrag. Ein neues Wort startet deshalb keine neue Suche.
+
+      **3. `res.ok` fehlt.** Bei einem Status 500 käme die Fehlerantwort als Daten in den Cache.
+
+      Nebenbei: `encodeURIComponent` sorgt dafür, dass ein `&` im Suchwort die Adresse nicht zerlegt. Und ohne `isPending` stünde beim Laden schon „0 Treffer“ da.
+  - title: 'Welche Einträge laden neu?'
+    difficulty: Anspruchsvoll
+    task: |
+      Im Cache liegen fünf Einträge, alle mit `staleTime: Infinity`. Der Nutzer ist auf der Seite von Produkt 1. Sie benutzt nur die beiden Einträge, die mit „auf der Seite“ markiert sind.
+
+      Er ändert den Preis. Danach läuft der Code unten. Was passiert mit jedem der fünf Einträge? Und welcher bleibt zu Unrecht frisch, wenn die Übersicht den günstigsten Preis zeigt?
+    start:
+      lang: tsx
+      code: |
+        declare const queryClient: {
+          invalidateQueries: (filter: { queryKey: unknown[] }) => Promise<void>;
+        };
+        // ---cut---
+        // ['product', 1]                auf der Seite
+        // ['product', 1, 'reviews']     auf der Seite
+        // ['product', 2]
+        // ['products', { page: 1 }]
+        // ['overview']
+        const keys = [['product', 1], ['products']];
+        await Promise.all(
+          keys.map((queryKey) =>
+            queryClient.invalidateQueries({ queryKey }),
+          ),
+        );
+    goal: |
+      Für jeden Eintrag eines von dreien: lädt sofort, wird nur als veraltet markiert, bleibt unverändert.
+    hint: |
+      Vergleiche die Keys Element für Element von vorn. Frage danach, ob gerade eine Komponente den Eintrag benutzt.
+    solution:
+      lang: tsx
+      code: |
+        declare const queryClient: {
+          invalidateQueries: (filter: { queryKey: unknown[] }) => Promise<void>;
+        };
+        // ---cut---
+        // ['product', 1]              lädt sofort
+        // ['product', 1, 'reviews']   lädt sofort
+        // ['product', 2]              unverändert
+        // ['products', { page: 1 }]   nur veraltet markiert
+        // ['overview']                unverändert, das ist falsch
+        const keys = [['product', 1], ['products'], ['overview']];
+        await Promise.all(
+          keys.map((queryKey) =>
+            queryClient.invalidateQueries({ queryKey }),
+          ),
+        );
+    explanation: |
+      **`['product', 1]` trifft zwei Einträge**, denn auch der Key der Bewertungen beginnt so. Beide sind auf der Seite und laden sofort neu. Bei den Bewertungen ist das unnötig. Mit `exact: true` würde nur der genaue Key passen.
+
+      **`['products']` trifft die Liste.** Sie wird gerade nicht angezeigt, also wird sie nur markiert. Beim nächsten Öffnen lädt sie im Hintergrund, trotz `staleTime: Infinity`.
+
+      **`['overview']`** passt zu keinem der beiden Keys. Der günstigste Preis könnte falsch sein, deshalb gehört dieser Key dazu.
+
+      Merke: `'product'` und `'products'` sind verschiedene Werte. Verglichen werden ganze Elemente, keine Wortanfänge.
+quiz:
+  - question: 'Beide Komponenten erscheinen gleichzeitig, der Cache ist leer. Wie viele Requests laufen?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        declare function useQuery<T>(o: { queryFn: () => Promise<T>; [option: string]: unknown }): { data?: T; isPending: boolean };
+        type Product = { id: number; name: string; price: number };
+        declare function loadProduct(id: number): Promise<Product>;
+        // ---cut---
+        function useProduct(id: number) {
+          return useQuery({
+            queryKey: ['product', id],
+            queryFn: () => loadProduct(id),
+          });
+        }
+        const Title = () => <h1>{useProduct(1).data?.name}</h1>;
+        const Price = () => <p>{useProduct(1).data?.price}</p>;
+    options:
+      - 'Keiner, solange niemand `refetch` aufruft'
+      - 'Einer'
+      - 'Zwei, weil jede Komponente ihre eigene Query hat'
+      - 'Zwei, weil `staleTime` 0 ist'
+    answer: 1
+    explanation: |
+      Beide benutzen den Key `['product', 1]`. Die zweite Komponente findet eine laufende Anfrage vor und teilt sie. `staleTime` spielt erst eine Rolle, wenn schon Daten da sind.
+  - question: 'Eine Query benutzt die Standardwerte. Der Nutzer verlässt die Seite und kommt nach einer Minute zurück. Was sieht er?'
+    kind: Vorhersage
+    options:
+      - 'Die Ladeanzeige, weil die Daten sofort veraltet waren und gelöscht wurden'
+      - 'Die alten Daten, ohne dass ein Request läuft'
+      - 'Sofort die alten Daten, während im Hintergrund neue geladen werden'
+      - 'Die Ladeanzeige, weil jede Komponente beim Erscheinen neu lädt'
+    answer: 2
+    explanation: |
+      `gcTime` ist 5 Minuten, der Eintrag ist nach einer Minute also noch da. `staleTime` ist 0, die Daten gelten als veraltet. Beim Erscheinen der Komponente lädt die Query deshalb im Hintergrund neu.
+  - question: 'Der Nutzer wählt zuerst die Kategorie „Audio“, dann „Video“. Es bleibt bei den Produkten aus „Audio“. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: tsx
+      code: |
+        declare function useQuery<T>(o: { queryFn: () => Promise<T>; [option: string]: unknown }): { data?: T; isPending: boolean };
+        declare function loadProducts(category: string): Promise<{}>;
+        function useDemo(category: string) {
+          return (
+        // ---cut---
+        useQuery({
+          queryKey: ['products'],
+          queryFn: () => loadProducts(category),
+        })
+        // ---cut-after---
+          );
+        }
+    options:
+      - '`staleTime` ist zu lang eingestellt.'
+      - '`category` steht nicht im Key, deshalb ändert sich für den Cache nichts.'
+      - 'Die `queryFn` muss `async` sein.'
+      - '`category` muss zusätzlich in ein Array mit Abhängigkeiten.'
+    answer: 1
+    explanation: |
+      Der Key ist die Adresse im Cache und wirkt zugleich wie eine Abhängigkeit. Bleibt er gleich, gibt es keinen Grund für eine neue Anfrage. Richtig ist `['products', { category }]`.
+  - question: 'Welche Aussagen über `staleTime` und `gcTime` stimmen?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Nach Ablauf der `staleTime` startet sofort ein Request.'
+      - 'Die `gcTime` läuft erst, wenn keine Komponente den Eintrag mehr benutzt.'
+      - 'Veraltete Daten kann die Seite weiterhin anzeigen.'
+      - 'Eine lange `gcTime` verhindert, dass neu geladen wird.'
+    answer: [1, 2]
+    explanation: |
+      Der Ablauf der `staleTime` ändert nur den Zustand der Daten. Geladen wird beim nächsten Anlass, etwa wenn eine Komponente erscheint. `gcTime` regelt das Löschen, nicht das Laden.
+  - question: 'Im Cache liegen `["products"]`, `["products", { page: 2 }]` und `["product", 7]`. Welche Einträge macht der Aufruf veraltet?'
+    kind: Codeverständnis
+    code:
+      lang: tsx
+      code: |
+        declare const queryClient: {
+          invalidateQueries: (filter: { queryKey: unknown[] }) => Promise<void>;
+        };
+        // ---cut---
+        queryClient.invalidateQueries({
+          queryKey: ['products'],
+        });
+    options:
+      - 'Nur `["products"]`'
+      - '`["products"]` und `["products", { page: 2 }]`'
+      - 'Alle drei'
+      - 'Nur die, die gerade angezeigt werden'
+    answer: 1
+    explanation: |
+      Es passen alle Keys, die mit denselben Elementen beginnen. `"product"` ist ein anderer Wert als `"products"`. Ob ein Eintrag angezeigt wird, entscheidet nur, ob er sofort neu lädt.
+  - question: 'Der Server antwortet mit Status 500 und dem Body `{"error":"Database down"}`. Die `queryFn` ist `() => fetch(url).then((res) => res.json())`. Richtig oder falsch: Nach drei Wiederholungen wird `isError` `true`.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      `fetch` lehnt bei 500 nicht ab, und der Body ist gültiges JSON. Für TanStack Query ist die Anfrage also gelungen: Es wiederholt nichts und legt das Fehlerobjekt als Daten in den Cache. Prüfe `res.ok` und wirf selbst.
+sources:
+  - { title: 'TanStack Query: Overview', url: 'https://tanstack.com/query/latest/docs/framework/react/overview' }
+  - { title: 'TanStack Query: Important Defaults', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/important-defaults' }
+  - { title: 'TanStack Query: Queries', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/queries' }
+  - { title: 'TanStack Query: Query Keys', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/query-keys' }
+  - { title: 'TanStack Query: Caching Examples', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/caching' }
+  - { title: 'TanStack Query: Query Retries', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/query-retries' }
+  - { title: 'TanStack Query: Mutations', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/mutations' }
+  - { title: 'TanStack Query: Invalidations from Mutations', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/invalidations-from-mutations' }
+  - { title: 'TanStack Query: Does this replace client state?', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/does-this-replace-client-state' }
+  - { title: 'TanStack Query: Advanced Server Rendering', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/advanced-ssr' }
+---
+
+import Callout from '@/components/site/Callout';
+import { CacheZustaendeDemo, InvalidierenDemo, QueryKeyDemo } from '@/components/react/demos/react/TanstackQueryDemos';
+
+## Kurz gesagt
+
+Daten vom Server gehören dir nicht. Im Browser liegt eine Kopie, und die kann veralten. **TanStack Query** (früher React Query) hält diese Kopien in einem gemeinsamen Cache, teilt sie zwischen Komponenten und lädt sie neu, wenn es nötig ist.
+
+```tsx
+declare function useQuery<T>(o: { queryFn: () => Promise<T>; [option: string]: unknown }): { data?: T; isPending: boolean };
+type Product = { id: number; name: string };
+declare function loadProduct(id: number): Promise<Product>;
+function useProduct(id: number) {
+  return (
+// ---cut---
+useQuery({
+  queryKey: ['product', id],       // Adresse im Cache
+  queryFn: () => loadProduct(id),  // holt die Daten
+})
+// ---cut-after---
+  );
+}
+```
+
+Nach dieser Lektion kannst du:
+
+- erklären, was Server State von eigenem State unterscheidet
+- Daten mit `useQuery` laden und den Key richtig wählen
+- `staleTime` und `gcTime` sicher auseinanderhalten
+- nach dem Speichern dafür sorgen, dass die Seite aktuell ist
+- begründen, wann du keine solche Bibliothek brauchst
+
+## Das Problem: Jede Komponente lädt für sich
+
+In [Daten laden mit Effects](/react/daten-laden/) ist der Hook `useProduct` entstanden. Jetzt brauchen ihn zwei Komponenten. Laden und Fehler lassen wir hier weg:
+
+```tsx
+type Product = { id: number; name: string; price: number };
+declare function useProduct(id: number): { product?: Product };
+// ---cut---
+function Title() {
+  const { product } = useProduct(1);
+  return <h1>{product?.name}</h1>;
+}
+
+function PriceBox() {
+  const { product } = useProduct(1);
+  return <p>{product?.price} Cent</p>;
+}
+```
+
+Beide laden dasselbe Produkt, also laufen **zwei Requests**. Geht der Nutzer zur Liste und zurück, verschwindet der State mit den Komponenten, und alles lädt noch einmal. Ändert sich der Preis auf dem Server, erfährt die offene Seite nichts davon.
+
+Du könntest das Produkt in einen [Context](/react/context/) legen. Dann teilen sich die Komponenten die Daten. Offen bleibt aber: Wie lange gelten sie? Wer lädt neu? Wann werden sie gelöscht?
+
+### Server State ist eine Kopie
+
+Diese Fragen stellen sich nur bei Daten vom Server. Sie heißen **Server State**:
+
+| Frage | Eigener State | Server State |
+|---|---|---|
+| Beispiel? | offenes Menü, Text im Suchfeld | Produkte, Bestellungen |
+| Wem gehört er? | deiner App | dem Server |
+| Wer ändert ihn? | nur dein Code | auch andere Nutzer |
+| Kann er veralten? | nein | ja, ohne dass du es merkst |
+
+Für eigenen State bleiben `useState` und `useReducer` richtig. Bei Server State hilft ein Cache, der diese Regeln kennt.
+
+## Die erste Query
+
+### Ein QueryClient für die App
+
+Nach `npm install @tanstack/react-query` legst du einmal den `QueryClient` an. Er enthält den Cache. Der Provider macht ihn für alle Komponenten darunter erreichbar:
+
+```tsx
+// @errors: 2307
+declare function Shop(): React.ReactNode;
+// ---cut---
+import { QueryClient, QueryClientProvider }
+  from '@tanstack/react-query';
+
+const queryClient = new QueryClient();
+
+export function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <Shop />
+    </QueryClientProvider>
+  );
+}
+```
+
+`queryClient` steht **außerhalb** der Komponente. Im Rumpf von `App` entstünde bei jedem Render ein neuer Client mit leerem Cache. Rendert deine App auch auf dem Server, nimm `useState(() => new QueryClient())`. Sonst teilen sich alle Nutzer einen Cache.
+
+### useQuery statt Effect
+
+Eine **Query** ist eine lesende Anfrage samt ihrem Eintrag im Cache. Damit wird aus dem langen Hook ein kurzer:
+
+```tsx
+declare function useQuery<T>(o: { queryFn: () => Promise<T>; [option: string]: unknown }): { data?: T; isPending: boolean };
+type Product = { id: number; name: string };
+// ---cut---
+async function loadProduct(id: number): Promise<Product> {
+  const res = await fetch(`/api/products/${id}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+function useProduct(id: number) {
+  return useQuery({
+    queryKey: ['product', id],
+    queryFn: () => loadProduct(id),
+  });
+}
+```
+
+Die `queryFn` ist eine Funktion, die ein Promise zurückgibt. Was sie liefert, landet im Cache. Sie **muss bei einem Fehler werfen**, sonst speichert die Bibliothek die Fehlerantwort als Produkt. Deshalb prüft `loadProduct` weiterhin `res.ok`.
+
+Die Komponente fragt die Zustände ab:
+
+```tsx
+type Query<T> = { isPending: true; isError: false; data?: T } | { isPending: false; isError: true; data?: T } | { isPending: false; isError: false; data: T };
+declare function useQuery<T>(o: { queryKey: unknown[]; queryFn: () => Promise<T> }): Query<T>;
+type Product = { id: number; name: string };
+declare function useProduct(id: number): Query<Product>;
+// ---cut---
+function ProductPage({ id }: { id: number }) {
+  const { isPending, isError, data } = useProduct(id);
+
+  if (isPending) return <p>Lädt …</p>;
+  if (isError) return <p>Laden fehlgeschlagen.</p>;
+  return <h2>{data.name}</h2>;
+}
+```
+
+Nach beiden Prüfungen weiß TypeScript, dass `data` da ist. `Title` und `PriceBox` rufen denselben Hook auf und teilen sich jetzt einen Request.
+
+### isPending oder isFetching?
+
+- `isPending`: Es gibt **noch keine Daten**.
+- `isFetching`: Gerade läuft **irgendeine Anfrage**, auch wenn schon Daten da sind.
+
+Lädt eine Query im Hintergrund neu, ist nur `isFetching` `true`. Die große Ladeanzeige gehört deshalb zu `isPending`. Mit `isFetching` zeigst du höchstens ein kleines „Wird aktualisiert …“.
+
+## Der Query Key ist die Adresse
+
+Der Key ist ein Array. Sein **Inhalt** zählt, nicht das Objekt im Speicher: `['product', 1]` führt aus jeder Komponente zum selben Eintrag. Alles, was die Anfrage bestimmt und sich ändern kann, gehört hinein:
+
+```tsx
+declare function useQuery<T>(o: { queryFn: () => Promise<T>; [option: string]: unknown }): { data?: T; isPending: boolean };
+declare function loadProducts(o: { category: string; page: number }): Promise<{}>;
+function useProducts(category: string, page: number) {
+  return (
+// ---cut---
+useQuery({
+  queryKey: ['products', { category, page }],
+  queryFn: () => loadProducts({ category, page }),
+})
+// ---cut-after---
+  );
+}
+```
+
+Ändert sich `page`, ist das eine andere Adresse. Liegt dort noch nichts, lädt die Query von selbst. Ein Array mit Abhängigkeiten wie bei `useEffect` gibt es nicht.
+
+Auch die [Race Condition](/react/daten-laden/#wenn-antworten-sich-überholen) verschwindet: Jede Antwort landet unter ihrem eigenen Key. Kommt die alte zuletzt, füllt sie ihren Eintrag und überschreibt nicht das gewählte Produkt.
+
+### Typischer Fehler: Die ID fehlt
+
+Mit `queryKey: ['product']` liegen alle Produkte unter einer Adresse. Probiere beide Keys aus und lass die Seitenleiste dann ein anderes Produkt zeigen:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <QueryKeyDemo />
+</div>
+
+Die Lint-Regel `exhaustive-deps` aus `@tanstack/eslint-plugin-query` meldet fehlende Werte im Key.
+
+## Frisch, veraltet, gelöscht
+
+### staleTime und gcTime
+
+Zwei Zeiten bestimmen, was mit einem Eintrag geschieht. Sie werden oft verwechselt:
+
+| Frage | `staleTime` | `gcTime` |
+|---|---|---|
+| Was regelt sie? | ob neu geladen wird | wann gelöscht wird |
+| Ab wann läuft sie? | ab der Antwort | ab dem Verschwinden der letzten Komponente |
+| Was ist danach? | Daten gelten als veraltet | der Eintrag ist weg |
+| Standard | 0 | 5 Minuten |
+
+Solange Daten **frisch** (fresh) sind, kommen sie ohne Request aus dem Cache. Danach sind sie **veraltet** (stale). Das heißt nicht falsch und nicht gelöscht: Sie werden weiter angezeigt. Benutzt keine Komponente den Eintrag mehr, ist er **inaktiv** (inactive), und die `gcTime` beginnt. „gc“ steht für garbage collection, also Aufräumen.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 168" role="img" aria-labelledby="rtq-time-title">
+    <title id="rtq-time-title">Zeitachse von 0 bis 8 Minuten mit staleTime 2 Minuten und gcTime 5 Minuten. Die Daten sind bis Minute 2 frisch, danach veraltet. Die Seite ist bis Minute 3 offen. Dann beginnt die gcTime. In Minute 8 wird der Eintrag gelöscht.</title>
+    <g strokeWidth="1.5">
+      <rect x="10" y="26" width="80" height="34" rx="6" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="90" y="26" width="240" height="34" rx="6" fill="#fde2d4" stroke="#a8380b" />
+      <rect x="10" y="94" width="120" height="34" rx="6" fill="#ffffff" stroke="#5b4a63" />
+      <rect x="130" y="94" width="200" height="34" rx="6" fill="#f3eefa" stroke="#5b4a9a" strokeDasharray="5 4" />
+    </g>
+    <path d="M10 138 H330 M10 133 V143 M90 133 V143 M130 133 V143 M330 133 V143" stroke="#5b4a63" strokeWidth="1.5" fill="none" />
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="14">
+      <g fontWeight="700">
+        <text x="10" y="18">Daten</text>
+        <text x="10" y="86">Seite</text>
+      </g>
+      <g textAnchor="middle">
+        <text x="50" y="48">frisch</text>
+        <text x="210" y="48">veraltet</text>
+        <text x="70" y="116">offen</text>
+        <text x="230" y="116">zu, gcTime läuft</text>
+      </g>
+      <g fontSize="13">
+        <text x="10" y="160">0</text>
+        <text x="90" y="160" textAnchor="middle">2</text>
+        <text x="130" y="160" textAnchor="middle">3</text>
+        <text x="330" y="160" textAnchor="end">8 Min.: gelöscht</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>`staleTime` 2 Minuten, `gcTime` 5 Minuten. Der Nutzer verlässt die Seite nach 3 Minuten und kommt nicht zurück.</figcaption>
+</figure>
+
+### Wann von selbst neu geladen wird
+
+Der Ablauf der `staleTime` startet noch keinen Request. Es braucht einen Anlass. Veraltete Daten lädt TanStack Query im Hintergrund neu, wenn
+
+- eine Komponente mit diesem Key erscheint,
+- der Nutzer zum Tab zurückkehrt,
+- die Verbindung zum Netz wieder da ist.
+
+Bis die Antwort kommt, bleiben die alten Daten stehen. Dieses Vorgehen heißt **stale-while-revalidate**: Altes sofort zeigen, Neues nachholen. Denselben Gedanken gibt es bei [HTTP-Caching](/performance/http-caching/) für ganze Antworten.
+
+Spiele es durch: öffnen, verlassen, vor und nach Ablauf der `gcTime` zurückkommen. „Zum Tab zurück“ stellt den Tab-Wechsel nach. Vergleiche danach mit 5 Sekunden `staleTime`.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <CacheZustaendeDemo />
+</div>
+
+Der Standard 0 überrascht viele, weil ständig Requests laufen. Schalte dann nicht die Anlässe ab, sondern setze eine `staleTime`, die zu den Daten passt: Kategorien vielleicht zehn Minuten, ein Lagerbestand wenige Sekunden. Für alle Queries geht das im `QueryClient` unter `defaultOptions`. Welcher Eintrag gerade in welchem Zustand ist, zeigen dir die Devtools aus `@tanstack/react-query-devtools`.
+
+<Callout type="interview" title="Im Interview: staleTime oder gcTime?">
+„`staleTime` entscheidet, ob beim nächsten Anlass neu geladen wird. `gcTime` entscheidet, wie lange ein unbenutzter Eintrag im Speicher bleibt. Mit den Standardwerten sehe ich beim Zurückkehren sofort die alten Daten, und im Hintergrund kommen neue.“
+</Callout>
+
+### Wenn eine Anfrage scheitert
+
+Eine gescheiterte Query versucht es im Browser noch **dreimal**, mit Pausen von 1, 2 und 4 Sekunden. Erst danach wird `isError` `true`. Bei einem falschen Pfad wartest du also mindestens 7 Sekunden auf die Meldung. Mit `retry: false` schaltest du das ab, zum Beispiel in Tests.
+
+## Speichern mit useMutation
+
+### Der Cache erfährt nichts vom Speichern
+
+Schreibende Anfragen heißen **Mutationen**. Sie laufen nicht beim Rendern, sondern wenn du `mutate` aufrufst:
+
+```tsx
+declare function useMutation<V>(o: { mutationFn: (v: V) => Promise<unknown>; onSuccess?: () => unknown }): { mutate: (v: V) => void; isPending: boolean };
+declare function useQueryClient(): { invalidateQueries: (o: { queryKey: unknown[] }) => Promise<void> };
+declare function savePrice(cents: number): Promise<void>;
+function PriceButton() {
+// ---cut---
+const mutation = useMutation({ mutationFn: savePrice });
+
+return (
+  <button
+    disabled={mutation.isPending}
+    onClick={() => mutation.mutate(4499)}
+  >
+    Preis speichern
+  </button>
+);
+// ---cut-after---
+}
+```
+
+Der neue Preis ist auf dem Server. Die Seite zeigt trotzdem den alten, denn im Cache liegt noch die alte Kopie. Du musst sagen, welche Einträge nicht mehr stimmen. Das heißt **invalidieren**:
+
+```tsx
+declare function useMutation<V>(o: { mutationFn: (v: V) => Promise<unknown>; onSuccess?: () => unknown }): { mutate: (v: V) => void; isPending: boolean };
+declare function useQueryClient(): { invalidateQueries: (o: { queryKey: unknown[] }) => Promise<void> };
+declare function savePrice(cents: number): Promise<void>;
+function useSavePrice(id: number) {
+// ---cut---
+const queryClient = useQueryClient();
+
+const mutation = useMutation({
+  mutationFn: savePrice,
+  onSuccess: () =>
+    queryClient.invalidateQueries({
+      queryKey: ['product', id],
+    }),
+});
+// ---cut-after---
+  return mutation;
+}
+```
+
+`onSuccess` läuft nach dem gelungenen Speichern. `invalidateQueries` markiert den Eintrag als veraltet, auch wenn seine `staleTime` noch läuft. Wird er gerade angezeigt, lädt er sofort neu, sonst beim nächsten Gebrauch. Die Funktion gibt das Promise zurück. Deshalb bleibt `mutation.isPending` `true`, bis die neuen Daten da sind.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <InvalidierenDemo />
+</div>
+
+Der Key wirkt dabei als **Anfang**: `['products']` trifft auch `['products', { page: 2 }]`. Beginne zusammengehörige Keys deshalb gleich.
+
+### Optimistische Updates
+
+Willst du das Ergebnis schon vor der Antwort zeigen, nimm `mutation.variables`: Dort steht der Wert, den du gerade sendest. Zeige ihn, solange `isPending` `true` ist. Wann das sinnvoll ist, steht in [Actions und optimistische Updates](/react/actions/#wann-du-lieber-wartest).
+
+## Drei Optionen für den Alltag
+
+- **`enabled`**: Mit `enabled: term !== ''` wartet eine Suche, bis etwas im Feld steht. Bis dahin ist `isPending` `true`, obwohl nichts lädt. Für die Ladeanzeige passt hier `isLoading`: keine Daten **und** laufende Anfrage.
+- **`placeholderData: keepPreviousData`**: Beim Blättern hat jede Seite ihren eigenen Key, also erscheint jedes Mal die Ladeanzeige. Damit bleiben die vorigen Daten stehen, bis die neuen da sind. An `isPlaceholderData` erkennst du sie. `keepPreviousData` importierst du aus der Bibliothek.
+- **`useSuspenseQuery`**: Ladezustand und Fehler gehen an [Suspense](/react/suspense-use/) und Error Boundary, `data` ist immer da. `enabled` und `placeholderData` gibt es dort nicht.
+
+## Die Daten nicht in useState kopieren
+
+Ein Formular soll den Namen des Produkts bearbeiten. Der folgende Code ist **bewusst falsch**:
+
+```tsx
+import { useState } from 'react';
+declare function useProduct(id: number): { data?: { name: string } };
+// ---cut---
+function NameField({ id }: { id: number }) {
+  const { data } = useProduct(id);
+  const [name, setName] = useState(data?.name ?? '');
+  return (
+    <input
+      aria-label="Name"
+      value={name}
+      onChange={(e) => setName(e.target.value)}
+    />
+  );
+}
+```
+
+Beim ersten Render ist der Cache meist leer, der State beginnt also mit `''`. Kommt das Produkt an, bleibt das Feld leer, denn der Startwert zählt nur einmal. Ein Effect, der `name` nachträgt, wäre schlimmer: Bringt das Neuladen im Hintergrund andere Daten, überschreibt er, was der Nutzer gerade tippt.
+
+Speichere nur, was dem Nutzer gehört, nämlich seine Eingabe:
+
+```tsx
+import { useState } from 'react';
+function useName(data?: { name: string }) {
+// ---cut---
+const [draft, setDraft] = useState<string | null>(null);
+const name = draft ?? data?.name ?? '';
+// ---cut-after---
+  return { name, setDraft };
+}
+```
+
+Solange `draft` `null` ist, gilt der Wert aus der Query. Tippt der Nutzer, gilt seine Eingabe. Damit sie beim Wechsel zum nächsten Produkt verschwindet, gib dem Formular die ID als `key`. Dasselbe Prinzip kennst du aus [State gut strukturieren](/react/state-struktur/#props-nicht-in-den-state-kopieren).
+
+## Wann du es nicht brauchst
+
+- **Dein Framework lädt auf dem Server.** In [Next.js](/react/nextjs/) holen Server Components die Daten. Auch die Doku von TanStack Query rät, dort zuerst die Mittel des Frameworks zu nutzen.
+- **Es gibt nur eine einzelne Anfrage.** Dann reicht der Hook aus [Daten laden mit Effects](/react/daten-laden/).
+- **Der State kommt nicht vom Server.** Menüs, Filter und Theme gehören woandershin, siehe [State-Strategie](/react/state-strategie/).
+
+Es lohnt sich, sobald mehrere Stellen dieselben Daten brauchen, Seiten beim Zurückgehen sofort da sein sollen oder Änderungen überall ankommen müssen.
+
+## Typische Fehler
+
+- **`res.ok` nicht prüfen.** Ohne geworfenen Fehler gibt es keine Wiederholung und kein `isError`.
+- **Bei jedem Fehler alles ausblenden.** Scheitert nur das Neuladen im Hintergrund, ist `isError` `true`, aber `data` noch da. Prüfe zuerst `data`, wenn die alten Daten stehen bleiben sollen.
+- **`undefined` zurückgeben.** Das gilt als Fehler. Nimm `null`, wenn es nichts gibt.
+- **Keys überall von Hand schreiben.** Ein Tippfehler, und das Invalidieren trifft nichts. Lege Key und `queryFn` in einen Hook wie `useProduct`.
+
+## Wie es weitergeht
+
+- [State-Strategie](/react/state-strategie/): welcher State wohin gehört
+- [Requests planen](/performance/requests-planen/): Deduplizierung und Vorabladen im Detail
+- [Actions und optimistische Updates](/react/actions/): Formulare absenden mit den Mitteln von React

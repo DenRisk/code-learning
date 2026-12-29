@@ -1,0 +1,862 @@
+---
+title: React Compiler
+navTitle: React Compiler
+topic: react
+group: performance
+summary: 'Warum Merken von Hand mühsam ist, was der React Compiler beim Build daraus macht, was er nicht löst, welche Regeln dein Code einhalten muss und wie du ihn in Next.js und Vite Schritt für Schritt einführst.'
+level: Fortgeschritten
+tags: [React Compiler, Memoization, useMemo, Performance, Lint-Regeln]
+cheatsheet:
+  - 'Interview: Der **React Compiler** läuft beim Build und merkt in Komponenten und Hooks automatisch Berechnungen, Funktionen und JSX. Das ersetzt die meisten `useMemo`, `useCallback` und `memo`.'
+  - 'Vereinfacht: Sind die Eingaben gleich geblieben, nimmt die Komponente das alte Ergebnis. Bleibt das JSX eines Kindes gleich, rendert das Kind nicht mit.'
+  - 'Er merkt auch nach einem frühen `return`. `useMemo` darf dort nicht stehen.'
+  - 'Interview: Er optimiert nur Komponenten und Hooks, teilt keine Ergebnisse zwischen Komponenten und hilft vor allem bei weiteren Renders, nicht beim Laden.'
+  - 'Voraussetzung sind die Regeln von React. Erkennt er einen Verstoß, lässt er die Komponente aus, und der Rest wird trotzdem optimiert.'
+  - 'Nicht jeden Verstoß erkennt er. Wer ein Array mit `push` ändert, sieht nach dem Einschalten womöglich eine veraltete Liste.'
+  - 'Die Lint-Regeln stecken in `eslint-plugin-react-hooks`, Preset `recommended`. Sie laufen auch ohne den Compiler.'
+  - 'Neuer Code: auf den Compiler verlassen. Alter Code: vorhandenes `useMemo` stehen lassen oder das Entfernen gut testen.'
+notes:
+  - point: 'Der React Compiler läuft beim Build und merkt Ergebnisse in Komponenten und Hooks automatisch.'
+    explain: 'Du schreibst normalen Code. Der Compiler ergänzt die Prüfungen, ob sich die Eingaben geändert haben. Hier merkt er sich die gefilterte Liste, solange `products` gleich bleibt. Version 1.0 ist seit Oktober 2025 stabil.'
+    code:
+      lang: tsx
+      code: |
+        type Product = { name: string; inStock: boolean };
+        // ---cut---
+        function Stock(props: { products: Product[] }) {
+          // kein useMemo nötig
+          const inStock =
+            props.products.filter((p) => p.inStock);
+          return <p>{inStock.length} auf Lager</p>;
+        }
+  - point: 'Vereinfacht prüft der Compiler vor jeder Berechnung: Sind die Eingaben dieselben wie beim letzten Mal?'
+    explain: 'Wenn ja, nimmt er das gemerkte Ergebnis. Wenn nein, rechnet er neu und merkt Eingabe und Ergebnis. Das ist ein Modell. Die echte Ausgabe benutzt nummerierte Plätze wie `$[0]` und `$[1]`.'
+    code:
+      lang: tsx
+      code: |
+        type Product = { name: string; inStock: boolean };
+        declare const products: Product[];
+        declare const saved: { products: Product[]; inStock: Product[] };
+        // ---cut---
+        // Modell, nicht die echte Ausgabe
+        if (products !== saved.products) {
+          saved.products = products;
+          saved.inStock =
+            products.filter((p) => p.inStock);
+        }
+        const inStock = saved.inStock;
+  - point: 'Bleibt das gemerkte JSX eines Kindes gleich, rendert React dieses Kind nicht mit.'
+    explain: 'Ändert sich hier nur `quantity`, gibt der Compiler für `ProductList` dasselbe JSX zurück wie zuvor. Das wirkt wie `memo`, nur ohne es hinzuschreiben. Ändert sich `products`, rendert die Liste natürlich.'
+    code:
+      lang: tsx
+      code: |
+        type Props = { products: string[]; quantity: number };
+        declare function ProductList(p: { products: string[] }): React.ReactNode;
+        // ---cut---
+        function Cart({ products, quantity }: Props) {
+          return (
+            <>
+              <p>Menge: {quantity}</p>
+              <ProductList products={products} />
+            </>
+          );
+        }
+  - point: 'Der Compiler merkt auch Werte nach einem frühen `return`. Mit `useMemo` geht das nicht.'
+    explain: '`useMemo` ist ein Hook und muss vor jedem `return` stehen. Der Compiler ergänzt eigene Prüfungen mitten im Code und ist daran nicht gebunden.'
+    code:
+      lang: tsx
+      code: |
+        type Product = { name: string; inStock: boolean };
+        // ---cut---
+        function Stock(props: { products: Product[] }) {
+          if (props.products.length === 0) return null;
+          // wird trotzdem gemerkt
+          const inStock =
+            props.products.filter((p) => p.inStock);
+          return <p>{inStock.length}</p>;
+        }
+  - point: 'Normale Funktionen außerhalb von Komponenten und Hooks optimiert der Compiler nicht.'
+    explain: 'Merken kann er nur den Aufruf in der Komponente. Brauchen zehn Komponenten dasselbe Ergebnis, rechnet jede für sich. Bei wirklich teuren Funktionen empfiehlt die Doku ein eigenes Merken außerhalb von React.'
+    code:
+      lang: tsx
+      code: |
+        type Product = { name: string; price: number };
+        // ---cut---
+        // bleibt, wie sie ist
+        function getTotal(products: Product[]) {
+          return products.reduce(
+            (sum, p) => sum + p.price, 0);
+        }
+        function Total(props: { products: Product[] }) {
+          // der Aufruf wird gemerkt
+          return <p>{getTotal(props.products)}</p>;
+        }
+  - point: 'Verändert eine Komponente erkennbar ihre Props, lässt der Compiler sie aus.'
+    explain: 'Die Komponente läuft dann wie ohne Compiler, der Rest der App wird trotzdem optimiert. Der Build bricht in der Standardeinstellung nicht ab. Die Meldung heißt `This value cannot be modified`.'
+    code:
+      lang: tsx
+      code: |
+        type Product = { name: string; price: number };
+        // ---cut---
+        type Props = { product: Product };
+        function Price({ product }: Props) {
+          product.price /= 100; // falsch
+          return <p>{product.price} €</p>;
+        }
+  - point: 'Mutation bleibt gefährlich: Dieselbe Array-Referenz heißt für den Compiler „nichts geändert“.'
+    explain: '`push` ändert das alte Array. Ohne Compiler zeigt die Liste den neuen Eintrag, sobald irgendetwas neu rendert. Mit Compiler bleibt sie auf dem alten Stand. Eine Kopie löst das Problem.'
+    code:
+      lang: tsx
+      code: |
+        import { useState } from 'react';
+        function Cart() {
+          const [items, setItems] = useState(['Keyboard']);
+        // ---cut---
+        function handleAdd() {
+          // falsch: items.push('Mouse');
+          setItems([...items, 'Mouse']);
+        }
+        // ---cut-after---
+          return <button onClick={handleAdd}>{items.length}</button>;
+        }
+  - point: 'In Next.js 16 schaltest du den Compiler mit `reactCompiler: true` ein.'
+    explain: 'Dazu gehört das Paket `babel-plugin-react-compiler` als Entwicklungsabhängigkeit. Von Haus aus ist der Compiler in Next.js 16 aus. Vor Version 16 stand die Option unter `experimental`.'
+    code:
+      lang: tsx
+      code: |
+        import type { NextConfig } from 'next';
+
+        const nextConfig: NextConfig = {
+          reactCompiler: true,
+        };
+
+        export default nextConfig;
+  - point: '`"use no memo"` nimmt eine einzelne Komponente vom Compiler aus. Das ist für die Fehlersuche gedacht.'
+    explain: 'Verschwindet ein Fehler damit, verstößt die Komponente wahrscheinlich gegen eine Regel von React. Behebe die Ursache und entferne die Zeile wieder. Das Gegenstück `"use memo"` brauchst du vor allem im Modus `annotation`.'
+    code:
+      lang: tsx
+      code: |
+        function Price({ price }: { price: number }) {
+          'use no memo'; // TODO: Ursache beheben
+          return <p>{price}</p>;
+        }
+  - point: 'Vorhandenes `useMemo` funktioniert mit dem Compiler weiter. Entferne es nicht ungeprüft.'
+    explain: 'Die Doku rät, es in altem Code stehen zu lassen oder nach dem Entfernen gründlich zu testen. In neuem Code reicht meist der Compiler. `useMemo` bleibt für Fälle, in denen du genau steuern willst, etwa bei der Abhängigkeit eines Effects.'
+    code:
+      lang: tsx
+      code: |
+        import { useMemo } from 'react';
+        // ---cut---
+        function Chat({ roomId }: { roomId: string }) {
+          const options = useMemo(
+            () => ({ roomId }), // für einen Effect
+            [roomId],
+          );
+          return <p>{options.roomId}</p>;
+        }
+terms:
+  - { term: 'React Compiler', definition: 'Werkzeug, das beim Build läuft und Komponenten und Hooks so umschreibt, dass sie Zwischenergebnisse und JSX selbst merken.' }
+  - { term: 'Memoization', definition: 'Ein Ergebnis zusammen mit seinen Eingaben merken und wiederverwenden, solange die Eingaben gleich bleiben.' }
+  - { term: 'Regeln von React', definition: 'Komponenten und Hooks sind rein, React ruft sie auf, und Hooks stehen auf der obersten Ebene. Darauf verlässt sich der Compiler.' }
+  - { term: 'compilationMode', definition: 'Einstellung, welche Funktionen der Compiler optimiert. Standard ist `infer`, mit `annotation` nur Funktionen mit `"use memo"`.' }
+  - { term: 'Direktive', definition: 'Ein fester Text als erste Anweisung einer Funktion oder Datei, zum Beispiel `"use no memo"`. Der Compiler liest ihn beim Build.' }
+related:
+  - react/memo
+  - react/reine-komponenten-strictmode
+  - react/render-commit
+  - react/messen-verbessern
+  - react/objekte-arrays-state
+  - react/eigene-hooks
+interview:
+  - question: 'Was macht der React Compiler, und wann läuft er?'
+    level: Junior
+    kind: Definition
+    short: |
+      Er läuft beim Build und schreibt Komponenten und Hooks um. Der neue Code merkt sich Berechnungen, Funktionen und JSX und verwendet sie wieder, solange die Eingaben gleich sind. Ich muss `useMemo`, `useCallback` und `memo` dafür kaum noch selbst schreiben. Seit Oktober 2025 ist Version 1.0 stabil.
+    detail: |
+      Der größte Gewinn ist, dass Kinder nicht unnötig mitrendern: Bleibt das JSX eines Kindes gleich, überspringt React es.
+
+      Im Browser läuft kein Compiler, nur der umgeschriebene Code. Er benutzt eine kleine Funktion aus `react/compiler-runtime`, die in React 19 enthalten ist. Für React 17 und 18 gibt es das Paket `react-compiler-runtime`.
+    pitfalls:
+      - 'Den Compiler mit der Übersetzung von JSX zu verwechseln. Die gibt es unabhängig davon.'
+    followups:
+      - 'Welche Funktionen optimiert er? Standardmäßig solche, die wie Komponenten oder Hooks heißen und JSX erzeugen oder Hooks aufrufen.'
+  - question: 'Brauche ich useMemo und useCallback noch, wenn der Compiler läuft?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      In neuem Code meistens nicht. Die Hooks bleiben für Stellen, an denen ich genau steuern will, was gemerkt wird, zum Beispiel wenn ein Wert Abhängigkeit eines Effects ist. In altem Code lasse ich sie stehen oder teste gründlich, bevor ich sie entferne.
+    detail: |
+      Vorhandenes Merken zu entfernen kann ändern, was der Compiler erzeugt. Deshalb ist das keine reine Aufräumarbeit.
+
+      Fehlt in einer Liste eine Abhängigkeit, kann der Compiler die Komponente auslassen. Alte, unvollständige Listen kosten also auch den automatischen Gewinn.
+    pitfalls:
+      - 'Alle `useMemo` am Tag der Umstellung zu löschen. Dann weiß bei einem Fehler niemand, welche Änderung ihn ausgelöst hat.'
+    followups:
+      - 'Und `memo`? Laut Doku kannst du es mit dem Compiler normalerweise weglassen, weil er das JSX der Kinder merkt.'
+  - question: 'Was passiert, wenn eine Komponente gegen die Regeln von React verstößt?'
+    level: Professional
+    kind: Zusammenhang
+    short: |
+      Erkennt der Compiler den Verstoß, lässt er diese Komponente oder diesen Hook aus und optimiert den Rest. Die Komponente läuft wie vorher. Erkennt er ihn nicht, kann das Ergebnis falsch sein, zum Beispiel eine veraltete Anzeige. Deshalb gehören die Lint-Regeln und Tests dazu.
+    detail: |
+      Typische Verstöße sind veränderte Props, eine Ref, die beim Rendern gelesen wird, und Hooks in Bedingungen.
+
+      `eslint-plugin-react-hooks` zeigt solche Stellen, auch wenn der Compiler gar nicht installiert ist. Das eignet sich gut als erster Schritt vor der Umstellung.
+    pitfalls:
+      - 'Zu sagen, der Build bricht ab. In der Standardeinstellung überspringt der Compiler nur.'
+    followups:
+      - 'Warum ist Mutation so gefährlich? Der Compiler vergleicht Referenzen. Ein verändertes Array ist für ihn dasselbe Array.'
+  - question: 'Nach dem Einschalten des Compilers aktualisiert sich eine Liste nicht mehr. Wie gehst du vor?'
+    level: Senior
+    kind: Debugging
+    short: |
+      Ich setze `"use no memo"` in die verdächtige Komponente. Ist der Fehler weg, verstößt wahrscheinlich Code gegen die Regeln von React. Dann suche ich nach Mutation, also `push`, `sort` oder einer Zuweisung an Props oder State. Ich behebe die Ursache und entferne die Direktive wieder.
+    detail: |
+      Der Fehler war oft schon vorher da. Ohne Compiler hat ein zufälliger Render die geänderten Daten trotzdem angezeigt.
+
+      Bei mehreren Komponenten prüfe ich auch die Elternkomponente. Dort entsteht das JSX des Kindes, und dort kann es gemerkt sein.
+    pitfalls:
+      - 'Die Direktive als Lösung stehen zu lassen. Sie ist zum Eingrenzen gedacht.'
+    followups:
+      - 'Wie führst du den Compiler in einer großen App ein? Zuerst Lint-Regeln, dann einzelne Ordner oder der Modus `annotation`, dazu Tests.'
+  - question: 'Fangfrage: Die App lädt langsam und ruckelt beim Tippen. Löst der Compiler das?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Das Laden löst er nicht. Er verkleinert kein Bundle und beschleunigt keine Anfrage. Beim Tippen kann er helfen, wenn viele Kinder unnötig mitrendern. Ist eine einzelne Komponente langsam oder liegt der State zu weit oben, muss ich das weiterhin selbst ändern. Also messe ich zuerst.
+    detail: |
+      Der Compiler zielt vor allem auf weitere Renders, nicht auf den ersten. Rendert eine Liste mit 5.000 Zeilen zu Recht, bleibt sie teuer.
+
+      Außerdem teilt er keine Ergebnisse. Rufen zehn Komponenten dieselbe teure Funktion auf, läuft sie zehnmal.
+    pitfalls:
+      - 'Den Compiler als Ersatz für Messen zu verkaufen.'
+    followups:
+      - 'Was hilft beim Laden? Code Splitting, weniger JavaScript und Daten ohne Wasserfall.'
+exercises:
+  - title: 'Was entsteht neu?'
+    difficulty: Einfach
+    task: |
+      Der Compiler ist eingeschaltet. `CartPage` rendert neu, und nur `quantity` hat sich geändert. Welche Zeilen liefern ein neues Ergebnis, welche ein gemerktes? Welche Kinder rendern?
+    start:
+      lang: tsx
+      code: |
+        type Product = { id: number; name: string; price: number };
+        declare function Header(props: { userName: string }): React.ReactNode;
+        declare function Total(props: { amount: number }): React.ReactNode;
+        declare function ProductList(props: { products: Product[] }): React.ReactNode;
+        type Props = { products: Product[]; quantity: number; userName: string };
+        // ---cut---
+        function CartPage({ products, quantity, userName }: Props) {
+          const cheap = products.filter((p) => p.price < 3000);
+          const total = quantity * 4999;
+          return (
+            <section>
+              <Header userName={userName} />
+              <Total amount={total} />
+              <ProductList products={cheap} />
+            </section>
+          );
+        }
+    goal: |
+      Eine Liste „neu“ und eine Liste „gemerkt“ mit je einem kurzen Grund.
+    hint: |
+      Frage bei jedem Teil: Kommt `quantity` darin vor, direkt oder über `total`?
+    solution:
+      lang: tsx
+      code: |
+        // neu:
+        //   total
+        //   <Total amount={total} />
+        //   <section> … </section>
+        //
+        // gemerkt:
+        //   cheap
+        //   <Header userName={userName} />
+        //   <ProductList products={cheap} />
+        //
+        // Es rendert nur das Kind Total.
+        export {};
+    explanation: |
+      `cheap` hängt nur an `products`, `Header` nur an `userName`. Beide Eingaben sind gleich. Weil `cheap` dieselbe Referenz behält, bleibt auch das JSX von `ProductList` gleich.
+
+      Die `section` ist neu, weil eines ihrer Kinder neu ist. Das zieht die anderen Kinder nicht mit: Ihr JSX ist dasselbe Objekt wie vorher, also überspringt React sie.
+
+      Im Playground zeigt die Ausgabe für `total` übrigens keine Prüfung. Eine kleine Multiplikation merkt der Compiler nicht extra.
+  - title: 'Bereit für den Compiler'
+    difficulty: Mittel
+    task: |
+      Der Compiler lässt diese Komponente aus. Finde zwei Gründe und schreibe sie so um, dass er mitmacht. Die Elternkomponente kennt den alten Preis und kann ihn mitgeben.
+    start:
+      lang: tsx
+      code: |
+        import { useRef } from 'react';
+        type Product = { id: number; name: string; price: number };
+        // ---cut---
+        function PriceTag({ product }: { product: Product }) {
+          const firstPrice = useRef(product.price);
+          const isCheaper = product.price < firstPrice.current;
+          product.name = product.name.toUpperCase();
+          return <p>{product.name} {isCheaper ? 'Sale' : ''}</p>;
+        }
+    goal: |
+      Die Komponente liest beim Rendern keine Ref und verändert nichts, was ihr nicht gehört.
+    hint: |
+      Eine Zeile liest eine Ref beim Rendern, eine ändert eine Prop.
+    solution:
+      lang: tsx
+      code: |
+        type Product = { id: number; name: string; price: number };
+        // ---cut---
+        type Props = { product: Product; oldPrice: number };
+
+        function PriceTag({ product, oldPrice }: Props) {
+          const isCheaper = product.price < oldPrice;
+          const name = product.name.toUpperCase();
+          return <p>{name} {isCheaper ? 'Sale' : ''}</p>;
+        }
+    explanation: |
+      **1. `firstPrice.current` beim Rendern.** Refs liest und schreibt man in Handlern und Effects. Der Compiler meldet `Cannot access refs during render`. Der alte Preis ist eine normale Eingabe, also wird er eine Prop.
+
+      **2. Die Zuweisung an `product.name`.** Das Objekt gehört der Elternkomponente. Die Meldung heißt `This value cannot be modified`. Eine lokale Variable reicht.
+
+      Beide Fassungen sind im Playground geprüft: Die erste wird mit zwei Meldungen ausgelassen, die zweite optimiert.
+  - title: 'Die Liste bleibt stehen'
+    difficulty: Anspruchsvoll
+    task: |
+      Ohne Compiler zeigt dieser Shop nach dem Klick zwei Produkte. Mit Compiler bleibt es bei einem. Der Compiler meldet nichts. Erkläre beide Ergebnisse und behebe den Fehler.
+    start:
+      lang: tsx
+      code: |
+        import { useState } from 'react';
+        type Product = { id: number; name: string };
+        declare function ProductList(props: { products: Product[] }): React.ReactNode;
+        // ---cut---
+        function Shop() {
+          const [products] = useState([{ id: 1, name: 'Keyboard' }]);
+          const [version, setVersion] = useState(0);
+          function handleAdd() {
+            products.push({ id: 2, name: 'Mouse' });
+            setVersion(version + 1);
+          }
+          return (
+            <>
+              <button onClick={handleAdd}>Hinzufügen</button>
+              <ProductList products={products} />
+            </>
+          );
+        }
+    goal: |
+      Eine Erklärung für beide Fälle und eine Fassung ohne `version`.
+    hint: |
+      Welche Referenz hat `products` vor dem Klick, welche danach?
+    solution:
+      lang: tsx
+      code: |
+        import { useState } from 'react';
+        type Product = { id: number; name: string };
+        declare function ProductList(props: { products: Product[] }): React.ReactNode;
+        // ---cut---
+        function Shop() {
+          const [products, setProducts] = useState([
+            { id: 1, name: 'Keyboard' },
+          ]);
+          function handleAdd() {
+            setProducts([...products, { id: 2, name: 'Mouse' }]);
+          }
+          return (
+            <>
+              <button onClick={handleAdd}>Hinzufügen</button>
+              <ProductList products={products} />
+            </>
+          );
+        }
+    explanation: |
+      **Ohne Compiler:** `setVersion` löst einen Render aus. `ProductList` rendert mit, liest das veränderte Array und zeigt zwei Einträge. Das klappt nur durch Zufall.
+
+      **Mit Compiler:** Das JSX `<ProductList products={products} />` hängt an `products`. Die Referenz ist gleich, also gilt es als unverändert. `ProductList` rendert nicht.
+
+      **Lösung:** Eine Kopie erzeugt eine neue Referenz. Damit stimmt die Anzeige mit und ohne Compiler, und der künstliche State `version` fällt weg.
+quiz:
+  - question: 'Wann erledigt der React Compiler seine Arbeit?'
+    options:
+      - 'Beim Build, bevor der Code im Browser läuft'
+      - 'Im Browser, beim ersten Render'
+      - 'Im Browser, sobald eine Komponente langsam ist'
+      - 'Auf dem Server, bei jeder Anfrage'
+    answer: 0
+    explanation: |
+      Er schreibt den Quelltext beim Build um. Im Browser läuft nur das Ergebnis mit den eingebauten Prüfungen.
+  - question: 'Der Compiler optimiert `Cart`. Es rendert neu, und nur `quantity` hat sich geändert. Rendert `ProductList` mit?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        type Props = { products: string[]; quantity: number };
+        declare function ProductList(props: { products: string[] }): React.ReactNode;
+        // ---cut---
+        function Cart({ products, quantity }: Props) {
+          return (
+            <>
+              <p>{quantity}</p>
+              <ProductList products={products} />
+            </>
+          );
+        }
+    options:
+      - 'Ja, Kinder rendern immer mit'
+      - 'Ja, weil `memo` fehlt'
+      - 'Nein, ihr JSX ist dasselbe wie beim letzten Render'
+      - 'Nein, `Cart` rendert dann selbst auch nicht'
+    answer: 2
+    explanation: |
+      Der Compiler hat das JSX von `ProductList` gemerkt und an `products` geknüpft. Diese Eingabe ist gleich, also bekommt React dasselbe Element und überspringt das Kind. `Cart` selbst läuft, sonst stünde die neue Menge nicht da.
+  - question: 'Was passiert mit einer Komponente, die erkennbar eine Prop verändert?'
+    options:
+      - 'Der Build bricht immer ab.'
+      - 'Der Compiler lässt sie aus, sie läuft wie ohne Compiler.'
+      - 'Der Compiler legt automatisch eine Kopie der Prop an.'
+      - 'Die ganze Datei wird nicht übersetzt.'
+    answer: 1
+    explanation: |
+      In der Standardeinstellung überspringt der Compiler nur die betroffene Komponente oder den betroffenen Hook. Alles andere wird weiter optimiert.
+  - question: 'Wobei hilft der React Compiler **nicht**?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Das JavaScript der Seite lädt langsam.'
+      - 'Ein Kind rendert mit, obwohl seine Props gleich sind.'
+      - 'Zehn Komponenten rufen dieselbe teure Funktion mit denselben Daten auf.'
+      - 'Eine Handler-Funktion entsteht bei jedem Render neu.'
+    answer: [0, 2]
+    explanation: |
+      Am Laden ändert das Merken nichts. Und gemerkte Ergebnisse gelten nur innerhalb einer Komponente, nicht für alle zusammen. Kinder und Handler sind dagegen genau sein Gebiet.
+  - question: 'Der Compiler läuft in der Standardeinstellung. Welche Funktion optimiert er?'
+    kind: Codeverständnis
+    code:
+      lang: tsx
+      code: |
+        type Product = { name: string; price: number };
+        // ---cut---
+        function getTotal(products: Product[]) {
+          return products.reduce((sum, p) => sum + p.price, 0);
+        }
+
+        function Total({ products }: { products: Product[] }) {
+          return <p>{getTotal(products)}</p>;
+        }
+    options:
+      - 'Beide'
+      - 'Nur `getTotal`'
+      - 'Nur `Total`'
+      - 'Keine, weil `useMemo` fehlt'
+    answer: 2
+    explanation: |
+      `Total` heißt wie eine Komponente und erzeugt JSX. Darin merkt der Compiler auch den Aufruf von `getTotal`. Die Funktion `getTotal` selbst bleibt unverändert.
+  - question: 'Was empfiehlt die React-Doku für vorhandenes `useMemo` in altem Code, wenn du den Compiler einschaltest?'
+    options:
+      - 'Sofort alles entfernen, sonst arbeitet der Compiler nicht'
+      - 'Stehen lassen oder vor dem Entfernen gründlich testen'
+      - 'Jedes `useMemo` durch `"use memo"` ersetzen'
+      - 'Die Listen der Abhängigkeiten leeren'
+    answer: 1
+    explanation: |
+      Beides verträgt sich. Das Entfernen kann aber ändern, was der Compiler erzeugt. `"use memo"` ist kein Ersatz, sondern markiert eine ganze Funktion.
+sources:
+  - { title: 'React: React Compiler, Introduction', url: 'https://react.dev/learn/react-compiler/introduction' }
+  - { title: 'React: React Compiler, Installation', url: 'https://react.dev/learn/react-compiler/installation' }
+  - { title: 'React: React Compiler, Incremental Adoption', url: 'https://react.dev/learn/react-compiler/incremental-adoption' }
+  - { title: 'React: React Compiler, Debugging and Troubleshooting', url: 'https://react.dev/learn/react-compiler/debugging' }
+  - { title: 'React: React Compiler Configuration (compilationMode, target, panicThreshold)', url: 'https://react.dev/reference/react-compiler/configuration' }
+  - { title: 'React: eslint-plugin-react-hooks', url: 'https://react.dev/reference/eslint-plugin-react-hooks' }
+  - { title: 'React Blog: React Compiler v1.0', url: 'https://react.dev/blog/2025/10/07/react-compiler-1' }
+  - { title: 'React Compiler Playground (alle gezeigten Ausgaben, 29.12.2026)', url: 'https://playground.react.dev/' }
+  - { title: 'Next.js: reactCompiler', url: 'https://nextjs.org/docs/app/api-reference/config/next-config-js/reactCompiler' }
+  - { title: 'Vite: @vitejs/plugin-react (README, Abschnitt React Compiler)', url: 'https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md' }
+---
+
+import Callout from '@/components/site/Callout';
+import Deeper from '@/components/site/Deeper';
+import { MachtErMitDemo, NeuBerechnetDemo, OhneMitCompilerDemo } from '@/components/react/demos/react/ReactCompilerDemos';
+
+## Kurz gesagt
+
+Der **React Compiler** ist ein Werkzeug, das beim Build läuft. Er schreibt deine Komponenten so um, dass sie sich Zwischenergebnisse und JSX selbst merken. Du schreibst normalen Code und bekommst trotzdem, was sonst `memo`, `useMemo` und `useCallback` leisten.
+
+```tsx
+type Product = { id: number; name: string; inStock: boolean };
+// ---cut---
+function Stock({ products }: { products: Product[] }) {
+  // kein useMemo: Der Compiler merkt sich das Ergebnis
+  const inStock = products.filter((p) => p.inStock);
+  return <p>{inStock.length} auf Lager</p>;
+}
+```
+
+Version 1.0 ist seit Oktober 2025 stabil. In React ist der Compiler nicht eingebaut, du schaltest ihn in deinem Projekt ein.
+
+Nach dieser Lektion kannst du:
+
+- erklären, was der Compiler beim Build mit einer Komponente macht
+- vorhersagen, welche Kinder danach nicht mehr mitrendern
+- sagen, welche Probleme er nicht löst
+- erkennen, wann er eine Komponente auslässt
+- ihn einrichten und mit vorhandenem `useMemo` umgehen
+
+## Das Problem: von Hand merken
+
+Rendert eine Komponente, rendern ihre Kinder mit. Mit [`memo`, `useMemo` und `useCallback`](/react/memo/) verhinderst du das von Hand. Diese Seite soll ihre Zeilen nicht neu rendern, wenn sich nur die Menge ändert:
+
+```tsx
+import { memo, useCallback } from 'react';
+type Product = { id: number; name: string };
+type ItemProps = { product: Product; onSelect: () => void };
+declare const CartItemView: (props: ItemProps) => React.ReactNode;
+type Props = { products: Product[]; quantity: number; onSelect: (id: number) => void };
+// ---cut---
+const CartItem = memo(CartItemView);
+
+function CartPage({ products, quantity, onSelect }: Props) {
+  const handleSelect = useCallback(
+    (product: Product) => onSelect(product.id),
+    [onSelect],
+  );
+  return (
+    <section>
+      <p>Quantity: {quantity}</p>
+      {products.map((p) => (
+        <CartItem key={p.id} product={p}
+          onSelect={() => handleSelect(p)} />
+      ))}
+    </section>
+  );
+}
+```
+
+Hier steckt `memo` um das Kind und `useCallback` um den Handler. Trotzdem rendert jede Zeile bei jeder neuen Menge mit. Schuld ist die Pfeilfunktion in der Prop `onSelect`: `() => handleSelect(p)` entsteht bei jedem Render neu. `CartItem` bekommt also jedes Mal eine andere Prop, und `memo` hilft nichts.
+
+Das ist das Grundproblem. Eine vergessene Stelle macht die ganze Arbeit zunichte, und niemand meldet es. Dazu kommen Listen von Abhängigkeiten, die du bei jeder Änderung mitpflegen musst.
+
+Mit dem Compiler lässt du `memo` und `useCallback` weg und schreibst den Handler ganz normal. Ändert sich dann nur die Menge, rendern die Zeilen nicht mit, trotz der Pfeilfunktion.
+
+## Was der Compiler macht
+
+### Hat sich die Eingabe geändert?
+
+Der Compiler liest deine Komponente und findet heraus, welcher Wert von welchem abhängt. Dann baut er Prüfungen ein. Vereinfacht wird aus der Zeile mit `filter` das hier:
+
+```tsx
+type Product = { id: number; name: string; inStock: boolean };
+declare const products: Product[];
+declare const saved: { products: Product[]; inStock: Product[] };
+// ---cut---
+// Modell, nicht die echte Ausgabe
+if (products !== saved.products) {
+  saved.products = products;
+  saved.inStock = products.filter((p) => p.inStock);
+}
+const inStock = saved.inStock;
+```
+
+Ist `products` noch dasselbe Array, bleibt das alte Ergebnis. Ist es ein anderes, wird neu gefiltert. Verglichen wird die Referenz, nicht der Inhalt. `saved` steht hier für einen Speicher, den React für jede Instanz der Komponente aufhebt.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 262" role="img" aria-labelledby="rcp-flow-title">
+    <title id="rcp-flow-title">Drei Renders nacheinander. Erster Render: products ist Liste A, es ist noch nichts gemerkt, also wird gefiltert und das Ergebnis gemerkt. Zweiter Render: Nur die Menge ist neu, products ist weiter Liste A, das gemerkte Ergebnis wird genommen. Dritter Render: products ist Liste B, also wird neu gefiltert und das neue Ergebnis gemerkt.</title>
+    <g strokeWidth="1.5">
+      <rect x="8" y="6" width="324" height="76" rx="8" fill="#fde2d4" stroke="#a8380b" />
+      <rect x="8" y="93" width="324" height="76" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="8" y="180" width="324" height="76" rx="8" fill="#fde2d4" stroke="#a8380b" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="13">
+      <g fontSize="14" fontWeight="700">
+        <text x="20" y="27">1. Render</text>
+        <text x="20" y="114">2. Render: nur die Menge ist neu</text>
+        <text x="20" y="201">3. Render: neue Produkte</text>
+      </g>
+      <text x="20" y="48">products = Liste A, noch nichts gemerkt</text>
+      <text x="20" y="135">products = Liste A, wie gemerkt</text>
+      <text x="20" y="222">products = Liste B, anders als gemerkt</text>
+      <g fontWeight="700">
+        <text x="20" y="69">→ filtern und merken</text>
+        <text x="20" y="156">→ altes Ergebnis nehmen</text>
+        <text x="20" y="243">→ neu filtern und merken</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Gemerkt wird nur der letzte Stand. Käme danach wieder Liste A, würde neu gefiltert.</figcaption>
+</figure>
+
+### Auch JSX wird gemerkt
+
+Dasselbe macht der Compiler mit JSX. Davon profitieren die Kinder. Nehmen wir diese Seite:
+
+```tsx
+type Product = { id: number; name: string; inStock: boolean };
+declare function ProductList(props: { products: Product[] }): React.ReactNode;
+type Props = { products: Product[]; quantity: number };
+// ---cut---
+function CartPage({ products, quantity }: Props) {
+  const inStock = products.filter((p) => p.inStock);
+  return (
+    <section>
+      <p>Quantity: {quantity}</p>
+      <ProductList products={inStock} />
+    </section>
+  );
+}
+```
+
+Ändert sich nur `quantity`, bleibt `inStock` dasselbe Array. Also bleibt auch `<ProductList products={inStock} />` dasselbe Element. Bekommt React für ein Kind genau das Element vom letzten Mal, [überspringt es dieses Kind](/react/render-commit/#wann-react-arbeit-überspringt). Hat `ProductList` eigenen State, der sich ändert, rendert sie natürlich trotzdem.
+
+In der Demo läuft links dein Code und rechts die echte Ausgabe des Compilers. Erhöhe die Menge und vergleiche die Zähler.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <OhneMitCompilerDemo />
+</div>
+
+### Die echte Ausgabe
+
+Was der Compiler erzeugt, siehst du im [Playground](https://playground.react.dev/). Das ist der Ausschnitt für `ProductList`, der Rest ist weggelassen:
+
+```js
+import { c as _c } from "react/compiler-runtime";
+function CartPage(t0) {
+  const $ = _c(9);
+  // … gekürzt: products filtern, Absatz mit der Menge
+  let t3;
+  if ($[4] !== inStock) {
+    t3 = <ProductList products={inStock} />;
+    $[4] = inStock;
+    $[5] = t3;
+  } else {
+    t3 = $[5];
+  }
+  // … gekürzt
+}
+```
+
+`_c(9)` holt einen Speicher mit neun Plätzen. Platz 4 enthält die Eingabe vom letzten Mal, Platz 5 das Ergebnis. Es ist also dieselbe Prüfung wie im Modell, nur mit Nummern. Schreiben musst du so etwas nie, aber du erkennst es im Debugger wieder.
+
+Jeder Teil wird einzeln geprüft. Löse in der Demo verschiedene Renders aus und lies ab, was wirklich neu entsteht.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <NeuBerechnetDemo />
+</div>
+
+### Auch nach einem frühen return
+
+An einer Stelle kann der Compiler mehr als du von Hand:
+
+```tsx
+type Product = { id: number; name: string; inStock: boolean };
+declare function ProductList(props: { products: Product[] }): React.ReactNode;
+// ---cut---
+function CartPage({ products }: { products: Product[] }) {
+  if (products.length === 0) return <p>Empty</p>;
+  const inStock = products.filter((p) => p.inStock);
+  return <ProductList products={inStock} />;
+}
+```
+
+`useMemo` dürfte nach dem ersten `return` nicht stehen, denn Hooks brauchen [immer dieselbe Reihenfolge](/react/eigene-hooks/). Der Compiler merkt `inStock` trotzdem.
+
+<Callout type="interview" title="Im Interview: Was macht der React Compiler?">
+„Er läuft beim Build und baut in Komponenten und Hooks Prüfungen ein: Sind die Eingaben gleich, wird das alte Ergebnis verwendet. Weil er auch JSX merkt, rendern Kinder nicht mehr unnötig mit. Das ersetzt die meisten `memo`, `useMemo` und `useCallback`.“
+</Callout>
+
+## Was er nicht macht
+
+Der Compiler macht nicht jede App schnell. Diese Grenzen solltest du kennen:
+
+- **Nur Komponenten und Hooks.** Eine normale Funktion wie `getTotal(products)` bleibt unverändert. Er merkt nur ihren Aufruf innerhalb der Komponente.
+- **Nichts wird geteilt.** Rufen zehn Komponenten `getTotal` mit denselben Produkten auf, läuft die Funktion zehnmal. Ist sie wirklich teuer, merke das Ergebnis außerhalb von React oder berechne es einmal weiter oben.
+- **Er zielt auf weitere Renders.** Beim ersten Render ist noch nichts gemerkt.
+- **Laden bleibt gleich.** Ein großes Bundle oder eine langsame Anfrage sind andere Probleme.
+- **State bleibt, wo er ist.** Liegt er zu weit oben, rendert die Komponente dort weiterhin bei jeder Änderung. Verschieben musst du ihn selbst.
+
+Ob ein Render überhaupt das Problem ist, klärt nur eine Messung, siehe [Messen und verbessern](/react/messen-verbessern/).
+
+## Voraussetzung: die Regeln von React
+
+Alte Ergebnisse wiederzuverwenden ist nur sicher, wenn Komponenten [rein sind](/react/reine-komponenten-strictmode/): Sie rechnen nur, verändern weder Props noch State und lesen beim Rendern keine Refs. Dazu kommen die Regeln der Hooks.
+
+### Erkannter Verstoß: ausgelassen
+
+```tsx
+type Product = { id: number; name: string; price: number };
+// ---cut---
+function PriceTag({ product }: { product: Product }) {
+  product.price = product.price / 100; // falsch
+  return <p>{product.price} €</p>;
+}
+```
+
+Hier meldet der Compiler `This value cannot be modified` und lässt `PriceTag` aus. Die Komponente läuft dann genau wie ohne ihn, samt Fehler. Der Build geht weiter, und alle anderen Komponenten werden optimiert. Mit `const price = product.price / 100` ist der Verstoß behoben.
+
+Rate bei den vier Beispielen, ob der Compiler mitmacht.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <MachtErMitDemo />
+</div>
+
+### Übersehener Verstoß: veraltete Anzeige
+
+Beispiel 4 in der Demo ist das gefährliche. Der Compiler erkennt nicht jeden Verstoß. Schwierig wird es, wenn Code dasselbe Array verändert:
+
+```tsx
+import { useState } from 'react';
+type Product = { id: number; name: string };
+declare function ProductList(props: { products: Product[] }): React.ReactNode;
+function Shop() {
+  const [products] = useState<Product[]>([]);
+  const [version, setVersion] = useState(0);
+// ---cut---
+function handleAdd() {
+  products.push({ id: 2, name: 'Mouse' }); // falsch
+  setVersion(version + 1); // erzwingt einen Render
+}
+// ---cut-after---
+  return <button onClick={handleAdd}><ProductList products={products} /></button>;
+}
+```
+
+Ohne Compiler rendert `ProductList` mit und zeigt die Maus. Das klappt nur zufällig. Mit Compiler ist `products` noch dieselbe Referenz, also gilt die Liste als unverändert, und die Maus fehlt. Eine Meldung gab es im Playground nicht. Die Lösung ist wie immer [eine Kopie](/react/objekte-arrays-state/).
+
+### Verstöße vorher finden
+
+Die Prüfungen des Compilers stecken auch in `eslint-plugin-react-hooks`, im Preset `recommended`. Sie laufen, ohne dass der Compiler installiert ist:
+
+```js
+// eslint.config.js
+import reactHooks from 'eslint-plugin-react-hooks';
+import { defineConfig } from 'eslint/config';
+
+export default defineConfig([
+  reactHooks.configs.flat.recommended,
+]);
+```
+
+Neben `rules-of-hooks` und `exhaustive-deps` bekommst du damit unter anderem `immutability` (Props und State nicht verändern), `refs` (keine Refs beim Rendern) und `purity` (kein `Math.random()` beim Rendern). Du musst nicht alles sofort beheben. Jede behobene Stelle kann eine weitere Komponente freischalten.
+
+<Callout type="interview" title="Im Interview: Was, wenn Code die Regeln bricht?">
+„Erkennt der Compiler den Verstoß, lässt er nur diese Komponente aus. Erkennt er ihn nicht, kann die Anzeige veralten, typisch bei Mutation. Deshalb schalte ich zuerst die Lint-Regeln ein und dann den Compiler.“
+</Callout>
+
+## Einrichten
+
+In **Next.js 16** installierst du das Plugin mit `npm install -D babel-plugin-react-compiler` und setzt eine Option:
+
+```tsx
+// next.config.ts
+import type { NextConfig } from 'next';
+
+const nextConfig: NextConfig = {
+  reactCompiler: true,
+};
+
+export default nextConfig;
+```
+
+Von Haus aus ist die Option aus. Der Build kann etwas länger dauern, weil der Compiler über Babel läuft.
+
+In **Vite** brauchst du mit `@vitejs/plugin-react` ab Version 6 drei Pakete, `@rolldown/plugin-babel`, `@babel/core` und `babel-plugin-react-compiler`:
+
+```js
+// vite.config.js
+import babel from '@rolldown/plugin-babel';
+import react, { reactCompilerPreset } from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+
+export default defineConfig({
+  plugins: [
+    react(),
+    babel({ presets: [reactCompilerPreset()] }),
+  ],
+});
+```
+
+Für **React 17 und 18** installierst du zusätzlich `react-compiler-runtime` als normale Abhängigkeit und stellst `target: '17'` oder `target: '18'` ein. In React 19 ist dieses Laufzeitstück schon dabei.
+
+Ob es klappt, zeigen die React DevTools in der Entwicklung: Neben optimierten Komponenten steht **Memo ✨**. Fehlt das Zeichen, wurde die Komponente ausgelassen oder nicht als Komponente erkannt.
+
+### Schritt für Schritt einführen
+
+Eine neue App startet am besten gleich mit dem Compiler. In einer bestehenden gehst du in kleinen Schritten vor: erst die Lint-Regeln, dann einzelne Ordner oder einzelne Komponenten. Für einzelne Komponenten gibt es `compilationMode: 'annotation'`. Dann optimiert der Compiler nur, was du markierst:
+
+```tsx
+function PriceTag({ price }: { price: number }) {
+  'use memo';
+  return <p>{(price / 100).toFixed(2)} €</p>;
+}
+```
+
+Im normalen Modus brauchst du diese Zeile nicht. Das Gegenstück `'use no memo'` nimmt eine Komponente aus. Es hilft beim Eingrenzen: Verschwindet ein Fehler damit, suche nach einem Regelverstoß, behebe ihn und lösche die Zeile wieder.
+
+## Was mit useMemo und useCallback passiert
+
+Beide funktionieren mit dem Compiler weiter. Die Doku empfiehlt:
+
+- **Neuer Code:** Verlass dich auf den Compiler. Nimm die Hooks nur, wenn du genau steuern willst, was gemerkt wird, zum Beispiel für einen Wert, von dem ein [Effect abhängt](/react/effect-abhaengigkeiten/).
+- **Vorhandener Code:** Lass sie stehen oder teste gründlich, bevor du sie entfernst. Das Entfernen kann ändern, was der Compiler erzeugt.
+
+Achte auf vollständige Listen. Fehlt eine Abhängigkeit, kann der Compiler die ganze Komponente auslassen:
+
+```tsx
+import { useMemo } from 'react';
+type Product = { id: number; price: number };
+type Props = { products: Product[]; maxPrice: number };
+declare function ProductList(props: { products: Product[] }): React.ReactNode;
+// ---cut---
+function CartPage({ products, maxPrice }: Props) {
+  const cheap = useMemo(
+    () => products.filter((p) => p.price <= maxPrice),
+    [products], // falsch: maxPrice fehlt
+  );
+  return <ProductList products={cheap} />;
+}
+```
+
+Ergänze `maxPrice`, oder lass `useMemo` hier ganz weg.
+
+## Typische Fehler
+
+- **Sich auf das Merken verlassen.** Dein Code muss auch richtig sein, wenn nichts gemerkt wird. Merken macht ihn nur schneller.
+- **`'use no memo'` für immer stehen lassen.** Der Regelverstoß bleibt, du siehst ihn nur nicht mehr.
+- **Alle `useMemo` auf einmal löschen.** Stell erst den Compiler um und räume später auf, in kleinen, getesteten Schritten.
+- **Komponenten klein schreiben.** Der Compiler erkennt sie am Namen: `PriceTag` ja, `priceTag` nein. Hooks beginnen mit `use`.
+
+## Für Fortgeschrittene
+
+<Deeper title="Wenn der Compiler zu viel zusammenfasst">
+
+Der Compiler teilt nicht immer so fein auf wie erhofft. In diesem Beispiel hängen `filter` und `map` hintereinander:
+
+```tsx
+type Product = { id: number; name: string; inStock: boolean };
+type Props = { products: Product[]; quantity: number; onSelect: (id: number) => void };
+declare function Row(props: { product: Product; onSelect: () => void }): React.ReactNode;
+// ---cut---
+function CartPage({ products, quantity, onSelect }: Props) {
+  const inStock = products.filter((p) => p.inStock);
+  const handleSelect = (p: Product) => onSelect(p.id);
+  return (
+    <section>
+      <p>Quantity: {quantity}</p>
+      {inStock.map((p) => (
+        <Row key={p.id} product={p}
+          onSelect={() => handleSelect(p)} />
+      ))}
+    </section>
+  );
+}
+```
+
+Im Playground (29.12.2026) landete alles in einem gemeinsamen Block, der auch an `quantity` hängt. Jede neue Menge rendert dann alle Zeilen. Mit `useMemo` um das `filter` waren die Teile wieder getrennt, und die Zeilen rendern nicht mit. Genau dafür bleiben die Hooks nützlich. Eine andere Version kann anders aufteilen. Miss deshalb nach, statt es zu vermuten.
+
+</Deeper>
+
+## Wie es weitergeht
+
+- [memo, useMemo und useCallback](/react/memo/): was der Compiler für dich übernimmt, Schritt für Schritt von Hand
+- [Messen und verbessern](/react/messen-verbessern/): herausfinden, ob ein Render wirklich das Problem ist
+- [Reine Komponenten und StrictMode](/react/reine-komponenten-strictmode/): die Regeln, auf die sich der Compiler verlässt

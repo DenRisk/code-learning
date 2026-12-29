@@ -15,6 +15,8 @@ export const twoslashCompilerOptions: ts.CompilerOptions = {
   moduleResolution: ts.ModuleResolutionKind.Bundler,
   lib: ['lib.esnext.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'],
   noEmit: true,
+  // Für tsx-Blöcke im React-Kurs (Typen aus @types/react)
+  jsx: ts.JsxEmit.ReactJSX,
   // Wie TypeScript 7.0: feste Reihenfolge von Union-Mitgliedern, damit `^?` dieselbe Anzeige liefert
   stableTypeOrdering: true,
 };

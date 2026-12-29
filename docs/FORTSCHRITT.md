@@ -3,7 +3,7 @@
 Arbeitsstand für die Erweiterung „HTML- und CSS-Kurse“. Wird nach jedem Arbeitsschritt aktualisiert, damit eine neue Session nahtlos weitermachen kann.
 Welche Lektionen fertig sind, zeigt immer aktuell: `npm run status`.
 
-Letzte Aktualisierung: 23. Dezember 2026
+Letzte Aktualisierung: 29. Dezember 2026
 
 ## Stand
 
@@ -332,6 +332,58 @@ Runden 7 und 8 veröffentlicht (21.12.2026): main bdb50921, gh-pages f03e8fa7 (4
 Karteikarten JavaScript (21.12.2026): alle 48 Lektionen haben `notes` (8–12 Karten, zusammen 523), geschrieben aus der jeweiligen Lektion (Auftrag scratchpad/brief-js-notes.md). Neues Hilfsskript scratchpad/notes-js-run.mjs führt den JS-Code jeder Karte mit Node aus und zeigt die echte Ausgabe; Karten mit Browser-Code beginnen mit `// im Browser` und übernehmen ihre Ausgaben aus der Lektion. Zweiter Durchgang mit frischen Prüfern (scratchpad/brief-js-notes-review.md): Ausgaben ins Format der Lektion (`['a', 'b']` statt Node-`[ 'a', 'b' ]`), zu allgemeine Regeln („nie“, „nur“, „immer“) auf das Maß der Lektion zurückgenommen, Karten, deren Code nicht zeigte, was der Text sagt, umgebaut, lange Zeilen umbrochen. Geprüft: Schema ok; nur das Feld `notes` geändert (Skriptvergleich mit HEAD); alle 523 Karten laufen, die 5 Fehler darin sind gewollt und angekündigt; Build ok; axe und Überlauf auf /karteikarten/ und allen 48 JS-Karteikartenseiten bei 375 hell und 1280 dunkel.
 
 Karteikarten wie ein Kurs (22.12.2026, Wunsch des Nutzers: „Weiter“ zum nächsten Thema): Jede Karteikarten-Seite zeigt „Thema · Lektion n von N“, oben eine kleine Leiste (Alle Karteikarten, Zurück, Weiter) und unten dieselbe Blätter-Navigation wie die Lektionen (Titel der Nachbarlektion, nach der letzten „Geschafft: Zur Übersicht“). Reihenfolge wie im Kurs (getLessons). Die Übersicht /karteikarten/ nummeriert die Lektionen (ol) und hat je Thema „Bei Lektion 1 starten“. Gilt für alle Themen. Geprüft: tsc ok, Build ok, Klick-Test im Browser, axe und Überlauf bei 375 hell und 1280 dunkel auf der Übersicht und Stichproben (JS Anfang/Mitte/Ende, CSS, TS).
+
+## Thema React (ab 29. Dezember 2026)
+
+Vom Nutzer am 29.12.2026 freigegeben: 13 Kategorien, 48 Lektionen, React 19.3 mit TypeScript, für erfahrene Entwickler und Interviewvorbereitung. Kursplan `src/data/curriculum/react.ts`, Regeln, geprüfte Fakten und die acht Runden in `docs/REACT.md`. Thema ist seit Runde 1 `active`.
+
+Infrastruktur: Twoslash prüft jetzt auch `tsx` mit der automatischen JSX-Umwandlung (`src/lib/twoslash-config.ts`). `npm run status` erkennt Kurspläne in der Kurzform `t(…)` (JavaScript zeigte dort 0/0). Die Demos laufen mit echtem React. Ergebnisse, Warnungen und Renderzahlen kommen aus Läufen mit `scratchpad/react-run.mjs` (Entwicklung, Produktion, StrictMode), Auftrag an die Agenten in `scratchpad/brief-react.md`.
+
+**Runde 1 (Lektionen 01–06): geschrieben, nicht veröffentlicht (29.12.2026).** was-ist-react, jsx, komponenten-props, bedingungen-listen, events, use-state. Je 2.200–2.900 Wörter, 2–3 Demos, 10–12 Karteikarten gleich mit, dazu Interviewfragen, Übungen und Wissenstest.
+- **Geprüft:** alle sechs vollständig gegengelesen, 220 Codeblöcke mit dem Compiler ohne Fehler, Schema und tsc ok. Auf dem Build: 17 Demos in allen Zuständen höchstens 625 px bei 375 px, axe und Überlauf bei 375 und 1280 auf 15 Seiten (Lektionen, ihre Karteikarten, Themenseite, Themen- und Karteikarten-Übersicht) ohne Befund, 97 Sprungmarken ohne Fehler, Grafiken am Handy-Format angesehen.
+- **Behoben:** In use-state fehlten die Importe von `Callout` und `Deeper`. Das fiel erst im Build auf. `scratchpad/mdx-check.mjs` meldet Komponenten ohne Import jetzt schon vorher.
+
+**Runde 2 (Lektionen 07–12): geschrieben, nicht veröffentlicht (29.12.2026).** state-snapshot-batching, objekte-arrays-state, state-struktur, render-commit, reconciliation-key, reine-komponenten-strictmode. Je 2.100–2.700 Wörter, 2–4 Demos, 9–11 Karteikarten.
+
+- Alle sechs Lektionen vollständig gegengelesen. 182 Codeblöcke ohne Fehler, Schema und tsc ok.
+- Testbuild ok: 19 Demos bei 375 px höchstens 612 px hoch, axe und Überlauf bei 375 und 1280 px auf 17 Seiten (34 Prüfungen) ohne Befund, 183 Sprungmarken und 378 Inhaltsverzeichnisse ohne Probleme.
+- Klassen-Präfixe je Lektion müssen eindeutig sein (`rrk` war doppelt, reine-komponenten-strictmode nutzt jetzt `rksm`).
+
+**Runde 3 (Lektionen 13–18): geschrieben, nicht veröffentlicht (29.12.2026).** refs-dom, use-effect, effect-abhaengigkeiten, kein-effect, use-layout-effect, eigene-hooks. Je 1.900–2.900 Wörter, 3 Demos, 9–11 Karteikarten.
+
+- Alle sechs Lektionen vollständig gegengelesen. 192 Codeblöcke ohne Fehler, Schema und tsc ok. In use-state (Übung 2) die Folge für den Nutzer ergänzt.
+- Testbuild ok: 18 Demos bei 375 px höchstens 608 px hoch, axe und Überlauf bei 375 und 1280 px auf 17 Seiten (34 Prüfungen) ohne Befund, 277 Sprungmarken und 384 Inhaltsverzeichnisse ohne Probleme.
+
+**Runde 4 (Lektionen 19–24): geschrieben, nicht veröffentlicht (29.12.2026).** use-reducer, context, react-typescript, komposition-muster, portale-dialoge, fehler-abfangen. Je 2.200–2.900 Wörter, 3 Demos, 10–11 Karteikarten.
+
+- Alle sechs Lektionen vollständig gegengelesen. 206 Codeblöcke ohne Fehler, Schema und tsc ok. Verschachtelte Dialoge (`onClose` kommt in React auch beim äußeren an) mit echtem React nachgeprüft.
+- Testbuild ok: 18 Demos bei 375 px höchstens 623 px hoch, axe und Überlauf bei 375 und 1280 px auf 15 Seiten (30 Prüfungen) ohne Befund, 383 Sprungmarken und 390 Inhaltsverzeichnisse ohne Probleme.
+
+**Runde 5 (Lektionen 25–30): geschrieben, nicht veröffentlicht (29.12.2026).** klassenkomponenten, formulare, actions, formulare-praxis, daten-laden, suspense-use. Je 2.400–2.750 Wörter, 3 Demos, 10–11 Karteikarten.
+
+- Geprüft: 184 Codeblöcke ohne Fehler, Build, 18 Demos höchstens 629 px bei 375 px, axe hell/dunkel bei 375 und 1280 px ohne Befund, alle Sprungmarken, Grafiken am Handy angesehen.
+- React Hook Form ist nicht installiert: Der Code in `formulare-praxis` folgt der offiziellen Doku (Version 7), die Typen sind mit `declare` nachgebildet, ausgeführt wurde er nicht.
+- Absprache zwischen den Lektionen: React leert unkontrollierte Felder nach jeder Action, die keinen Fehler wirft (auch bei zurückgegebenem Fehler). Beim Laden setzt `key` den State zurück, nicht ein Setter im Effect (Lint-Regel `set-state-in-effect`). `tanstack-query` soll dem nicht widersprechen.
+**Runde 6 (Lektionen 31–36): geschrieben, nicht veröffentlicht (29.12.2026).** tanstack-query, memo, react-compiler, concurrent-rendering, messen-verbessern, view-transition-activity. Je 2.330–2.400 Wörter, 3 Demos, 9–12 Karteikarten.
+
+- Alle sechs vollständig gegengelesen, ohne Änderungen. Geprüft: 159 Codeblöcke ohne Fehler, Schema, tsc, Build, 18 Demos höchstens 621 px bei 375 px, axe hell/dunkel bei 375 und 1280 px ohne Befund, alle Sprungmarken, Grafiken am Handy angesehen.
+- TanStack Query ist nicht installiert: Der Code folgt der offiziellen Doku (5.109), die Typen sind mit `declare` nachgebildet, ausgeführt wurde er nicht. Die Demos sind als vereinfachtes Modell benannt.
+- React Compiler ist nicht installiert: Ausgaben und Meldungen stammen aus dem offiziellen Playground (29.12.2026). Die Demos führen diese Ausgabe mit `react/compiler-runtime` aus React 19 aus. Einrichtung für Vite und ESLint nur nach Doku.
+- Doku und Verhalten weichen in 19.3.1 an zwei Stellen ab: unabhängige Transitions (steht im Text) und `lazy` in einer Komponente (State blieb im Test erhalten, die Lektion nennt den Verlust nur als Warnung der Doku).
+**Runde 7 (Lektionen 37–42): geschrieben, nicht veröffentlicht (29.12.2026).** state-strategie, zustand-redux-toolkit, react-router, ssr-hydration, server-components, server-functions. 2.350–2.960 Wörter, 2–4 Demos, 10–12 Karteikarten.
+
+- Alle sechs vollständig gegengelesen, eine tote Sprungmarke in einer Demo behoben. Geprüft: 179 Codeblöcke ohne Fehler, Schema, tsc, Build, 18 Demos höchstens 616 px bei 375 px, axe ohne Befund, Sprungmarken, Grafiken am Handy angesehen.
+- Zustand (5.1.1), Redux Toolkit (2.17) und React Router (8.5.5) sind nicht installiert: Code nach offizieller Doku, Typen mit `declare`, nicht ausgeführt. Die Store-Demos benutzen einen eigenen kleinen Store mit echtem `useSyncExternalStore`.
+- Die Demos in ssr-hydration hydrieren echt. Ihr Server-HTML ist fest eingetragen: Wer eine Demo-Komponente ändert, muss es neu erzeugen (Kommentar in der Datei).
+- server-functions nennt auch die zweite kritische Lücke vom 14.10.2026 (CVE-2026-126187), nachgeprüft in den GitHub-Advisories von React.
+**Runde 8 (Lektionen 43–48): geschrieben (29.12.2026). Damit ist der React-Kurs vollständig (48 von 48), der Nutzer hat das Veröffentlichen am selben Tag freigegeben.** nextjs, react-testen, architektur-styling, typische-fehler, interviewvorbereitung (je 2.230–2.870 Wörter, 2–3 Demos, 10–12 Karteikarten) und abschlusstest (57 Fragen in 10 Bereichen, 22 davon mit echter Messung in React).
+
+- Alle sechs vollständig gegengelesen, auch alle 57 Fragen. Vier Testfragen und drei Demos gekürzt, damit sie am Handy unter 640 px bleiben. Geprüft: 141 Codeblöcke ohne Fehler (2 weitere ohne Prüfung), Schema, tsc, Build, axe, 820 Sprungmarken.
+- Durchgang über den ganzen Kurs: 97 Seiten bei 375 px ohne Konsolenfehler und ohne seitliches Scrollen, 140 Demos im Startzustand höchstens 621 px.
+- Vitest, Testing Library, user-event und MSW (Version 3) sind nicht installiert: Code nach offizieller Doku, nicht ausgeführt. Next.js-Verhalten nach der Doku 16.5, nicht an einem laufenden Server geprüft.
+- Offen, außerhalb des Kurses: `css/scoping-ansaetze` und `css/css-architektur-begruenden` nennen für CSS-in-JS nur Client Components. styled-components läuft laut eigener Doku seit 6.3 auch in Server Components.
+- Offen: Next.js 16.5.0 → 16.5.3 (Sicherheitsmeldungen vom 15.12.2026, der statische Export ist praktisch nicht betroffen).
+- **Nächster Schritt:** Es fehlen noch die Themen Web-Sicherheit und Testing.
 
 ## Thema Performance
 

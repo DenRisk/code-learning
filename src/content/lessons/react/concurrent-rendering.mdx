@@ -1,0 +1,842 @@
+---
+title: Concurrent Rendering
+navTitle: Concurrent Rendering
+topic: react
+group: performance
+summary: 'Warum ein Suchfeld über einer großen Liste ruckelt, wie React einen Render unterbricht und verwirft, wann du useTransition oder useDeferredValue nimmst, was der Unterschied zu Debounce ist und was sich hinter Fiber verbirgt.'
+level: Fortgeschritten
+tags: [useTransition, useDeferredValue, startTransition, Concurrent Rendering, Fiber]
+cheatsheet:
+  - 'Interview: Beim Concurrent Rendering kann React einen Render unterbrechen, eine Eingabe behandeln und danach weitermachen oder neu beginnen. Der Commit läuft am Stück.'
+  - 'Es gibt keinen zweiten Thread. Alles läuft auf dem Hauptthread, nur in kurzen Stücken.'
+  - 'Interview: `useTransition` markiert ein State-Update als nicht dringend. `isPending` zeigt, dass der neue Stand noch in Arbeit ist.'
+  - 'Der State eines kontrollierten Eingabefelds gehört nie in eine Transition. Halte Feld und Liste in zwei States.'
+  - '`useDeferredValue` gibt zuerst den alten Wert zurück und rendert mit dem neuen im Hintergrund. Nimm es, wenn du nur den Wert hast und nicht den Setter.'
+  - 'Das teure Kind braucht in beiden Fällen `memo` oder den React Compiler. Sonst rendert es beim dringenden Update trotzdem mit.'
+  - 'React unterbricht nur zwischen Komponenten. Eine einzelne langsame Komponente blockiert auch in einer Transition.'
+notes:
+  - point: 'Concurrent Rendering heißt: React kann einen Render unterbrechen, fortsetzen oder verwerfen.'
+    explain: 'React rendert in kurzen Stücken und lässt dazwischen Eingaben zu. Den DOM ändert es erst, wenn der ganze Baum berechnet ist. Einen halben Stand sieht der Nutzer deshalb nie.'
+  - point: 'Concurrent Rendering ist kein Multithreading. Es läuft alles auf dem Hauptthread.'
+    explain: 'React gibt den Hauptthread zwischen zwei Komponenten kurz frei. Die Arbeit wird dadurch nicht schneller und nicht weniger. Sie steht nur der nächsten Eingabe nicht im Weg.'
+  - point: '`startTransition` markiert die State-Updates darin als nicht dringend.'
+    explain: 'Der Tab-Knopf reagiert sofort, der Inhalt darf warten. Klickt der Nutzer inzwischen auf einen anderen Tab, verwirft React den unfertigen Inhalt.'
+    code:
+      lang: tsx
+      code: |
+        import { useState, useTransition } from 'react';
+        type Tab = 'info' | 'reviews';
+        function useTabs() {
+          const [picked, setPicked] = useState<Tab>('info');
+          const [tab, setTab] = useState<Tab>('info');
+          const [isPending, startTransition] =
+            useTransition();
+        // ---cut---
+        function choose(next: Tab) {
+          setPicked(next); // dringend: der Knopf
+          startTransition(() => {
+            setTab(next); // darf warten: der Inhalt
+          });
+        }
+        // ---cut-after---
+          return { picked, tab, isPending, choose };
+        }
+  - point: 'Die Funktion in `startTransition` läuft sofort. Nicht dringend ist nur der Render danach.'
+    explain: 'In der Konsole steht 1, 2, 3. React merkt sich beim Ausführen, welche Setter aufgerufen wurden. Ein Setter in einem `setTimeout` darin zählt nicht dazu.'
+    code:
+      lang: tsx
+      code: |
+        import { startTransition } from 'react';
+        declare function setTab(tab: string): void;
+        // ---cut---
+        function handleClick() {
+          console.log(1);
+          startTransition(() => {
+            console.log(2);
+            setTab('reviews');
+          });
+          console.log(3);
+        }
+  - point: 'Der State eines kontrollierten Felds gehört nicht in eine Transition.'
+    explain: 'React stellt nach dem Tippen sonst den alten Text wieder her, und die Buchstaben erscheinen erst mit dem fertigen Render. Nimm zwei States: `query` für das Feld sofort, `filter` für die Liste in der Transition.'
+    code:
+      lang: tsx
+      code: |
+        import { startTransition } from 'react';
+        declare function setQuery(value: string): void;
+        declare function setFilter(value: string): void;
+        // ---cut---
+        function handleChange(value: string) {
+          setQuery(value); // Feld: sofort
+          startTransition(() => {
+            setFilter(value); // Liste: darf warten
+          });
+        }
+  - point: '`useDeferredValue` gibt nach einer Änderung zuerst den alten Wert zurück.'
+    explain: 'Danach rendert React im Hintergrund noch einmal mit dem neuen Wert. Kommt vorher wieder eine Eingabe, bricht es ab und beginnt mit dem neuesten Wert von vorn.'
+    code:
+      lang: tsx
+      code: |
+        import { useDeferredValue, useState } from 'react';
+        // ---cut---
+        function Search() {
+          const [query, setQuery] = useState('m');
+          const deferredQuery = useDeferredValue(query);
+          console.log(query, deferredQuery);
+          // nach setQuery('mo'):
+          // "mo m", dann "mo mo"
+        // ---cut-after---
+          return <button onClick={() => setQuery('mo')} />;
+        }
+  - point: 'Das teure Kind braucht `memo` oder den React Compiler, sonst bringt das Aufschieben nichts.'
+    explain: 'Beim dringenden Render bekommt die Liste noch ihren alten Wert. Nur mit `memo` überspringt React sie dann. Das gilt für `useDeferredValue` und auch, wenn die Komponente mit der Transition selbst dringend rendert.'
+    code:
+      lang: tsx
+      code: |
+        import { memo } from 'react';
+        // ---cut---
+        type Props = { filter: string };
+        const ProductList = memo(
+          function ProductList({ filter }: Props) {
+            return <p>Treffer für {filter}</p>;
+          },
+        );
+  - point: 'Hast du den Setter, nimm `useTransition`. Hast du nur den Wert, nimm `useDeferredValue`.'
+    explain: 'Einen Wert aus einer Prop oder einem fremden Hook kannst du nicht in eine Transition packen, denn der Setter liegt woanders. `useDeferredValue` braucht nur den Wert.'
+  - point: 'Vergleich mit dem aktuellen Wert zeigt, ob der Inhalt noch alt ist.'
+    explain: '`useDeferredValue` hat kein `isPending`. Solange sich beide Werte unterscheiden, zeigt die Liste noch das vorige Ergebnis. Das kannst du dem Nutzer mit einem Hinweis sagen.'
+    code:
+      lang: tsx
+      code: |
+        import { useDeferredValue } from 'react';
+        // ---cut---
+        function Status({ query }: { query: string }) {
+          const deferredQuery = useDeferredValue(query);
+          const isStale = query !== deferredQuery;
+          return <p>{isStale && 'Aktualisiere …'}</p>;
+        }
+  - point: 'Debounce wartet eine feste Zeit. `useDeferredValue` beginnt sofort und lässt sich unterbrechen.'
+    explain: 'Nach dem Debounce blockiert ein teurer Render den Hauptthread wie vorher. Für weniger Requests ist Debounce trotzdem richtig, denn `useDeferredValue` spart keine Requests.'
+  - point: 'React unterbricht nur zwischen zwei Komponenten, nicht mitten in einer.'
+    explain: 'Eine Komponente ist ein normaler Funktionsaufruf. Rechnet sie allein 200 ms, wartet jede Eingabe so lange, auch in einer Transition. Viele kleine Komponenten lassen Lücken.'
+  - point: 'Eine Fiber ist ein Objekt, in dem React sich eine Komponente und den Stand ihrer Arbeit merkt.'
+    explain: 'Der Baum aus Fibers ersetzt für React den Call Stack. Deshalb kann es an einer Stelle aufhören und später dort weitermachen. Fiber heißt auch die ganze Architektur, die es seit React 16 gibt.'
+terms:
+  - { term: 'Concurrent Rendering', definition: 'React kann einen Render unterbrechen, fortsetzen oder verwerfen. Zwischendurch behandelt der Browser Eingaben.' }
+  - { term: 'Transition', definition: 'Ein State-Update, das du mit `startTransition` als nicht dringend markiert hast. Dringende Updates dürfen seinen Render unterbrechen.' }
+  - { term: 'isPending', definition: 'Der erste Wert aus `useTransition`. Er ist `true`, solange die Transition noch nicht fertig auf dem Bildschirm ist.' }
+  - { term: 'useDeferredValue', definition: 'Hook, der einen Wert verzögert weitergibt: zuerst den alten, dann im Hintergrund den neuen.' }
+  - { term: 'Fiber', definition: 'Internes Objekt von React für eine Stelle im Komponentenbaum. Auch der Name der Architektur seit React 16.' }
+  - { term: 'Lane', definition: 'Interne Priorität eines Updates. React arbeitet damit dringende Updates vor den nicht dringenden ab.' }
+related:
+  - react/render-commit
+  - react/memo
+  - react/suspense-use
+  - react/actions
+  - react/reine-komponenten-strictmode
+  - performance/inp-verbessern
+  - performance/hauptthread-long-tasks
+interview:
+  - question: 'Was bedeutet Concurrent Rendering in React?'
+    level: Professional
+    kind: Definition
+    short: |
+      React kann einen Render unterbrechen. Es rechnet in kurzen Stücken und lässt dazwischen Eingaben zu. Kommt etwas Dringendes, erledigt es das zuerst und macht danach weiter oder verwirft den alten Render. Der DOM ändert sich erst, wenn alles berechnet ist, deshalb sieht der Nutzer nie einen halben Stand.
+    detail: |
+      Das gilt nicht für jedes Update. Ein normaler Setter in einem Klick-Handler rendert weiter am Stück. Unterbrechbar wird der Render erst durch Funktionen wie `startTransition` und `useDeferredValue`.
+
+      Schneller wird dadurch nichts. Die Arbeit bleibt gleich groß, sie blockiert nur die nächste Eingabe nicht.
+    pitfalls:
+      - 'Von mehreren Threads zu sprechen. Alles läuft auf dem Hauptthread.'
+    followups:
+      - 'Was folgt daraus für Komponenten? Sie müssen rein sein, weil React sie öfter aufrufen oder ihr Ergebnis verwerfen kann.'
+  - question: 'Wann nimmst du useTransition und wann useDeferredValue?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Habe ich den Setter in der Hand, nehme ich `useTransition` und markiere das Update. Bekomme ich nur einen Wert, etwa als Prop oder aus einer Bibliothek, nehme ich `useDeferredValue`. Beide lassen den teuren Teil im Hintergrund rendern.
+    detail: |
+      `useTransition` liefert `isPending` mit. Bei `useDeferredValue` vergleiche ich den aktuellen mit dem verzögerten Wert.
+
+      In beiden Fällen prüfe ich, ob das teure Kind `memo` hat oder der React Compiler läuft. Sonst rendert es beim dringenden Update mit.
+    pitfalls:
+      - 'Den State des Eingabefelds in die Transition zu packen. Dann erscheinen die Buchstaben verspätet.'
+    followups:
+      - 'Und wenn du außerhalb einer Komponente bist? Dann gibt es `startTransition` direkt aus `react`, allerdings ohne `isPending`.'
+  - question: 'Worin unterscheidet sich useDeferredValue von Debounce?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Debounce wartet eine feste Zeit, bis Ruhe ist. Danach rendert die Liste am Stück und blockiert. `useDeferredValue` hat keine feste Wartezeit. React beginnt sofort im Hintergrund und bricht ab, wenn weiter getippt wird.
+    detail: |
+      Auf einem schnellen Gerät ist die Liste mit `useDeferredValue` fast sofort da, auf einem langsamen hinkt sie nach. Bei Debounce warten alle gleich lang.
+
+      Für Requests bleibt Debounce sinnvoll. `useDeferredValue` verhindert keine Anfragen. Man kann beides kombinieren.
+    pitfalls:
+      - 'Zu sagen, `useDeferredValue` ersetze Debounce immer.'
+  - question: 'Was ist Fiber?'
+    level: Senior
+    kind: Zusammenhang
+    short: |
+      Fiber ist die interne Architektur von React seit Version 16. Für jede Stelle im Baum gibt es ein Objekt, eine Fiber, mit Typ, Props und State. React geht diese Objekte einzeln durch, statt sich rekursiv durch den Baum zu rufen. Deshalb kann es zwischen zwei Komponenten anhalten und später weitermachen.
+    detail: |
+      Bei einem rekursiven Aufruf steckt der Fortschritt im Call Stack, und der lässt sich nicht anhalten. React merkt sich den Fortschritt in den Fibers. So kann es Arbeit pausieren, nach Dringlichkeit ordnen oder wegwerfen.
+
+      Die Dringlichkeit speichert React intern in sogenannten Lanes. In der öffentlichen API kommen Fibers und Lanes nicht vor.
+    pitfalls:
+      - 'Fiber mit dem DOM oder mit React-Elementen gleichzusetzen. Ein Element ist die Beschreibung aus dem JSX, eine Fiber ist die interne Buchhaltung dazu.'
+    followups:
+      - 'Kann React mitten in einer Komponente anhalten? Nein, eine Komponente ist ein normaler Funktionsaufruf und läuft bis zum Ende.'
+  - question: 'Fangfrage: Du packst den Setter in startTransition, und die Seite hängt trotzdem. Woran kann das liegen?'
+    level: Senior
+    kind: Debugging
+    short: |
+      Ich prüfe drei Dinge. Steckt die Rechenzeit in einer einzigen Komponente? Dann kann React nicht unterbrechen. Fehlt `memo` am teuren Kind? Dann rendert es schon beim dringenden Update mit. Oder kostet gar nicht das Rendern die Zeit, sondern eine Berechnung im Handler? Die läuft sofort und am Stück.
+    detail: |
+      Auch der Commit läuft am Stück. Ändert er sehr viele DOM-Elemente, hilft eine Transition nicht. Dann hilft es, weniger zu rendern, zum Beispiel nur die sichtbaren Zeilen.
+
+      Bevor ich umbaue, messe ich mit dem Profiler oder im Performance-Panel.
+    pitfalls:
+      - 'Zu glauben, `startTransition` verschiebe die Funktion wie `setTimeout`. Sie läuft sofort.'
+exercises:
+  - title: 'Reihenfolge vorhersagen'
+    difficulty: Einfach
+    task: |
+      Der Nutzer klickt einmal auf den Knopf. In welcher Reihenfolge stehen die fünf Ausgaben in der Konsole? Rechne ohne StrictMode.
+    start:
+      lang: tsx
+      code: |
+        import { useState, useTransition } from 'react';
+        // ---cut---
+        function Tabs() {
+          const [tab, setTab] = useState('info');
+          const [isPending, startTransition] = useTransition();
+          console.log('Render', tab, isPending);
+
+          function handleClick() {
+            console.log('A');
+            startTransition(() => {
+              console.log('B');
+              setTab('reviews');
+            });
+            console.log('C');
+          }
+          return <button onClick={handleClick}>{tab}</button>;
+        }
+    goal: |
+      Fünf Zeilen in der richtigen Reihenfolge und ein Satz, warum es zwei Renders sind.
+    hint: |
+      Wird die Funktion in `startTransition` verschoben? Und welcher der beiden Werte, `isPending` oder `tab`, ist dringend?
+    solution:
+      lang: tsx
+      code: |
+        // A
+        // B
+        // C
+        // Render info true
+        // Render reviews false
+    explanation: |
+      **A, B, C:** `startTransition` ruft die Funktion sofort auf. Verschoben wird nichts, React merkt sich nur, dass `setTab` nicht dringend ist.
+
+      **Render info true:** `isPending` wird sofort `true`. Das ist ein dringender Render. `tab` hat hier noch den alten Wert, damit die Seite schnell zeigt, dass etwas passiert.
+
+      **Render reviews false:** Danach rendert React im Hintergrund mit dem neuen Tab. Mit diesem Stand ist die Transition fertig, `isPending` ist wieder `false`.
+  - title: 'Das Feld verschluckt Buchstaben'
+    difficulty: Mittel
+    task: |
+      Ein Kollege wollte das Ruckeln beheben. Jetzt erscheinen die Buchstaben beim Tippen verspätet. Finde die Ursache und behebe sie mit `useTransition`.
+    start:
+      lang: tsx
+      code: |
+        import { useState, useTransition } from 'react';
+        declare function ProductList(props: { filter: string }): React.ReactNode;
+        // ---cut---
+        function SearchPage() {
+          const [query, setQuery] = useState('');
+          const [isPending, startTransition] = useTransition();
+          return (
+            <>
+              <input
+                value={query}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  startTransition(() => setQuery(value));
+                }}
+              />
+              <ProductList filter={query} />
+            </>
+          );
+        }
+    goal: |
+      Das Feld reagiert sofort, die Liste kommt nach. Du nennst auch, was `ProductList` dafür braucht.
+    hint: |
+      Feld und Liste hängen am selben State. Welcher der beiden darf warten?
+    solution:
+      lang: tsx
+      code: |
+        import { memo, useState, useTransition } from 'react';
+        declare function renderRows(filter: string): React.ReactNode;
+        // ---cut---
+        type Props = { filter: string };
+        const ProductList = memo(function ProductList({ filter }: Props) {
+          return <ul>{renderRows(filter)}</ul>;
+        });
+
+        function SearchPage() {
+          const [query, setQuery] = useState('');
+          const [filter, setFilter] = useState('');
+          const [isPending, startTransition] = useTransition();
+
+          function handleChange(value: string) {
+            setQuery(value);
+            startTransition(() => setFilter(value));
+          }
+          return (
+            <>
+              <input
+                value={query}
+                onChange={(e) => handleChange(e.target.value)}
+              />
+              <ProductList filter={filter} />
+            </>
+          );
+        }
+    explanation: |
+      **Die Ursache:** Das Feld ist kontrolliert, es zeigt `query`. Steckt `setQuery` in der Transition, bleibt `query` zunächst alt, und React stellt den alten Text im Feld wieder her. Der Buchstabe erscheint erst mit der fertigen Liste.
+
+      **Die Lösung:** Zwei States. `query` ist dringend und gehört dem Feld, `filter` darf warten und gehört der Liste.
+
+      **`memo` nicht vergessen:** `setQuery` rendert `SearchPage` dringend neu. Ohne `memo` würde die Liste dabei mit dem alten Filter noch einmal komplett rendern, und das Feld müsste wieder warten.
+
+      **Alternative:** Ein State und `useDeferredValue(query)` für die Liste.
+  - title: 'Nur der Wert kommt an'
+    difficulty: Anspruchsvoll
+    task: |
+      `SalesChart` gehört dir und ist langsam. Den Zeitraum `range` bekommst du als Prop, den Setter hat ein anderes Team. Beim Wechsel friert die Seite ein. `SalesChart` rechnet in einem Aufruf alle 2.000 Punkte aus. Was änderst du, damit Eingaben zwischendurch durchkommen? Es sind zwei Schritte.
+    start:
+      lang: tsx
+      code: |
+        declare function renderPoint(index: number, range: string): React.ReactNode;
+        const indexes = Array.from({ length: 2000 }, (_, i) => i);
+        // ---cut---
+        function SalesChart({ range }: { range: string }) {
+          // renderPoint rechnet jedes Mal lange
+          return <svg>{indexes.map((i) => renderPoint(i, range))}</svg>;
+        }
+
+        function Dashboard({ range }: { range: string }) {
+          return <SalesChart range={range} />;
+        }
+    goal: |
+      Eine Fassung, in der React das Diagramm im Hintergrund rendert und dabei unterbrechen kann.
+    hint: |
+      Ohne Setter geht `useTransition` nicht. Und an welchen Stellen kann React überhaupt anhalten?
+    solution:
+      lang: tsx
+      code: |
+        import { memo, useDeferredValue } from 'react';
+        declare function renderPoint(index: number, range: string): React.ReactNode;
+        const indexes = Array.from({ length: 2000 }, (_, i) => i);
+        // ---cut---
+        type PointProps = { index: number; range: string };
+        function Point({ index, range }: PointProps) {
+          return renderPoint(index, range);
+        }
+
+        const SalesChart = memo(function SalesChart(
+          { range }: { range: string },
+        ) {
+          return (
+            <svg>
+              {indexes.map((i) => (
+                <Point key={i} index={i} range={range} />
+              ))}
+            </svg>
+          );
+        });
+
+        function Dashboard({ range }: { range: string }) {
+          const deferredRange = useDeferredValue(range);
+          return <SalesChart range={deferredRange} />;
+        }
+    explanation: |
+      **Schritt 1:** `useDeferredValue` macht aus der Änderung einen dringenden Render mit dem alten Zeitraum und einen im Hintergrund mit dem neuen. Dank `memo` überspringt React das Diagramm beim ersten.
+
+      **Schritt 2:** Vorher steckte die ganze Rechnung in einem Aufruf von `SalesChart`. Dort kann React nicht anhalten. Mit `Point` als eigener Komponente gibt es 2.000 Stellen, an denen eine Eingabe dazwischenkommen kann.
+
+      **Ein Fehler wäre,** nur Schritt 1 zu machen. Der Render läuft dann zwar im Hintergrund, blockiert aber am Stück.
+
+      Dauert es insgesamt immer noch zu lange, hilft nur weniger Arbeit, zum Beispiel weniger Punkte.
+quiz:
+  - question: 'Ein Klick setzt `query` von `m` auf `mo`. Was steht danach zusätzlich in der Konsole (ohne StrictMode)?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        import { useDeferredValue, useState } from 'react';
+        // ---cut---
+        function Search() {
+          const [query, setQuery] = useState('m');
+          const deferredQuery = useDeferredValue(query);
+          console.log(query, deferredQuery);
+          return <button onClick={() => setQuery('mo')}>mo</button>;
+        }
+    options:
+      - 'Nur `mo mo`'
+      - 'Nur `mo m`'
+      - '`mo m`, dann `mo mo`'
+      - '`m mo`, dann `mo mo`'
+    answer: 2
+    explanation: |
+      Der erste Render ist dringend: `query` ist neu, der verzögerte Wert noch alt. Danach rendert React im Hintergrund mit beiden neuen Werten. Der aktuelle Wert läuft dem verzögerten voraus, nie umgekehrt.
+  - question: 'Welcher Setter gehört hier in `startTransition`? Das Feld zeigt `query`, die langsame Liste bekommt `filter`.'
+    kind: Codeverständnis
+    options:
+      - 'Nur `setQuery`'
+      - 'Nur `setFilter`'
+      - 'Beide'
+      - 'Keiner, `startTransition` ist nur für Requests da.'
+    answer: 1
+    explanation: |
+      Das Feld muss jeden Buchstaben sofort zeigen, also bleibt `setQuery` dringend. Die Liste darf warten. `startTransition` ist auch ohne Requests nützlich, hier geht es nur um teures Rendern.
+  - question: 'React rendert im Hintergrund die Liste für „mo“. Bevor sie fertig ist, tippt der Nutzer ein „u“. Was passiert mit der Liste für „mo“?'
+    kind: Codeverständnis
+    options:
+      - 'Sie erscheint kurz, danach kommt die für „mou“.'
+      - 'React verwirft sie, sie kommt nie in den DOM.'
+      - 'React rechnet sie auf einem zweiten Thread zu Ende.'
+      - 'Das „u“ wartet, bis sie fertig ist.'
+    answer: 1
+    explanation: |
+      React zeigt zuerst das „u“ im Feld und beginnt die Liste dann mit „mou“ von vorn. Der DOM wird erst im Commit geändert, und so weit kam die Liste für „mo“ nicht. Einen zweiten Thread gibt es nicht.
+  - question: 'Welche Aussagen stimmen?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Eine Transition macht das Rendern insgesamt schneller.'
+      - 'React kann zwischen zwei Komponenten unterbrechen.'
+      - 'Eine einzelne Komponente, die 200 ms rechnet, blockiert auch in einer Transition.'
+      - '`useDeferredValue` verringert die Zahl der Requests.'
+    answer: [1, 2]
+    explanation: |
+      Die Arbeit bleibt gleich groß, sie wird nur unterbrechbar. Eine Komponente ist ein normaler Funktionsaufruf, darin kann React nicht anhalten. Für weniger Requests brauchst du etwas anderes, zum Beispiel Debounce.
+  - question: '`setTab` löst einen teuren Render aus. Warum blockiert er hier trotz `startTransition`?'
+    kind: Fehlersuche
+    code:
+      lang: tsx
+      code: |
+        import { startTransition } from 'react';
+        declare function setTab(tab: string): void;
+        // ---cut---
+        function handleClick() {
+          startTransition(() => {
+            setTimeout(() => {
+              setTab('reviews');
+            }, 0);
+          });
+        }
+    options:
+      - 'Das importierte `startTransition` funktioniert nur mit `useTransition`.'
+      - '`setTab` läuft erst, wenn die Funktion schon zu Ende ist, und zählt nicht zur Transition.'
+      - 'Ein `setTimeout` mit 0 ms wird nie ausgeführt.'
+      - '`startTransition` braucht eine `async`-Funktion.'
+    answer: 1
+    explanation: |
+      React markiert nur Setter, die während der Funktion aufgerufen werden. Der Timer läuft später. Richtig ist es umgekehrt: Im Timer `startTransition` aufrufen und darin `setTab`.
+  - question: '`List` ist langsam und hat kein `memo`, der React Compiler läuft nicht. Was bringt `useDeferredValue` hier beim Tippen?'
+    kind: Codeverständnis
+    code:
+      lang: tsx
+      code: |
+        import { useDeferredValue, useState } from 'react';
+        declare function List(props: { query: string }): React.ReactNode;
+        // ---cut---
+        function Search() {
+          const [query, setQuery] = useState('');
+          const deferredQuery = useDeferredValue(query);
+          return (
+            <>
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <List query={deferredQuery} />
+            </>
+          );
+        }
+    options:
+      - 'Das Feld bleibt flüssig, `memo` spart nur Speicher.'
+      - 'Die Liste rendert gar nicht mehr.'
+      - 'Nichts: `List` rendert schon beim dringenden Render mit, und das Feld wartet.'
+      - 'React meldet einen Fehler.'
+    answer: 2
+    explanation: |
+      Beim dringenden Render ist `deferredQuery` zwar gleich geblieben, aber ohne `memo` rendert ein Kind immer mit seinem Elternteil. Die Liste rechnet dann sogar zweimal: einmal mit dem alten und einmal mit dem neuen Wert.
+sources:
+  - { title: 'React: useTransition', url: 'https://react.dev/reference/react/useTransition' }
+  - { title: 'React: useDeferredValue', url: 'https://react.dev/reference/react/useDeferredValue' }
+  - { title: 'React: startTransition', url: 'https://react.dev/reference/react/startTransition' }
+  - { title: 'React Blog: React v18.0 (What is Concurrent React?)', url: 'https://react.dev/blog/2022/03/29/react-v18' }
+  - { title: 'React: Changelog 19.3 (unabhängige Transitions)', url: 'https://github.com/facebook/react/blob/main/CHANGELOG.md' }
+  - { title: 'React: memo', url: 'https://react.dev/reference/react/memo' }
+  - { title: 'React: useSyncExternalStore', url: 'https://react.dev/reference/react/useSyncExternalStore' }
+  - { title: 'React (alte Doku): Virtual DOM and Internals, What is React Fiber?', url: 'https://legacy.reactjs.org/docs/faq-internals.html' }
+  - { title: 'Andrew Clark: React Fiber Architecture', url: 'https://github.com/acdlite/react-fiber-architecture' }
+  - { title: 'React-Quellcode: ReactFiberLane.js (Prioritäten)', url: 'https://github.com/facebook/react/blob/main/packages/react-reconciler/src/ReactFiberLane.js' }
+---
+
+import Callout from '@/components/site/Callout';
+import { StueckeDemo, TabsDemo, TippenDemo } from '@/components/react/demos/react/ConcurrentRenderingDemos';
+
+## Kurz gesagt
+
+Manche Updates müssen sofort sichtbar sein, andere dürfen einen Moment dauern. Mit **Concurrent Rendering** kann React einen Render unterbrechen, wenn etwas Dringenderes kommt. Du sagst React mit `startTransition` oder `useDeferredValue`, was warten darf.
+
+```tsx
+import { startTransition } from 'react';
+declare function setQuery(value: string): void;
+declare function setFilter(value: string): void;
+// ---cut---
+function handleChange(value: string) {
+  setQuery(value); // sofort: das Suchfeld
+  startTransition(() => {
+    setFilter(value); // darf warten: die Liste
+  });
+}
+```
+
+Nach dieser Lektion kannst du:
+
+- erklären, warum ein Suchfeld über einer großen Liste ruckelt
+- beschreiben, wie React einen Render unterbricht und verwirft
+- `useTransition` und `useDeferredValue` richtig einsetzen und unterscheiden
+- sagen, wann beide nicht helfen
+- im Interview erklären, was Fiber ist
+
+## Das Problem: Das Suchfeld ruckelt
+
+Der Shop hat ein Suchfeld, und darunter filtert die Produktliste bei jedem Buchstaben mit:
+
+```tsx
+import { useState } from 'react';
+declare function ProductList(props: { filter: string }): React.ReactNode;
+// ---cut---
+function SearchPage() {
+  const [query, setQuery] = useState('');
+  return (
+    <>
+      <input
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      <ProductList filter={query} />
+    </>
+  );
+}
+```
+
+Bei 20 Produkten merkst du nichts. Nehmen wir an, die Liste ist groß und ihr Render dauert 200 ms. Dann passiert bei jedem Buchstaben Folgendes:
+
+1. `setQuery` löst einen Render aus.
+2. React rendert Feld **und** Liste, bevor es den DOM ändert.
+3. Erst nach 200 ms steht der Buchstabe im Feld.
+
+Tippt der Nutzer schneller, stauen sich die Eingaben. Dabei sind die beiden Änderungen gar nicht gleich wichtig:
+
+- **Dringend** ist alles, was direkt auf eine Eingabe antwortet: der Buchstabe im Feld, der gedrückte Knopf.
+- **Nicht dringend** ist die neue Trefferliste. Einen kurzen Moment lang darf dort noch die alte stehen.
+
+React weiß das nicht von allein. Für React sind es zwei Teile desselben Updates.
+
+## Die Idee: ein Render mit Pausen
+
+JavaScript, Eingaben und React teilen sich den [Hauptthread](/performance/hauptthread-long-tasks/). Ein normaler Render belegt ihn, bis er fertig ist. Markierst du ein Update als nicht dringend, arbeitet React anders:
+
+- Es rendert **in kurzen Stücken** und gibt den Hauptthread dazwischen frei.
+- Kommt in einer Pause eine Eingabe, rendert React **zuerst** diese.
+- Ist der angefangene Render dadurch veraltet, **verwirft** React ihn und beginnt mit den neuen Werten von vorn.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 262" role="img" aria-labelledby="rcr-fig-title">
+    <title id="rcr-fig-title">Zwei Zeitachsen. Oben, am Stück: React zeigt das m im Feld erst zusammen mit der fertigen Liste. Die Taste o kommt mitten in diesem Render und muss bis zu seinem Ende warten. Unten, mit Pausen: Das Feld zeigt m sofort, die Liste für m rendert in kurzen Stücken. Kommt die Taste o, zeigt das Feld sofort mo. Die unfertige Liste für m wird verworfen, die Liste für mo beginnt von vorn.</title>
+    <defs>
+      <marker id="rcr-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="13">
+      <text x="8" y="18" fontSize="14" fontWeight="700">Am Stück</text>
+      <text x="118" y="40" textAnchor="middle">Taste „o“</text>
+      <text x="8" y="116">„o“ wartet, bis die Liste für „m“ fertig ist.</text>
+      <text x="8" y="150" fontSize="14" fontWeight="700">Mit Pausen</text>
+      <text x="118" y="172" textAnchor="middle">Taste „o“</text>
+      <text x="8" y="248">„o“ steht sofort im Feld, die Liste beginnt neu.</text>
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#rcr-arrow)">
+      <line x1="118" y1="45" x2="118" y2="60" />
+      <line x1="118" y1="177" x2="118" y2="192" />
+    </g>
+    <g strokeWidth="1.5">
+      <rect x="8" y="62" width="196" height="34" rx="6" fill="#fde2d4" stroke="#a8380b" />
+      <rect x="208" y="62" width="124" height="34" rx="6" fill="#fde2d4" stroke="#a8380b" />
+    </g>
+    <g strokeWidth="1.5" fill="#d9efe8" stroke="#0e5c4b">
+      <rect x="8" y="194" width="18" height="34" rx="4" />
+      <rect x="112" y="194" width="18" height="34" rx="4" />
+    </g>
+    <g strokeWidth="1.5" fill="#ffffff" stroke="#8f7ab8" strokeDasharray="4 3">
+      <rect x="30" y="194" width="22" height="34" rx="4" />
+      <rect x="57" y="194" width="22" height="34" rx="4" />
+      <rect x="84" y="194" width="22" height="34" rx="4" />
+    </g>
+    <g strokeWidth="1.5" fill="#fde2d4" stroke="#a8380b">
+      <rect x="135" y="194" width="22" height="34" rx="4" />
+      <rect x="162" y="194" width="22" height="34" rx="4" />
+      <rect x="189" y="194" width="22" height="34" rx="4" />
+      <rect x="216" y="194" width="22" height="34" rx="4" />
+      <rect x="243" y="194" width="22" height="34" rx="4" />
+      <rect x="270" y="194" width="22" height="34" rx="4" />
+      <rect x="297" y="194" width="22" height="34" rx="4" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="13" textAnchor="middle">
+      <text x="106" y="84">Feld und Liste „m“</text>
+      <text x="270" y="84">Feld, Liste „mo“</text>
+    </g>
+  </svg>
+  <figcaption>Vereinfachtes Modell, die Zeit läuft nach rechts. Grün: das Feld. Gestrichelt: verworfene Arbeit. Orange: Arbeit, die im DOM ankommt.</figcaption>
+</figure>
+
+Verworfene Arbeit ist unsichtbar. Beim [Render](/react/render-commit/) berechnet React nur, was sich ändern muss. Den DOM ändert erst der Commit, und **der Commit läuft immer am Stück**. Der Nutzer sieht also den alten oder den neuen Stand, nie eine halbe Liste.
+
+Zwei Missverständnisse kommen oft vor:
+
+- **Es gibt keinen zweiten Thread.** React macht nur Pausen.
+- **Es wird nichts schneller.** Wird viel verworfen, rechnet React insgesamt sogar mehr. Die Seite reagiert aber zwischendurch.
+
+Normale State-Updates rendert React weiter am Stück. Damit ein Render unterbrechbar wird, musst du das Update als nicht dringend markieren. Dafür gibt es vor allem zwei Hooks.
+
+<Callout type="interview" title="Im Interview: Was ist Concurrent Rendering?">
+„React kann einen Render unterbrechen, eine Eingabe behandeln und danach weitermachen oder neu beginnen. Alles läuft auf dem Hauptthread. Der DOM ändert sich erst am Ende, in einem Schritt.“
+</Callout>
+
+## useTransition: ein Update darf warten
+
+### Zwei States statt einem
+
+`useTransition` gibt dir zwei Dinge: `isPending` und die Funktion `startTransition`. Jedes State-Update, das du darin auslöst, ist nicht dringend. React nennt es eine **Transition**.
+
+```tsx
+import { useState, useTransition } from 'react';
+declare const ProductList: React.MemoExoticComponent<
+  (props: { filter: string }) => React.ReactNode
+>;
+// ---cut---
+function SearchPage() {
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('');
+  const [isPending, startTransition] = useTransition();
+
+  function handleChange(value: string) {
+    setQuery(value);
+    startTransition(() => setFilter(value));
+  }
+  return (
+    <>
+      <input
+        value={query}
+        onChange={(e) => handleChange(e.target.value)}
+      />
+      {isPending && <p>Liste wird aktualisiert …</p>}
+      <ProductList filter={filter} /> {/* mit memo */}
+    </>
+  );
+}
+```
+
+Der Suchtext liegt jetzt zweimal im State. Ein Tastendruck führt zu zwei Renders:
+
+1. **Dringend:** `query` ist neu, `isPending` ist `true`, `filter` ist noch alt. Der Buchstabe steht sofort im Feld.
+2. **Im Hintergrund:** `filter` ist neu, `isPending` ist `false`. Dieser Render darf unterbrochen werden.
+
+`startTransition` verschiebt nichts. Die Funktion darin läuft sofort, React merkt sich nur, welche Setter sie aufruft.
+
+**Warum `memo`?** Auch der dringende Render beginnt bei `SearchPage`. Ohne [`memo`](/react/memo/) würde die Liste dabei mit dem alten Filter komplett mitrendern, und das Feld müsste wieder warten. Mit `memo` überspringt React sie, weil sich `filter` nicht geändert hat. Der [React Compiler](/react/react-compiler/) übernimmt das für dich.
+
+### Einen Render abbrechen
+
+Dasselbe gilt für Tabs. Der Knopf soll sofort gedrückt aussehen, der Inhalt darf nachkommen. In der Demo folgen zwei Klicks kurz aufeinander. Vergleiche im Protokoll, wann der zweite Klick an die Reihe kommt.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TabsDemo />
+</div>
+
+Ohne Transition rendert React die Reviews zu Ende, obwohl sie niemand mehr sehen will. Mit Transition wirft es sie weg.
+
+### Typischer Fehler: das Feld in der Transition
+
+Warum nicht ein State und alles in `startTransition`?
+
+```tsx
+import { useState, useTransition } from 'react';
+function SearchField() {
+  const [query, setQuery] = useState('');
+  const [, startTransition] = useTransition();
+// ---cut---
+// falsch: das Feld zeigt query
+function handleChange(value: string) {
+  startTransition(() => setQuery(value));
+}
+// ---cut-after---
+  return <input value={query} onChange={(e) => handleChange(e.target.value)} />;
+}
+```
+
+Das Feld ist [kontrolliert](/react/formulare/), es zeigt immer `query`. Direkt nach dem Tastendruck ist `query` noch alt, also stellt React den alten Text wieder her. Der Buchstabe taucht erst auf, wenn die Transition fertig ist. **Der State eines Eingabefelds bleibt dringend.**
+
+`startTransition` nimmt auch `async`-Funktionen an. Für Setter nach einem `await` gilt dann eine Sonderregel, siehe [Actions und optimistische Updates](/react/actions/). Wie eine Transition alten Inhalt beim Laden stehen lässt, zeigt [Suspense und use](/react/suspense-use/).
+
+## useDeferredValue: ein Wert darf hinterherhinken
+
+### Wenn du den Setter nicht hast
+
+Manchmal bekommst du nur den fertigen Wert, zum Beispiel als Prop. `startTransition` hilft dann nicht, denn der Setter liegt woanders. `useDeferredValue` braucht nur den Wert:
+
+```tsx
+import { useDeferredValue } from 'react';
+declare const ProductList: React.MemoExoticComponent<
+  (props: { filter: string }) => React.ReactNode
+>;
+// ---cut---
+function Results({ query }: { query: string }) {
+  const deferredQuery = useDeferredValue(query);
+  const isStale = query !== deferredQuery;
+  return (
+    <>
+      {isStale && <p>Liste wird aktualisiert …</p>}
+      <ProductList filter={deferredQuery} /> {/* mit memo */}
+    </>
+  );
+}
+```
+
+Ändert sich `query` von `m` auf `mo`, rendert React `Results` zweimal:
+
+| Render | `query` | `deferredQuery` | `ProductList` |
+|---|---|---|---|
+| 1. dringend | `mo` | `m` | übersprungen |
+| 2. im Hintergrund | `mo` | `mo` | rendert neu, unterbrechbar |
+
+Ein `isPending` gibt es hier nicht. Dafür vergleichst du beide Werte: Sind sie verschieden, ist die Liste noch auf dem alten Stand.
+
+Lass in der Demo in allen drei Varianten tippen und vergleiche die Wartezeit des Felds.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TippenDemo />
+</div>
+
+### Typischer Fehler: memo vergessen
+
+„Übersprungen“ in der ersten Zeile stimmt nur mit `memo` oder dem React Compiler:
+
+```tsx
+// falsch: rendert immer mit dem Elternteil mit
+function ProductList({ filter }: { filter: string }) {
+  return <p>Treffer für {filter}</p>;
+}
+```
+
+`filter` ist beim dringenden Render gleich geblieben. Ein Kind ohne `memo` rendert trotzdem mit. Die Liste rechnet dann zweimal, und das Feld wartet wie zuvor. Richtig ist:
+
+```tsx
+import { memo } from 'react';
+// ---cut---
+type Props = { filter: string };
+const ProductList = memo(function ProductList({ filter }: Props) {
+  return <p>Treffer für {filter}</p>;
+});
+```
+
+Übergib außerdem kein Objekt, das beim Rendern entsteht, wie `useDeferredValue({ query })`. Es ist bei jedem Render neu und löst jedes Mal einen unnötigen Render im Hintergrund aus.
+
+### Der erste Render
+
+Beim ersten Render gibt es noch keinen alten Wert, `useDeferredValue` gibt den neuen sofort zurück. Soll auch der Start schnell sein, übergib als zweiten Parameter einen Anfangswert:
+
+```tsx
+import { useDeferredValue } from 'react';
+function useSearch(query: string) {
+// ---cut---
+const deferredQuery = useDeferredValue(query, '');
+// ---cut-after---
+  return deferredQuery;
+}
+```
+
+React rendert zuerst mit `''` und danach im Hintergrund mit `query`.
+
+## Was nimmst du wann?
+
+Debounce wartet, bis eine Zeit lang nichts mehr kommt. Throttle lässt höchstens einen Aufruf pro Zeitraum durch. Beide erklärt [Events effizient behandeln](/performance/events-effizient/#debounce-und-throttle).
+
+| Situation | Nimm | Warum |
+|---|---|---|
+| Teurer Render, du hast den Setter | `useTransition` | liefert `isPending` mit |
+| Teurer Render, du hast nur den Wert | `useDeferredValue` | braucht keinen Setter |
+| Zu viele Requests beim Tippen | Debounce | nur der letzte Text zählt |
+| Zu viele Aufrufe beim Scrollen | Throttle | regelmäßige Zwischenstände |
+
+Warum nicht auch für den teuren Render Debounce? Du müsstest eine feste Wartezeit wählen. Auf einem schnellen Gerät ist sie unnötig. Auf einem langsamen blockiert der Render danach trotzdem am Stück. `useDeferredValue` beginnt sofort und bricht ab, wenn weiter getippt wird.
+
+Umgekehrt spart `useDeferredValue` **keine Requests**. Beides zusammen ist erlaubt.
+
+<Callout type="interview" title="Im Interview: useTransition oder useDeferredValue?">
+„Habe ich den Setter, markiere ich das Update mit `useTransition`. Bekomme ich nur den Wert, nehme ich `useDeferredValue`. Das teure Kind braucht in beiden Fällen `memo` oder den Compiler.“
+</Callout>
+
+## Wo React nicht unterbrechen kann
+
+Eine Komponente ist eine normale Funktion. Ist sie einmal gestartet, läuft sie bis zum Ende. React kann nur **zwischen zwei Komponenten** pausieren. Miss es nach:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <StueckeDemo />
+</div>
+
+Steckt die ganze Arbeit in einer Komponente, hilft auch eine Transition nicht. Du hast dann drei Möglichkeiten:
+
+- **Aufteilen:** Mach aus jeder Zeile eine eigene Komponente.
+- **Weniger rendern:** Zeig bei langen Listen nur die sichtbaren Zeilen, siehe [Messen und verbessern](/react/messen-verbessern/).
+- **Auslagern:** Eine lange Berechnung ohne Oberfläche gehört in einen Web Worker, siehe [INP verbessern](/performance/inp-verbessern/).
+
+Prüfe die ersten beiden Punkte immer zuerst. Eine Transition verteilt Arbeit, sie nimmt dir keine ab.
+
+## Was im Inneren passiert: Fiber
+
+Wie kann React mitten im Baum aufhören und später weitermachen? Würde es sich rekursiv durch die Komponenten rufen, steckte der Fortschritt im Call Stack. Den kann JavaScript nicht anhalten.
+
+React führt deshalb selbst Buch. Für jede Stelle im Baum gibt es ein Objekt, eine **Fiber**. Darin stehen unter anderem der Typ der Komponente, ihre Props und ihr State. React arbeitet eine Fiber nach der anderen ab. Nach jeder kann es fragen: Soll ich den Hauptthread kurz abgeben? Fiber heißt auch die ganze Architektur, die es seit React 16 gibt.
+
+Jedes Update bekommt intern eine Priorität, eine **Lane**. So weiß React, was zuerst drankommt. In der öffentlichen API begegnen dir weder Fibers noch Lanes.
+
+Für deinen Code folgt daraus eine Regel: React kann eine Komponente aufrufen und das Ergebnis wegwerfen. Schickt sie beim Rendern eine Bestellung ab, ist die Bestellung trotzdem raus. Komponenten müssen deshalb [rein](/react/reine-komponenten-strictmode/) sein. Effects sind sicher, denn sie laufen erst nach dem Commit.
+
+<Callout type="interview" title="Im Interview: Was ist Fiber?">
+„Fiber ist die interne Architektur seit React 16. React merkt sich pro Stelle im Baum ein Objekt mit dem Stand der Arbeit, statt sich auf den Call Stack zu verlassen. Deshalb kann es Renders pausieren, nach Dringlichkeit ordnen und verwerfen.“
+</Callout>
+
+## Typische Fehler
+
+- **Den Setter in einen Timer innerhalb von `startTransition` stellen.** Der Timer läuft erst nach der Funktion, das Update ist dann ein normales. Ruf `startTransition` im Timer auf.
+- **Alles in Transitions packen.** Dann reagiert auch der gedrückte Knopf verspätet. Zeig zuerst eine sofortige Rückmeldung.
+- **Den alten Inhalt nicht kennzeichnen.** Ohne `isPending` oder `isStale` wirkt eine langsame Liste, als hätte die Suche nicht funktioniert.
+- **Rechenzeit im Handler verstecken.** `startTransition` macht nur das Rendern unterbrechbar. Eine Schleife über 100.000 Produkte im Handler blockiert weiter.
+
+## Für Fortgeschrittene
+
+- **Mehrere Transitions gleichzeitig:** Seit React 19.3 rendern Transitions laut Changelog unabhängig voneinander. Im Test mit 19.3.1 wartete eine noch auf Daten, während die zweite schon erschien. Die Doku-Seite zu `useTransition` sagt noch, React fasse sie zusammen. Kosten beide Rechenzeit, laufen sie weiter nacheinander.
+- **Updates aus einem Timer** unterbrechen eine laufende Transition nicht. Vorrang haben Eingaben wie Tippen und Klicken.
+- **Daten außerhalb von React** könnten sich in einer Pause ändern. Dann zeigen zwei Komponenten verschiedene Stände, man nennt das Tearing. Davor schützt `useSyncExternalStore`, siehe [Zustand und Redux Toolkit](/react/zustand-redux-toolkit/).
+
+## Wie es weitergeht
+
+- [Messen und verbessern](/react/messen-verbessern/): herausfinden, welche Komponente langsam ist
+- [memo, useMemo und useCallback](/react/memo/): Renders gezielt überspringen
+- [INP verbessern](/performance/inp-verbessern/): schnelle Reaktionen auch ohne React

@@ -23,7 +23,7 @@ for (const file of fs.readdirSync(curriculumDir).filter((f) => f.endsWith('.ts')
   groups.forEach((g, i) => {
     const end = groups[i + 1]?.index ?? src.length;
     const part = src.slice(g.index, end);
-    const slugs = [...part.matchAll(/slug: '([^']+)', title: '([^']+)'/g)];
+    const slugs = [...part.matchAll(/(?:slug: |\bt\()'([^']+)', (?:title: )?'([^']+)'/g)];
     const done = slugs.filter((s) => fs.existsSync(path.join(lessonDir, `${s[1]}.mdx`)));
     totalDone += done.length;
     totalAll += slugs.length;

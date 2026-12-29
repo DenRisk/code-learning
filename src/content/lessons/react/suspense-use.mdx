@@ -1,0 +1,988 @@
+---
+title: Suspense und use
+navTitle: Suspense und use
+topic: react
+group: daten
+summary: 'Wie Suspense Ladezustände aus den Komponenten herauszieht, wie use ein Promise beim Rendern liest, warum das Promise nicht beim Rendern entstehen darf und wie du Grenzen setzt, Wasserfälle vermeidest und sichtbaren Inhalt behältst.'
+level: Fortgeschritten
+tags: [Suspense, use, Fallback, Wasserfall, startTransition]
+cheatsheet:
+  - 'Interview: `<Suspense fallback={…}>` zeigt den Fallback, solange etwas darin anhält. Es gilt die nächste Grenze darüber.'
+  - 'Suspense reagiert auf `lazy`, auf `use` mit einem Promise und auf Bibliotheken, die Suspense unterstützen. Laden im Effect oder Handler bemerkt es nicht.'
+  - '`use(promise)` gibt den Wert zurück oder hält die Komponente an. Eine Ablehnung geht an die nächste Error Boundary, nicht in ein `catch`.'
+  - 'Interview: `use` ist kein Hook. Es darf in Bedingungen und Schleifen stehen, aber nur in Komponenten und Hooks.'
+  - 'Das Promise darf nicht in der Komponente entstehen, die es liest. Sonst lädt sie endlos neu. Nimm einen Cache, einen Handler oder State über der Grenze.'
+  - 'Eine Grenze heißt: Das erscheint zusammen. Setze sie nach der gewünschten Ladefolge, nicht um jede Komponente.'
+  - 'Interview: Startet jedes Kind seinen Request erst beim Rendern, entsteht ein Wasserfall. Starte alle Promises früh und lies sie später.'
+  - 'Hält sichtbarer Inhalt neu an, ersetzt ihn der Fallback. Mit `startTransition` bleibt er stehen, mit einem neuen `key` beginnt die Grenze bewusst neu.'
+notes:
+  - point: 'Eine Suspense-Grenze zeigt den Fallback, bis alles in ihr bereit ist.'
+    explain: '`Orders` wartet auf Daten und braucht dafür kein eigenes `if (loading)`. Der Ladezustand steht außen, dort, wo er zu sehen ist. Sind die Daten da, ersetzt React den Fallback durch die Komponente.'
+    code:
+      lang: tsx
+      code: |
+        import { Suspense } from 'react';
+        declare function Orders(): React.ReactNode;
+        const part = (
+        // ---cut---
+        <Suspense fallback={<p>Lädt …</p>}>
+          <Orders />
+        </Suspense>
+        // ---cut-after---
+        );
+  - point: 'Suspense bemerkt nur, was beim Rendern anhält.'
+    explain: 'Das sind vor allem `lazy`, `use` mit einem Promise und Bibliotheken oder Frameworks mit Suspense-Unterstützung. Lädst du im Effect, ist die Komponente schon fertig gerendert. Dann erscheint kein Fallback, und du brauchst eigenen State.'
+    code:
+      lang: tsx
+      code: |
+        import { lazy, use } from 'react';
+        declare const promise: Promise<number>;
+        function Demo() {
+        // ---cut---
+        // löst Suspense aus
+        const count = use(promise);
+
+        // löst Suspense nicht aus
+        // useEffect(() => {
+        //   load().then(setCount);
+        // }, []);
+        // ---cut-after---
+          return count;
+        }
+  - point: '`use(promise)` liest den Wert eines Promises beim Rendern.'
+    explain: 'Ist das Promise noch offen, hält die Komponente an, und der nächste Fallback erscheint. Danach ruft React die Komponente noch einmal von vorn auf. Jetzt gibt `use` den fertigen Wert zurück.'
+    code:
+      lang: tsx
+      code: |
+        import { use } from 'react';
+        type Order = { id: number };
+        // ---cut---
+        type Props = { promise: Promise<Order[]> };
+
+        function Orders({ promise }: Props) {
+          const orders = use(promise);
+          return <p>{orders.length} Bestellungen</p>;
+        }
+  - point: 'Wird das Promise abgelehnt, übernimmt die nächste Error Boundary.'
+    explain: 'Suspense ist für das Warten da, die Error Boundary für den Fehler. Ein `try`/`catch` um `use` ist nicht erlaubt, denn `use` unterbricht den Render selbst mit einer Ausnahme. Stell deshalb beide Grenzen um die Komponente.'
+    code:
+      lang: tsx
+      code: |
+        import { Suspense, type ReactNode } from 'react';
+        type P = { children: ReactNode; fallback: ReactNode };
+        declare function ErrorBoundary(p: P): ReactNode;
+        declare function Orders(): ReactNode;
+        const part = (
+        // ---cut---
+        <ErrorBoundary fallback={<p>Gestört</p>}>
+          <Suspense fallback={<p>Lädt …</p>}>
+            <Orders />
+          </Suspense>
+        </ErrorBoundary>
+        // ---cut-after---
+        );
+  - point: 'Das Promise darf nicht in der Komponente entstehen, die es mit `use` liest.'
+    explain: 'React ruft die Komponente nach dem Warten von vorn auf. Entsteht dabei ein neues Promise, wartet sie wieder. Der Fallback bleibt stehen, und ein Request folgt auf den anderen. Dieser Code ist bewusst falsch.'
+    code:
+      lang: tsx
+      code: |
+        import { use } from 'react';
+        declare function loadOrders(): Promise<number[]>;
+        // ---cut---
+        function Orders() {
+          // falsch: neues Promise bei jedem Render
+          const orders = use(loadOrders());
+          return <p>{orders.length} Bestellungen</p>;
+        }
+  - point: 'Ein Cache gibt für denselben Schlüssel dasselbe Promise zurück.'
+    explain: 'Der erste Aufruf startet den Request und merkt sich das Promise. Jeder weitere Render bekommt genau dieses Promise und lädt nicht neu. Frameworks und Bibliotheken bringen so einen Cache mit, samt Aktualisieren.'
+    code:
+      lang: tsx
+      code: |
+        type Product = { name: string };
+        declare function load(id: number): Promise<Product>;
+        // ---cut---
+        type Entry = Promise<Product>;
+        const cache = new Map<number, Entry>();
+        function getProduct(id: number) {
+          const known = cache.get(id);
+          if (known) return known;
+          const promise = load(id);
+          cache.set(id, promise);
+          return promise;
+        }
+  - point: 'Alles in einer Grenze erscheint zusammen.'
+    explain: 'Mit einer Grenze um beide wartet auch `Price`, bis `Reviews` fertig ist. Mit einer eigenen Grenze um `Reviews` ist der Preis schon vorher da. Frag dich, was gemeinsam erscheinen soll.'
+    code:
+      lang: tsx
+      code: |
+        import { Suspense } from 'react';
+        declare function Price(): React.ReactNode;
+        declare function Reviews(): React.ReactNode;
+        const part = (
+        // ---cut---
+        <Suspense fallback={<p>Seite lädt …</p>}>
+          <Price />
+          <Suspense fallback={<p>Bewertungen …</p>}>
+            <Reviews />
+          </Suspense>
+        </Suspense>
+        // ---cut-after---
+        );
+  - point: 'Bei einem Wasserfall starten Requests nacheinander, obwohl sie gleichzeitig laufen könnten.'
+    explain: 'Das passiert, wenn ein Kind seinen Request erst beim Rendern startet und die Eltern vorher anhalten. Starte beide Requests schon im Klick. Der Cache merkt sich die Promises, und die Komponenten lesen sie später.'
+    code:
+      lang: tsx
+      code: |
+        declare function getProduct(id: number): void;
+        declare function getReviews(id: number): void;
+        declare function setId(id: number): void;
+        // ---cut---
+        function handleOpen(id: number) {
+          getProduct(id); // startet sofort
+          getReviews(id); // startet sofort
+          setId(id);
+        }
+  - point: 'Mit `startTransition` bleibt der alte Inhalt stehen, während der neue lädt.'
+    explain: 'Ohne Transition ersetzt der Fallback den schon sichtbaren Inhalt. `startTransition` sagt React, dass die Änderung nicht dringend ist. `isPending` aus `useTransition` zeigt solange, dass etwas lädt.'
+    code:
+      lang: tsx
+      code: |
+        import { useTransition } from 'react';
+        declare function setId(id: number): void;
+        function useOpen() {
+        // ---cut---
+        const [isPending, startTransition] =
+          useTransition();
+
+        function handleOpen(id: number) {
+          startTransition(() => {
+            setId(id);
+          });
+        }
+        // ---cut-after---
+          return [isPending, handleOpen];
+        }
+  - point: '`use` darf in einer Bedingung stehen, auch mit einem Context.'
+    explain: '`useContext` muss oben in der Komponente stehen. `use` ist kein Hook und darf auch nach einem frühen `return` oder in einer Schleife stehen. Es gehört aber trotzdem in eine Komponente oder einen Hook.'
+    code:
+      lang: tsx
+      code: |
+        import { createContext, use } from 'react';
+        const CurrencyContext = createContext('EUR');
+        type Props = { price?: number };
+        // ---cut---
+        function Price({ price }: Props) {
+          if (!price) return <p>Auf Anfrage</p>;
+          const currency = use(CurrencyContext);
+          return <p>{price} {currency}</p>;
+        }
+terms:
+  - { term: 'Suspense', definition: 'Eine React-Komponente, die einen Ersatz zeigt, solange etwas in ihr noch nicht bereit ist.' }
+  - { term: 'Anhalten (suspend)', definition: 'Eine Komponente bricht ihren Render ab, weil Daten oder Code fehlen. React ruft sie später von vorn auf.' }
+  - { term: 'Fallback', definition: 'Der Ersatz, den eine Suspense-Grenze beim Warten zeigt, zum Beispiel ein Platzhalter in der Form des Inhalts.' }
+  - { term: 'use', definition: 'Eine React-Funktion, die beim Rendern den Wert eines Promises oder eines Contexts liest.' }
+  - { term: 'Wasserfall', definition: 'Requests, die nacheinander starten, weil einer erst nach dem anderen angestoßen wird.' }
+  - { term: 'Transition', definition: 'Ein Update, das React als nicht dringend behandelt. Sichtbarer Inhalt bleibt dabei stehen.' }
+related:
+  - react/daten-laden
+  - react/fehler-abfangen
+  - react/context
+  - react/tanstack-query
+  - react/concurrent-rendering
+  - react/server-components
+  - performance/code-splitting
+interview:
+  - question: 'Was macht Suspense, und was löst eine Grenze aus?'
+    level: Junior
+    kind: Definition
+    short: |
+      `<Suspense>` zeigt einen Fallback, solange ein Kind beim Rendern auf etwas wartet. Zuständig ist die nächste Grenze darüber. Ausgelöst wird sie vor allem durch `lazy`, durch `use` mit einem Promise und durch Bibliotheken oder Frameworks, die Suspense unterstützen. Laden im Effect oder im Event-Handler löst sie nicht aus.
+    detail: |
+      Der Unterschied zu `if (loading)`: Der Ladezustand steht nicht mehr in der Komponente, die lädt, sondern dort, wo er angezeigt wird. So lassen sich mehrere Bereiche mit einem Fallback zusammenfassen oder getrennt anzeigen, ohne die Komponenten zu ändern.
+
+      Ein Effect läuft erst nach dem Commit. Die Komponente hat dann schon etwas gerendert, also gibt es für Suspense nichts zu warten.
+    pitfalls:
+      - 'Zu sagen, Suspense lade Daten. Es zeigt nur den Wartezustand an.'
+    followups:
+      - 'Und wenn das Laden fehlschlägt? Dann ist die nächste Error Boundary zuständig, nicht Suspense.'
+  - question: 'Worin unterscheidet sich `use` von einem Hook wie `useContext`?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      `use` darf in Bedingungen, Schleifen und nach einem frühen `return` stehen. Hooks müssen bei jedem Render in derselben Reihenfolge laufen. `use` liest außerdem nicht nur einen Context, sondern auch ein Promise. Ist es noch offen, hält die Komponente an. Aufrufen darf ich beide nur in Komponenten und Hooks.
+    detail: |
+      Nicht erlaubt ist `use` in einem `try`/`catch`. Intern unterbricht `use` den Render mit einer Ausnahme, und das `catch` würde sie abfangen. Fehler aus dem Promise gehen an die Error Boundary.
+
+      Beim Context verhält sich `use` wie `useContext`: Es gilt der nächste Provider über der Komponente.
+    pitfalls:
+      - '`use` für einen Ersatz von `useEffect` zu halten. Es liest ein Promise, startet es aber nicht.'
+    followups:
+      - 'Darf ich `use` überspringen, wenn das Promise schon fertig ist? Nein. Lies nie selbst den Status aus, sondern gib das Promise jedes Mal an `use`.'
+  - question: 'Diese Seite zeigt für immer den Fallback, und im Netzwerk-Tab erscheint ein Request nach dem anderen. Warum?'
+    level: Professional
+    kind: Debugging
+    code:
+      lang: tsx
+      code: |
+        import { use, useState } from 'react';
+        type Order = { id: number };
+        declare function loadOrders(): Promise<Order[]>;
+        // ---cut---
+        function Orders() {
+          const [promise] = useState(() => loadOrders());
+          const orders = use(promise);
+          return <p>{orders.length} Bestellungen</p>;
+        }
+    short: |
+      `Orders` hält an, bevor es zum ersten Mal im DOM ist. In diesem Fall verwirft React den State. Beim nächsten Versuch beginnt `useState` neu, ruft `loadOrders` wieder auf, und `use` wartet auf ein neues Promise. Das Promise muss außerhalb dieser Komponente entstehen: in einem Cache, in einem Handler oder im State einer Komponente über der Grenze.
+    detail: |
+      Laut Doku behält React keinen State für Renders, die vor dem ersten Einhängen angehalten haben. `useMemo` und `useRef` helfen deshalb auch nicht.
+
+      React kennt eine Warnung zu nicht gespeicherten Promises. Bei echter Wartezeit bleibt sie aber oft aus, darum ist der Netzwerk-Tab der bessere Hinweis.
+    pitfalls:
+      - 'Die Lösung in einem `useMemo` zu suchen. Es geht beim Anhalten genauso verloren.'
+    followups:
+      - 'Warum klappt derselbe `useState` in der Elternkomponente über der Grenze? Sie hält selbst nicht an. Ihr State bleibt.'
+  - question: 'Wie entscheidest du, wo eine Suspense-Grenze hinkommt?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Ich gehe von der Ladefolge aus, die Nutzer sehen sollen. Was nur gemeinsam sinnvoll ist, kommt in eine Grenze, etwa Preis und Kaufknopf. Was langsam oder nebensächlich ist, bekommt eine eigene, damit es den Rest nicht aufhält. Um jede einzelne Komponente setze ich keine, sonst springt die Seite bei jeder Antwort.
+    detail: |
+      Verschachtelte Grenzen ergeben eine Reihenfolge: zuerst der äußere Fallback, dann der äußere Inhalt mit dem inneren Fallback, dann alles. Der innere Bereich erscheint nie vor dem äußeren.
+
+      Die Fallbacks sollten so hoch sein wie der Inhalt. Sonst verschiebt sich der Rest der Seite.
+    pitfalls:
+      - 'Eine einzige Grenze ganz außen. Dann ersetzt jeder Wechsel ohne Transition die ganze Seite.'
+    followups:
+      - 'Wer stimmt die Ladefolge ab? Am besten das Design. Oft gibt es dort schon Entwürfe für Ladezustände.'
+  - question: 'Wie entsteht mit Suspense ein Wasserfall, und wie verhinderst du ihn?'
+    level: Senior
+    kind: Zusammenhang
+    short: |
+      Er entsteht, wenn Komponenten ihre Requests erst beim Rendern starten. Hält die Elternkomponente an, wird das Kind nicht gerendert, und sein Request startet erst danach. Ich trenne Starten und Lesen: Alle Promises starten früh, im Klick oder im Loader der Route, und die Komponenten lesen sie mit `use`.
+    detail: |
+      Dasselbe passiert mit zwei `use`-Aufrufen untereinander, wenn jeder sein Promise erst dort startet. Der zweite Aufruf ist erst nach dem ersten an der Reihe.
+
+      Mehr Grenzen lösen das Problem nicht. Sie ändern, was wann erscheint, aber nicht, wann ein Request startet, der im Kind einer wartenden Komponente steckt.
+    pitfalls:
+      - 'Alles in ein `Promise.all` zu packen. Die Requests laufen dann zwar gleichzeitig, aber alle Bereiche warten auf den langsamsten.'
+    followups:
+      - 'Wann ist ein Wasserfall unvermeidbar? Wenn der zweite Request einen Wert aus der ersten Antwort braucht. Dann hilft oft nur ein anderer Endpunkt oder das Laden auf dem Server.'
+exercises:
+  - title: 'Welcher Fallback ist zu sehen?'
+    difficulty: Einfach
+    task: |
+      `Product` ist nach 1 Sekunde bereit, `Reviews` nach 3, `Similar` nach 2. Alle Requests starten gleichzeitig. Was steht nach 0,5, nach 1,5 und nach 2,5 Sekunden auf der Seite?
+    start:
+      lang: tsx
+      code: |
+        import { Suspense } from 'react';
+        declare function Product(): React.ReactNode;
+        declare function Reviews(): React.ReactNode;
+        declare function Similar(): React.ReactNode;
+        // ---cut---
+        function ProductPage() {
+          return (
+            <Suspense fallback={<p>A</p>}>
+              <Product />
+              <Suspense fallback={<p>B</p>}>
+                <Reviews />
+                <Similar />
+              </Suspense>
+            </Suspense>
+          );
+        }
+    goal: |
+      Drei Zeitpunkte mit dem, was jeweils zu sehen ist.
+    hint: |
+      Frag bei jeder Komponente, die noch wartet: Welche Grenze ist die nächste darüber?
+    solution:
+      lang: ts
+      code: |
+        // 0,5 s: A
+        // 1,5 s: Product und B
+        // 2,5 s: Product und B
+    explanation: |
+      **0,5 s:** `Product` wartet noch. Zuständig ist die äußere Grenze, und sie ersetzt alles.
+
+      **1,5 s:** `Product` ist da. In der inneren Grenze warten noch beide, also steht dort B.
+
+      **2,5 s:** `Similar` wäre bereit, teilt sich die Grenze aber mit `Reviews`. Erst wenn auch `Reviews` fertig ist, erscheinen beide.
+  - title: 'Den Wasserfall auflösen'
+    difficulty: Mittel
+    task: |
+      Beide Requests brauchen etwa 300 ms, die Seite ist aber erst nach etwa 600 ms fertig. Ändere nur `ShopPage`, damit beide gleichzeitig laufen. `getProduct` und `getReviews` merken sich ihre Promises in einem Cache.
+    start:
+      lang: tsx
+      code: |
+        import { Suspense, use, useState } from 'react';
+        declare function getProduct(id: number): Promise<{ name: string }>;
+        declare function getReviews(id: number): Promise<string[]>;
+        // ---cut---
+        function Reviews({ id }: { id: number }) {
+          const reviews = use(getReviews(id));
+          return <p>{reviews.length} Bewertungen</p>;
+        }
+
+        function Product({ id }: { id: number }) {
+          const product = use(getProduct(id));
+          return <><h2>{product.name}</h2><Reviews id={id} /></>;
+        }
+
+        function ShopPage() {
+          const [id, setId] = useState<number | null>(null);
+          return (
+            <>
+              <button onClick={() => setId(1)}>Keyboard</button>
+              <Suspense fallback={<p>Lädt …</p>}>
+                {id && <Product id={id} />}
+              </Suspense>
+            </>
+          );
+        }
+    goal: |
+      Beide Requests starten im selben Moment, und die Seite ist nach etwa 300 ms fertig.
+    hint: |
+      Wann weißt du zum ersten Mal, welche Daten gebraucht werden?
+    solution:
+      lang: tsx
+      code: |
+        import { Suspense, useState } from 'react';
+        declare function getProduct(id: number): Promise<{ name: string }>;
+        declare function getReviews(id: number): Promise<string[]>;
+        declare function Product(p: { id: number }): React.ReactNode;
+        // ---cut---
+        function ShopPage() {
+          const [id, setId] = useState<number | null>(null);
+
+          function handleOpen(next: number) {
+            getProduct(next); // beide starten sofort
+            getReviews(next);
+            setId(next);
+          }
+
+          return (
+            <>
+              <button onClick={() => handleOpen(1)}>Keyboard</button>
+              <Suspense fallback={<p>Lädt …</p>}>
+                {id && <Product id={id} />}
+              </Suspense>
+            </>
+          );
+        }
+    explanation: |
+      **Vorher:** `Product` hält an. Seine Kinder gibt es noch nicht, also startet `getReviews` erst nach der ersten Antwort.
+
+      **Nachher:** Schon der Klick kennt die ID. Er startet beide Requests, und der Cache merkt sich die Promises.
+
+      **Die Komponenten** rufen dieselben Funktionen auf. Sie bekommen das Promise aus dem Cache und starten nichts Neues.
+  - title: 'Endlos laden und neu laden'
+    difficulty: Anspruchsvoll
+    task: |
+      `Orders` zeigt für immer „Lädt …“. Erkläre, warum. Baue es dann um: Die Bestellungen erscheinen, und ein Knopf „Neu laden“ holt sie noch einmal. Dabei soll die alte Liste stehen bleiben.
+    start:
+      lang: tsx
+      code: |
+        import { Suspense, use, useState } from 'react';
+        type Order = { id: number };
+        declare function loadOrders(): Promise<Order[]>;
+        // ---cut---
+        function Orders() {
+          const [promise] = useState(() => loadOrders());
+          const orders = use(promise);
+          return <p>{orders.length} Bestellungen</p>;
+        }
+
+        function OrdersPage() {
+          return (
+            <Suspense fallback={<p>Lädt …</p>}>
+              <Orders />
+            </Suspense>
+          );
+        }
+    goal: |
+      Der Grund in einem Satz und beide Komponenten neu. Beim Neuladen erscheint „Lädt …“ nicht wieder.
+    hint: |
+      Welche der beiden Komponenten hält nie an? Und wie sagst du React, dass ein Update nicht dringend ist?
+    solution:
+      lang: tsx
+      code: |
+        import { Suspense, use, useState, useTransition } from 'react';
+        type Order = { id: number };
+        declare function loadOrders(): Promise<Order[]>;
+        // ---cut---
+        function Orders({ promise }: { promise: Promise<Order[]> }) {
+          const orders = use(promise);
+          return <p>{orders.length} Bestellungen</p>;
+        }
+
+        function OrdersPage() {
+          const [promise, setPromise] = useState(() => loadOrders());
+          const [isPending, startTransition] = useTransition();
+
+          function handleReload() {
+            startTransition(() => {
+              setPromise(loadOrders());
+            });
+          }
+
+          return (
+            <>
+              <button disabled={isPending} onClick={handleReload}>
+                Neu laden
+              </button>
+              <Suspense fallback={<p>Lädt …</p>}>
+                <Orders promise={promise} />
+              </Suspense>
+            </>
+          );
+        }
+    explanation: |
+      **Der Grund:** `Orders` hält vor dem ersten Einhängen an. React verwirft dabei den State, und jeder neue Versuch startet einen neuen Request.
+
+      **Der Umbau:** `OrdersPage` steht über der Grenze und hält selbst nicht an. Ihr State bleibt, also bekommt `Orders` bei jedem Render dasselbe Promise.
+
+      **Neu laden:** Der Handler legt ein neues Promise in den State. Durch `startTransition` bleibt die alte Liste sichtbar, bis das neue Promise fertig ist.
+quiz:
+  - question: '`Product` ist nach 300 ms bereit, `Reviews` nach 900 ms. Beide Requests starten sofort. Was sieht der Nutzer nach 600 ms?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        import { Suspense } from 'react';
+        declare function Product(): React.ReactNode;
+        declare function Reviews(): React.ReactNode;
+        // ---cut---
+        function ProductPage() {
+          return (
+            <Suspense fallback={<p>Lädt …</p>}>
+              <Product />
+              <Reviews />
+            </Suspense>
+          );
+        }
+    options:
+      - 'Das Produkt, darunter noch nichts'
+      - 'Das Produkt und darunter „Lädt …“'
+      - 'Nur „Lädt …“'
+      - 'Eine leere Seite'
+    answer: 2
+    explanation: |
+      Eine Grenze zeigt ihren Inhalt erst, wenn alles darin bereit ist. `Reviews` wartet noch, also bleibt der Fallback für beide stehen.
+  - question: 'Was zeigt den Fallback einer `<Suspense>`-Grenze darüber?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Eine mit `lazy` geladene Komponente, deren Code noch fehlt'
+      - 'Ein `fetch` in `useEffect`'
+      - '`use` mit einem Promise, das noch offen ist'
+      - 'Ein `await` in einem Klick-Handler'
+    answer: [0, 2]
+    explanation: |
+      Suspense reagiert nur, wenn eine Komponente beim Rendern anhält. Effects und Handler laufen nicht beim Rendern. Dort brauchst du eigenen State für den Ladezustand.
+  - question: '`loadOrders` startet bei jedem Aufruf einen Request, der 200 ms dauert. Es gibt keinen Cache. Was passiert?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        import { Suspense, use } from 'react';
+        declare function loadOrders(): Promise<number[]>;
+        // ---cut---
+        function Orders() {
+          const orders = use(loadOrders());
+          return <p>{orders.length} Bestellungen</p>;
+        }
+
+        const page = (
+          <Suspense fallback={<p>Lädt …</p>}>
+            <Orders />
+          </Suspense>
+        );
+    options:
+      - 'Der Fallback bleibt stehen, und es starten immer neue Requests.'
+      - 'Nach 200 ms erscheinen die Bestellungen.'
+      - 'TypeScript meldet einen Fehler bei `use`.'
+      - '`orders` ist zuerst `undefined`, und die Komponente wirft.'
+    answer: 0
+    explanation: |
+      Nach jeder Antwort ruft React `Orders` von vorn auf. Dabei entsteht ein neues Promise, und `use` wartet wieder. Das Promise muss außerhalb entstehen oder aus einem Cache kommen.
+  - question: '`getProduct` und `getReviews` brauchen je 300 ms und nutzen einen leeren Cache. Nichts wurde vorher gestartet. Wann ist die Seite etwa fertig?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        import { use } from 'react';
+        declare function getProduct(): Promise<string>;
+        declare function getReviews(): Promise<string[]>;
+        // ---cut---
+        function ProductPage() {
+          const product = use(getProduct());
+          const reviews = use(getReviews());
+          return <p>{product}: {reviews.length}</p>;
+        }
+    options:
+      - 'Nach 300 ms, `use` lädt gleichzeitig.'
+      - 'Nach 600 ms, der zweite Request startet erst nach dem ersten.'
+      - 'Nach 900 ms, jeder Render lädt beide neu.'
+      - 'Nie, zwei `use` in einer Komponente sind verboten.'
+    answer: 1
+    explanation: |
+      Beim ersten `use` hält die Komponente an. Die zweite Zeile läuft erst, wenn das Produkt da ist. Starte beide Promises vorher, dann sind es etwa 300 ms.
+  - question: 'Ein Produkt ist sichtbar. Ein Klick wechselt zum nächsten, dessen Daten noch laden. Wie bleibt das alte solange stehen?'
+    kind: Codeverständnis
+    options:
+      - 'Mit einer zweiten `<Suspense>`-Grenze außen herum'
+      - 'Mit einem `key` an der Grenze, der sich mit dem Produkt ändert'
+      - 'Mit `fallback={null}`'
+      - 'Mit `startTransition` um das State-Update'
+    answer: 3
+    explanation: |
+      Bei einer Transition versteckt React keinen Inhalt, der schon zu sehen ist. Ein neuer `key` bewirkt das Gegenteil: Die Grenze beginnt neu und zeigt ihren Fallback. Mit `null` verschwindet das alte Produkt ersatzlos.
+  - question: 'Was stimmt an diesem Code nicht?'
+    kind: Fehlersuche
+    code:
+      lang: tsx
+      code: |
+        import { use } from 'react';
+        type Props = { ordersPromise: Promise<number[]> };
+        // ---cut---
+        function Orders({ ordersPromise }: Props) {
+          try {
+            const orders = use(ordersPromise);
+            return <p>{orders.length} Bestellungen</p>;
+          } catch {
+            return <p>Laden fehlgeschlagen</p>;
+          }
+        }
+    options:
+      - '`use` muss in der ersten Zeile der Komponente stehen.'
+      - 'Ein Promise darf keine Prop sein.'
+      - '`use` darf nicht in `try`/`catch` stehen.'
+      - 'Es fehlt ein `await` vor `use`.'
+    answer: 2
+    explanation: |
+      `use` unterbricht den Render mit einer internen Ausnahme. Das `catch` fängt sie, und die Fehlermeldung erscheint schon beim Warten. Für echte Fehler ist eine Error Boundary um `Orders` da.
+sources:
+  - { title: 'React: Suspense', url: 'https://react.dev/reference/react/Suspense' }
+  - { title: 'React: use', url: 'https://react.dev/reference/react/use' }
+  - { title: 'React: lazy', url: 'https://react.dev/reference/react/lazy' }
+  - { title: 'React 19 (Blog, neue API use)', url: 'https://react.dev/blog/2024/12/05/react-19' }
+  - { title: 'React 19 Upgrade Guide (Änderungen an Suspense)', url: 'https://react.dev/blog/2024/04/25/react-19-upgrade-guide#improvements-to-suspense' }
+  - { title: 'React: Changelog', url: 'https://github.com/facebook/react/blob/main/CHANGELOG.md' }
+  - { title: 'TanStack Query: Suspense', url: 'https://tanstack.com/query/latest/docs/framework/react/guides/suspense' }
+---
+
+import Callout from '@/components/site/Callout';
+import { GrenzenDemo, WasserfallDemo, WechselDemo } from '@/components/react/demos/react/SuspenseUseDemos';
+
+## Kurz gesagt
+
+`<Suspense>` zeigt einen Ersatz, solange eine Komponente darin noch auf etwas wartet. `use` liest beim Rendern den Wert eines Promises und lässt die Komponente warten, bis er da ist. Zusammen ersetzen sie das `if (loading)` in jeder Komponente.
+
+```tsx
+import { Suspense, use } from 'react';
+declare const ordersPromise: Promise<{ id: number }[]>;
+// ---cut---
+function Orders() {
+  const orders = use(ordersPromise); // wartet hier
+  return <p>{orders.length} Bestellungen</p>;
+}
+
+const page = (
+  <Suspense fallback={<p>Lädt …</p>}>
+    <Orders />
+  </Suspense>
+);
+```
+
+Nach dieser Lektion kannst du:
+
+- erklären, was eine Suspense-Grenze auslöst und welche zuständig ist
+- ein Promise mit `use` lesen und Fehler richtig abfangen
+- sagen, wo das Promise entstehen darf und wo nicht
+- Grenzen so setzen, dass die Seite ruhig lädt
+- einen Wasserfall erkennen und auflösen
+
+## Das Problem: Jeder Bereich lädt für sich
+
+Eine Produktseite hat drei Bereiche: Produkt, Lagerstand und Bewertungen. Jeder lädt seine Daten in einem Effect und hat dafür eigenen State (siehe [Daten laden mit Effects](/react/daten-laden/)). In jedem steht diese Zeile:
+
+```tsx
+import { useState } from 'react';
+// ---cut---
+function Stock() {
+  const [stock, setStock] = useState<number | null>(null);
+  // … Effect, der lädt und setStock aufruft
+
+  if (stock === null) return <p>Lädt …</p>;
+  return <p>Noch {stock} Stück</p>;
+}
+```
+
+Das hat zwei Nachteile. Du schreibst dieselbe Logik in jede Komponente. Und jede entscheidet allein, was sie beim Warten zeigt. Auf der Seite stehen drei Ladetexte, die nacheinander verschwinden, und der Inhalt springt.
+
+Soll alles gemeinsam erscheinen, müsste die Seite wissen, was ihre Kinder gerade laden. Genau das übernimmt Suspense.
+
+## Suspense: Der Ladezustand steht außen
+
+### Die nächste Grenze ist zuständig
+
+Fehlen einer Komponente beim Rendern noch Daten, kann sie **anhalten** (englisch „suspend“). Sie gibt dann nichts zurück. React sucht im Baum nach oben, bis es ein `<Suspense>` findet, und zeigt dessen `fallback`. So ein `<Suspense>` nennt man auch **Grenze**.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 214" role="img" aria-labelledby="rsu-tree-title">
+    <title id="rsu-tree-title">Komponentenbaum: App hat zwei Kinder, Cart und Suspense. In Suspense stehen Product und Reviews. Reviews hält an. Das meldet sich bei der Suspense-Grenze, und sie zeigt den Fallback. Product ist fertig, wartet aber mit. App und Cart bleiben sichtbar.</title>
+    <defs>
+      <marker id="rsu-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#a8380b" />
+      </marker>
+    </defs>
+    <g stroke="#5b4a63" strokeWidth="1.5">
+      <line x1="130" y1="50" x2="62" y2="84" />
+      <line x1="170" y1="50" x2="212" y2="84" />
+      <line x1="190" y1="128" x2="132" y2="162" />
+      <line x1="226" y1="128" x2="246" y2="162" />
+    </g>
+    <g strokeWidth="1.5">
+      <rect x="96" y="6" width="110" height="44" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="8" y="84" width="108" height="44" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="132" y="84" width="160" height="44" rx="8" fill="#f3eefa" stroke="#5b4a9a" strokeWidth="2.5" />
+      <rect x="60" y="162" width="116" height="44" rx="8" fill="#ffffff" stroke="#8a7a90" strokeDasharray="5 4" />
+      <rect x="190" y="162" width="116" height="44" rx="8" fill="#fde2d4" stroke="#a8380b" />
+    </g>
+    <path d="M306 184 H326 V106 H296" fill="none" stroke="#a8380b" strokeWidth="2.5" markerEnd="url(#rsu-arrow)" />
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" textAnchor="middle">
+      <g fontSize="14" fontWeight="700">
+        <text x="151" y="25">App</text>
+        <text x="62" y="103">Cart</text>
+        <text x="212" y="103">Suspense</text>
+        <text x="118" y="181">Product</text>
+        <text x="248" y="181">Reviews</text>
+      </g>
+      <g fontSize="13">
+        <text x="151" y="42">sichtbar</text>
+        <text x="62" y="120">sichtbar</text>
+        <text x="212" y="120">zeigt den Fallback</text>
+        <text x="118" y="198">wartet mit</text>
+        <text x="248" y="198">hält an</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Reviews hält an. Die nächste Grenze ersetzt alles, was in ihr steht.</figcaption>
+</figure>
+
+Das Prinzip kennst du von der [Error Boundary](/react/fehler-abfangen/): Auch dort ist die nächste Grenze darüber zuständig. Die eine kümmert sich um Fehler, die andere um das Warten.
+
+Gibt es gar keine Grenze, wartet beim ersten Laden die ganze App. In unserem Test blieb die Seite solange leer, sogar die Überschrift fehlte.
+
+### Was Suspense auslöst und was nicht
+
+Diese Dinge lösen eine Grenze aus:
+
+- **`lazy`**: Der Code einer Komponente fehlt noch. Mehr dazu in [Code Splitting](/performance/code-splitting/).
+- **`use` mit einem Promise**: Die Daten fehlen noch.
+- **Bibliotheken und Frameworks mit Suspense-Unterstützung**, zum Beispiel Next.js oder TanStack Query mit `useSuspenseQuery`.
+
+Ein `fetch` im Effect oder im Klick-Handler löst sie **nicht** aus. Suspense beobachtet keine Requests. Es bemerkt nur, dass eine Komponente **beim Rendern** anhält. Ein Effect läuft erst nach dem Rendern.
+
+<Callout type="interview" title="Im Interview: Was ist Suspense?">
+„Eine Grenze für Ladezustände. Wartet ein Kind beim Rendern auf Code oder Daten, zeigt die nächste Grenze darüber ihren Fallback. Suspense lädt selbst nichts, und Laden im Effect bemerkt es nicht.“
+</Callout>
+
+## use: ein Promise beim Rendern lesen
+
+### Der Ablauf
+
+Die Komponente bekommt das Promise als Prop und liest seinen Wert mit `use`:
+
+```tsx
+import { use } from 'react';
+// ---cut---
+type Order = { id: number; total: number };
+type Props = { ordersPromise: Promise<Order[]> };
+
+function Orders({ ordersPromise }: Props) {
+  const orders = use(ordersPromise);
+  return <p>{orders.length} Bestellungen</p>;
+}
+```
+
+1. React ruft `Orders` auf. Das Promise ist noch offen, also bricht `use` diesen Render ab. Der Fallback erscheint.
+2. Das Promise ist fertig. React ruft `Orders` **noch einmal von vorn** auf.
+3. Jetzt gibt `use` das Array zurück, und die Bestellungen ersetzen den Fallback.
+
+`orders` hat den Typ `Order[]`, nicht `Order[] | null`. Unter der Zeile mit `use` sind die Daten da. Merk dir vor allem Schritt 2, er wird gleich wichtig.
+
+### Fehler gehen an die Error Boundary
+
+Wird das Promise abgelehnt, wirft `use` den Fehler beim Rendern. Dafür brauchst du eine Error Boundary:
+
+```tsx
+import { Suspense, type ReactNode } from 'react';
+type P = { children: ReactNode; fallback: ReactNode };
+declare function ErrorBoundary(p: P): ReactNode;
+declare function Orders(p: { ordersPromise: Promise<unknown> }): ReactNode;
+declare const ordersPromise: Promise<unknown>;
+const page = (
+// ---cut---
+<ErrorBoundary fallback={<p>Gerade nicht verfügbar</p>}>
+  <Suspense fallback={<p>Lädt …</p>}>
+    <Orders ordersPromise={ordersPromise} />
+  </Suspense>
+</ErrorBoundary>
+// ---cut-after---
+);
+```
+
+Ein `try`/`catch` um `use` ist nicht erlaubt. `use` bricht den Render intern mit einer Ausnahme ab, und dein `catch` würde sie schon beim Warten fangen. In der Entwicklung meldet React `` `use` was called from inside a try/catch block. … ``
+
+Für „Erneut versuchen“ brauchst du ein **neues** Promise. Das alte bleibt abgelehnt.
+
+### In Bedingungen und Schleifen erlaubt
+
+`use` beginnt wie ein Hook, ist aber keiner. Es darf nach einem frühen `return`, in einem `if` und in einer Schleife stehen. Es liest auch einen [Context](/react/context/):
+
+```tsx
+import { createContext, use } from 'react';
+const CurrencyContext = createContext('EUR');
+// ---cut---
+function Price({ price }: { price?: number }) {
+  if (price === undefined) return <p>Preis auf Anfrage</p>;
+
+  const currency = use(CurrencyContext);
+  return <p>{price / 100} {currency}</p>;
+}
+```
+
+Mit `useContext` wäre das ein Verstoß gegen die [Regeln der Hooks](/react/eigene-hooks/), denn der Aufruf stünde hinter dem `return`. Eine Regel gilt auch für `use`: Es gehört in eine Komponente oder einen Hook, nicht in einen Handler.
+
+## Wo das Promise entsteht
+
+### Typischer Fehler: beim Rendern erzeugen
+
+Naheliegend ist dieser Code. Er ist **bewusst falsch**:
+
+```tsx
+import { use } from 'react';
+declare function loadOrders(): Promise<{ id: number }[]>;
+// ---cut---
+function Orders() {
+  const orders = use(loadOrders()); // jedes Mal ein neues Promise
+  return <p>{orders.length} Bestellungen</p>;
+}
+```
+
+Nach dem Warten ruft React `Orders` von vorn auf. Dabei startet `loadOrders()` einen neuen Request mit einem neuen Promise, und `use` wartet wieder. Der Fallback bleibt für immer stehen, und im Netzwerk-Tab erscheint ein Request nach dem anderen.
+
+React hat dafür eine Warnung: `A component was suspended by an uncached promise. …` Verlass dich nicht darauf. In unserem Test mit React 19.3.1 kam sie nur, wenn das Promise fast sofort fertig war. Mit 200 ms Wartezeit blieb die Konsole still.
+
+Auch `useState(() => loadOrders())` in `Orders` hilft nicht. Hält eine Komponente an, **bevor** sie zum ersten Mal im DOM war, verwirft React ihren State. Mit `useMemo` ist es genauso.
+
+### Drei Orte, die funktionieren
+
+**In einem Cache.** Für dieselbe ID gibt es immer dasselbe Promise:
+
+```tsx
+type Product = { id: number; name: string };
+declare function loadProduct(id: number): Promise<Product>;
+// ---cut---
+const cache = new Map<number, Promise<Product>>();
+
+function getProduct(id: number) {
+  let promise = cache.get(id);
+  if (!promise) {
+    promise = loadProduct(id);
+    cache.set(id, promise);
+  }
+  return promise;
+}
+```
+
+`use(getProduct(id))` darf dann in der Komponente stehen. Nur der erste Aufruf lädt, alle weiteren bekommen das gespeicherte Promise. Ein echter Cache muss alte und abgelehnte Einträge auch wieder entfernen.
+
+**In einem Handler.** Der Klick startet den Request und legt das Promise in den State: `setPromise(loadOrders())`.
+
+**In einer Komponente über der Grenze.** Dort klappt `useState(() => loadOrders())`, denn diese Komponente hält nicht an und behält ihren State. Das Promise reicht sie als Prop weiter. Im StrictMode startet die Funktion in der Entwicklung zweimal, also laufen dort zwei Requests.
+
+<Callout type="interview" title="Im Interview: Warum lädt es endlos?">
+„Das Promise entsteht beim Rendern. Nach dem Warten rendert React die Komponente von vorn, bekommt ein neues Promise und wartet wieder. Ich erzeuge es außerhalb: in einem Cache, im Handler oder über der Grenze.“
+</Callout>
+
+## Grenzen setzen
+
+### Was soll zusammen erscheinen?
+
+Alles in einer Grenze erscheint **gemeinsam**. Mit mehreren Grenzen erscheint jeder Bereich, sobald er fertig ist. Die Komponenten bleiben in beiden Fällen gleich, du verschiebst nur `<Suspense>`. Lade die Seite mit beiden Varianten und achte auf den ersten Inhalt.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <GrenzenDemo />
+</div>
+
+Eine große Grenze lädt ruhig, aber der langsamste Bereich hält alle auf. Viele kleine zeigen früher etwas, dafür ändert sich die Seite öfter. Frag nicht: „Welche Komponente lädt?“, sondern: **„Was ergibt nur zusammen Sinn?“** Preis und Kaufknopf gehören in eine Grenze. Die langsamen Bewertungen bekommen eine eigene.
+
+Mach den Fallback so hoch wie den Inhalt. Sonst rutscht beim Austausch alles darunter weg.
+
+### Verschachtelte Grenzen
+
+Grenzen dürfen ineinander stehen. Daraus wird eine feste Reihenfolge:
+
+```tsx
+import { Suspense } from 'react';
+declare function Product(): React.ReactNode;
+declare function Reviews(): React.ReactNode;
+const page = (
+// ---cut---
+<Suspense fallback={<p>Seite lädt …</p>}>
+  <Product />
+  <Suspense fallback={<p>Bewertungen laden …</p>}>
+    <Reviews />
+  </Suspense>
+</Suspense>
+// ---cut-after---
+);
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 170" role="img" aria-labelledby="rsu-steps-title">
+    <title id="rsu-steps-title">Drei Zustände der Seite nacheinander. Erstens: Nur der äußere Fallback „Seite lädt“. Zweitens: Das Produkt ist da, darunter der innere Fallback „Bewertungen laden“. Drittens: Produkt und Bewertungen sind da.</title>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="13" textAnchor="middle">
+      <g fontWeight="700">
+        <text x="55" y="16">1</text>
+        <text x="170" y="16">2</text>
+        <text x="285" y="16">3</text>
+      </g>
+      <g strokeWidth="1.5">
+        <rect x="4" y="26" width="102" height="138" rx="8" fill="#f3eefa" stroke="#5b4a9a" strokeDasharray="5 4" />
+        <rect x="119" y="26" width="102" height="64" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+        <rect x="119" y="98" width="102" height="66" rx="8" fill="#f3eefa" stroke="#5b4a9a" strokeDasharray="5 4" />
+        <rect x="234" y="26" width="102" height="64" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+        <rect x="234" y="98" width="102" height="66" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      </g>
+      <text x="55" y="100">Seite lädt …</text>
+      <text x="170" y="63">Produkt</text>
+      <text x="170" y="127">Bewertungen</text>
+      <text x="170" y="145">laden …</text>
+      <text x="285" y="63">Produkt</text>
+      <text x="285" y="136">Bewertungen</text>
+    </g>
+  </svg>
+  <figcaption>Erst der äußere Fallback, dann das Produkt mit dem inneren, dann alles.</figcaption>
+</figure>
+
+Sind die Bewertungen zuerst da, warten sie trotzdem auf das Produkt. Sie stehen im Inhalt der äußeren Grenze, und der ist noch nicht sichtbar. Dann erscheint beides zusammen, und Schritt 2 entfällt.
+
+React fasst außerdem Grenzen zusammen, die kurz nacheinander fertig werden. Es deckt höchstens alle 300 ms neuen Inhalt auf, damit die Seite nicht flackert.
+
+## Wasserfälle vermeiden
+
+Ein **Wasserfall** entsteht, wenn Requests nacheinander starten, obwohl sie gleichzeitig laufen könnten. Mit Suspense passiert das leicht:
+
+```tsx
+import { use } from 'react';
+declare function getProduct(id: number): Promise<{ name: string }>;
+declare function getReviews(id: number): Promise<string[]>;
+// ---cut---
+function Product({ id }: { id: number }) {
+  const product = use(getProduct(id)); // hält hier an
+  return (
+    <>
+      <h2>{product.name}</h2>
+      <Reviews id={id} />
+    </>
+  );
+}
+
+function Reviews({ id }: { id: number }) {
+  const reviews = use(getReviews(id));
+  return <p>{reviews.length} Bewertungen</p>;
+}
+```
+
+`getProduct` und `getReviews` nutzen einen Cache wie oben, endlos lädt hier also nichts. Aber solange `Product` anhält, rendert React `Reviews` nicht. Der zweite Request startet erst nach der ersten Antwort, obwohl er nur die `id` braucht.
+
+Die Lösung: **Starten und Lesen trennen.** Der Klick kennt die ID als Erster. Er startet beide Requests, die Komponenten lesen sie später:
+
+```tsx
+declare function getProduct(id: number): void;
+declare function getReviews(id: number): void;
+declare function setId(id: number): void;
+// ---cut---
+function handleOpen(id: number) {
+  getProduct(id); // beide laufen sofort los
+  getReviews(id);
+  setId(id);
+}
+```
+
+An `Product` und `Reviews` ändert sich nichts. Lade die Seite in der Demo mit beiden Varianten und vergleiche die Balken.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <WasserfallDemo />
+</div>
+
+Router machen dasselbe mit Loadern: Sie starten alle Daten einer Route beim Wechsel, siehe [React Router](/react/react-router/).
+
+## Neue Daten, alter Inhalt
+
+### Den alten Inhalt stehen lassen
+
+Bisher ging es um das erste Laden. Jetzt ist ein Produkt sichtbar, und der Nutzer öffnet das nächste. `Details` hält wieder an, und der Fallback **ersetzt das alte Produkt**. Für den Nutzer verschwindet etwas, das eben noch da war.
+
+`startTransition` sagt React: Dieses Update ist nicht dringend. Dann bleibt der alte Inhalt stehen, bis der neue bereit ist.
+
+```tsx
+import { useState, useTransition } from 'react';
+type Product = { name: string };
+declare function loadProduct(id: number): Promise<Product>;
+declare const first: Promise<Product>;
+function useProduct() {
+// ---cut---
+const [promise, setPromise] = useState(first);
+const [isPending, startTransition] = useTransition();
+
+function handleOpen(id: number) {
+  startTransition(() => {
+    setPromise(loadProduct(id));
+  });
+}
+// ---cut-after---
+  return { promise, isPending, handleOpen };
+}
+```
+
+`isPending` ist in dieser Zeit `true`. Zeig damit, dass etwas passiert, sonst wirkt der Klick kaputt. Wechsle in der Demo mit und ohne Transition.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <WechselDemo />
+</div>
+
+Neue Grenzen, die erst mit dem Wechsel entstehen, zeigen ihren Fallback trotzdem. Mehr über dringende und nicht dringende Updates steht in [Concurrent Rendering](/react/concurrent-rendering/).
+
+### Bewusst neu beginnen mit key
+
+Manchmal ist der alte Inhalt irreführend, etwa das Profil einer anderen Person. Dann gibst du der Grenze einen `key`, der sich mitändert: `<Suspense key={userId} fallback={…}>`. React behandelt sie als neu und zeigt sofort den Fallback, auch in einer Transition. Den Mechanismus erklärt [Reconciliation und key](/react/reconciliation-key/).
+
+## Was du davon selbst baust
+
+Der Cache oben zeigt das Prinzip. Für eine echte App fehlt ihm viel: veraltete Daten, Wiederholen nach Fehlern, Aufräumen. Nimm dafür eine Bibliothek wie [TanStack Query](/react/tanstack-query/) oder das Framework. In Next.js wartet oft schon eine [Server Component](/react/server-components/) auf die Daten, und der Server kann den Inhalt jeder Grenze nachschicken ([SSR und Hydration](/react/ssr-hydration/)).
+
+Grenzen setzen, Fallbacks gestalten und Wasserfälle vermeiden bleibt in jedem Fall deine Aufgabe.
+
+## Typische Fehler
+
+- **`.then` beim Rendern anhängen.** `use(getProduct(1).then(format))` erzeugt trotz Cache jedes Mal ein neues Promise. Rechne den Wert nach `use` um.
+- **Die Grenze in die Komponente setzen, die anhält.** Sie muss darüber stehen. Im eigenen JSX liegt sie zu tief.
+- **Suspense ohne Error Boundary.** Schlägt der Request fehl, entfernt React die ganze Oberfläche.
+- **Um jede Komponente eine Grenze.** Dann springt die Seite wieder wie am Anfang.
+
+## Für Fortgeschrittene
+
+- **Geschwister in React 19:** Hält eine Komponente an, zeigt React sofort den Fallback. Erst danach rendert es die Geschwister in derselben Grenze, damit auch ihre Requests starten. Nebeneinander entsteht deshalb kaum ein Wasserfall. Kinder einer wartenden Komponente profitieren davon nicht.
+- **State beim erneuten Anhalten:** War der Inhalt schon sichtbar, versteckt React ihn nur mit `display: none`. State und Eingaben bleiben. Layout Effects räumt React solange auf.
+
+## Wie es weitergeht
+
+- [Server State mit TanStack Query](/react/tanstack-query/): Cache, Aktualisieren und Fehler fertig gelöst
+- [Concurrent Rendering](/react/concurrent-rendering/): was hinter `startTransition` steckt
+- [Fehler abfangen](/react/fehler-abfangen/): das Gegenstück für Fehler

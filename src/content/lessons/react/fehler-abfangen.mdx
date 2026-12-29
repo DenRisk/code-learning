@@ -1,0 +1,965 @@
+---
+title: Fehler abfangen
+navTitle: Fehler abfangen
+topic: react
+group: muster
+summary: 'Warum ein einziger Fehler beim Rendern die ganze Oberfläche entfernt, wie eine Error Boundary das verhindert, welche Fehler sie nicht fängt und wie du sie zurücksetzt, richtig platzierst und Fehler meldest.'
+level: Fortgeschritten
+tags: [Error Boundary, getDerivedStateFromError, componentDidCatch, onCaughtError, Fallback, startTransition]
+cheatsheet:
+  - 'Interview: Wirft eine Komponente beim Rendern und niemand fängt den Fehler, entfernt React die ganze Oberfläche des Roots.'
+  - '`try`/`catch` um JSX hilft nicht. JSX beschreibt die Komponente nur, React ruft sie erst später auf.'
+  - 'Eine Error Boundary ist eine Klasse mit `static getDerivedStateFromError`. Die Methode gibt den State zurück, mit dem der Fallback erscheint.'
+  - 'Interview: Sie fängt Fehler beim Rendern, in Effects und im `startTransition` von `useTransition`. Event-Handler, Timer und Promises fängt sie nicht.'
+  - 'Im Handler: `try`/`catch` und eine Meldung im State. Soll ein asynchroner Fehler in die Boundary, leg ihn in den State und wirf ihn beim Rendern.'
+  - 'Zurücksetzen heißt: `hasError` wieder auf `false` oder ein neuer `key`. Bleibt die Ursache, kommt der Fehler sofort wieder.'
+  - 'Setze Grenzen um Bereiche, die allein ausfallen dürfen, dazu eine ganz außen.'
+  - 'Fehler meldest du in `componentDidCatch` oder zentral über `onCaughtError` und `onUncaughtError` an `createRoot`.'
+notes:
+  - point: 'Ein ungefangener Fehler beim Rendern entfernt die ganze Oberfläche, nicht nur die kaputte Komponente.'
+    explain: 'Fehlt hier `product`, wirft das Lesen von `name` einen `TypeError`. Ohne Error Boundary räumt React den ganzen Root leer. Auch Menü und Warenkorb verschwinden, obwohl sie in Ordnung sind.'
+    code:
+      lang: tsx
+      code: |
+        type Props = { product: { name: string } };
+
+        function Recommendation({ product }: Props) {
+          return <p>{product.name}</p>;
+        }
+  - point: '`try`/`catch` um JSX fängt keinen Fehler aus der Komponente.'
+    explain: '`<Recommendation />` ruft die Komponente nicht auf, es beschreibt sie nur. React ruft sie auf, wenn `Sidebar` schon fertig ist. Dann läuft der `try`-Block nicht mehr. Dieser Code ist bewusst falsch.'
+    code:
+      lang: tsx
+      code: |
+        declare function Recommendation(): React.ReactNode;
+        // ---cut---
+        function Sidebar() {
+          try {
+            return <Recommendation />;
+          } catch {
+            return <p>Nie zu sehen</p>;
+          }
+        }
+  - point: 'Eine Error Boundary ist eine Klasse mit `static getDerivedStateFromError`.'
+    explain: 'React ruft die Methode auf, wenn ein Kind wirft, auch tief im Baum. Ihr Rückgabewert landet im State. In `render` zeigst du dann einen Ersatz statt der Kinder. Als Funktionskomponente geht das bisher nicht.'
+    code:
+      lang: tsx
+      code: |
+        import { Component, type ReactNode } from 'react';
+        type P = { children: ReactNode };
+        class Boundary extends Component<P> {
+        // ---cut---
+        // in einer Klasse, die Component erweitert
+        state = { hasError: false };
+
+        static getDerivedStateFromError() {
+          return { hasError: true };
+        }
+        // ---cut-after---
+          render() {
+            return this.state.hasError ? null : this.props.children;
+          }
+        }
+  - point: 'Der Fehler steigt im Baum nach oben bis zur nächsten Error Boundary.'
+    explain: 'Sie ersetzt alles, was in ihr steht, durch den Fallback. Hier fehlt nur die Empfehlung, der Warenkorb bleibt. Wirft die Boundary selbst, zum Beispiel in ihrem Fallback, ist erst die nächste darüber zuständig.'
+    code:
+      lang: tsx
+      code: |
+        import type { ReactNode } from 'react';
+        type P = { children: ReactNode; fallback: ReactNode };
+        declare function ErrorBoundary(p: P): ReactNode;
+        declare function Recommendation(): ReactNode;
+        declare function Cart(): ReactNode;
+        const shop = (
+        // ---cut---
+        <>
+          <ErrorBoundary fallback={<p>Gestört</p>}>
+            <Recommendation />
+          </ErrorBoundary>
+          <Cart />
+        </>
+        // ---cut-after---
+        );
+  - point: 'Eine Error Boundary fängt keine Fehler aus Event-Handlern.'
+    explain: 'Beim Klick rendert React nicht, die Oberfläche bleibt also heil. Fang den Fehler mit `try`/`catch` und zeig eine Meldung über den State. Das `await` ist wichtig, sonst greift das `catch` bei einem abgelehnten Promise nicht.'
+    code:
+      lang: tsx
+      code: |
+        declare function saveOrder(): Promise<void>;
+        declare function setFailed(failed: boolean): void;
+        // ---cut---
+        async function handleSave() {
+          setFailed(false);
+          try {
+            await saveOrder();
+          } catch {
+            setFailed(true);
+          }
+        }
+  - point: 'Einen asynchronen Fehler bringst du in die Boundary, indem du ihn in den State legst und beim Rendern wirfst.'
+    explain: 'Fehler aus Timern und Promises bemerkt React nicht von selbst. `setError` löst einen Render aus, und dort wirft die Komponente. Das passt, wenn der Bereich ohne die Daten nichts zeigen kann.'
+    code:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        declare function loadOrders(): Promise<string[]>;
+        function Orders() {
+          const [orders, setOrders] = useState<string[]>([]);
+        // ---cut---
+        // in der Komponente
+        const [error, setError] =
+          useState<Error | null>(null);
+        if (error) throw error;
+
+        useEffect(() => {
+          loadOrders().then(setOrders, setError);
+        }, []);
+        // ---cut-after---
+          return <p>{orders.length}</p>;
+        }
+  - point: 'Fehler im `startTransition` von `useTransition` landen in der Error Boundary, auch asynchrone.'
+    explain: 'Das ist die Ausnahme von der Regel für asynchronen Code. Die Boundary muss die Komponente umschließen, die `useTransition` aufruft. Das einzeln importierte `startTransition` gehört zu keiner Komponente, dort geht es nicht.'
+    code:
+      lang: tsx
+      code: |
+        import { useTransition } from 'react';
+        declare function saveOrder(): Promise<void>;
+        // ---cut---
+        function SaveButton() {
+          const [isPending, startTransition] =
+            useTransition();
+          const save = () => startTransition(saveOrder);
+          return (
+            <button disabled={isPending} onClick={save}>
+              Speichern
+            </button>
+          );
+        }
+  - point: 'Eine Boundary bleibt beim Fallback, bis du sie zurücksetzt.'
+    explain: 'Neue Props allein ändern `hasError` nicht. Ein neuer `key` baut die Boundary neu auf, hier bei jedem Produktwechsel. Für einen Knopf „Erneut versuchen“ setzt du `hasError` auf `false`. Ist die Ursache noch da, kommt der Fehler wieder.'
+    code:
+      lang: tsx
+      code: |
+        import type { ReactNode } from 'react';
+        type P = { children: ReactNode; fallback: ReactNode };
+        type Product = { id: number; name: string };
+        declare function ErrorBoundary(p: P): ReactNode;
+        declare function Details(p: { product: Product }): ReactNode;
+        declare const product: Product;
+        const page = (
+        // ---cut---
+        <ErrorBoundary
+          key={product.id}
+          fallback={<p>Produkt nicht verfügbar</p>}
+        >
+          <Details product={product} />
+        </ErrorBoundary>
+        // ---cut-after---
+        );
+  - point: 'Setze Error Boundaries um Bereiche, die allein ausfallen dürfen, nicht um jede kleine Komponente.'
+    explain: 'Frag dich, wo eine Fehlermeldung für Nutzer Sinn ergibt. Üblich sind drei Ebenen: eine ganz außen, eine um den Seiteninhalt und eine um unabhängige Bereiche wie Empfehlungen. Teile, die nur zusammen nützlich sind, bekommen eine gemeinsame.'
+  - point: 'Seit React 19 nimmt `createRoot` die Optionen `onCaughtError` und `onUncaughtError` zum zentralen Melden.'
+    explain: 'Die erste läuft für Fehler, die eine Boundary gefangen hat, die zweite für ungefangene. Beide ersetzen die normale Ausgabe von React in der Konsole. Fehler aus Handlern und Timern kommen dort nicht an, sie landen beim Event `error` am `window`.'
+    code:
+      lang: tsx
+      code: |
+        import { createRoot } from 'react-dom/client';
+        declare const container: HTMLElement;
+        declare function report(e: unknown, stack?: string): void;
+        // ---cut---
+        createRoot(container, {
+          onCaughtError: (error, info) =>
+            report(error, info.componentStack),
+          onUncaughtError: (error, info) =>
+            report(error, info.componentStack),
+        });
+terms:
+  - { term: 'Error Boundary', definition: 'Eine Klassenkomponente, die Fehler aus ihren Kindern fängt und stattdessen einen Fallback zeigt.' }
+  - { term: 'Fallback', definition: 'Der Ersatz, den die Boundary nach einem Fehler anzeigt, zum Beispiel eine kurze Meldung mit einem Knopf.' }
+  - { term: 'getDerivedStateFromError', definition: 'Statische Methode einer Klasse. React ruft sie nach einem Fehler in einem Kind auf und übernimmt ihren Rückgabewert in den State.' }
+  - { term: 'componentDidCatch', definition: 'Methode einer Error Boundary für Nebenwirkungen nach einem Fehler, vor allem zum Melden.' }
+  - { term: 'Component Stack', definition: 'Text mit der Komponente, die geworfen hat, und allen Komponenten darüber. Steht in `info.componentStack`.' }
+  - { term: 'Root', definition: 'Der Bereich im DOM, den React verwaltet. Er entsteht mit `createRoot` oder `hydrateRoot`.' }
+related:
+  - react/klassenkomponenten
+  - react/suspense-use
+  - react/daten-laden
+  - react/reconciliation-key
+  - react/events
+  - react/nextjs
+  - javascript/error-handling
+interview:
+  - question: 'Was ist eine Error Boundary, und was passiert ohne sie?'
+    level: Junior
+    kind: Definition
+    short: |
+      Eine Error Boundary ist eine Komponente, die Fehler aus ihren Kindern fängt und dafür einen Fallback zeigt. Ohne sie entfernt React bei einem Fehler im Rendern die ganze Oberfläche. Technisch ist es eine Klasse mit `static getDerivedStateFromError`, und mit `componentDidCatch` kann ich den Fehler zusätzlich melden.
+    detail: |
+      Der Fehler steigt im Baum nach oben bis zur nächsten Boundary. Alles, was in ihr steht, wird durch den Fallback ersetzt. Der Rest der Seite läuft weiter.
+
+      Als Funktionskomponente lässt sie sich bisher nicht schreiben. Viele Teams nutzen deshalb das Paket `react-error-boundary` oder schreiben die Klasse genau einmal.
+    pitfalls:
+      - 'Zu sagen, nur die kaputte Komponente verschwinde. Ohne Boundary ist alles in diesem Root weg.'
+    followups:
+      - 'Welche der beiden Methoden brauchst du mindestens? `getDerivedStateFromError`. Sie sorgt für den Fallback, `componentDidCatch` ist zum Melden da.'
+  - question: 'Welche Fehler fängt eine Error Boundary nicht, und was tust du dort?'
+    level: Professional
+    kind: Zusammenhang
+    short: |
+      Sie fängt keine Fehler aus Event-Handlern, aus Timern und Promises, aus dem Server-Rendering und aus sich selbst. Im Handler nehme ich `try`/`catch` und zeige eine Meldung über den State. Soll ein asynchroner Fehler doch in die Boundary, lege ich ihn in den State und werfe ihn beim Rendern.
+    detail: |
+      Die Merkhilfe: Sie fängt, was React selbst aufruft, während es die Oberfläche aufbaut, also Rendern und Effects. Einen Klick-Handler ruft React zwar auch auf, dabei wird aber nichts gerendert. Die Oberfläche bleibt heil.
+
+      Eine Ausnahme ist das `startTransition` von `useTransition`. Fehler darin gibt React an die nächste Boundary, auch wenn die Funktion `async` ist.
+    pitfalls:
+      - 'Zu sagen, Fehler in Effects würden nicht gefangen. Der Effect selbst ist abgedeckt, nur ein Promise oder Timer, den er startet, nicht.'
+    followups:
+      - 'Und das einzeln importierte `startTransition`? Es gehört zu keiner Komponente. React meldet den Fehler dann mit `reportError`.'
+  - question: 'Der Fehler soll abgefangen werden. Warum erscheint die Meldung nie?'
+    level: Professional
+    kind: Debugging
+    code:
+      lang: tsx
+      code: |
+        declare function Reviews(): React.ReactNode;
+        // ---cut---
+        function ProductPage() {
+          try {
+            return <Reviews />; // Reviews wirft beim Rendern
+          } catch {
+            return <p>Bewertungen nicht verfügbar</p>;
+          }
+        }
+    short: |
+      `<Reviews />` ruft die Komponente nicht auf, sondern erzeugt nur ein Objekt, das sie beschreibt. `ProductPage` gibt es zurück und ist fertig. Erst danach ruft React `Reviews` auf, und da läuft der `try`-Block nicht mehr. Die Lösung ist eine Error Boundary um `<Reviews />`.
+    detail: |
+      Es ist derselbe Grund wie bei `setTimeout` in einem `try`: Es zählt, wann der Code läuft, nicht wo er steht. Das Lint-Plugin für Hooks hat dafür die Regel `error-boundaries`.
+    pitfalls:
+      - '`Reviews()` direkt aufzurufen, damit das `catch` greift. Dann ist es keine Komponente mehr, und ihre Hooks gehören plötzlich zu `ProductPage`.'
+    followups:
+      - 'Wann hilft `try`/`catch` beim Rendern? Wenn du eine normale Funktion direkt aufrufst, zum Beispiel `JSON.parse`.'
+  - question: 'Der Knopf „Erneut versuchen“ zeigt sofort wieder den Fehler. Woran kann das liegen?'
+    level: Senior
+    kind: Debugging
+    short: |
+      Der Knopf setzt nur `hasError` zurück. Die Kinder rendern dann mit denselben Props, und dieselben Daten führen zum selben Fehler. Ich muss auch die Ursache ändern. Am einfachsten lädt die Komponente ihre Daten innerhalb der Boundary, dann startet beim Zurücksetzen auch das Laden neu.
+    detail: |
+      Nach dem Fehler hat React die Kinder entfernt. Beim Zurücksetzen entstehen sie neu, mit frischem State, und ihre Effects laufen wieder. Was von außerhalb der Boundary kommt, bleibt dagegen gleich.
+
+      Hängt der Fehler an einem bestimmten Datensatz, gebe ich der Boundary dessen ID als `key`. Beim Wechsel beginnt sie von selbst neu.
+    pitfalls:
+      - 'Automatisch in einer Schleife zu wiederholen. Bei einem dauerhaften Fehler läuft das endlos.'
+    followups:
+      - 'Was passiert mit Eingaben in dem Bereich? Sie sind weg, denn der State der Kinder ist mit ihnen entfernt worden.'
+  - question: 'Wo setzt du in einem Shop Error Boundaries, und wie erfährst du von Fehlern in Produktion?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Ich setze eine ganz außen als letztes Netz, eine um den Seiteninhalt, damit die Navigation bleibt, und je eine um Bereiche, die allein ausfallen dürfen, etwa Empfehlungen. Gemeldet wird zentral über `onCaughtError` und `onUncaughtError` an `createRoot`. Für Handler und Promises kommen die Events `error` und `unhandledrejection` am `window` dazu.
+    detail: |
+      Die Frage für jede Grenze lautet: Ergibt hier eine Fehlermeldung Sinn, und ist der Rest ohne diesen Teil noch brauchbar? Eine Bestellübersicht ohne Gesamtsumme ist es nicht, also gehören beide in dieselbe Boundary.
+
+      Nutzer sehen einen selbst geschriebenen Text. `error.message` und den Component Stack schicke ich nur an die Fehlererfassung.
+    pitfalls:
+      - 'Nur eine einzige Boundary ganz außen. Dann ist bei jedem kleinen Fehler trotzdem die ganze Seite weg.'
+    followups:
+      - 'Und mit Next.js? Dort legst du eine Datei `error.tsx` in den Ordner einer Route. Next.js baut daraus die Boundary.'
+exercises:
+  - title: 'Gefangen oder nicht?'
+    difficulty: Einfach
+    task: |
+      `Widget` steht in einer Error Boundary. Die fünf Stellen werfen, jede für sich. Bei welchen erscheint der Fallback?
+    start:
+      lang: tsx
+      code: |
+        import { useEffect } from 'react';
+        type Props = { items?: string[] };
+        declare function connect(): void;
+        declare function loadMore(): Promise<void>;
+        declare function track(): void;
+        declare function save(): void;
+        // ---cut---
+        function Widget({ items }: Props) {
+          const first = items![0];         // A
+          useEffect(() => {
+            connect();                     // B
+            loadMore();                    // C, Promise lehnt ab
+            setTimeout(() => track(), 10); // D
+          }, []);
+          return (
+            <button onClick={() => save()}> {/* E */}
+              {first}
+            </button>
+          );
+        }
+    goal: |
+      Fünfmal „ja“ oder „nein“ mit je einem kurzen Grund.
+    hint: |
+      Frag bei jeder Stelle: Läuft sie, während React rendert oder den Effect ausführt? Oder erst später?
+    solution:
+      lang: ts
+      code: |
+        // A  ja    Fehler beim Rendern
+        // B  ja    direkt im Effect
+        // C  nein  abgelehntes Promise
+        // D  nein  Timer läuft später
+        // E  nein  Event-Handler
+    explanation: |
+      **A und B** laufen, während React arbeitet. Der Fehler geht an die nächste Boundary.
+
+      **C** startet im Effect, das Promise wird aber erst später abgelehnt. Der Browser meldet eine Unhandled Promise Rejection. **D** ruft der Browser nach 10 ms auf.
+
+      **E** läuft beim Klick. Die Oberfläche bleibt stehen, der Fehler landet in der Konsole.
+  - title: 'Grenzen setzen'
+    difficulty: Mittel
+    task: |
+      Diese Produktseite hat eine einzige Boundary. Stürzen die Bewertungen ab, ist auch der Kaufbereich weg. `Price` und `BuyButton` sind nur zusammen sinnvoll. Setze die Grenzen neu.
+    start:
+      lang: tsx
+      code: |
+        import type { ReactNode } from 'react';
+        type P = { children: ReactNode; fallback: ReactNode };
+        declare function ErrorBoundary(p: P): ReactNode;
+        declare function Nav(): ReactNode;
+        declare function Price(): ReactNode;
+        declare function BuyButton(): ReactNode;
+        declare function Reviews(): ReactNode;
+        // ---cut---
+        function ProductPage() {
+          return (
+            <ErrorBoundary fallback={<p>Fehler</p>}>
+              <Nav />
+              <Price />
+              <BuyButton />
+              <Reviews />
+            </ErrorBoundary>
+          );
+        }
+    goal: |
+      Die Navigation bleibt bei einem Fehler im Inhalt stehen, und ausgefallene Bewertungen stören den Kauf nicht.
+    hint: |
+      Welche Teile dürfen allein ausfallen? Welche ergeben nur gemeinsam Sinn?
+    solution:
+      lang: tsx
+      code: |
+        import type { ReactNode } from 'react';
+        type P = { children: ReactNode; fallback: ReactNode };
+        declare function ErrorBoundary(p: P): ReactNode;
+        declare function Nav(): ReactNode;
+        declare function Price(): ReactNode;
+        declare function BuyButton(): ReactNode;
+        declare function Reviews(): ReactNode;
+        // ---cut---
+        function ProductPage() {
+          return (
+            <>
+              <Nav />
+              <ErrorBoundary fallback={<p>Kauf nicht möglich</p>}>
+                <Price />
+                <BuyButton />
+              </ErrorBoundary>
+              <ErrorBoundary fallback={<p>Keine Bewertungen</p>}>
+                <Reviews />
+              </ErrorBoundary>
+            </>
+          );
+        }
+    explanation: |
+      **`Price` und `BuyButton`** teilen sich eine Grenze. Ein Kaufknopf ohne Preis würde Nutzer eher verwirren.
+
+      **`Reviews`** darf allein ausfallen.
+
+      **`Nav`** steht jetzt außerhalb. Wirft sie selbst, fängt das nur eine Boundary weiter oben. Deshalb gehört um die ganze App noch eine letzte Grenze.
+  - title: 'Der Fehler kommt nie an'
+    difficulty: Anspruchsvoll
+    task: |
+      Die Bestellungen stehen in einer Error Boundary mit dem Knopf „Erneut versuchen“. Schlägt das Laden fehl, steht aber für immer „Lädt …“ da. Warum? Ändere `Orders` so, dass der Fallback erscheint. Startet der Knopf danach das Laden wirklich neu?
+    start:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        type Order = { id: number };
+        declare function loadOrders(): Promise<Order[]>;
+        // ---cut---
+        function Orders() {
+          const [orders, setOrders] = useState<Order[] | null>(null);
+
+          useEffect(() => {
+            loadOrders().then(setOrders);
+          }, []);
+
+          if (!orders) return <p>Lädt …</p>;
+          return <p>{orders.length} Bestellungen</p>;
+        }
+    goal: |
+      Der Grund in einem Satz, der geänderte Code und eine Antwort zum Knopf.
+    hint: |
+      React sieht nur Fehler, die beim Rendern geworfen werden. Wie bringst du den Fehler dorthin? Und was wird aus dem State von `Orders`, wenn die Boundary den Fallback zeigt?
+    solution:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        type Order = { id: number };
+        declare function loadOrders(): Promise<Order[]>;
+        // ---cut---
+        function Orders() {
+          const [orders, setOrders] = useState<Order[] | null>(null);
+          const [error, setError] = useState<Error | null>(null);
+
+          useEffect(() => {
+            loadOrders().then(setOrders, setError);
+          }, []);
+
+          if (error) throw error;
+          if (!orders) return <p>Lädt …</p>;
+          return <p>{orders.length} Bestellungen</p>;
+        }
+    explanation: |
+      **Der Grund:** Ein abgelehntes Promise ist kein Fehler beim Rendern. Die Boundary erfährt nichts davon.
+
+      **Die Lösung:** `setError` legt den Fehler in den State und löst einen Render aus. Dort wirft `Orders`, und die Boundary fängt.
+
+      **Der Knopf** startet das Laden neu. React hat `Orders` beim Fehler entfernt. Nach dem Zurücksetzen entsteht eine neue Instanz mit leerem State, und ihr Effect läuft wieder.
+quiz:
+  - question: 'Eine App hat keine Error Boundary. Eine kleine Komponente im Footer wirft beim Rendern. Was sieht der Nutzer im fertigen Build?'
+    kind: Vorhersage
+    options:
+      - 'Alles außer dem Footer.'
+      - 'Die alte Anzeige bleibt stehen.'
+      - 'Eine leere Seite, die ganze React-Oberfläche ist weg.'
+      - 'Eine eingebaute Fehlermeldung von React.'
+    answer: 2
+    explanation: |
+      Ohne Boundary entfernt React die ganze Oberfläche des Roots. Eine eigene Meldung zeigt React nicht an, der Fehler steht nur in der Konsole.
+  - question: '`List` wirft beim Rendern. Was erscheint?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        import type { ReactNode } from 'react';
+        type P = { children: ReactNode; fallback: ReactNode };
+        declare function ErrorBoundary(p: P): ReactNode;
+        declare function List(): ReactNode;
+        // ---cut---
+        function App() {
+          return (
+            <ErrorBoundary fallback={<p>A</p>}>
+              <h1>Shop</h1>
+              <ErrorBoundary fallback={<p>B</p>}>
+                <h2>Produkte</h2>
+                <List />
+              </ErrorBoundary>
+            </ErrorBoundary>
+          );
+        }
+    options:
+      - 'A'
+      - 'Shop und B'
+      - 'Shop, Produkte und B'
+      - 'A und B'
+    answer: 1
+    explanation: |
+      Der Fehler geht an die nächste Boundary darüber. Sie ersetzt alles, was in ihr steht, also auch die Überschrift „Produkte“. Die äußere bekommt nichts mit.
+  - question: 'Welche Fehler fängt eine Error Boundary um die Komponente?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Ein Fehler direkt in der Funktion von `useEffect`'
+      - 'Ein Fehler in einem `onClick`-Handler'
+      - 'Ein Fehler in einem `setTimeout`, den der Effect startet'
+      - 'Ein Fehler im `startTransition`, das `useTransition` zurückgibt'
+    answer: [0, 3]
+    explanation: |
+      Effects führt React selbst aus, und Fehler aus diesem `startTransition` gibt es an die Boundary weiter. Handler und Timer sind nicht abgedeckt. Dort brauchst du `try`/`catch`.
+  - question: 'Produkt 2 hat kaputte Daten, Produkt 3 ist in Ordnung. Der Nutzer wechselt von 2 zu 3. `ErrorBoundary` hat keinen eigenen Weg zum Zurücksetzen. Was sieht er?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        import type { ReactNode } from 'react';
+        type P = { children: ReactNode; fallback: ReactNode };
+        type Product = { id: number; name: string };
+        declare function ErrorBoundary(p: P): ReactNode;
+        declare function Details(p: { product: Product }): ReactNode;
+        // ---cut---
+        function ProductPage({ product }: { product: Product }) {
+          return (
+            <ErrorBoundary fallback={<p>Gestört</p>}>
+              <Details product={product} />
+            </ErrorBoundary>
+          );
+        }
+    options:
+      - '„Gestört“, bis die Boundary neu entsteht'
+      - 'Produkt 3, weil sich die Props geändert haben'
+      - 'Kurz „Gestört“, dann Produkt 3'
+      - 'Eine leere Seite'
+    answer: 0
+    explanation: |
+      `hasError` steht im State der Boundary und bleibt `true`. Neue Kinder ändern daran nichts. Mit `key={product.id}` an der Boundary beginnt sie beim Wechsel neu.
+  - question: 'Wozu dient `componentDidCatch` in einer Error Boundary?'
+    kind: Codeverständnis
+    options:
+      - 'Es entscheidet, ob der Fehler gefangen wird.'
+      - 'Es fängt Fehler aus Event-Handlern.'
+      - 'Es rendert den Fallback.'
+      - 'Es ist der Ort für Nebenwirkungen, vor allem zum Melden des Fehlers.'
+    answer: 3
+    explanation: |
+      Den Fallback steuert der State aus `getDerivedStateFromError`. Diese Methode soll rein sein. Alles mit Wirkung nach außen, etwa ein Aufruf der Fehlererfassung, gehört in `componentDidCatch`.
+  - question: 'Was ist an diesem Fallback in Produktion problematisch?'
+    kind: Fehlersuche
+    code:
+      lang: tsx
+      code: |
+        function Fallback({ error }: { error: Error }) {
+          return (
+            <div role="alert">
+              <h2>Etwas ist schiefgelaufen</h2>
+              <pre>{error.message}</pre>
+              <pre>{error.stack}</pre>
+            </div>
+          );
+        }
+    options:
+      - '`role="alert"` ist für Fehler verboten.'
+      - 'Er zeigt Nutzern interne Details, die ihnen nicht helfen.'
+      - 'Ein Fallback muss eine Klasse sein.'
+      - 'Ein Fallback darf keine Überschrift enthalten.'
+    answer: 1
+    explanation: |
+      Meldung und Stack sind für Entwickler gedacht und können Interna verraten. Schick sie an die Fehlererfassung. Nutzern hilft ein eigener Text mit einem nächsten Schritt.
+sources:
+  - { title: 'React: Component (Error Boundary)', url: 'https://react.dev/reference/react/Component#catching-rendering-errors-with-an-error-boundary' }
+  - { title: 'React: createRoot (Fehler-Optionen)', url: 'https://react.dev/reference/react-dom/client/createRoot#error-logging-in-production' }
+  - { title: 'React: useTransition (Fehler mit einer Error Boundary zeigen)', url: 'https://react.dev/reference/react/useTransition#displaying-an-error-to-users-with-error-boundary' }
+  - { title: 'React: startTransition', url: 'https://react.dev/reference/react/startTransition' }
+  - { title: 'React: Lint-Regel error-boundaries', url: 'https://react.dev/reference/eslint-plugin-react-hooks/lints/error-boundaries' }
+  - { title: 'React: Changelog (19.0.0, Fehler beim Rendern)', url: 'https://github.com/facebook/react/blob/main/CHANGELOG.md' }
+  - { title: 'react-error-boundary auf GitHub', url: 'https://github.com/bvaughn/react-error-boundary' }
+  - { title: 'Next.js: error.js', url: 'https://nextjs.org/docs/app/api-reference/file-conventions/error' }
+---
+
+import Callout from '@/components/site/Callout';
+import { AbsturzDemo, FaengtSieDasDemo, ZuruecksetzenDemo } from '@/components/react/demos/react/FehlerAbfangenDemos';
+
+## Kurz gesagt
+
+Wirft eine Komponente beim Rendern einen Fehler, entfernt React ohne Schutz die ganze Oberfläche. Eine **Error Boundary** begrenzt den Schaden: Sie fängt Fehler aus ihren Kindern und zeigt an deren Stelle einen Ersatz, den **Fallback**.
+
+```tsx
+import type { ReactNode } from 'react';
+type P = { children: ReactNode; fallback: ReactNode };
+declare function ErrorBoundary(p: P): ReactNode;
+declare function Recommendation(): ReactNode;
+const part = (
+// ---cut---
+<ErrorBoundary fallback={<p>Gerade keine Empfehlung.</p>}>
+  <Recommendation />
+</ErrorBoundary>
+// ---cut-after---
+);
+```
+
+Nach dieser Lektion kannst du:
+
+- erklären, warum `try`/`catch` um JSX nicht hilft
+- eine Error Boundary schreiben und lesen
+- sagen, welche Fehler sie nicht fängt und was du dort tust
+- sie zurücksetzen und an den richtigen Stellen einbauen
+- Fehler aus der Produktion zentral melden
+
+## Ein Fehler, und alles ist weg
+
+### Was React ohne Schutz tut
+
+Im Shop zeigt ein kleiner Bereich eine Empfehlung. Der Server liefert eines Tages kein Produkt mit:
+
+```tsx
+type Product = { id: number; name: string };
+// ---cut---
+function Recommendation({ product }: { product: Product }) {
+  return <p>Passt dazu: {product.name}</p>;
+}
+```
+
+`product` ist jetzt `undefined`. TypeScript hilft nicht, denn der Typ beschreibt nur, was der Server liefern **sollte**. Beim Rendern entsteht `TypeError: Cannot read properties of undefined (reading 'name')`.
+
+Du erwartest vielleicht, dass nur dieser Absatz fehlt. React entfernt aber die **ganze** Oberfläche: Menü, Produkte, Warenkorb. Der Nutzer sieht eine leere Seite. React weiß nicht, ob der Rest ohne den kaputten Teil noch stimmt, und zeigt deshalb lieber nichts.
+
+### Typischer Fehler: try/catch um JSX
+
+Der erste Gedanke ist ein `try`/`catch`. Dieser Code ist **bewusst falsch**:
+
+```tsx
+declare function Recommendation(): React.ReactNode;
+// ---cut---
+function Sidebar() {
+  try {
+    return <Recommendation />;
+  } catch {
+    return <p>Gerade keine Empfehlung.</p>;
+  }
+}
+```
+
+Das `catch` läuft nie. `<Recommendation />` ruft die Komponente nicht auf, sondern erzeugt nur ein Objekt, das sie beschreibt (siehe [JSX verstehen](/react/jsx/)). `Sidebar` gibt es zurück und ist fertig. **Danach** ruft React `Recommendation` auf, und der `try`-Block läuft nicht mehr. Das Plugin `eslint-plugin-react-hooks` meldet das mit der Regel `error-boundaries`.
+
+Für normale Funktionen, die du beim Rendern direkt aufrufst, funktioniert `try`/`catch` wie gewohnt, zum Beispiel bei `JSON.parse`.
+
+## Die Error Boundary
+
+### Die kleinste brauchbare Fassung
+
+React sucht nach einem Fehler im Baum nach oben, bis es eine Komponente mit der Methode `getDerivedStateFromError` findet. Diese Methode gibt es nur in Klassen:
+
+```tsx
+import { Component, type ReactNode } from 'react';
+
+type Props = { fallback: ReactNode; children: ReactNode };
+
+class ErrorBoundary extends Component<Props> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) return this.props.fallback;
+    return this.props.children;
+  }
+}
+```
+
+1. Im Normalfall ist `hasError` `false`. `render` gibt die Kinder zurück, man sieht der Boundary nichts an.
+2. Wirft ein Kind, ruft React `getDerivedStateFromError` auf. Der Rückgabewert landet im State.
+3. React rendert die Boundary neu, jetzt mit dem Fallback.
+
+Klassen brauchst du in neuem Code sonst kaum. `this.state` und `this.props` erklärt [Klassenkomponenten lesen](/react/klassenkomponenten/).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 292" role="img" aria-labelledby="rfa-tree-title">
+    <title id="rfa-tree-title">Komponentenbaum: App hat zwei Kinder, Cart und ErrorBoundary. In der ErrorBoundary steht Sidebar, darin Recommendation. Recommendation wirft. Der Fehler steigt über Sidebar zur ErrorBoundary auf, und sie zeigt den Fallback. Sidebar und Recommendation werden entfernt. App und Cart bleiben.</title>
+    <defs>
+      <marker id="rfa-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#a8380b" />
+      </marker>
+    </defs>
+    <g stroke="#5b4a63" strokeWidth="1.5">
+      <line x1="140" y1="50" x2="66" y2="84" />
+      <line x1="170" y1="50" x2="218" y2="84" />
+      <line x1="218" y1="128" x2="218" y2="162" />
+      <line x1="218" y1="206" x2="218" y2="240" />
+    </g>
+    <g strokeWidth="1.5">
+      <rect x="100" y="6" width="110" height="44" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="8" y="84" width="116" height="44" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="138" y="84" width="160" height="44" rx="8" fill="#f3eefa" stroke="#5b4a9a" strokeWidth="2.5" />
+      <rect x="138" y="162" width="160" height="44" rx="8" fill="#ffffff" stroke="#8a7a90" strokeDasharray="5 4" />
+      <rect x="138" y="240" width="160" height="44" rx="8" fill="#fde2d4" stroke="#a8380b" />
+    </g>
+    <path d="M298 262 H322 V106 H302" fill="none" stroke="#a8380b" strokeWidth="2.5" markerEnd="url(#rfa-arrow)" />
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" textAnchor="middle">
+      <g fontSize="14" fontWeight="700">
+        <text x="155" y="25">App</text>
+        <text x="66" y="103">Cart</text>
+        <text x="218" y="103">ErrorBoundary</text>
+        <text x="218" y="181">Sidebar</text>
+        <text x="218" y="259">Recommendation</text>
+      </g>
+      <g fontSize="13">
+        <text x="155" y="42">bleibt</text>
+        <text x="66" y="120">bleibt</text>
+        <text x="218" y="120">zeigt den Fallback</text>
+        <text x="218" y="198">wird entfernt</text>
+        <text x="218" y="276">wirft</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Der Fehler steigt bis zur nächsten Boundary. Sie ersetzt alles, was in ihr steht.</figcaption>
+</figure>
+
+Löse in der Demo den Fehler aus, erst ohne Grenze, dann mit einer außen und einer je Bereich. Die Vorschau hat einen eigenen React-Root, deshalb übersteht die Seite den Absturz.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AbsturzDemo />
+</div>
+
+### Als fertiges Paket
+
+Als Funktionskomponente lässt sich eine Error Boundary bisher nicht schreiben. Du schreibst die Klasse also einmal und benutzt sie überall. Oder du nimmst das Paket `react-error-boundary`, das auch die React-Doku nennt:
+
+```tsx
+import type { ReactNode } from 'react';
+type FallbackProps = { error: unknown; resetErrorBoundary: () => void };
+declare function ErrorBoundary(p: { children: ReactNode; fallbackRender: (p: FallbackProps) => ReactNode }): ReactNode;
+declare function Recommendation(): ReactNode;
+const part = (
+// ---cut---
+// import { ErrorBoundary } from 'react-error-boundary';
+<ErrorBoundary
+  fallbackRender={({ resetErrorBoundary }) => (
+    <button onClick={resetErrorBoundary}>Erneut versuchen</button>
+  )}
+>
+  <Recommendation />
+</ErrorBoundary>
+// ---cut-after---
+);
+```
+
+Es bringt auch das Zurücksetzen mit, das wir gleich selbst bauen.
+
+<Callout type="interview" title="Im Interview: Was ist eine Error Boundary?">
+„Eine Klassenkomponente mit `getDerivedStateFromError`. Sie fängt Fehler, die ihre Kinder beim Rendern werfen, und zeigt einen Fallback. Ohne sie entfernt React bei einem solchen Fehler die ganze Oberfläche.“
+</Callout>
+
+## Was sie fängt und was nicht
+
+Eine Boundary schützt React beim Aufbau der Oberfläche. Code, der erst später und unabhängig davon läuft, bemerkt sie nicht:
+
+| Der Fehler entsteht | Boundary fängt ihn |
+|---|---|
+| beim Rendern eines Kindes | ja |
+| in einem Effect oder seinem Cleanup | ja |
+| im `startTransition` von `useTransition` | ja |
+| in einem Event-Handler | nein |
+| in einem Timer oder Promise | nein |
+| in der Boundary selbst | nein, erst die nächste darüber |
+| beim Rendern auf dem Server | nein |
+
+Überlege bei jedem Ort kurz selbst, bevor du den Fehler auslöst.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <FaengtSieDasDemo />
+</div>
+
+### Fehler im Event-Handler
+
+Wirft ein Klick-Handler, bleibt die Oberfläche stehen, und der Fehler landet in der Konsole. Der Nutzer merkt nur, dass nichts passiert. Hier ist `try`/`catch` richtig, zusammen mit einer Meldung im State:
+
+```tsx
+import { useState } from 'react';
+declare function saveOrder(): Promise<void>;
+// ---cut---
+function SaveButton() {
+  const [failed, setFailed] = useState(false);
+
+  async function handleSave() {
+    setFailed(false);
+    try {
+      await saveOrder();
+    } catch {
+      setFailed(true);
+    }
+  }
+  return (
+    <>
+      <button onClick={handleSave}>Speichern</button>
+      {failed && <p role="alert">Nicht gespeichert.</p>}
+    </>
+  );
+}
+```
+
+Das ist oft auch die bessere Bedienung: Der Knopf und alle Eingaben bleiben, der Nutzer versucht es noch einmal. Warum das `await` im `try` stehen muss, erklärt [Error Handling](/javascript/error-handling/#mit-await-greift-catch-wieder).
+
+### Einen asynchronen Fehler in die Boundary geben
+
+Manchmal ist der ganze Bereich ohne die Daten wertlos. Dann soll die Boundary übernehmen. Ein abgelehntes Promise sieht React aber nicht. Leg den Fehler in den State und wirf ihn **beim Rendern**:
+
+```tsx
+import { useEffect, useState } from 'react';
+type Order = { id: number };
+declare function loadOrders(): Promise<Order[]>;
+// ---cut---
+function Orders() {
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [error, setError] = useState<Error | null>(null);
+
+  useEffect(() => {
+    loadOrders().then(setOrders, setError);
+  }, []);
+
+  if (error) throw error; // jetzt fängt die Boundary
+  return <p>{orders.length} Bestellungen</p>;
+}
+```
+
+`setError` löst einen Render aus, und in diesem Render wirft die Komponente. Mehr zu Ladezuständen steht in [Daten laden mit Effects](/react/daten-laden/). Liest du ein Promise mit `use`, landet eine Ablehnung ohne diesen Umweg in der Boundary, siehe [Suspense und use](/react/suspense-use/).
+
+### Die Ausnahme: startTransition
+
+Fehler in der Funktion, die du dem `startTransition` von `useTransition` übergibst, reicht React an die Boundary weiter. Das gilt auch, wenn die Funktion `async` ist:
+
+```tsx
+import { useTransition } from 'react';
+declare function saveOrder(): Promise<void>;
+// ---cut---
+function SaveButton() {
+  const [isPending, startTransition] = useTransition();
+
+  function handleSave() {
+    startTransition(async () => {
+      await saveOrder(); // Fehler geht an die Boundary
+    });
+  }
+  return (
+    <button disabled={isPending} onClick={handleSave}>
+      Speichern
+    </button>
+  );
+}
+```
+
+Die Boundary muss die Komponente umschließen, die `useTransition` aufruft. Importierst du `startTransition` direkt aus `react`, gehört es zu keiner Komponente. Dann fängt keine Boundary. Wozu Transitions gut sind, erklären [Actions und optimistische Updates](/react/actions/) und [Concurrent Rendering](/react/concurrent-rendering/).
+
+<Callout type="interview" title="Im Interview: Was fängt sie nicht?">
+„Event-Handler, Timer und Promises, Server-Rendering und Fehler in der Boundary selbst. Im Handler nehme ich `try`/`catch` und State. Eine Ausnahme ist das `startTransition` von `useTransition`, dessen Fehler gehen an die Boundary.“
+</Callout>
+
+## Die Boundary zurücksetzen
+
+### Ein Knopf für den neuen Versuch
+
+`hasError` bleibt `true`, bis es jemand ändert. Ein Knopf im Fallback setzt den State zurück. In unserer Klasse ändert sich nur `render`:
+
+```tsx
+import { Component, type ReactNode } from 'react';
+class ErrorBoundary extends Component<{ children: ReactNode }> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+// ---cut---
+render() {
+  if (!this.state.hasError) return this.props.children;
+  return (
+    <div role="alert">
+      <p>Dieser Bereich ist gerade nicht verfügbar.</p>
+      <button onClick={() => this.setState({ hasError: false })}>
+        Erneut versuchen
+      </button>
+    </div>
+  );
+}
+// ---cut-after---
+}
+```
+
+React rendert die Kinder danach neu. Sie beginnen mit frischem State, denn beim Fehler wurden sie entfernt.
+
+### Typischer Fehler: nur den State zurücksetzen
+
+Kommen die kaputten Daten **von außen** als Prop, erscheint der Fallback nach dem Klick sofort wieder. Die Boundary hat dieselben Kinder mit denselben Props gerendert, also entsteht derselbe Fehler. Die Ursache muss sich auch ändern.
+
+Beim Beispiel `Orders` klappt der Knopf: Die Komponente lädt ihre Daten selbst und steht **in** der Boundary. Beim Zurücksetzen entsteht sie neu, und ihr Effect lädt noch einmal.
+
+### Zurücksetzen mit key
+
+Oft hängt der Fehler an einem Datensatz. Der Nutzer öffnet ein kaputtes Produkt und wechselt dann zu einem heilen. Ohne weiteres Zutun zeigt die Boundary weiter den Fallback, denn neue Kinder ändern ihren State nicht. Gib ihr die ID als `key`:
+
+```tsx
+import type { ReactNode } from 'react';
+type Product = { id: number; name: string };
+type P = { children: ReactNode; fallback: ReactNode };
+declare function ErrorBoundary(p: P): ReactNode;
+declare function Details(p: { product: Product }): ReactNode;
+declare const product: Product;
+const page = (
+// ---cut---
+<ErrorBoundary key={product.id} fallback={<p>Gestört</p>}>
+  <Details product={product} />
+</ErrorBoundary>
+// ---cut-after---
+);
+```
+
+Mit einem neuen `key` baut React die Boundary neu auf, und `hasError` beginnt wieder bei `false`. Den Mechanismus kennst du aus [Reconciliation und key](/react/reconciliation-key/). Probiere beides aus, auch den Knopf bei der kaputten Mouse.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ZuruecksetzenDemo />
+</div>
+
+## Wo du Grenzen setzt
+
+Eine einzige Boundary ganz außen verhindert die leere Seite, ersetzt aber bei jedem kleinen Fehler alles. Eine um jeden Knopf bringt viele winzige Meldungen, mit denen niemand etwas anfangen kann. Frag stattdessen: **Ergibt eine Fehlermeldung hier Sinn, und ist der Rest ohne diesen Teil noch brauchbar?**
+
+Bewährt haben sich drei Ebenen:
+
+1. **Um die ganze App:** das letzte Netz mit einer schlichten Meldung.
+2. **Um den Seiteninhalt:** Die Navigation bleibt, der Nutzer kann woandershin.
+3. **Um unabhängige Bereiche:** Empfehlungen oder Bewertungen dürfen allein ausfallen.
+
+Teile, die nur zusammen nützlich sind, teilen sich eine Grenze, zum Beispiel Preis und Kaufknopf. In Next.js legst du dafür eine Datei `error.tsx` in den Ordner der Route, siehe [Next.js im Überblick](/react/nextjs/).
+
+### Was der Fallback sagt
+
+Schreib einen eigenen, kurzen Text und biete einen nächsten Schritt an. Zeig nie `error.message` oder den Stack. Beides ist für Entwickler gedacht und kann Interna verraten.
+
+Der Fallback erscheint ohne neue Seite. Mit `role="alert"` erfahren auch Screenreader-Nutzer davon, siehe [Live-Regionen](/accessibility/live-regionen/).
+
+## Fehler melden
+
+### Je Boundary oder zentral
+
+Ein Fallback hilft dem Nutzer, aber du willst von dem Fehler erfahren. In der Klasse ist `componentDidCatch` der Ort dafür:
+
+```tsx
+import { Component, type ErrorInfo, type ReactNode } from 'react';
+declare function report(error: unknown, stack?: string | null): void;
+class ErrorBoundary extends Component<{ children: ReactNode }> {
+// ---cut---
+componentDidCatch(error: Error, info: ErrorInfo) {
+  report(error, info.componentStack);
+}
+// ---cut-after---
+  render() {
+    return this.props.children;
+  }
+}
+```
+
+`report` steht für deine Fehlererfassung. `componentStack` nennt die Komponente, die geworfen hat, und alle darüber. In `getDerivedStateFromError` gehört der Aufruf nicht, denn diese Methode soll rein sein.
+
+Für die ganze App geht es zentral. `createRoot` und `hydrateRoot` nehmen drei Optionen:
+
+```tsx
+import { createRoot } from 'react-dom/client';
+declare const container: HTMLElement;
+declare function report(error: unknown, stack?: string): void;
+// ---cut---
+createRoot(container, {
+  onCaughtError: (error, info) =>
+    report(error, info.componentStack),
+  onUncaughtError: (error, info) =>
+    report(error, info.componentStack),
+  onRecoverableError: (error, info) =>
+    report(error, info.componentStack),
+});
+```
+
+- **`onCaughtError`** (seit React 19): Eine Boundary hat den Fehler gefangen.
+- **`onUncaughtError`** (seit React 19): Niemand hat ihn gefangen, die Oberfläche ist weg.
+- **`onRecoverableError`**: React hat sich selbst erholt, zum Beispiel nach einem [Hydration-Fehler](/react/ssr-hydration/). Die Oberfläche ist da.
+
+Deine Funktion ersetzt die normale Meldung von React in der Konsole. Fehler aus Handlern, Timern und Promises kommen hier nicht an. Dafür brauchst du zusätzlich die Events `error` und `unhandledrejection` am `window`.
+
+### Entwicklung und Produktion
+
+Ein gefangener Fehler steht **trotzdem** in der Konsole. Das ist Absicht und kein Zeichen, dass die Boundary versagt hat. In der Entwicklung ergänzt React den Hinweis `The above error occurred in the <Recommendation> component.` Frameworks wie Next.js melden den Fehler außerdem in ihrem eigenen Overlay. Der Fallback ist trotzdem da.
+
+Im fertigen Build gibt es kein Overlay, und die Komponentennamen im Stack sind gekürzt. Prüfe deine Fallbacks deshalb auch dort.
+
+## Typische Fehler
+
+- **Erwartbare Fälle werfen.** Eine leere Suche oder eine ungültige E-Mail ist kein Absturz. Zeig sie über State an.
+- **Den Fehler verschlucken.** Ein Fallback ohne Meldung an dich versteckt den Bug nur.
+- **Einen Fallback bauen, der selbst wirft.** Dann ist erst die nächste Boundary darüber zuständig. Halte ihn schlicht, ohne eigene Requests.
+- **Die Boundary in die Komponente setzen, die wirft.** Sie fängt nur Fehler aus ihren Kindern. Steht sie im JSX der kaputten Komponente, liegt sie zu tief.
+
+## Wie es weitergeht
+
+- [Klassenkomponenten lesen](/react/klassenkomponenten/): `this`, Lifecycle und warum die Boundary eine Klasse ist
+- [Suspense und use](/react/suspense-use/): das Gegenstück für Ladezustände
+- [Daten laden mit Effects](/react/daten-laden/): Lade- und Fehlerzustand sauber trennen

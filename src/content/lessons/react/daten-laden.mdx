@@ -1,0 +1,1071 @@
+---
+title: Daten laden mit Effects
+navTitle: Daten laden mit Effects
+topic: react
+group: daten
+summary: 'Vom ersten fetch im Effect zu einem Hook, der hält: Fehler erkennen, Ladezustände ohne Widersprüche, veraltete Antworten verwerfen oder abbrechen. Und warum eine Bibliothek oder ein Framework danach oft trotzdem die bessere Wahl ist.'
+level: Fortgeschritten
+tags: [fetch, useEffect, Race Condition, AbortController, Ladezustand]
+cheatsheet:
+  - '`fetch` lehnt bei 404 oder 500 nicht ab. Prüfe `res.ok` und wirf selbst einen Fehler.'
+  - 'Ein `status` als Discriminated Union (`loading`, `error`, `success`) verhindert Widersprüche, die mit drei einzelnen States möglich sind.'
+  - 'Eine leere Liste ist ein Erfolg mit eigenem Text, kein Fehler.'
+  - 'Interview: Bei einer **Race Condition** kommt die Antwort auf eine alte Anfrage zuletzt an und überschreibt die neue. Das Cleanup des Effects verhindert das.'
+  - 'Interview: `ignore` verwirft das Ergebnis, die Anfrage läuft weiter. `AbortController` bricht die Anfrage ab, und der `AbortError` ist kein Fehler für den Nutzer.'
+  - 'Im StrictMode starten beim Einhängen in der Entwicklung zwei Anfragen. Mit Cleanup ist das in Ordnung, in Produktion ist es eine.'
+  - 'Interview: Einem Effect fehlen Cache, Laden auf dem Server und Schutz vor Wasserfällen. Dafür gibt es Frameworks und Bibliotheken wie TanStack Query.'
+notes:
+  - point: '`fetch` lehnt bei 404 oder 500 nicht ab. Prüfe `res.ok` und wirf selbst einen Fehler.'
+    explain: 'Für `fetch` ist die Anfrage gelungen, sobald der Server antwortet. Ohne die Prüfung landet der Text der Fehlerantwort als Produkt im State. Eine kleine Funktion außerhalb der Komponente erledigt das an einer Stelle.'
+    code:
+      lang: tsx
+      code: |
+        type Product = { id: number; name: string };
+        // ---cut---
+        async function loadProduct(
+          id: number,
+        ): Promise<Product> {
+          const res = await fetch(`/products/${id}`);
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          return res.json();
+        }
+  - point: 'Ein `status` als Discriminated Union verhindert, dass sich Laden, Fehler und Daten widersprechen.'
+    explain: 'Mit `isLoading`, `error` und `product` als drei States könnte die Seite zugleich laden und einen Fehler zeigen. Hier gibt es genau drei Zustände. An `product` kommst du erst, wenn du `success` geprüft hast.'
+    code:
+      lang: tsx
+      code: |
+        type Product = { id: number; name: string };
+        // ---cut---
+        type ProductState =
+          | { status: 'loading' }
+          | { status: 'error' }
+          | { status: 'success'; product: Product };
+  - point: 'Eine leere Liste ist ein Erfolg. Sie braucht einen eigenen Text, aber keinen eigenen `status`.'
+    explain: 'Der Server hat richtig geantwortet, es gibt nur keine Einträge. Prüfe deshalb zuerst auf Laden und Fehler und danach die Länge der Liste.'
+    code:
+      lang: tsx
+      code: |
+        type ReviewsState =
+          | { status: 'loading' }
+          | { status: 'error' }
+          | { status: 'success'; reviews: string[] };
+        function Reviews({ state }: { state: ReviewsState }) {
+        // ---cut---
+        if (state.status === 'loading')
+          return <p>Lädt …</p>;
+        if (state.status === 'error')
+          return <p>Fehler</p>;
+        if (state.reviews.length === 0)
+          return <p>Noch keine Bewertungen.</p>;
+        // ---cut-after---
+          return <p>{state.reviews.length}</p>;
+        }
+  - point: 'Die Effect-Funktion darf nicht `async` sein. Lege die `async`-Funktion im Effect an und rufe sie auf.'
+    explain: 'Eine `async`-Funktion gibt ein Promise zurück. React erwartet als Rückgabe aber ein Cleanup oder nichts. In der Entwicklung warnt React, und beim nächsten Cleanup stürzt die Komponente ab.'
+    code:
+      lang: tsx
+      code: |
+        import { useEffect } from 'react';
+        declare function loadStock(): Promise<number>;
+        declare function setStock(stock: number): void;
+        function useStock() {
+        // ---cut---
+        useEffect(() => {
+          async function load() {
+            setStock(await loadStock());
+          }
+          load();
+        }, []);
+        // ---cut-after---
+        }
+  - point: '**Race Condition:** Die Antwort auf eine alte Anfrage kommt zuletzt an und überschreibt die neue.'
+    explain: 'Der Nutzer wählt Produkt 1 und gleich danach Produkt 2. Die Antwort für 2 ist schneller da. Danach kommt die für 1 und setzt den State noch einmal. Gewählt ist 2, angezeigt wird 1. Der Code hier ist bewusst falsch, ihm fehlt das Cleanup.'
+    code:
+      lang: tsx
+      code: |
+        import { useEffect } from 'react';
+        type Product = { id: number; name: string };
+        declare function loadProduct(id: number): Promise<Product>;
+        declare function setProduct(product: Product): void;
+        function useDemo(productId: number) {
+        // ---cut---
+        useEffect(() => {
+          // falsch: jede Antwort darf schreiben
+          loadProduct(productId).then(setProduct);
+        }, [productId]);
+        // ---cut-after---
+        }
+  - point: 'Mit `ignore` verwirft ein Effect Antworten, die zu einem alten Durchgang gehören.'
+    explain: 'Jeder Durchgang des Effects hat seine eigene Variable `ignore`. Ändert sich `productId`, setzt das Cleanup die alte auf `true`. Die alte Anfrage läuft weiter, ihr Ergebnis ändert aber nichts mehr.'
+    code:
+      lang: tsx
+      code: |
+        import { useEffect } from 'react';
+        type Product = { id: number; name: string };
+        declare function loadProduct(id: number): Promise<Product>;
+        declare function setProduct(product: Product): void;
+        function useDemo(productId: number) {
+        // ---cut---
+        useEffect(() => {
+          let ignore = false;
+          loadProduct(productId).then((result) => {
+            if (!ignore) setProduct(result);
+          });
+          return () => {
+            ignore = true;
+          };
+        }, [productId]);
+        // ---cut-after---
+        }
+  - point: 'Mit einem `AbortController` bricht das Cleanup die Anfrage ab. Das ist kein Fehler für den Nutzer.'
+    explain: 'Beim Abbruch lehnt `fetch` mit einem `AbortError` ab, der Code landet also im `catch`. Prüfe dort `signal.aborted`, sonst erscheint beim Wechsel kurz eine Fehlermeldung. Was der Server schon bearbeitet hat, macht der Abbruch nicht rückgängig.'
+    code:
+      lang: tsx
+      code: |
+        declare function loadProduct(
+          id: number,
+          signal: AbortSignal,
+        ): Promise<unknown>;
+        declare function showError(): void;
+        async function load(id: number, signal: AbortSignal) {
+        // ---cut---
+        // im Effect, signal kommt vom Controller
+        try {
+          await loadProduct(id, signal);
+        } catch {
+          if (signal.aborted) return; // gewollt
+          showError();
+        }
+        // ---cut-after---
+        }
+  - point: 'Im StrictMode startet ein ladender Effect in der Entwicklung beim Einhängen zwei Anfragen.'
+    explain: 'React führt dort Aufbau, Cleanup und noch einmal Aufbau aus. Mit `ignore` oder Abbruch zählt nur die zweite Antwort. In Produktion gibt es eine Anfrage. Ein Schalter, der den zweiten Durchgang unterdrückt, versteckt nur ein fehlendes Cleanup.'
+  - point: 'Ein `key` mit der ID zeigt beim Wechsel sofort die Ladeanzeige statt der alten Daten.'
+    explain: 'Ohne `key` bleibt der State der Komponente beim Wechsel erhalten, und das alte Produkt steht da, bis die neue Antwort kommt. Mit einem anderen `key` erzeugt React eine neue Instanz, und deren State beginnt bei `loading`.'
+    code:
+      lang: tsx
+      code: |
+        declare function ProductDetails(props: {
+          productId: number;
+        }): React.ReactNode;
+        function Shop({ productId }: { productId: number }) {
+        // ---cut---
+        return (
+          <ProductDetails
+            key={productId}
+            productId={productId}
+          />
+        );
+        // ---cut-after---
+        }
+  - point: '**Wasserfall:** Das Kind beginnt erst zu laden, wenn die Elternkomponente fertig ist. Die Zeiten addieren sich.'
+    explain: 'Hier erscheint `Reviews` erst, wenn das Produkt da ist, also startet auch ihr Effect erst dann. Brauchen die Bewertungen nur die ID, kann `Reviews` sofort gerendert werden. Dann laufen beide Anfragen gleichzeitig.'
+    code:
+      lang: tsx
+      code: |
+        declare function Reviews(props: {
+          productId: number;
+        }): React.ReactNode;
+        type Props = { isLoading: boolean; productId: number };
+        function ProductPage({ isLoading, productId }: Props) {
+        // ---cut---
+        if (isLoading) return <p>Lädt …</p>;
+        // erst jetzt startet der Effect in Reviews
+        return <Reviews productId={productId} />;
+        // ---cut-after---
+        }
+terms:
+  - { term: 'Race Condition', definition: 'Fehler, bei dem das Ergebnis davon abhängt, welche von mehreren Antworten zuletzt ankommt.' }
+  - { term: 'Cleanup', definition: 'Die Funktion, die ein Effect zurückgibt. React ruft sie vor dem nächsten Durchgang und beim Entfernen der Komponente auf.' }
+  - { term: 'AbortController', definition: 'Browser-Objekt, mit dem du eine laufende Anfrage abbrichst. Sein `signal` geht an `fetch`, `abort()` löst den Abbruch aus.' }
+  - { term: 'AbortError', definition: 'Name des Fehlers, mit dem `fetch` nach einem Abbruch ohne eigenen Grund ablehnt.' }
+  - { term: 'Discriminated Union', definition: 'Union aus Objekttypen mit einem gemeinsamen Feld wie `status`, an dem TypeScript die Variante erkennt.' }
+  - { term: 'Wasserfall', definition: 'Anfragen starten nacheinander, obwohl sie gleichzeitig laufen könnten. Die Wartezeiten addieren sich.' }
+related:
+  - react/use-effect
+  - react/kein-effect
+  - react/eigene-hooks
+  - react/suspense-use
+  - react/tanstack-query
+  - javascript/fetch-http
+  - javascript/async-praxis
+  - typescript/discriminated-unions
+interview:
+  - question: 'Du lädst ein Produkt mit useEffect. Woran musst du außer dem fetch-Aufruf denken?'
+    level: Junior
+    kind: Zusammenhang
+    short: |
+      An die Zustände und an veraltete Antworten. Ich brauche eine Ladeanzeige, eine Fehlermeldung und die Daten, bei Listen auch einen Text für „leer“. `res.ok` prüfe ich selbst, weil `fetch` bei 404 nicht ablehnt. Und das Cleanup sorgt dafür, dass eine alte Antwort nichts mehr anzeigt.
+    detail: |
+      Den Zustand speichere ich als ein Objekt mit `status`. So kann die Seite nicht zugleich laden und einen Fehler zeigen.
+
+      Die ID steht in der Liste der Abhängigkeiten, damit ein Wechsel neu lädt. Die Effect-Funktion selbst ist nicht `async`, denn React erwartet als Rückgabe ein Cleanup oder nichts.
+    pitfalls:
+      - 'Nur den Erfolgsfall zu beschreiben. Interviewer fragen fast immer nach, was bei einem 404 oder einem schnellen Wechsel passiert.'
+    followups:
+      - 'Und wenn der Nutzer auf „Verfügbarkeit prüfen“ klickt? Dann gehört die Anfrage in den Handler, nicht in einen Effect.'
+  - question: 'Nutzer melden: „Wenn ich schnell zwischen Produkten wechsle, steht manchmal das falsche da.“ Was ist die Ursache?'
+    level: Professional
+    kind: Debugging
+    code:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        type Product = { id: number; name: string };
+        declare function loadProduct(id: number): Promise<Product>;
+        // ---cut---
+        function ProductDetails({ productId }: { productId: number }) {
+          const [product, setProduct] = useState<Product | null>(null);
+
+          useEffect(() => {
+            loadProduct(productId).then(setProduct);
+          }, [productId]);
+
+          return <p>{product?.name ?? 'Lädt …'}</p>;
+        }
+    short: |
+      Eine Race Condition. Jeder Wechsel startet eine Anfrage, und die Antworten kommen nicht unbedingt in derselben Reihenfolge zurück. Kommt die alte zuletzt, überschreibt sie das neue Produkt. Ich ergänze ein Cleanup, das die alte Antwort ignoriert oder die Anfrage abbricht.
+    detail: |
+      Mit `ignore` bekommt jeder Durchgang des Effects seine eigene Variable. Beim Wechsel setzt das Cleanup die alte auf `true`, und die Prüfung vor `setProduct` lässt die Antwort nicht mehr durch.
+
+      Zum Nachstellen verzögere ich eine der Anfragen künstlich. Lokal fällt der Fehler sonst kaum auf, weil alle Antworten schnell kommen.
+    pitfalls:
+      - 'Debounce als Lösung zu nennen. Es macht den Fehler seltener, behebt ihn aber nicht.'
+    followups:
+      - 'Hilft auch ein `key` mit der ID? Ja, denn die alte Instanz ist dann weg und ihr Setter wirkungslos. Ein Hook kann sich aber nicht darauf verlassen, dass der Aufrufer einen `key` setzt.'
+  - question: 'Was ist der Unterschied zwischen ignore und AbortController?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Mit `ignore` läuft die Anfrage zu Ende, ich benutze nur ihr Ergebnis nicht. Mit dem `AbortController` breche ich sie ab, das spart Daten und Verbindungen. Dafür lehnt `fetch` dann mit einem `AbortError` ab, und den darf ich nicht als Fehler anzeigen.
+    detail: |
+      `ignore` funktioniert mit jedem Promise. Ein Abbruch wirkt nur dort, wo das Signal ankommt. Folgen nach dem `fetch` weitere asynchrone Schritte ohne Signal, läuft der Code trotz Abbruch weiter. Die React-Doku nennt deshalb eine ausdrückliche Prüfung den verlässlichsten Weg.
+
+      Beides lässt sich verbinden: `signal.aborted` ist nach dem Abbruch `true` und dient dann als `ignore`.
+    pitfalls:
+      - 'Zu sagen, der Abbruch mache die Anfrage auf dem Server ungeschehen. Sie kann dort längst angekommen sein.'
+    followups:
+      - 'Darfst du einen Controller wiederverwenden? Nein, nach `abort()` bleibt sein Signal abgebrochen. Jeder Durchgang braucht einen neuen.'
+  - question: 'Fangfrage: Im Network-Panel stehen in der Entwicklung zwei gleiche Anfragen. Ist das ein Bug?'
+    level: Professional
+    kind: Codeanalyse
+    short: |
+      Meist nicht. Im StrictMode führt React in der Entwicklung beim Einhängen Aufbau, Cleanup und noch einmal Aufbau aus. Deshalb lädt der Effect zweimal. Hat er ein Cleanup, zählt nur die zweite Antwort. In Produktion gibt es eine Anfrage.
+    detail: |
+      Ich schalte dafür weder StrictMode ab noch baue ich eine Ref ein, die den zweiten Lauf verhindert. Beides versteckt nur ein fehlendes Cleanup.
+
+      Laufen auch in Produktion mehrere Anfragen, suche ich weiter: etwa ein Objekt in den Abhängigkeiten, das bei jedem Render neu entsteht, oder zwei Komponenten, die dasselbe laden.
+    pitfalls:
+      - 'StrictMode als Fehlerquelle zu bezeichnen. Er macht ein Problem nur früher sichtbar.'
+    followups:
+      - 'Und wenn mich die zweite Anfrage stört? Eine Bibliothek mit Cache kann gleiche Anfragen zusammenfassen.'
+  - question: 'Wann reicht ein Effect zum Laden, und wann nimmst du eine Bibliothek?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Für eine einzelne, einfache Anfrage in einer reinen Client-App reicht ein sauberer Hook. Sobald mehrere Komponenten dieselben Daten brauchen, Seiten beim Zurückgehen sofort da sein sollen oder Daten nach dem Speichern neu geladen werden, nehme ich eine Bibliothek mit Cache. Nutzt die App ein Framework, nehme ich dessen Weg zum Laden.
+    detail: |
+      Die React-Doku nennt vier Nachteile des Ladens in Effects: Effects laufen nicht auf dem Server, es entstehen leicht Wasserfälle, es gibt keinen Cache und kein Vorabladen, und man schreibt viel Code für jede Anfrage.
+
+      Einen eigenen Cache könnte ich bauen. Dann muss ich aber auch klären, wann Daten veraltet sind, wie gleiche Anfragen zusammengefasst werden und wann ich neu lade.
+    pitfalls:
+      - 'Zu sagen, Laden in Effects sei verboten. Die Doku erlaubt es ausdrücklich, wenn die anderen Wege nicht passen.'
+    followups:
+      - 'Löst Suspense das Problem? Nur den Ladezustand. Das Promise muss trotzdem aus einem Cache oder Framework kommen.'
+exercises:
+  - title: 'Drei schnelle Klicks'
+    difficulty: Einfach
+    task: |
+      Der Nutzer wählt bei 0 ms Keyboard, bei 100 ms Mouse und bei 200 ms Monitor. Die Anfragen dauern 500 ms (Keyboard), 200 ms (Mouse) und 600 ms (Monitor). StrictMode ist aus.
+
+      Was zeigt die Seite nach und nach an? Und was mit einem `ignore` im Cleanup?
+    start:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        type Product = { id: number; name: string };
+        declare function loadProduct(id: number): Promise<Product>;
+        // ---cut---
+        function ProductDetails({ productId }: { productId: number }) {
+          const [product, setProduct] = useState<Product | null>(null);
+
+          useEffect(() => {
+            loadProduct(productId).then(setProduct);
+          }, [productId]);
+
+          return <p>{product?.name ?? 'Lädt …'}</p>;
+        }
+    goal: |
+      Zwei Zeitachsen: eine ohne und eine mit `ignore`.
+    hint: |
+      Rechne für jede Anfrage aus: Start plus Dauer. Zu diesem Zeitpunkt kommt die Antwort an.
+    solution:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        type Product = { id: number; name: string };
+        declare function loadProduct(id: number): Promise<Product>;
+        function ProductDetails({ productId }: { productId: number }) {
+          const [product, setProduct] = useState<Product | null>(null);
+        // ---cut---
+        // ohne: Lädt …, 300 Mouse, 500 Keyboard, 800 Monitor
+        // mit:  Lädt …, 800 Monitor
+        useEffect(() => {
+          let ignore = false;
+          loadProduct(productId).then((result) => {
+            if (!ignore) setProduct(result);
+          });
+          return () => {
+            ignore = true;
+          };
+        }, [productId]);
+        // ---cut-after---
+          return <p>{product?.name ?? 'Lädt …'}</p>;
+        }
+    explanation: |
+      **Ohne Cleanup** schreibt jede Antwort in den State. Mouse kommt bei 300 ms an, Keyboard bei 500 ms und Monitor bei 800 ms. Ab 200 ms ist aber Monitor gewählt. Die Seite zeigt also eine halbe Sekunde lang falsche Produkte.
+
+      **Mit `ignore`** sind die ersten beiden Durchgänge abgeräumt, bevor ihre Antworten kommen. Nur Monitor darf schreiben.
+
+      Merke: Auch wenn am Ende das Richtige dasteht, kann es dazwischen falsch sein.
+  - title: 'Drei Fehler in den Bewertungen'
+    difficulty: Mittel
+    task: |
+      Diese Komponente zeigt die Bewertungen eines Produkts. Was sieht der Nutzer während des Ladens? Was passiert bei einem 404 mit dem Body `{"error":"Not found"}`? Und was bei einem schnellen Wechsel?
+    start:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        type Review = { id: number; text: string };
+        // ---cut---
+        function Reviews({ productId }: { productId: number }) {
+          const [reviews, setReviews] = useState<Review[]>([]);
+
+          useEffect(() => {
+            fetch(`/api/products/${productId}/reviews`)
+              .then((res) => res.json())
+              .then(setReviews);
+          }, [productId]);
+
+          if (reviews.length === 0) return <p>Noch keine Bewertungen.</p>;
+          return <ul>{reviews.map((r) => <li key={r.id}>{r.text}</li>)}</ul>;
+        }
+    goal: |
+      Drei Fehler mit je einem Satz und eine korrigierte Fassung.
+    hint: |
+      Woran könnte die Komponente erkennen, dass die Antwort noch fehlt? Und was hat das Objekt `{ error: … }` nicht, was ein Array hat?
+    solution:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        type Review = { id: number; text: string };
+        // wie loadProduct: prüft res.ok und wirft
+        declare function loadReviews(id: number): Promise<Review[]>;
+        // ---cut---
+        type ReviewsState =
+          | { status: 'loading' }
+          | { status: 'error' }
+          | { status: 'success'; reviews: Review[] };
+
+        function useReviews(productId: number) {
+          const [state, setState] =
+            useState<ReviewsState>({ status: 'loading' });
+
+          useEffect(() => {
+            let ignore = false;
+            // loadReviews prüft res.ok, wie loadProduct
+            loadReviews(productId).then(
+              (reviews) => {
+                if (!ignore) setState({ status: 'success', reviews });
+              },
+              () => {
+                if (!ignore) setState({ status: 'error' });
+              },
+            );
+            return () => {
+              ignore = true;
+            };
+          }, [productId]);
+
+          return state;
+        }
+    explanation: |
+      **1. Laden sieht aus wie leer.** Am Anfang ist die Liste leer, also steht „Noch keine Bewertungen.“ da. Ein eigener `status` trennt beides.
+
+      **2. Der 404 stürzt ab.** `fetch` lehnt nicht ab, und das Fehlerobjekt landet in `reviews`. Es hat kein `map`: `reviews.map is not a function`. `loadReviews` prüft deshalb `res.ok`.
+
+      **3. Beim Wechsel** kann eine alte Antwort zuletzt kommen. Das Cleanup mit `ignore` verhindert das.
+
+      Die Komponente prüft danach `loading`, `error`, die leere Liste und zeigt zuletzt die Einträge. Statt zweier Funktionen in `then` geht auch `async` mit `try` und `catch`.
+  - title: 'Ein Hook, der den Wechsel selbst erkennt'
+    difficulty: Anspruchsvoll
+    task: |
+      `useProduct` gibt nach einem Wechsel von `productId` noch das alte Produkt zurück, bis die neue Antwort da ist. Nicht jeder Aufrufer denkt an einen `key`. Ändere den Hook so, dass er sofort `loading` meldet. Ein `setState({ status: 'loading' })` direkt im Effect ist nicht erlaubt.
+    start:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        type Product = { id: number; name: string };
+        type ProductState =
+          | { status: 'loading' }
+          | { status: 'error' }
+          | { status: 'success'; product: Product };
+        declare function loadProduct(id: number): Promise<Product>;
+        // ---cut---
+        function useProduct(productId: number): ProductState {
+          const [state, setState] =
+            useState<ProductState>({ status: 'loading' });
+
+          useEffect(() => {
+            let ignore = false;
+            function finish(next: ProductState) {
+              if (!ignore) setState(next);
+            }
+            loadProduct(productId).then(
+              (product) => finish({ status: 'success', product }),
+              () => finish({ status: 'error' }),
+            );
+            return () => {
+              ignore = true;
+            };
+          }, [productId]);
+
+          return state;
+        }
+    goal: |
+      Der Hook meldet beim Rendern mit einer neuen ID sofort `loading`, ohne zusätzlichen Render.
+    hint: |
+      Speichere mit dem Ergebnis, zu welcher ID es gehört. Den Rest kannst du beim Rendern berechnen.
+    solution:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        type Product = { id: number; name: string };
+        type ProductState =
+          | { status: 'loading' }
+          | { status: 'error' }
+          | { status: 'success'; product: Product };
+        declare function loadProduct(id: number): Promise<Product>;
+        // ---cut---
+        type Result = { id: number; state: ProductState };
+
+        function useProduct(productId: number): ProductState {
+          const [result, setResult] = useState<Result | null>(null);
+
+          useEffect(() => {
+            let ignore = false;
+            function finish(state: ProductState) {
+              if (!ignore) setResult({ id: productId, state });
+            }
+            loadProduct(productId).then(
+              (product) => finish({ status: 'success', product }),
+              () => finish({ status: 'error' }),
+            );
+            return () => {
+              ignore = true;
+            };
+          }, [productId]);
+
+          if (result?.id !== productId) return { status: 'loading' };
+          return result.state;
+        }
+    explanation: |
+      **Der Gedanke:** „Lädt“ muss nicht gespeichert werden. Es gilt immer dann, wenn das letzte Ergebnis zu einer anderen ID gehört. Das lässt sich beim Rendern ausrechnen.
+
+      **Der Vorteil:** Schon der erste Render mit der neuen ID gibt `loading` zurück. Ein Setter im Effect käme erst danach und löste einen weiteren Render aus.
+
+      **`ignore` bleibt nötig.** Eine alte Antwort würde sonst das neue Ergebnis durch eines mit fremder ID ersetzen, und der Hook meldete wieder `loading`.
+quiz:
+  - question: 'Der Nutzer wählt Produkt 1 (Antwort nach 300 ms) und 50 ms später Produkt 2 (Antwort nach 100 ms). StrictMode ist aus. Was steht nach einer Sekunde da?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        type Product = { id: number; name: string };
+        declare function loadProduct(id: number): Promise<Product>;
+        // ---cut---
+        function ProductDetails({ productId }: { productId: number }) {
+          const [product, setProduct] = useState<Product | null>(null);
+          useEffect(() => {
+            loadProduct(productId).then(setProduct);
+          }, [productId]);
+          return <p>{product ? `Produkt ${product.id}` : 'Lädt …'}</p>;
+        }
+    options:
+      - '`Produkt 1`'
+      - '`Produkt 2`'
+      - '`Lädt …`'
+      - 'Nichts, React bricht die erste Anfrage ab und wirft einen Fehler'
+    answer: 0
+    explanation: |
+      Die Antwort für Produkt 2 kommt nach 150 ms, die für Produkt 1 erst nach 300 ms. Sie schreibt zuletzt und gewinnt. React bricht von sich aus keine Anfragen ab.
+  - question: 'Der Server antwortet mit Status 404 und dem Body `{"error":"Not found"}`. Was passiert?'
+    kind: Codeverständnis
+    code:
+      lang: tsx
+      code: |
+        type Product = { id: number; name: string };
+        declare function setProduct(product: Product): void;
+        declare function setFailed(failed: boolean): void;
+        // ---cut---
+        fetch('/api/products/99')
+          .then((res) => res.json())
+          .then(setProduct)
+          .catch(() => setFailed(true));
+    options:
+      - '`setFailed(true)` läuft, weil `fetch` bei 404 ablehnt.'
+      - '`setFailed(true)` läuft, weil `res.json()` bei 404 ablehnt.'
+      - '`setProduct` bekommt das Fehlerobjekt.'
+      - 'Keiner der beiden Setter läuft.'
+    answer: 2
+    explanation: |
+      Der Server hat geantwortet, also ist das Promise von `fetch` erfüllt. Auch der Body ist gültiges JSON. Ohne eine Prüfung von `res.ok` hält der Code das Fehlerobjekt für ein Produkt.
+  - question: 'Beim schnellen Wechsel blitzt kurz „Laden fehlgeschlagen“ auf, danach erscheint das richtige Produkt. Woran liegt es?'
+    kind: Fehlersuche
+    code:
+      lang: tsx
+      code: |
+        import { useEffect } from 'react';
+        type Product = { id: number; name: string };
+        declare function loadProduct(id: number, signal: AbortSignal): Promise<Product>;
+        declare function showProduct(product: Product): void;
+        declare function showError(): void;
+        function useDemo(productId: number) {
+        // ---cut---
+        useEffect(() => {
+          const controller = new AbortController();
+          loadProduct(productId, controller.signal)
+            .then(showProduct)
+            .catch(showError);
+          return () => controller.abort();
+        }, [productId]);
+        // ---cut-after---
+        }
+    options:
+      - 'Der Controller muss außerhalb des Effects entstehen.'
+      - 'Der gewollte Abbruch landet im `catch` und wird wie ein echter Fehler behandelt.'
+      - 'Das Cleanup läuft zu früh und bricht die neue Anfrage ab.'
+      - '`productId` darf nicht in den Abhängigkeiten stehen.'
+    answer: 1
+    explanation: |
+      Beim Wechsel bricht das Cleanup die alte Anfrage ab, und ihr Promise lehnt ab. Im `catch` fehlt die Prüfung auf `controller.signal.aborted`. Die neue Anfrage hat einen eigenen Controller und ist nicht betroffen.
+  - question: 'Welche Aussagen über `ignore` und `AbortController` stimmen?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Mit `ignore` läuft die alte Anfrage im Hintergrund weiter.'
+      - '`ignore` stoppt die alte Anfrage, sobald das Cleanup läuft.'
+      - 'Nach einem Abbruch lehnt das Promise von `fetch` ab.'
+      - 'Ein Abbruch macht rückgängig, was der Server schon getan hat.'
+    answer: [0, 2]
+    explanation: |
+      `ignore` ist nur eine Variable in deinem Code, das Netz weiß davon nichts. Der Abbruch beendet die Anfrage im Browser und lehnt das Promise ab. Was der Server bereits bearbeitet hat, bleibt.
+  - question: '`ProductPage` lädt das Produkt in 300 ms und zeigt solange nur „Lädt …“. Danach rendert sie `Reviews`. Die lädt ihre Daten in einem eigenen Effect in 500 ms. Wann ungefähr sind die Bewertungen da?'
+    kind: Vorhersage
+    options:
+      - 'Nach 300 ms'
+      - 'Nach 500 ms'
+      - 'Nach 800 ms'
+      - 'Nach 1.100 ms'
+    answer: 2
+    explanation: |
+      Der Effect in `Reviews` startet erst, wenn die Komponente auf der Seite ist, also nach 300 ms. Dann kommen 500 ms dazu. Bei gleichzeitigem Start wären es 500 ms.
+  - question: 'Richtig oder falsch: Damit der Effect im StrictMode nur einmal lädt, sollte eine Ref den zweiten Durchgang verhindern.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Der zweite Durchgang findet nur in der Entwicklung statt und prüft, ob dein Cleanup stimmt. Mit `ignore` oder Abbruch schadet er nicht. Die Ref würde ein fehlendes Cleanup nur verstecken, und bei einem Wechsel der ID wäre die Race Condition noch da.
+sources:
+  - { title: 'React: Synchronizing with Effects (Fetching data)', url: 'https://react.dev/learn/synchronizing-with-effects#fetching-data' }
+  - { title: 'React: useEffect (Fetching data with Effects)', url: 'https://react.dev/reference/react/useEffect#fetching-data-with-effects' }
+  - { title: 'React: You Might Not Need an Effect (Fetching data)', url: 'https://react.dev/learn/you-might-not-need-an-effect#fetching-data' }
+  - { title: 'React: Lint-Regel set-state-in-effect', url: 'https://react.dev/reference/eslint-plugin-react-hooks/lints/set-state-in-effect' }
+  - { title: 'MDN: fetch()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch' }
+  - { title: 'MDN: AbortController', url: 'https://developer.mozilla.org/en-US/docs/Web/API/AbortController' }
+---
+
+import Callout from '@/components/site/Callout';
+import { LadezustaendeDemo, RaceConditionDemo, WechselDemo } from '@/components/react/demos/react/DatenLadenDemos';
+
+## Kurz gesagt
+
+Eine Komponente, die Daten vom Server zeigt, kann sie in einem Effect laden. Der Aufruf von `fetch` ist dabei der kleinste Teil. Die Arbeit steckt in Ladezustand, Fehlern und Antworten, die zu spät kommen.
+
+```tsx
+import { useEffect, useState } from 'react';
+type Product = { id: number; name: string };
+declare function loadProduct(id: number): Promise<Product>;
+function ProductDetails({ productId }: { productId: number }) {
+  const [product, setProduct] = useState<Product | null>(null);
+// ---cut---
+useEffect(() => {
+  let ignore = false;
+  loadProduct(productId).then((result) => {
+    if (!ignore) setProduct(result);
+  });
+  return () => {
+    ignore = true; // alte Antwort zählt nicht mehr
+  };
+}, [productId]);
+// ---cut-after---
+  return <p>{product?.name}</p>;
+}
+```
+
+Nach dieser Lektion kannst du:
+
+- Laden, Fehler, leer und Erfolg sauber trennen
+- erklären, was eine Race Condition ist, und sie mit `ignore` oder `AbortController` verhindern
+- sagen, warum in der Entwicklung zwei Anfragen starten
+- das Laden in einen Hook auslagern
+- begründen, wann eine Bibliothek oder ein Framework besser passt
+
+## Der erste Versuch
+
+### Ein fetch im Effect
+
+Eine Seite soll das Produkt zu einer ID zeigen. Der naheliegende Code:
+
+```tsx
+import { useEffect, useState } from 'react';
+type Product = { id: number; name: string; price: number };
+// ---cut---
+function ProductDetails({ productId }: { productId: number }) {
+  const [product, setProduct] = useState<Product | null>(null);
+
+  useEffect(() => {
+    fetch(`/api/products/${productId}`)
+      .then((res) => res.json())
+      .then(setProduct);
+  }, [productId]);
+
+  if (!product) return <p>Lädt …</p>;
+  return <h2>{product.name}</h2>;
+}
+```
+
+Beim ersten Render ist `product` noch `null`, also steht „Lädt …“ da. Danach läuft der Effect und startet die Anfrage. Die Antwort landet im State, und React rendert den Namen. Ändert sich `productId`, lädt der Effect neu.
+
+Solange der Server schnell und fehlerfrei antwortet, klappt das. Es fehlt aber einiges:
+
+- Bei einem 404 wird die Fehlerantwort als Produkt behandelt.
+- Ohne Netz steht für immer „Lädt …“ da.
+- Beim Wechsel bleibt das alte Produkt stehen.
+- Bei schnellen Wechseln kann das falsche Produkt gewinnen.
+
+### Effect oder Handler?
+
+Hier ist ein Effect richtig. Die Seite soll das Produkt zeigen, egal ob der Nutzer geklickt hat oder über einen Link kam. Lädst du dagegen, **weil** jemand auf einen Knopf drückt, gehört die Anfrage in den Handler:
+
+```tsx
+import { useState } from 'react';
+declare function loadStock(productId: number): Promise<number>;
+function StockCheck({ productId }: { productId: number }) {
+  const [stock, setStock] = useState<number | null>(null);
+// ---cut---
+async function handleCheck() {
+  setStock(await loadStock(productId));
+}
+// ---cut-after---
+  return <button onClick={handleCheck}>Bestand prüfen {stock}</button>;
+}
+```
+
+Die Frage dahinter kennst du aus [Wann du keinen Effect brauchst](/react/kein-effect/).
+
+## Laden, Fehler und Erfolg
+
+### Ein 404 ist für fetch kein Fehler
+
+`fetch` lehnt nur ab, wenn keine Antwort kommt, etwa ohne Netz. Bei 404 oder 500 hat der Server geantwortet, und das Promise ist erfüllt. Unsere Seite macht aus dem Fehlertext also ein Produkt ohne Namen.
+
+Prüfe deshalb `res.ok`. Am besten in einer Funktion außerhalb der Komponente:
+
+```tsx
+type Product = { id: number; name: string; price: number };
+// ---cut---
+async function loadProduct(id: number): Promise<Product> {
+  const res = await fetch(`/api/products/${id}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+```
+
+Jetzt lehnt `loadProduct` in beiden Fällen ab, und du behandelst Fehler an einer Stelle. Die Einzelheiten zu `fetch` stehen in [Fetch und HTTP](/javascript/fetch-http/). `Promise<Product>` ist hier nur ein Versprechen, TypeScript prüft die Antwort nicht. Wie du Daten beim Hereinkommen wirklich prüfst, zeigt [Compile-Time und Runtime Safety](/typescript/runtime-safety/).
+
+### Drei States widersprechen sich
+
+Für Laden und Fehler legt man oft je einen State an:
+
+```tsx
+import { useState } from 'react';
+type Product = { id: number; name: string };
+function useDemo() {
+// ---cut---
+const [product, setProduct] = useState<Product | null>(null);
+const [isLoading, setIsLoading] = useState(true);
+const [error, setError] = useState<Error | null>(null);
+// ---cut-after---
+}
+```
+
+Jeder Weg durch den Code muss alle drei richtig setzen. Vergisst du nach einem Fehler `setIsLoading(false)`, lädt die Seite endlos, obwohl `error` gefüllt ist.
+
+In Wirklichkeit gibt es genau drei Zustände. Beschreibe sie als [Discriminated Union](/typescript/discriminated-unions/):
+
+```tsx
+type Product = { id: number; name: string };
+// ---cut---
+type ProductState =
+  | { status: 'loading' }
+  | { status: 'error' }
+  | { status: 'success'; product: Product };
+```
+
+`product` gibt es nur bei `success`. Laden und Fehler zugleich lässt sich nicht mehr hinschreiben.
+
+### Der Effect dazu
+
+Der State beginnt mit `loading`. Der Effect setzt genau einen der beiden anderen Zustände:
+
+```tsx
+import { useEffect, useState } from 'react';
+type Product = { id: number; name: string };
+type ProductState =
+  | { status: 'loading' }
+  | { status: 'error' }
+  | { status: 'success'; product: Product };
+declare function loadProduct(id: number): Promise<Product>;
+function useDemo(productId: number) {
+// ---cut---
+const [state, setState] = useState<ProductState>({ status: 'loading' });
+
+useEffect(() => {
+  async function load() {
+    try {
+      const product = await loadProduct(productId);
+      setState({ status: 'success', product });
+    } catch {
+      setState({ status: 'error' });
+    }
+  }
+  load();
+}, [productId]);
+// ---cut-after---
+}
+```
+
+Warum steht `async` nicht direkt vor der Effect-Funktion? Eine `async`-Funktion gibt immer ein Promise zurück. React erwartet dort aber ein Cleanup oder nichts. In der Entwicklung warnt React mit `useEffect must not return anything besides a function, which is used for clean-up. …`. Beim nächsten Cleanup will es das Promise trotzdem aufrufen, und die Komponente stürzt ab, auch im fertigen Build. Deshalb liegt `load` im Effect und wird dort aufgerufen.
+
+Beim Rendern fragst du den `status` ab:
+
+```tsx
+type Product = { id: number; name: string };
+type ProductState =
+  | { status: 'loading' }
+  | { status: 'error' }
+  | { status: 'success'; product: Product };
+function ProductDetails({ state }: { state: ProductState }) {
+// ---cut---
+if (state.status === 'loading') return <p>Lädt …</p>;
+if (state.status === 'error') {
+  return <p role="alert">Laden fehlgeschlagen.</p>;
+}
+return <h2>{state.product.name}</h2>;
+// ---cut-after---
+}
+```
+
+Nach den beiden Prüfungen weiß TypeScript, dass nur `success` übrig ist. Soll statt der Meldung eine Error Boundary übernehmen, wirfst du den Fehler beim Rendern, siehe [Fehler abfangen](/react/fehler-abfangen/).
+
+### Leer ist kein Fehler
+
+Zum Produkt gibt es Bewertungen, also eine Liste. Hat noch niemand bewertet, schickt der Server `[]`. Das ist eine gelungene Antwort, der `status` bleibt `success`. Sie braucht nur einen eigenen Text wie „Noch keine Bewertungen.“, sonst bleibt die Stelle leer.
+
+Schicke in der Demo alle vier Antworten und vergleiche `fetch` mit dem `status`:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <LadezustaendeDemo />
+</div>
+
+## Wenn Antworten sich überholen
+
+### Die alte Antwort gewinnt
+
+Der Nutzer wählt Keyboard und gleich danach Mouse. Jetzt laufen zwei Anfragen. Niemand garantiert, dass die Antworten in derselben Reihenfolge ankommen. Ist Mouse schneller, erscheint sie zuerst. Dann kommt die Antwort für Keyboard und setzt den State noch einmal.
+
+Gewählt ist Mouse, angezeigt wird Keyboard. Das heißt **Race Condition**: Das Ergebnis hängt davon ab, welche Antwort zuletzt ankommt. Starte den Ablauf in der Demo zuerst ohne Cleanup:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <RaceConditionDemo />
+</div>
+
+### Lösung 1: ignore
+
+React ruft vor jedem neuen Durchgang das Cleanup des alten auf. Dort merkst du dir, dass die alte Antwort nicht mehr zählt:
+
+```tsx
+import { useEffect } from 'react';
+type Product = { id: number; name: string };
+type ProductState =
+  | { status: 'loading' }
+  | { status: 'error' }
+  | { status: 'success'; product: Product };
+declare function loadProduct(id: number): Promise<Product>;
+declare function setState(state: ProductState): void;
+function useDemo(productId: number) {
+// ---cut---
+useEffect(() => {
+  let ignore = false;
+  async function load() {
+    try {
+      const product = await loadProduct(productId);
+      if (!ignore) setState({ status: 'success', product });
+    } catch {
+      if (!ignore) setState({ status: 'error' });
+    }
+  }
+  load();
+  return () => {
+    ignore = true;
+  };
+}, [productId]);
+// ---cut-after---
+}
+```
+
+Jeder Durchgang hat seine eigene Variable `ignore`. Beim Wechsel zu Mouse setzt das Cleanup die von Keyboard auf `true`. Die Antwort für Keyboard kommt noch an, scheitert aber an der Prüfung. Die Prüfung steht **nach** dem `await`, denn erst dann ist klar, ob inzwischen gewechselt wurde.
+
+### Lösung 2: die Anfrage abbrechen
+
+Mit `ignore` läuft die alte Anfrage trotzdem zu Ende. Ein `AbortController` bricht sie ab. Dafür nimmt `loadProduct` ein `signal` an und gibt es an `fetch` weiter: `fetch(url, { signal })`.
+
+```tsx
+import { useEffect } from 'react';
+type Product = { id: number; name: string };
+type ProductState =
+  | { status: 'loading' }
+  | { status: 'error' }
+  | { status: 'success'; product: Product };
+declare function loadProduct(id: number, signal: AbortSignal): Promise<Product>;
+declare function setState(state: ProductState): void;
+function useDemo(productId: number) {
+// ---cut---
+useEffect(() => {
+  const controller = new AbortController();
+  const { signal } = controller;
+  async function load() {
+    try {
+      const product = await loadProduct(productId, signal);
+      if (!signal.aborted) setState({ status: 'success', product });
+    } catch {
+      if (signal.aborted) return; // gewollt, kein Fehler
+      setState({ status: 'error' });
+    }
+  }
+  load();
+  return () => controller.abort();
+}, [productId]);
+// ---cut-after---
+}
+```
+
+Beim Abbruch lehnt `fetch` mit einem `AbortError` ab, und der Code springt in den `catch`. Ohne die Prüfung dort sähe der Nutzer bei jedem schnellen Wechsel kurz „Laden fehlgeschlagen“. Statt `signal.aborted` liest du oft auch `err.name === 'AbortError'`.
+
+### ignore oder abbrechen?
+
+| Frage | `ignore` | `AbortController` |
+|---|---|---|
+| Was passiert mit der alten Anfrage? | läuft zu Ende | wird im Browser abgebrochen |
+| Was macht das Promise? | wird normal erfüllt | lehnt mit `AbortError` ab |
+| Womit funktioniert es? | mit jedem Promise | nur wo das Signal ankommt |
+
+Der Abbruch spart Daten, die niemand mehr braucht. Allein schützt er laut React-Doku aber nicht sicher vor der Race Condition: Folgen nach dem `fetch` weitere asynchrone Schritte ohne Signal, laufen sie weiter. Deshalb prüft der Code oben `signal.aborted` auch nach dem `await`. Das ersetzt `ignore`.
+
+Eine Anfrage, die der Server schon bearbeitet, macht der Abbruch nicht rückgängig.
+
+<Callout type="interview" title="Im Interview: Race Condition beim Laden">
+„Jeder Wechsel startet eine Anfrage, und eine alte Antwort kann nach der neuen ankommen und sie überschreiben. Im Cleanup des Effects setze ich deshalb `ignore` oder breche die Anfrage mit einem `AbortController` ab. Den `AbortError` zeige ich nicht als Fehler an.“
+</Callout>
+
+### Zwei Anfragen in der Entwicklung
+
+Mit StrictMode siehst du beim ersten Anzeigen zwei gleiche Anfragen im Network-Panel. React führt dort in der Entwicklung Aufbau, Cleanup und noch einmal Aufbau aus. Das ist in Ordnung: Das Cleanup hat die erste Anfrage schon ungültig gemacht, nur die zweite setzt den State. In Produktion gibt es eine Anfrage.
+
+Baue keinen Schalter ein, der den zweiten Durchgang verhindert. Er versteckt nur, wenn das Cleanup fehlt.
+
+## Beim Wechsel: Ladeanzeige oder alte Daten?
+
+Wechselt `productId`, bleibt der State zunächst, wie er ist. Bis die neue Antwort kommt, steht also das alte Produkt da. Niemand sieht, dass geladen wird. Du hast zwei gute Möglichkeiten.
+
+**Sofort die Ladeanzeige.** Gib der Komponente einen `key` mit der ID:
+
+```tsx
+declare function ProductDetails(props: { productId: number }): React.ReactNode;
+function Shop({ productId }: { productId: number }) {
+// ---cut---
+return <ProductDetails key={productId} productId={productId} />;
+// ---cut-after---
+}
+```
+
+Bei einem anderen `key` erzeugt React eine [neue Instanz](/react/reconciliation-key/), und deren State beginnt bei `loading`. Verbreitet ist auch `setState({ status: 'loading' })` am Anfang des Effects. Das funktioniert, kostet aber einen zusätzlichen Render, und die Lint-Regel `set-state-in-effect` meldet es.
+
+**Alte Daten zeigen, aber markieren.** Das wirkt ruhiger, zum Beispiel beim Blättern in einer Liste. Ob die Daten veraltet sind, berechnest du beim Rendern:
+
+```tsx
+type Product = { id: number; name: string };
+type Props = { product: Product; productId: number };
+function ProductView({ product, productId }: Props) {
+// ---cut---
+const isStale = product.id !== productId;
+return (
+  <article aria-busy={isStale}>
+    <h2>{product.name}</h2>
+    {isStale && <p>Wird aktualisiert …</p>}
+  </article>
+);
+// ---cut-after---
+}
+```
+
+Vergleiche die drei Varianten:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <WechselDemo />
+</div>
+
+Der `key` hilft auch bei „Erneut versuchen“: Der Knopf erhöht eine Zahl im `key`, und die neue Instanz lädt noch einmal.
+
+## In einen Hook auslagern
+
+State und Effect sind zusammen fast zwanzig Zeilen lang. Verschiebe sie in einen [eigenen Hook](/react/eigene-hooks/):
+
+```tsx
+import { useEffect, useState } from 'react';
+type Product = { id: number; name: string };
+type ProductState =
+  | { status: 'loading' }
+  | { status: 'error' }
+  | { status: 'success'; product: Product };
+// ---cut---
+function useProduct(productId: number): ProductState {
+  const [state, setState] =
+    useState<ProductState>({ status: 'loading' });
+
+  useEffect(() => {
+    // Laden, Prüfen und Abbrechen wie oben
+  }, [productId]);
+
+  return state;
+}
+
+function ProductDetails({ productId }: { productId: number }) {
+  const state = useProduct(productId);
+  if (state.status === 'loading') return <p>Lädt …</p>;
+  if (state.status === 'error') return <p>Laden fehlgeschlagen.</p>;
+  return <h2>{state.product.name}</h2>;
+}
+```
+
+Die Komponente beschreibt nur noch, was in welchem Zustand zu sehen ist. Der Hook teilt aber Logik, keine Daten: Rufen zwei Komponenten `useProduct(1)` auf, laufen zwei Anfragen.
+
+## Was trotzdem fehlt
+
+### Wasserfälle
+
+Unter dem Produkt sollen Bewertungen stehen. `Reviews` lädt sie in einem eigenen Effect:
+
+```tsx
+type Product = { id: number; name: string };
+type ProductState =
+  | { status: 'loading' }
+  | { status: 'error' }
+  | { status: 'success'; product: Product };
+declare function useProduct(productId: number): ProductState;
+declare function Reviews(props: { productId: number }): React.ReactNode;
+// ---cut---
+function ProductPage({ productId }: { productId: number }) {
+  const state = useProduct(productId);
+  if (state.status !== 'success') return <p>Lädt …</p>;
+
+  return (
+    <>
+      <h2>{state.product.name}</h2>
+      <Reviews productId={productId} />
+    </>
+  );
+}
+```
+
+Solange das Produkt fehlt, gibt es `Reviews` nicht. Ihr Effect startet erst danach. So ein Nacheinander heißt **Wasserfall**:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 236" role="img" aria-labelledby="rdl-wf-title">
+    <title id="rdl-wf-title">Zwei Zeitachsen mit Beispielzeiten. Oben der Wasserfall: Das Produkt lädt von 0 bis 400 Millisekunden, die Bewertungen von 400 bis 800. Fertig nach 800 Millisekunden. Unten gleichzeitig: Produkt und Bewertungen laden beide von 0 bis 400 Millisekunden. Fertig nach 400 Millisekunden.</title>
+    <g stroke="#8f7ab8" strokeWidth="1" strokeDasharray="4 4">
+      <line x1="12" y1="30" x2="12" y2="104" />
+      <line x1="12" y1="136" x2="12" y2="212" />
+      <line x1="170" y1="30" x2="170" y2="104" />
+      <line x1="170" y1="136" x2="170" y2="212" />
+      <line x1="328" y1="30" x2="328" y2="104" />
+      <line x1="328" y1="136" x2="328" y2="212" />
+    </g>
+    <g strokeWidth="1.5">
+      <rect x="12" y="34" width="158" height="28" rx="6" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="170" y="68" width="158" height="28" rx="6" fill="#fde2d4" stroke="#a8380b" />
+      <rect x="12" y="140" width="158" height="28" rx="6" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="12" y="174" width="158" height="28" rx="6" fill="#fde2d4" stroke="#a8380b" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="14">
+      <g fontWeight="700">
+        <text x="12" y="20">Wasserfall: fertig nach 800 ms</text>
+        <text x="12" y="126">Gleichzeitig: fertig nach 400 ms</text>
+      </g>
+      <text x="22" y="53">Produkt</text>
+      <text x="180" y="87">Bewertungen</text>
+      <text x="22" y="159">Produkt</text>
+      <text x="22" y="193">Bewertungen</text>
+      <g fontSize="13">
+        <text x="12" y="228">0</text>
+        <text x="170" y="228" textAnchor="middle">400 ms</text>
+        <text x="328" y="228" textAnchor="end">800 ms</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Modell mit Beispielzeiten. Jede Ebene mit eigenem Effect kann eine weitere Stufe hinzufügen.</figcaption>
+</figure>
+
+Hier kannst du es selbst beheben. `Reviews` braucht nur die ID, nicht das Produkt. Rendere beide Teile von Anfang an nebeneinander, jeden mit eigener Ladeanzeige. Dann starten beide Anfragen gleichzeitig. Bei vielen Ebenen wird das schnell unübersichtlich.
+
+### Kein Cache, kein Server, viel Code
+
+Die React-Doku nennt drei weitere Lücken:
+
+- **Kein Cache.** Geht der Nutzer zur Liste und wieder zurück, lädt alles noch einmal.
+- **Nichts auf dem Server.** Effects laufen nur im Browser. Das HTML vom Server enthält also nur „Lädt …“.
+- **Viel Wiederholung.** Jede Anfrage braucht Zustände, Prüfung und Cleanup, und jedes Mal kannst du etwas vergessen.
+
+Die Doku rät deshalb: Nutzt du ein Framework, lade mit dessen Mitteln, etwa in [Next.js](/react/nextjs/). Sonst nimm eine Bibliothek mit Cache wie [TanStack Query](/react/tanstack-query/). Nur wenn beides nicht passt, lade direkt im Effect. Dann aber mit allem, was du hier gesehen hast.
+
+<Callout type="interview" title="Im Interview: Warum nicht nur useEffect?">
+„Für eine einzelne Anfrage reicht ein sauberer Hook. Es fehlen aber Cache, Laden auf dem Server und Schutz vor Wasserfällen. Deshalb nehme ich in echten Projekten meist den Weg des Frameworks oder eine Bibliothek wie TanStack Query.“
+</Callout>
+
+## Typische Fehler
+
+- **Nur den Erfolg behandeln.** Ohne `catch` bleibt „Lädt …“ stehen. Schalte im Network-Panel auf offline und probiere es aus.
+- **Die rohe Fehlermeldung zeigen.** `HTTP 404` hilft dem Nutzer nicht. Schreibe einen verständlichen Satz und schicke die Einzelheiten an deine Fehlerauswertung.
+- **Einen Controller mehrfach benutzen.** Nach `abort()` bleibt sein Signal abgebrochen. Lege ihn im Effect an, dann hat jeder Durchgang einen neuen.
+- **Ein Objekt in den Abhängigkeiten.** Entsteht es bei jedem Render neu, lädt der Effect in einer Schleife, siehe [Effect-Abhängigkeiten](/react/effect-abhaengigkeiten/#die-stille-schleife-beim-laden).
+
+## Wie es weitergeht
+
+- [Suspense und use](/react/suspense-use/): Ladezustände beschreiben, ohne sie selbst zu verwalten
+- [Server State mit TanStack Query](/react/tanstack-query/): Cache, erneutes Laden und Änderungen
+- [Async in der Praxis](/javascript/async-praxis/): Timeouts, Wiederholungen und Debounce ohne React

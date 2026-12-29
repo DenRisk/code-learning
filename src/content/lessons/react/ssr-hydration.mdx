@@ -1,0 +1,926 @@
+---
+title: SSR und Hydration
+navTitle: SSR und Hydration
+topic: react
+group: server
+summary: 'Wie aus deinen Komponenten auf dem Server HTML wird, wie React dieses HTML im Browser übernimmt, warum Hydration-Fehler entstehen, was React dann tut und wie du Werte zeigst, die nur der Browser kennt.'
+level: Fortgeschritten
+tags: [SSR, Hydration, hydrateRoot, Suspense, Streaming, browser()]
+cheatsheet:
+  - 'Interview: Beim **SSR** erzeugt der Server aus deinen Komponenten HTML. Bei der **Hydration** rendert React sie im Browser noch einmal, übernimmt den vorhandenen DOM und hängt die Handler an.'
+  - 'Auf dem Server laufen keine Effects, keine Handler und keine Refs. `window` gibt es dort nicht.'
+  - 'Zwischen Anzeige und Hydration sieht die Seite fertig aus, aber `onClick` wirkt noch nicht. Einen Klick vor `hydrateRoot` holt React nicht nach.'
+  - 'Interview: Der **erste Render im Browser** muss dasselbe ergeben wie der Server. Sonst entsteht ein Hydration-Fehler.'
+  - 'Bei abweichendem Text oder Element baut React bis zur nächsten `<Suspense>`-Grenze neu. Abweichende Attribute repariert es nicht.'
+  - 'Für Werte aus dem Browser: im Effect umschalten, `useSyncExternalStore` mit `getServerSnapshot` oder `use(browser())` in einer `<Suspense>`-Grenze.'
+  - '`suppressHydrationWarning` schaltet nur die Meldung ab, eine Ebene tief. Der Text vom Server bleibt stehen.'
+  - 'Jede `<Suspense>`-Grenze kommt einzeln an und hydriert einzeln. Ein angeklickter Teil geht vor.'
+notes:
+  - point: 'Hydration heißt: React rendert im Browser noch einmal und übernimmt das HTML, das der Server geschickt hat.'
+    explain: 'Der Server hat aus `<App />` HTML erzeugt. Im Browser rendert React dieselbe Komponente, vergleicht das Ergebnis mit dem DOM und hängt die Handler an. Stimmt alles überein, bleiben die vorhandenen Elemente stehen.'
+    code:
+      lang: tsx
+      code: |
+        import { hydrateRoot } from 'react-dom/client';
+        declare function App(): React.JSX.Element;
+        // ---cut---
+        const root = document.getElementById('root');
+        if (root) hydrateRoot(root, <App />);
+  - point: 'Auf dem Server läuft nur das Rendern. Effects und Handler laufen dort nicht, Refs bleiben leer.'
+    explain: 'Im HTML steht der Startwert des States, hier 1. `onClick` kommt im HTML nicht vor, und der Effect läuft erst nach der Hydration im Browser. Deshalb ist er ein guter Ort für `document`.'
+    code:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        // ---cut---
+        function Quantity() {
+          const [n, setN] = useState(1);
+          useEffect(() => {
+            document.title = `Menge ${n}`;
+          }, [n]);
+          const add = () => setN(n + 1);
+          return <button onClick={add}>{n}</button>;
+        }
+  - point: 'Vor der Hydration wirkt `onClick` nicht. Echte Links und Formularfelder funktionieren schon.'
+    explain: 'Das HTML ist sichtbar, bevor das JavaScript geladen ist. Der Link führt trotzdem zum Warenkorb, denn das kann der Browser allein. Ein Klick auf den Knopf vor `hydrateRoot` geht verloren.'
+    code:
+      lang: tsx
+      code: |
+        declare function save(): void;
+        // ---cut---
+        function Actions() {
+          return (
+            <>
+              <a href="/cart">Warenkorb</a>
+              <button onClick={save}>Merken</button>
+            </>
+          );
+        }
+  - point: 'Rendern Server und Browser beim ersten Mal Verschiedenes, entsteht ein Hydration-Fehler.'
+    explain: 'Häufige Ursachen sind Uhrzeit und Zeitzone, Zufall, eine Prüfung mit `typeof window`, `localStorage` und falsch verschachteltes HTML. Auch Browser-Erweiterungen können das HTML vorher ändern. Der Code hier ist bewusst falsch.'
+    code:
+      lang: tsx
+      code: |
+        function Greeting() {
+          // bewusst falsch
+          const server = typeof window === 'undefined';
+          return <p>{server ? 'Hallo' : 'Hi'}</p>;
+        }
+  - point: 'Weicht ein Text oder Element ab, rendert React den Teil bis zur nächsten Suspense-Grenze im Browser neu.'
+    explain: 'Zeigt `OrderTime` eine andere Zeit als der Server, baut React nur den Inhalt der Grenze neu. Die Überschrift bleibt der Knoten vom Server. Ohne Grenze wäre alles neu, und ein schon getippter Text in einem Feld ginge verloren.'
+    code:
+      lang: tsx
+      code: |
+        import { Suspense } from 'react';
+        declare function OrderTime(): React.JSX.Element;
+        // ---cut---
+        function Order() {
+          return (
+            <>
+              <h1>Bestellung</h1>
+              <Suspense fallback={<p>lädt …</p>}>
+                <OrderTime />
+              </Suspense>
+            </>
+          );
+        }
+  - point: 'Abweichende Attribute repariert React bei der Hydration nicht. Der Wert vom Server bleibt stehen.'
+    explain: 'In der Entwicklung meldet React „This won''t be patched up“. Im fertigen Build kam in unserem Test mit React 19.3.1 gar keine Meldung. Die Seite bliebe hier also hell, obwohl der Browser `dark` rendert. Der Code ist bewusst falsch.'
+    code:
+      lang: tsx
+      code: |
+        function Page() {
+          // bewusst falsch
+          const theme = typeof window === 'undefined'
+            ? 'light'
+            : localStorage.getItem('theme') ?? 'light';
+          return <main className={theme}>Shop</main>;
+        }
+  - point: 'Ein Weg für Browser-Werte: Erst rendern wie der Server, danach im Effect umschalten.'
+    explain: 'Der erste Render zeigt auf beiden Seiten den Strich. Der Effect läuft nur im Browser und setzt die richtige Zeit. Das kostet einen zweiten Render, und der Nutzer sieht den Wechsel.'
+    code:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        // ---cut---
+        function LocalTime({ iso }: { iso: string }) {
+          const [time, setTime] = useState('–');
+          useEffect(() => {
+            const date = new Date(iso);
+            setTime(date.toLocaleTimeString('de-DE'));
+          }, [iso]);
+          return <time dateTime={iso}>{time}</time>;
+        }
+  - point: '`getServerSnapshot` ist das dritte Argument von `useSyncExternalStore` und gilt auf dem Server und bei der Hydration.'
+    explain: 'Beide Seiten rendern zuerst `true`. Danach liest React `navigator.onLine` und rendert neu, wenn der Wert abweicht. Der Hook passt für Quellen außerhalb von React, die sich ändern können.'
+    code:
+      lang: tsx
+      code: |
+        import { useSyncExternalStore } from 'react';
+        declare function subscribe(cb: () => void): () => void;
+        // ---cut---
+        function Status() {
+          const online = useSyncExternalStore(
+            subscribe, // meldet Änderungen
+            () => navigator.onLine, // im Browser
+            () => true, // Server und Hydration
+          );
+          return <p>{online ? 'Online' : 'Offline'}</p>;
+        }
+  - point: '`use(browser())` überspringt eine Komponente auf dem Server. Das gibt es seit React 19.3.'
+    explain: 'Im HTML steht der Fallback der nächsten `<Suspense>`-Grenze. Im Browser gibt der Aufruf `undefined` zurück, und die Komponente rendert normal. Ohne Grenze darüber schlägt das Rendern auf dem Server fehl.'
+    code:
+      lang: tsx
+      code: |
+        import { use } from 'react';
+        import { browser } from 'react-dom';
+        // ---cut---
+        // braucht <Suspense> darüber
+        function Draft() {
+          use(browser());
+          return <p>{localStorage.getItem('draft')}</p>;
+        }
+  - point: '`suppressHydrationWarning` unterdrückt die Meldung für den Text und die Attribute eines einzelnen Elements.'
+    explain: 'Es wirkt nur eine Ebene tief. React gleicht den Text nicht an, die Zeit vom Server bleibt also stehen. Es ist ein Notausgang für Unterschiede, die sich nicht vermeiden lassen und nicht stören.'
+    code:
+      lang: tsx
+      code: |
+        function RenderedAt() {
+          return (
+            <time suppressHydrationWarning>
+              {new Date().toLocaleTimeString('de-DE')}
+            </time>
+          );
+        }
+  - point: '`useId` erzeugt auf dem Server und im Browser dieselbe ID, solange der Komponentenbaum gleich ist.'
+    explain: 'Eine ID aus `Math.random()` wäre auf beiden Seiten verschieden. `useId` leitet sie aus der Position der Komponente im Baum ab. Label und Feld passen dadurch auch nach der Hydration zusammen.'
+    code:
+      lang: tsx
+      code: |
+        import { useId } from 'react';
+        // ---cut---
+        function Email() {
+          const id = useId();
+          return (
+            <>
+              <label htmlFor={id}>E-Mail</label>
+              <input id={id} type="email" />
+            </>
+          );
+        }
+  - point: 'Jede `<Suspense>`-Grenze kann einzeln ankommen und einzeln hydrieren.'
+    explain: 'Fehlen auf dem Server noch Daten, schickt er für `Reviews` zuerst den Fallback und den Inhalt später. Im Browser hydriert React den Knopf, auch wenn der Code der Bewertungen noch lädt. Klickt der Nutzer in eine Grenze, deren Code da ist, hydriert React sie zuerst.'
+    code:
+      lang: tsx
+      code: |
+        import { Suspense } from 'react';
+        declare function BuyButton(): React.JSX.Element;
+        declare function Reviews(): React.JSX.Element;
+        // ---cut---
+        function ProductPage() {
+          return (
+            <main>
+              <BuyButton />
+              <Suspense fallback={<p>lädt …</p>}>
+                <Reviews />
+              </Suspense>
+            </main>
+          );
+        }
+terms:
+  - { term: 'Server-Rendering (SSR)', definition: 'Der Server führt die Komponenten aus und schickt fertiges HTML an den Browser.' }
+  - { term: 'Hydration', definition: 'React rendert die Komponenten im Browser noch einmal, übernimmt das vorhandene HTML und hängt die Handler an.' }
+  - { term: 'Hydration-Fehler', definition: 'Der erste Render im Browser ergibt etwas anderes als das HTML vom Server. Englisch „hydration mismatch“.' }
+  - { term: 'Shell', definition: 'Der Teil der Seite außerhalb aller `<Suspense>`-Grenzen. Beim Streaming geht er zusammen mit den Fallbacks zuerst raus.' }
+  - { term: 'Streaming', definition: 'Der Server schickt das HTML in mehreren Stücken, sobald sie fertig sind.' }
+  - { term: 'Selektive Hydration', definition: 'React hydriert jede `<Suspense>`-Grenze für sich und zieht den Teil vor, mit dem der Nutzer gerade arbeitet.' }
+  - { term: 'getServerSnapshot', definition: 'Drittes Argument von `useSyncExternalStore`. Liefert den Wert für den Server und für die Hydration.' }
+related:
+  - react/server-components
+  - react/nextjs
+  - react/suspense-use
+  - react/render-commit
+  - performance/hydration-streaming
+  - performance/csr-ssr-ssg
+  - html/html-in-frameworks
+interview:
+  - question: 'Was ist Hydration, und wozu braucht man sie?'
+    level: Junior
+    kind: Definition
+    short: |
+      Beim Server-Rendering kommt fertiges HTML im Browser an. Es ist sichtbar, hat aber keine Handler und keinen State. Bei der Hydration rendert React dieselben Komponenten im Browser noch einmal, übernimmt den vorhandenen DOM und hängt die Handler an. Danach ist es eine normale React-App.
+    detail: |
+      Der Aufruf dafür heißt `hydrateRoot(container, <App />)`. Meist macht ihn das Framework. `createRoot` würde das vorhandene HTML dagegen ersetzen.
+
+      SSR macht die Seite nicht früher bedienbar, denn das JavaScript muss trotzdem laden. Es macht sie früher **sichtbar**.
+    pitfalls:
+      - 'Zu sagen, bei der Hydration baue React den DOM neu. Das passiert nur, wenn Server und Browser verschiedene Ergebnisse liefern.'
+    followups:
+      - 'Was passiert mit einem Klick vor der Hydration? Ein Handler läuft nicht, denn es gibt noch keinen. Echte Links und Formularfelder funktionieren trotzdem.'
+  - question: 'Wie entsteht ein Hydration-Fehler, und was tut React dann?'
+    level: Professional
+    kind: Zusammenhang
+    short: |
+      Der erste Render im Browser ergibt etwas anderes als der Server. Typische Gründe sind Zeitzone, Zufall, `typeof window`, `localStorage` und falsch verschachteltes HTML. Weicht ein Text oder Element ab, verwirft React das Server-HTML bis zur nächsten Suspense-Grenze und rendert diesen Teil im Browser neu. Abweichende Attribute repariert es nicht.
+    detail: |
+      In der Entwicklung steht in der Konsole eine Meldung mit einem Diff. Im fertigen Build kommt der Fehler verkürzt bei `onRecoverableError` an. Bei Attributen kam im Test mit React 19.3.1 dort nichts an.
+
+      Laut Doku soll man jeden Hydration-Fehler wie einen Bug beheben. Im besten Fall wird die Seite langsamer, im schlimmsten hängen Handler am falschen Element.
+    pitfalls:
+      - 'Zu sagen, React repariere den Unterschied schon. Bei Attributen bleibt der falsche Wert stehen.'
+    followups:
+      - 'Was verliert der Nutzer beim Neuaufbau? Zum Beispiel Text, den er schon in ein unkontrolliertes Feld getippt hat, denn das Feld wird ersetzt.'
+  - question: 'Woran liegt der Hydration-Fehler, und wie behebst du ihn?'
+    level: Professional
+    kind: Debugging
+    code:
+      lang: tsx
+      code: |
+        function Greeting() {
+          const name = typeof window === 'undefined'
+            ? null
+            : localStorage.getItem('name');
+          return <p>Hallo {name ?? 'Gast'}</p>;
+        }
+    short: |
+      Die Prüfung verhindert den Absturz auf dem Server, sorgt aber für zwei Ergebnisse. Der Server rendert „Gast“, der Browser sofort den gespeicherten Namen. Ich rendere zuerst auf beiden Seiten dasselbe und lese den Namen danach, zum Beispiel im Effect. Oder ich überspringe die Komponente auf dem Server mit `use(browser())` in einer Suspense-Grenze.
+    detail: |
+      Der Effect kostet einen zweiten Render, der Nutzer sieht den Wechsel von „Gast“ zum Namen. Bei `use(browser())` sieht er zuerst den Fallback.
+
+      Bekommt der Server den Namen selbst, etwa aus der Anmeldung, übergebe ich ihn als Prop. Dann gibt es keinen Unterschied und keinen Wechsel.
+    pitfalls:
+      - '`suppressHydrationWarning` als Lösung zu nennen. Die Meldung ist dann weg, aber „Gast“ bleibt stehen.'
+    followups:
+      - 'Und `useSyncExternalStore`? Passt auch: `getServerSnapshot` liefert `null`, `getSnapshot` liest den Namen.'
+  - question: 'Was bringen Suspense-Grenzen beim Server-Rendering?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Drei Dinge. Der Server muss nicht auf alle Daten warten: Er schickt zuerst die Shell mit den Fallbacks und den Inhalt jeder Grenze später. Im Browser hydriert jede Grenze für sich, auch wenn der Code einer anderen noch fehlt. Und ein Hydration-Fehler bleibt auf seine Grenze beschränkt.
+    detail: |
+      Klickt der Nutzer in eine noch nicht hydrierte Grenze, deren Code geladen ist, hydriert React sie noch während des Klicks. Der Handler läuft dann ganz normal. Fehlt der Code, bekommt die Grenze Vorrang, der Klick selbst wird aber nicht nachgeholt.
+
+      Jede Grenze kostet einen Ladezustand, der gestaltet sein will. Ich setze sie dort, wo der Nutzer einen Bereich als eigenes Stück wahrnimmt.
+    pitfalls:
+      - 'Zu glauben, Streaming mache die Daten schneller. Es zeigt nur früher, was schon fertig ist.'
+    followups:
+      - 'Was ist mit dem Statuscode? Er geht mit dem ersten Stück raus. Ob es die Seite überhaupt gibt, muss also vor der ersten Grenze feststehen.'
+exercises:
+  - title: 'Läuft das auf dem Server?'
+    difficulty: Einfach
+    task: |
+      Der Server rendert diese Komponente zu HTML. Welche der drei Ausgaben A, B und C erscheinen in der Konsole des Servers? Und was steht im Knopf?
+    start:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        // ---cut---
+        function Quantity() {
+          const [quantity, setQuantity] = useState(1);
+          console.log('A');
+          useEffect(() => {
+            console.log('B');
+            setQuantity(5);
+          }, []);
+          return (
+            <button onClick={() => console.log('C')}>
+              {quantity}
+            </button>
+          );
+        }
+    goal: |
+      Du nennst die Ausgaben und den Text im HTML und begründest beides.
+    hint: |
+      Der Server ruft nur die Funktion auf und macht aus dem JSX einen Text.
+    solution:
+      lang: tsx
+      code: |
+        // Konsole des Servers: A
+        // HTML vom Server:     <button>1</button>
+        // Nach der Hydration im Browser: <button>5</button>
+    explanation: |
+      **A** steht im Rumpf der Komponente und läuft bei jedem Render, also auch auf dem Server.
+
+      **B** steht in einem Effect. Effects laufen nur im Browser. Deshalb ist die Menge im HTML noch 1.
+
+      **C** braucht einen Klick, und den gibt es auf dem Server nicht. Der Handler kommt im HTML auch nicht vor.
+  - title: 'Den ersten Render angleichen'
+    difficulty: Mittel
+    task: |
+      Der Shop zeigt, wann die Bestellung ankam, in der Zeitzone des Nutzers. Der Server läuft in UTC. Behebe den Hydration-Fehler mit einem Effect. Der Server soll einen Strich schicken.
+    start:
+      lang: tsx
+      code: |
+        function OrderTime({ iso }: { iso: string }) {
+          return <time>{new Date(iso).toLocaleTimeString('de-DE')}</time>;
+        }
+    goal: |
+      Server und erster Render im Browser zeigen dasselbe, danach steht die Zeit des Nutzers da.
+    hint: |
+      Welchen Startwert kennen beide Seiten? Und welcher Code läuft nur im Browser?
+    solution:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        // ---cut---
+        function OrderTime({ iso }: { iso: string }) {
+          const [time, setTime] = useState<string | null>(null);
+
+          useEffect(() => {
+            setTime(new Date(iso).toLocaleTimeString('de-DE'));
+          }, [iso]);
+
+          return <time dateTime={iso}>{time ?? '–'}</time>;
+        }
+    explanation: |
+      Der Startwert `null` ergibt auf beiden Seiten den Strich. Der Effect läuft erst nach der Hydration und rechnet dann mit der Zeitzone des Browsers.
+
+      `iso` steht in den Abhängigkeiten, damit eine andere Bestellung die richtige Zeit zeigt. In `dateTime` steht zusätzlich der genaue Zeitpunkt, und der ist auf beiden Seiten gleich.
+
+      Reicht dir eine feste Zone für alle Nutzer, geht es ohne Effect: `timeZone: 'Europe/Berlin'` in den Optionen.
+  - title: 'Vier Stellen beurteilen'
+    difficulty: Anspruchsvoll
+    task: |
+      Diese Seite kommt vom Server. Finde drei Stellen mit einem Hydration-Fehler und eine Stelle, die unauffällig ist. Schlage zu jedem Fehler eine Lösung vor.
+    start:
+      lang: tsx
+      code: |
+        import { useState } from 'react';
+        // ---cut---
+        function Page() {
+          const [theme] = useState(() =>
+            typeof window === 'undefined'
+              ? 'light'
+              : (localStorage.getItem('theme') ?? 'light'),
+          );
+          const [open, setOpen] = useState(false);
+          const id = `email-${Math.random()}`;
+          return (
+            <main className={theme}>
+              <label htmlFor={id}>E-Mail</label>
+              <input id={id} />
+              <button onClick={() => setOpen(!open)}>Menü</button>
+              {open && <p>Breite: {window.innerWidth}</p>}
+              <p>{new Date().getHours() < 12 ? 'Morgen' : 'Tag'}</p>
+            </main>
+          );
+        }
+    goal: |
+      Du nennst die Stellen, sagst, ob React sie repariert, und wählst jeweils einen passenden Ausweg.
+    hint: |
+      Frage bei jeder Stelle: Was ergibt der erste Render auf dem Server, was im Browser? `window` allein ist noch kein Fehler.
+    solution:
+      lang: tsx
+      code: |
+        import { useEffect, useId, useState } from 'react';
+        // ---cut---
+        // Der Server liest theme zum Beispiel aus einem Cookie
+        function Page({ theme }: { theme: 'light' | 'dark' }) {
+          const [open, setOpen] = useState(false);
+          const [hour, setHour] = useState<number | null>(null);
+          const id = useId();
+
+          useEffect(() => {
+            setHour(new Date().getHours());
+          }, []);
+
+          return (
+            <main className={theme}>
+              <label htmlFor={id}>E-Mail</label>
+              <input id={id} />
+              <button onClick={() => setOpen(!open)}>Menü</button>
+              {open && <p>Breite: {window.innerWidth}</p>}
+              {hour !== null && <p>{hour < 12 ? 'Morgen' : 'Tag'}</p>}
+            </main>
+          );
+        }
+    explanation: |
+      **`theme`:** Der Server nimmt immer `light`. Bei gespeichertem `dark` weicht ein Attribut ab, und das repariert React nicht. Am besten kennt der Server den Wert selbst.
+
+      **`id`:** Zufall ergibt auf beiden Seiten verschiedene Attribute. `useId` löst das.
+
+      **Tageszeit:** Der Server kann in einer anderen Zeitzone laufen. Weicht der Text ab, baut React die ganze Seite neu. Der Effect trägt ihn nach.
+
+      **Unauffällig** ist `window.innerWidth`. `open` beginnt mit `false`, also kommt weder der Server noch der erste Render im Browser an diese Zeile.
+quiz:
+  - question: 'Der Server hat diese Komponente zu HTML gerendert. Was enthält das HTML?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        import { useEffect, useState } from 'react';
+        // ---cut---
+        function Stock() {
+          const [text, setText] = useState('Prüfe …');
+          useEffect(() => {
+            setText('Auf Lager');
+          }, []);
+          return <p>{text}</p>;
+        }
+    options:
+      - '`<p>Auf Lager</p>`'
+      - '`<p>Prüfe …</p>`'
+      - '`<p></p>`'
+      - 'Nichts, der Server bricht mit einem Fehler ab.'
+    answer: 1
+    explanation: |
+      Der Server rendert mit dem Startwert. Der Effect läuft erst im Browser, dort wechselt der Text nach der Hydration.
+  - question: 'Das HTML vom Server ist sichtbar, `main.js` lädt noch. Der Nutzer klickt auf einen Knopf mit `onClick`. Was passiert?'
+    kind: Codeverständnis
+    options:
+      - 'Der Handler läuft sofort, denn er steht im HTML.'
+      - 'Der Klick geht verloren.'
+      - 'React merkt sich den Klick und führt ihn nach der Hydration aus.'
+      - 'Der Browser meldet einen Fehler in der Konsole.'
+    answer: 1
+    explanation: |
+      Solange React nicht geladen ist, hört niemand auf den Klick. Im HTML steht kein Handler, deshalb gibt es auch keinen Fehler.
+  - question: 'Welche Stellen führen zu einem Hydration-Fehler, wenn der Server in UTC läuft und der Nutzer in Berlin ist?'
+    kind: Mehrfachauswahl
+    options:
+      - '`{new Date(iso).toLocaleTimeString()}` im JSX'
+      - '`localStorage.setItem(…)` in einem Klick-Handler'
+      - '`id={String(Math.random())}` im JSX'
+      - '`window.innerWidth` in einem Effect'
+    answer: [0, 2]
+    explanation: |
+      Nur was beim ersten Render ins Ergebnis einfließt, kann abweichen. Handler und Effects laufen später und nur im Browser.
+  - question: 'Server und Browser zeigen verschiedene Zeiten. Welche Knoten baut React im Browser neu?'
+    kind: Codeverständnis
+    code:
+      lang: tsx
+      code: |
+        import { Suspense } from 'react';
+        // ---cut---
+        function Order({ iso }: { iso: string }) {
+          return (
+            <section>
+              <h1>Bestellung</h1>
+              <Suspense fallback={<p>lädt …</p>}>
+                <p>{new Date(iso).toLocaleTimeString('de-DE')}</p>
+              </Suspense>
+              <footer>Danke!</footer>
+            </section>
+          );
+        }
+    options:
+      - 'Keinen, React tauscht nur den Text im vorhandenen `<p>`.'
+      - 'Nur das `<p>` in der Suspense-Grenze'
+      - 'Das `<p>` und den `<footer>` danach'
+      - 'Die ganze `<section>`'
+    answer: 1
+    explanation: |
+      React verwirft das HTML bis zur nächsten `<Suspense>`-Grenze und rendert ihren Inhalt im Browser. Überschrift und Fußzeile liegen außerhalb und bleiben. Ohne die Grenze wäre die ganze `<section>` neu.
+  - question: 'Der Server hat 08:15 gerendert, der Browser errechnet 10:15. Was sieht der Nutzer nach der Hydration?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        function OrderTime({ iso }: { iso: string }) {
+          return (
+            <time suppressHydrationWarning>
+              {new Date(iso).toLocaleTimeString('de-DE', {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+            </time>
+          );
+        }
+    options:
+      - '08:15'
+      - '10:15'
+      - 'Kurz 08:15, dann 10:15'
+      - 'Nichts, das Element bleibt leer'
+    answer: 0
+    explanation: |
+      `suppressHydrationWarning` schaltet nur die Meldung ab. React gleicht den Text nicht an, die Zeit vom Server bleibt stehen.
+  - question: 'Was gilt für `use(browser())`?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Auf dem Server erscheint der Fallback der nächsten `<Suspense>`-Grenze im HTML.'
+      - 'Der Aufruf meldet einen Fehler an `onRecoverableError`.'
+      - 'Ohne `<Suspense>` darüber schlägt das Rendern auf dem Server fehl.'
+      - '`browser()` allein ohne `use` reicht aus.'
+    answer: [0, 2]
+    explanation: |
+      Der Fallback ist hier gewollt, deshalb meldet React im Browser keinen Fehler. `browser()` allein hat laut Doku keine Wirkung, erst `use` macht die Komponente zur reinen Browser-Komponente.
+sources:
+  - { title: 'React: hydrateRoot', url: 'https://react.dev/reference/react-dom/client/hydrateRoot' }
+  - { title: 'React: Server React DOM APIs', url: 'https://react.dev/reference/react-dom/server' }
+  - { title: 'React: renderToPipeableStream', url: 'https://react.dev/reference/react-dom/server/renderToPipeableStream' }
+  - { title: 'React: prerender', url: 'https://react.dev/reference/react-dom/static/prerender' }
+  - { title: 'React: Suspense', url: 'https://react.dev/reference/react/Suspense' }
+  - { title: 'React: browser', url: 'https://react.dev/reference/react-dom/browser' }
+  - { title: 'React: useSyncExternalStore', url: 'https://react.dev/reference/react/useSyncExternalStore' }
+  - { title: 'React: useId', url: 'https://react.dev/reference/react/useId' }
+  - { title: 'React: Changelog', url: 'https://github.com/facebook/react/blob/main/CHANGELOG.md' }
+  - { title: 'React 18 Working Group: New Suspense SSR Architecture', url: 'https://github.com/reactwg/react-18/discussions/37' }
+  - { title: 'React 18 Working Group: Selective Hydration', url: 'https://github.com/reactwg/react-18/discussions/130' }
+---
+
+import Callout from '@/components/site/Callout';
+import { FruehKlickenDemo, HydrationFehlerDemo, ZweiGrenzenDemo } from '@/components/react/demos/react/SsrHydrationDemos';
+
+## Kurz gesagt
+
+Beim **Server-Rendering** (kurz SSR) führt der Server deine Komponenten aus und schickt fertiges HTML. Im Browser folgt die **Hydration**: React rendert dieselben Komponenten noch einmal, übernimmt das vorhandene HTML und hängt die Handler an.
+
+```tsx
+declare function App(): React.JSX.Element;
+// ---cut---
+import { hydrateRoot } from 'react-dom/client';
+
+const root = document.getElementById('root');
+if (root) hydrateRoot(root, <App />);
+```
+
+Beide Renders müssen dasselbe ergeben. Daraus folgt fast alles Weitere.
+
+Nach dieser Lektion kannst du:
+
+- den Weg vom Server-HTML bis zum bedienbaren Knopf beschreiben
+- sagen, welcher Code auf dem Server nicht läuft
+- Hydration-Fehler erkennen und ihre Ursache finden
+- Werte zeigen, die nur der Browser kennt
+- erklären, was `<Suspense>`-Grenzen beim Laden bringen
+
+## Vom Server zum bedienbaren Knopf
+
+### Das Problem: eine leere Seite
+
+Eine reine Client-App schickt fast nichts an den Browser:
+
+```html
+<body>
+  <div id="root"></div>
+  <script type="module" src="/main.js"></script>
+</body>
+```
+
+Der Nutzer sieht eine leere Seite, bis `main.js` geladen ist und React gerendert hat. Bei langsamem Netz dauert das.
+
+### Dieselben Komponenten auf dem Server
+
+Eine Komponente ist eine Funktion, die JSX zurückgibt. Dafür braucht sie keinen Browser. React kann aus dem Ergebnis auch Text machen:
+
+```tsx
+import { useState } from 'react';
+// ---cut---
+import { renderToString } from 'react-dom/server';
+
+function BuyButton() {
+  const [count, setCount] = useState(0);
+  return (
+    <button onClick={() => setCount(count + 1)}>
+      Im Warenkorb: {count}
+    </button>
+  );
+}
+
+const html = renderToString(<BuyButton />);
+// <button>Im Warenkorb: <!-- -->0</button>
+```
+
+Der State hat seinen Startwert, und `onClick` kommt im HTML nicht vor. Der leere Kommentar trennt die beiden Textstücke, damit React sie später wiederfindet.
+
+`renderToString` ist die alte, einfache Fassung. Für echte Seiten gibt es `renderToPipeableStream` (Node.js) und `renderToReadableStream` (Web Streams). Sie schicken das HTML in Stücken. Meist ruft das Framework sie für dich auf, zum Beispiel [Next.js](/react/nextjs/).
+
+### Hydration: das HTML übernehmen
+
+Sobald `main.js` geladen ist, ruft es `hydrateRoot` auf. React baut dann nichts Neues, sondern sucht zu jedem Element den passenden Knoten im DOM.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 262" role="img" aria-labelledby="rhy-flow-title">
+    <title id="rhy-flow-title">Ablauf in vier Schritten. 1. Server: React rendert App und erzeugt HTML. 2. Browser: Das HTML ist sichtbar, main.js lädt noch, Klicks auf Knöpfe wirken nicht. 3. Browser: hydrateRoot rendert App noch einmal und vergleicht mit dem DOM. 4. Browser: Handler hängen am vorhandenen DOM, Effects laufen, die Seite ist bedienbar.</title>
+    <defs>
+      <marker id="rhy-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="8" y="6" width="324" height="48" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="8" y="74" width="324" height="48" rx="8" fill="#fde2d4" stroke="#a8380b" />
+      <rect x="8" y="142" width="324" height="48" rx="8" fill="#ffffff" stroke="#5b4a63" />
+      <rect x="8" y="210" width="324" height="48" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#rhy-arrow)">
+      <line x1="170" y1="54" x2="170" y2="72" />
+      <line x1="170" y1="122" x2="170" y2="140" />
+      <line x1="170" y1="190" x2="170" y2="208" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <g fontSize="14" fontWeight="700">
+        <text x="20" y="26">1. Server: rendern</text>
+        <text x="20" y="94">2. Browser: HTML sichtbar</text>
+        <text x="20" y="162">3. Browser: noch einmal rendern</text>
+        <text x="20" y="230">4. Browser: bedienbar</text>
+      </g>
+      <g fontSize="13">
+        <text x="20" y="44">Aus App wird HTML.</text>
+        <text x="20" y="112">main.js lädt noch, onClick wirkt nicht.</text>
+        <text x="20" y="180">hydrateRoot vergleicht App mit dem DOM.</text>
+        <text x="20" y="248">Handler hängen am DOM, Effects laufen.</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Deine Komponenten laufen zweimal: erst auf dem Server, dann im Browser.</figcaption>
+</figure>
+
+Danach ist es eine normale React-App. `createRoot` wäre hier falsch, denn es übernimmt vorhandenes HTML nicht. Umgekehrt braucht `hydrateRoot` HTML, das React vorher erzeugt hat.
+
+### Was auf dem Server nicht läuft
+
+Der Server rendert einmal und schreibt Text. Es gibt dort keinen DOM und keinen Nutzer. Deshalb laufen nicht:
+
+- **Effects**, auch nicht `useLayoutEffect`
+- **Handler** wie `onClick`
+- **Refs** auf Elemente: `ref.current` bleibt `null`
+
+Auch `window`, `document` und `localStorage` gehören zum Browser. Liest du `window.innerWidth` beim Rendern, bricht der Server mit `ReferenceError: window is not defined` ab. In Handlern und Effects ist der Zugriff unproblematisch.
+
+### Sichtbar, aber noch nicht bedienbar
+
+Zwischen Schritt 2 und 4 sieht die Seite fertig aus, aber kein Handler hängt daran. Echte Links und Formularfelder funktionieren trotzdem, denn die kann der Browser allein.
+
+In der Demo hydriert ein echtes `hydrateRoot` den kleinen Bereich. Tippe vorher und nachher auf den Knopf.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <FruehKlickenDemo />
+</div>
+
+Wie lang diese Lücke wird und wie du sie verkürzt, zeigt [Hydration und Streaming](/performance/hydration-streaming/) im Performance-Kurs.
+
+<Callout type="interview" title="Im Interview: Macht SSR die Seite schneller?">
+„Früher sichtbar, aber nicht früher bedienbar. Das JavaScript muss trotzdem laden, und React rendert im Browser noch einmal, um die Handler anzuhängen.“
+</Callout>
+
+## Hydration-Fehler
+
+### Zwei Renders, zwei Ergebnisse
+
+Der Shop zeigt, wann eine Bestellung einging. Der Code ist **bewusst falsch**:
+
+```tsx
+function OrderTime({ orderedAt }: { orderedAt: string }) {
+  const time = new Date(orderedAt).toLocaleTimeString('de-DE', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return <p>Bestellt um {time}</p>;
+}
+```
+
+`toLocaleTimeString` rechnet mit der Zeitzone des Geräts. Der Server läuft in UTC und schreibt 08:15 ins HTML. Der Browser in Berlin errechnet beim Hydrieren 10:15. Das ist ein **Hydration-Fehler**, und in der Entwicklung steht in der Konsole:
+
+```text
+Hydration failed because the server rendered text didn't
+match the client. As a result this tree will be
+regenerated on the client. …
+
+  <OrderTime orderedAt="2026-09-09...">
+    <p>
++     10:15
+-     08:15
+```
+
+Das Plus ist der Wert aus dem Browser, das Minus der vom Server. So findest du die Stelle schnell.
+
+### Was React dann tut
+
+Es kommt darauf an, was abweicht:
+
+- **Text oder Element:** React verwirft das Server-HTML bis zur nächsten `<Suspense>`-Grenze und rendert diesen Teil im Browser neu. Ohne Grenze ist das die ganze Seite. Hat der Nutzer schon etwas in ein unkontrolliertes Feld getippt, ist der Text weg.
+- **Attribut**, etwa `className` oder `id`: React lässt den Wert vom Server stehen. Die Meldung sagt dazu `This won't be patched up.`
+
+Im fertigen Build gibt es keinen Diff mehr. Der Neuaufbau kommt als kurzer Fehler mit der Nummer 418 bei [`onRecoverableError`](/react/fehler-abfangen/) an, sonst in der Konsole. Ein abweichendes Attribut meldete React 19.3.1 dort im Test gar nicht. Achte deshalb schon in der Entwicklung auf die Meldungen.
+
+### Woher die Unterschiede kommen
+
+- **Datum, Uhrzeit, Zeitzone und Sprache:** wie oben
+- **Zufall:** `Math.random()` beim Rendern
+- **Prüfungen beim Rendern:** `typeof window !== 'undefined'` verhindert den Absturz, liefert aber zwei Ergebnisse
+- **Browser-Speicher:** `localStorage` hinter so einer Prüfung
+- **Andere Daten:** Der Server hatte einen älteren Stand als der Browser
+- **Ungültiges HTML:** Steht `<p>` in `<p>`, schließt der Parser den ersten Absatz vor dem zweiten. Der DOM sieht dann anders aus als dein JSX, siehe [HTML in Frameworks](/html/html-in-frameworks/)
+- **Browser-Erweiterungen**, die das HTML ändern, bevor React startet
+
+<Callout type="interview" title="Im Interview: Was ist ein Hydration-Fehler?">
+„Der erste Render im Browser ergibt etwas anderes als der Server. Bei Text und Elementen baut React bis zur nächsten Suspense-Grenze neu, falsche Attribute bleiben stehen. Ich behebe die Ursache und rendere zuerst auf beiden Seiten dasselbe.“
+</Callout>
+
+## Werte, die nur der Browser kennt
+
+Am besten rechnen beide Seiten mit denselben Angaben. Eine feste Zone wie `timeZone: 'Europe/Berlin'` oder ein Wert, den der Server als Prop mitgibt, vermeidet den Unterschied ganz. Geht das nicht, hast du drei Wege.
+
+### Weg 1: Im Effect umschalten
+
+Der erste Render zeigt auf beiden Seiten einen Platzhalter. Der Effect läuft nur im Browser und setzt den echten Wert:
+
+```tsx
+import { useEffect, useState } from 'react';
+declare function formatTime(iso: string): string;
+// ---cut---
+function OrderTime({ orderedAt }: { orderedAt: string }) {
+  const [time, setTime] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTime(formatTime(orderedAt));
+  }, [orderedAt]);
+
+  return <p>Bestellt um {time ?? '–'}</p>;
+}
+```
+
+Die Komponente rendert im Browser zweimal, erst mit `null`, dann mit der Zeit. Der Nutzer sieht den Wechsel. Nutze das nur für kleine Stellen und plane den Platz ein.
+
+### Weg 2: useSyncExternalStore
+
+Manche Werte liegen außerhalb von React und können sich ändern, zum Beispiel `navigator.onLine`. Dafür gibt es einen Hook. Er bekommt drei Funktionen:
+
+```tsx
+import { useSyncExternalStore } from 'react';
+// ---cut---
+function subscribe(onChange: () => void) {
+  window.addEventListener('online', onChange);
+  window.addEventListener('offline', onChange);
+  return () => {
+    window.removeEventListener('online', onChange);
+    window.removeEventListener('offline', onChange);
+  };
+}
+
+const useOnline = () =>
+  useSyncExternalStore(
+    subscribe,
+    () => navigator.onLine, // im Browser
+    () => true, // auf dem Server und beim Hydrieren
+  );
+```
+
+Die dritte Funktion heißt `getServerSnapshot`. Sie sorgt für den gleichen ersten Render. Weicht der echte Wert ab, rendert React danach noch einmal. Fehlt sie, meldet der Server `Missing getServerSnapshot …`.
+
+### Weg 3: Auf dem Server überspringen
+
+Für einen Entwurf aus `localStorage` gibt es keinen sinnvollen Wert vom Server. Seit React 19.3 markiert `use(browser())` eine Komponente, die nur im Browser rendern soll:
+
+```tsx
+import { Suspense, use } from 'react';
+import { browser } from 'react-dom';
+
+function SavedDraft() {
+  use(browser('Der Entwurf liegt in localStorage.'));
+  return <p>{localStorage.getItem('draft') ?? 'Leer'}</p>;
+}
+
+function ReviewForm() {
+  return (
+    <Suspense fallback={<p>Entwurf lädt …</p>}>
+      <SavedDraft />
+    </Suspense>
+  );
+}
+```
+
+Der Server hört bei `use(browser())` auf und schreibt den Fallback der Grenze ins HTML. Im Browser gibt der Aufruf `undefined` zurück, und die Komponente rendert normal. `onRecoverableError` meldet nichts, denn das Verhalten ist gewollt. Der Text in Klammern ist freiwillig und erklärt den Grund. Drei Bedingungen nennt die Doku:
+
+- Es muss eine `<Suspense>`-Grenze darüber geben, sonst schlägt das Rendern auf dem Server fehl.
+- Der Aufruf gehört in eine Client Component, nicht in eine Server Component.
+- `browser()` allein bewirkt nichts, erst `use` macht etwas daraus.
+
+### Notausgang: suppressHydrationWarning
+
+Diese Prop schaltet die Meldung für ein Element ab:
+
+```tsx
+function RenderedAt() {
+  return (
+    <time suppressHydrationWarning>
+      {new Date().toLocaleTimeString('de-DE')}
+    </time>
+  );
+}
+```
+
+Sie gilt nur für den Text und die Attribute genau dieses Elements, nicht für seine Kinder. Und sie **ändert nichts am Ergebnis**: Der Text vom Server bleibt stehen. Das passt nur, wenn der Unterschied wirklich egal ist.
+
+Vergleiche in der Demo den Fehler mit drei Auswegen. Die beiden Zeitzonen sind fest eingestellt, `hydrateRoot` ist echt.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <HydrationFehlerDemo />
+</div>
+
+### IDs: useId statt Zufall
+
+Eine ID aus `Math.random()` weicht ab, und als Attribut repariert React sie nicht. `useId` leitet die ID aus der Position im Komponentenbaum ab:
+
+```tsx
+import { useId } from 'react';
+// ---cut---
+function EmailField() {
+  const id = useId();
+  return (
+    <>
+      <label htmlFor={id}>E-Mail</label>
+      <input id={id} type="email" />
+    </>
+  );
+}
+```
+
+Ist der Baum auf beiden Seiten gleich, ist es auch die ID.
+
+## Suspense-Grenzen beim Laden
+
+### Streaming: das HTML kommt in Stücken
+
+Die Bewertungen brauchen auf dem Server lange. Ohne Grenze wartet die ganze Seite auf sie. Mit einer Grenze geht zuerst die **Shell** raus, also alles außerhalb der Grenzen, und dazu die Fallbacks:
+
+```tsx
+import { Suspense } from 'react';
+declare function BuyButton(): React.JSX.Element;
+declare function Reviews(): React.JSX.Element;
+// ---cut---
+function ProductPage() {
+  return (
+    <main>
+      <h1>Keyboard</h1>
+      <BuyButton />
+      <Suspense fallback={<p>Bewertungen laden …</p>}>
+        <Reviews />
+      </Suspense>
+    </main>
+  );
+}
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 172" role="img" aria-labelledby="rhy-stream-title">
+    <title id="rhy-stream-title">Zeitleiste der Antwort mit einer Suspense-Grenze. Stück 1 kommt früh: Shell mit Überschrift, Kaufen-Knopf und dem Fallback „Bewertungen laden“. Stück 2 kommt später: die Bewertungen und ein kleines Skript, das den Fallback ersetzt. Beide Stücke gehören zur selben Antwort.</title>
+    <defs>
+      <marker id="rhy-time-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="8" y="8" width="152" height="120" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="18" y="84" width="132" height="34" rx="6" fill="#ffffff" stroke="#5b4a63" strokeDasharray="5 4" />
+      <rect x="180" y="8" width="152" height="120" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <g fontSize="14" fontWeight="700">
+        <text x="18" y="30">Stück 1: Shell</text>
+        <text x="190" y="30">Stück 2</text>
+      </g>
+      <text x="18" y="52">Überschrift</text>
+      <text x="18" y="70">Kaufen-Knopf</text>
+      <text x="84" y="106" textAnchor="middle">Fallback</text>
+      <text x="190" y="52">Bewertungen</text>
+      <text x="190" y="70">+ kleines Skript,</text>
+      <text x="190" y="88">das den Fallback</text>
+      <text x="190" y="106">ersetzt</text>
+      <text x="8" y="165">Zeit</text>
+    </g>
+    <line x1="42" y1="160" x2="330" y2="160" stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#rhy-time-arrow)" />
+    <g stroke="#5b4a63" strokeWidth="1.5">
+      <line x1="84" y1="128" x2="84" y2="160" />
+      <line x1="256" y1="128" x2="256" y2="160" />
+    </g>
+  </svg>
+  <figcaption>Beide Stücke gehören zu einer Antwort. Vereinfacht, ohne echte Zeiten.</figcaption>
+</figure>
+
+Der Tausch klappt auch, wenn React im Browser noch gar nicht geladen ist. Die Daten müssen dafür mit Suspense geladen werden, etwa mit `use` aus [Suspense und use](/react/suspense-use/). Von einem Abruf im Effect weiß der Server nichts.
+
+### Selektive Hydration: jede Grenze für sich
+
+Seit React 18 hydriert jede Grenze einzeln. Fehlt der Code der Bewertungen noch, bleibt ihr HTML stehen, und der Rest der Seite ist schon bedienbar. Probiere die drei Stände aus.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ZweiGrenzenDemo />
+</div>
+
+Ist der Code überall da, entscheidet der Nutzer über die Reihenfolge. Klickt er in eine Grenze, die noch nicht dran war, hydriert React sie sofort, noch während des Klicks. Der Handler läuft dann ganz normal. Fehlt ihr Code noch, geht der Klick verloren, aber die Grenze bekommt Vorrang.
+
+<Callout type="interview" title="Im Interview: Was ist selektive Hydration?">
+„React hydriert jede Suspense-Grenze für sich. Schwere Teile blockieren die anderen nicht, und der angeklickte Teil kommt zuerst dran.“
+</Callout>
+
+### HTML schon beim Build
+
+Der Server muss nicht bei jeder Anfrage rendern. Entsteht das HTML einmal beim Build, ist es derselbe Ablauf, nur früher: rendern, ausliefern, hydrieren. Alle Regeln von oben gelten genauso, die Uhrzeit im HTML ist dann sogar die vom Build. Wann sich was lohnt, vergleicht [CSR, SSR, SSG und ISR](/performance/csr-ssr-ssg/).
+
+SSR ist außerdem nicht dasselbe wie [Server Components](/react/server-components/): SSR macht aus Komponenten HTML, Server Components laufen nie im Browser und werden dort auch nicht hydriert.
+
+## Typische Fehler
+
+- **`typeof window` beim Rendern abfragen.** Der Server stürzt nicht mehr ab, aber die Ergebnisse unterscheiden sich.
+- **`suppressHydrationWarning` als Lösung benutzen.** Die Meldung ist weg, der falsche Wert bleibt.
+- **Abweichende Attribute übersehen.** Ein falsches `className` bleibt stehen, und im fertigen Build merkst du davon nichts.
+- **Die ganze App erst nach einem Effect zeigen.** Dann steht im HTML nichts Nützliches, und der Vorteil von SSR ist weg.
+- **`use(browser())` ohne `<Suspense>` darüber.** Das Rendern auf dem Server schlägt fehl.
+
+## Wie es weitergeht
+
+- [Server Components](/react/server-components/): Komponenten, die nie im Browser landen
+- [Next.js im Überblick](/react/nextjs/): ein Framework, das Rendern und Hydration übernimmt
+- [Hydration und Streaming](/performance/hydration-streaming/): dieselben Themen aus Sicht der Ladezeit

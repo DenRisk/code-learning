@@ -1,0 +1,923 @@
+---
+title: Server Functions und Sicherheit
+navTitle: Server Functions
+topic: react
+group: server
+summary: 'Wie du mit use server eine Funktion auf dem Server aus dem Browser aufrufst, warum jede solche Funktion ein öffentlicher Endpunkt ist, welche drei Prüfungen hineingehören und was die Sicherheitslücken seit Dezember 2025 bedeuten.'
+level: Fortgeschritten
+tags: [Server Functions, Server Actions, use server, Sicherheit, Autorisierung, zod, Next.js]
+cheatsheet:
+  - 'Eine Server Function ist eine `async`-Funktion mit `''use server''`. Der Browser ruft sie wie eine normale Funktion auf, dabei geht ein Request an den Server.'
+  - '`''use server''` steht am Anfang einer Datei (gilt für alle Exporte) oder am Anfang einer Funktion in einer Server Component.'
+  - 'Interview: Jede Server Function ist ein öffentlicher Endpunkt. Wer die Anfrage schickt und mit welchen Werten, bestimmt der Client.'
+  - 'Interview: In jede Funktion gehören drei Prüfungen: angemeldet, Eingabe gültig, darf dieser Nutzer genau diesen Datensatz ändern?'
+  - 'TypeScript-Typen prüfen zur Laufzeit nichts. Nutzer-ID kommt aus der Anmeldung, der Preis aus der Datenbank.'
+  - 'Gib nur Felder zurück, die die Seite braucht. Die ganze Rückgabe ist im Browser lesbar.'
+  - 'Werte aus `bind` und versteckten Feldern sind im Browser lesbar und kommen vom Client. Prüfe sie wie jede Eingabe.'
+  - 'Server Functions sind für Änderungen gedacht, nicht zum Laden.'
+  - 'Halte `next` und die Pakete `react-server-dom-*` auf dem neuesten Stand. Seit Dezember 2025 gab es mehrere Lücken.'
+notes:
+  - point: 'Eine Server Function ist eine `async`-Funktion auf dem Server, die der Browser aufrufen kann.'
+    explain: 'Markiert wird sie mit `''use server''`. Im Browser liegt nur ein Verweis auf die Funktion, nicht ihr Code. Beim Aufruf schickt React einen Request mit den Argumenten und liefert die Rückgabe als Promise.'
+    code:
+      lang: tsx
+      code: |
+        type Address = { city: string; zip: string };
+        declare const db: { save(a: Address): Promise<void> };
+        // ---cut---
+        // actions.ts
+        'use server';
+
+        export async function saveAddress(
+          data: Address,
+        ) {
+          // hier fehlen noch die Prüfungen
+          await db.save(data);
+          return { ok: true };
+        }
+  - point: '`''use server''` steht am Anfang einer Datei oder am Anfang einer Funktion.'
+    explain: 'Am Anfang der Datei gilt es für alle Exporte, und Client Components können sie importieren. In einer einzelnen Funktion geht es nur in Server-Code, zum Beispiel in einer Server Component. In einer Client Component kannst du keine Server Function schreiben.'
+  - point: 'Argumente und Rückgabe einer Server Function müssen sich serialisieren lassen, also in Text umwandeln.'
+    explain: 'Erlaubt sind zum Beispiel Strings, Zahlen, Arrays, `Map`, `Date`, `FormData` und einfache Objekte. Als Argument nicht erlaubt sind Events, JSX, Instanzen eigener Klassen und normale Funktionen.'
+    code:
+      lang: tsx
+      code: |
+        declare function clearWishlist(): Promise<void>;
+        const buttons = (
+        // ---cut---
+        <>
+          {/* falsch: übergibt das Event */}
+          <button onClick={clearWishlist}>
+            Leeren
+          </button>
+          {/* richtig */}
+          <button onClick={() => clearWishlist()}>
+            Leeren
+          </button>
+        </>
+        // ---cut-after---
+        );
+  - point: 'Server Action heißt eine Server Function, die als Action läuft.'
+    explain: 'Das ist der Fall, wenn du sie an `action` übergibst oder in einer Action aufrufst. Bis September 2024 hießen in der React-Doku alle Server Functions so. Next.js benutzt den alten Namen noch oft.'
+  - point: 'Jede Server Function ist ein öffentlicher Endpunkt, auch wenn kein Knopf sie aufruft.'
+    explain: 'Die Oberfläche ist nur einer der Wege zu ihr. Jeder kann die Anfrage selbst schicken, mit beliebigen Werten. Eine Prüfung auf der Seite oder im Layout schützt die Funktion deshalb nicht.'
+  - point: 'In jede Server Function gehören drei Prüfungen: Anmeldung, Eingabe, Recht am Datensatz.'
+    explain: 'Zuerst: Wer fragt? Dann prüft ein Schema die Werte. Zuletzt vergleichst du, ob der Datensatz diesem Nutzer gehört. Das Schema allein reicht nicht, denn auch die Nummer einer fremden Bestellung ist eine gültige Zahl.'
+    code:
+      lang: tsx
+      code: |
+        type User = { id: number };
+        declare function getUser(): Promise<User | null>;
+        declare const Input: { safeParse(v: unknown): { success: true; data: { orderId: number } } | { success: false } };
+        declare const db: { findOrder(id: number): Promise<{ userId: number } | null> };
+        async function change(input: unknown) {
+        // ---cut---
+        const user = await getUser();
+        if (!user) return { ok: false };
+
+        const result = Input.safeParse(input);
+        if (!result.success) return { ok: false };
+
+        const { orderId } = result.data;
+        const order = await db.findOrder(orderId);
+        if (order?.userId !== user.id)
+          return { ok: false };
+        // ---cut-after---
+        }
+  - point: 'TypeScript-Typen schützen eine Server Function nicht.'
+    explain: 'Der Typ hilft dir, den Aufruf richtig zu schreiben. Zur Laufzeit gibt es ihn nicht mehr. Schickt jemand für `quantity` den Wert `-5` oder einen Text, läuft die Funktion trotzdem los. Erst ein Schema prüft den echten Wert.'
+  - point: 'Nutzer-ID und Preis gehören nicht in die Argumente einer Server Function.'
+    explain: 'Beide könnte der Client frei wählen. Die Nutzer-ID liest du aus der Anmeldung, den Preis aus der Datenbank. Vom Client kommt nur, was er wirklich entscheidet: welches Produkt und wie viele.'
+    code:
+      lang: tsx
+      code: |
+        declare function placeOrder(input: { productId: number; quantity: number; price?: number; userId?: number }): Promise<void>;
+        // ---cut---
+        // schlecht
+        placeOrder({
+          productId: 7, quantity: 2,
+          price: 4999, userId: 1,
+        });
+        // gut
+        placeOrder({ productId: 7, quantity: 2 });
+  - point: 'Gib aus einer Server Function nur die Felder zurück, die die Seite anzeigt.'
+    explain: 'Die ganze Rückgabe geht an den Browser und ist dort lesbar. Ein Rückgabetyp entfernt keine Felder. Bau deshalb ein neues Objekt, statt den Datensatz aus der Datenbank weiterzureichen.'
+    code:
+      lang: tsx
+      code: |
+        const order = { quantity: 2, total: 9998, note: '' };
+        function answer() {
+        // ---cut---
+        // schlecht: return order;
+        return {
+          quantity: order.quantity,
+          total: order.total,
+        };
+        // ---cut-after---
+        }
+  - point: 'Werte aus `bind` und aus versteckten Feldern kommen vom Client.'
+    explain: 'Beide sind im Browser lesbar, und beide kann jemand ändern. Werte, die eine Server Function aus ihrer Umgebung einfängt, verschlüsselt Next.js. Ob der Nutzer die Aktion ausführen darf, prüfst du in allen drei Fällen selbst.'
+    code:
+      lang: tsx
+      code: |
+        declare function cancelOrder(id: number): Promise<void>;
+        const id = 101;
+        // ---cut---
+        // 101 ist im Browser lesbar
+        const cancelThis = cancelOrder.bind(null, id);
+
+        const form = (
+          <form action={cancelThis}>
+            <button>Stornieren</button>
+          </form>
+        );
+  - point: 'Die Lücken in React Server Components betrafen auch Apps ohne eigene Server Function.'
+    explain: 'Die schwerste vom 3. Dezember 2025 (CVE-2025-55182) erlaubte es, ohne Anmeldung Code auf dem Server auszuführen. Reine Client-Apps waren nicht betroffen. Dein eigener Code kann so etwas nicht abfangen, nur ein Update hilft.'
+terms:
+  - { term: 'Server Function', definition: 'Eine `async`-Funktion mit `use server`. Sie läuft auf dem Server und lässt sich aus dem Browser aufrufen.' }
+  - { term: 'Server Action', definition: 'Eine Server Function, die als Action läuft, zum Beispiel über die Prop `action` eines Formulars.' }
+  - { term: 'Serialisieren', definition: 'Einen Wert in Text umwandeln, damit er über das Netz geschickt werden kann.' }
+  - { term: 'Endpunkt', definition: 'Eine Stelle auf dem Server, die Anfragen aus dem Netz annimmt.' }
+  - { term: 'Authentifizierung', definition: 'Die Frage: Wer bist du? Zum Beispiel geprüft über das Cookie der Anmeldung.' }
+  - { term: 'Autorisierung', definition: 'Die Frage: Darfst du genau das? Zum Beispiel diese eine Bestellung ändern.' }
+  - { term: 'CSRF', definition: 'Eine fremde Webseite löst im Browser eines angemeldeten Nutzers eine Anfrage an deine Seite aus.' }
+  - { term: 'CVE', definition: 'Eindeutige Nummer für eine öffentlich gemeldete Sicherheitslücke.' }
+related:
+  - react/server-components
+  - react/actions
+  - react/formulare-praxis
+  - react/ssr-hydration
+  - react/nextjs
+  - typescript/runtime-safety
+interview:
+  - question: 'Was ist eine Server Function, und was passiert beim Aufruf?'
+    level: Junior
+    kind: Definition
+    short: |
+      Eine `async`-Funktion mit `'use server'`, die auf dem Server läuft und die ich im Browser wie eine normale Funktion aufrufe. Im Browser liegt nur ein Verweis. Beim Aufruf schickt React die Argumente als Request zum Server, dort läuft die Funktion, und die Rückgabe kommt als Promise zurück.
+    detail: |
+      Argumente und Rückgabe müssen sich serialisieren lassen. In Next.js ist der Request immer ein POST.
+
+      Ich spare mir den eigenen Endpunkt und den `fetch`. Die Typen gelten auf beiden Seiten, weil es dieselbe Funktion ist.
+    pitfalls:
+      - '`''use server''` für die Markierung einer Server Component zu halten. Server Components brauchen keine Markierung.'
+    followups:
+      - 'Was ist dann eine Server Action? Eine Server Function, die an `action` übergeben oder in einer Action aufgerufen wird.'
+  - question: 'Die Adminseite prüft, ob jemand Admin ist. Muss die Server Function dahinter es auch prüfen?'
+    level: Professional
+    kind: Zusammenhang
+    short: |
+      Ja. Die Funktion ist ein eigener öffentlicher Endpunkt. Man kann sie aufrufen, ohne die Seite je zu öffnen. Die Prüfung auf der Seite entscheidet nur, wer die Oberfläche sieht.
+    detail: |
+      Das gilt auch für Prüfungen im Layout oder im Proxy von Next.js. Die Doku warnt: Zieht eine Funktion auf eine andere Route um, kann der Schutz durch den Proxy unbemerkt wegfallen.
+
+      In größeren Projekten liegen die Prüfungen in einer eigenen Schicht für Datenzugriffe. Dann kann sie keine Funktion vergessen.
+    pitfalls:
+      - 'Einen ausgeblendeten Knopf für einen Schutz zu halten.'
+    followups:
+      - 'Reicht es, die Anmeldung zu prüfen? Nein. Ich muss auch prüfen, ob dieser Nutzer genau diesen Datensatz ändern darf.'
+  - question: 'Was stimmt an dieser Server Function nicht?'
+    level: Professional
+    kind: Codeanalyse
+    code:
+      lang: tsx
+      code: |
+        type Order = { id: number; userId: number; price: number; quantity: number };
+        declare const db: { updateOrder(o: Order): Promise<Order> };
+        // ---cut---
+        'use server';
+
+        export async function updateOrder(order: Order) {
+          return db.updateOrder(order);
+        }
+    short: |
+      Es fehlt jede Prüfung. Niemand schaut, ob der Aufrufer angemeldet ist und ob ihm die Bestellung gehört. Die Werte prüft auch niemand, der Client bestimmt sogar Preis und Besitzer. Und die Rückgabe schickt den ganzen Datensatz in den Browser.
+    detail: |
+      Ich nehme nur `orderId` und `quantity` an und prüfe beide mit einem Schema. Den Nutzer lese ich aus der Anmeldung. Dann lade ich die Bestellung und vergleiche den Besitzer. Zurück geht nur, was die Seite anzeigt.
+    pitfalls:
+      - 'Auf den Typ `Order` zu verweisen. Zur Laufzeit gibt es ihn nicht.'
+    followups:
+      - 'Reicht ein zod-Schema für `Order`? Nein. Es prüft nur die Form. Die Nummer einer fremden Bestellung hat auch die richtige Form.'
+  - question: 'Du übergibst eine ID mit `bind` an eine Server Function. Ist sie dort sicher?'
+    level: Senior
+    kind: Zusammenhang
+    short: |
+      Nein. Der Wert geht zum Browser und kommt von dort zurück. Er ist lesbar und lässt sich ändern. Ich behandle ihn wie jede andere Eingabe und prüfe auf dem Server, ob der Nutzer diesen Datensatz ändern darf.
+    detail: |
+      Bei Werten, die eine Server Function in einer Server Component als Closure einfängt, ist es etwas anders. Next.js verschlüsselt sie, bevor sie zum Browser gehen. Die Doku rät aber, sich darauf nicht allein zu verlassen.
+
+      Verschlüsseln heißt nur, dass der Nutzer den Wert nicht lesen kann. Es sagt nichts darüber, ob er die Aktion ausführen darf.
+    pitfalls:
+      - 'Ein verstecktes Feld für sicherer zu halten. Es steht offen im HTML.'
+  - question: 'Was hast du aus den Sicherheitslücken in React Server Components mitgenommen?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Im Dezember 2025 konnte man ohne Anmeldung Code auf dem Server ausführen. Betroffen waren auch Apps ohne eigene Server Functions, wenn sie Server Components unterstützen. Eigene Prüfungen helfen dagegen nicht, der Fehler lag im Paket. Also zählt, wie schnell ein Team aktualisieren kann.
+    detail: |
+      Die ersten Korrekturen für die folgenden Lücken waren unvollständig. Deshalb merke ich mir keine Versionsnummer, sondern nehme die neueste und verfolge die Meldungen von React und vom Framework.
+
+      Eine der Lücken gab Quelltext von Server Functions preis. Geheimnisse gehören deshalb in Umgebungsvariablen und nicht in den Code.
+    pitfalls:
+      - 'Sich auf den Schutz des Hosters zu verlassen. Das React-Team rät ausdrücklich, trotzdem zu aktualisieren.'
+exercises:
+  - title: 'Welche Prüfung fehlt?'
+    difficulty: Einfach
+    task: |
+      Zwei Server Functions, beide mit einer Lücke. Was kann jemand damit tun, das er nicht dürfte? Nenne je einen Aufruf in Worten.
+    start:
+      lang: tsx
+      code: |
+        import { z } from 'zod';
+        type User = { id: number };
+        declare function getUser(): Promise<User | null>;
+        declare const db: { deleteOrder(id: number): Promise<void>; setName(userId: number, name: string): Promise<void> };
+        const Id = z.number().int().positive();
+        const Name = z.string().min(1).max(50);
+        // ---cut---
+        // A
+        export async function deleteOrder(id: number) {
+          const user = await getUser();
+          if (!user) return;
+          await db.deleteOrder(Id.parse(id));
+        }
+
+        // B
+        export async function rename(userId: number, name: string) {
+          const user = await getUser();
+          if (!user) return;
+          await db.setName(Id.parse(userId), Name.parse(name));
+        }
+    goal: |
+      Zu jeder Funktion ein Satz: Wer kann was tun, und welche Prüfung fehlt?
+    hint: |
+      Anmeldung und Eingabe werden geprüft. Was sagt die Anmeldung über den Datensatz?
+    solution:
+      lang: ts
+      code: |
+        // A  Jeder angemeldete Nutzer kann jede Bestellung löschen.
+        //    Es fehlt: Gehört sie ihm?
+        // B  Jeder angemeldete Nutzer kann jeden umbenennen.
+        //    userId gehört nicht in die Argumente: user.id nehmen.
+    explanation: |
+      **A** lädt die Bestellung vorher und vergleicht `order.userId` mit `user.id`.
+
+      **B** braucht keinen Vergleich. Ohne `userId` in den Argumenten kann niemand einen fremden Nutzer angeben.
+
+      In beiden Fällen ist die Eingabe gültig. Das Schema hilft hier also nicht.
+  - title: 'Eine Bestellung stornieren'
+    difficulty: Mittel
+    task: |
+      Der Knopf „Stornieren“ erscheint nur bei eigenen, offenen Bestellungen. Trotzdem ist diese Funktion unsicher. Ergänze die Prüfungen.
+    start:
+      lang: tsx
+      code: |
+        declare const db: { setStatus(id: number, status: string): Promise<void> };
+        // ---cut---
+        'use server';
+
+        export async function cancelOrder(orderId: number) {
+          await db.setStatus(orderId, 'cancelled');
+        }
+    goal: |
+      Nur der Besitzer kann seine Bestellung stornieren, und nur solange sie offen ist.
+    hint: |
+      Der Knopf ist nur Anzeige. Alles, was er voraussetzt, muss die Funktion noch einmal selbst prüfen.
+    solution:
+      lang: tsx
+      code: |
+        import { z } from 'zod';
+        type User = { id: number };
+        type Order = { userId: number; status: string };
+        declare function getUser(): Promise<User | null>;
+        declare const db: { findOrder(id: number): Promise<Order | null>; setStatus(id: number, status: string): Promise<void> };
+        // ---cut---
+        const OrderId = z.number().int().positive();
+
+        export async function cancelOrder(orderId: number) {
+          const user = await getUser();
+          if (!user) return { error: 'Bitte melde dich an.' };
+
+          const id = OrderId.safeParse(orderId);
+          if (!id.success) return { error: 'Nicht gefunden.' };
+
+          const order = await db.findOrder(id.data);
+          if (order?.userId !== user.id) return { error: 'Nicht gefunden.' };
+          if (order.status !== 'open') return { error: 'Schon in Arbeit.' };
+
+          await db.setStatus(id.data, 'cancelled');
+          return { error: '' };
+        }
+    explanation: |
+      **Drei Prüfungen** wie immer, dazu die Regel aus der Oberfläche: Die Bestellung muss offen sein. Auch solche Regeln gelten nur, wenn der Server sie prüft.
+
+      **Die gleiche Meldung** bei „gibt es nicht“ und „gehört dir nicht“ ist Absicht. So verrät die Funktion nicht, welche Nummern es gibt.
+  - title: 'Eine Bestellung mit Rabatt'
+    difficulty: Anspruchsvoll
+    task: |
+      Ein Kollege zeigt dir diese Funktion im Review. Anmeldung und Schema sind da. Finde drei weitere Probleme.
+    start:
+      lang: tsx
+      code: |
+        import { z } from 'zod';
+        type User = { id: number };
+        declare function getUser(): Promise<User | null>;
+        declare const db: { insertOrder(o: object): Promise<{ id: number; purchasePrice: number }> };
+        // ---cut---
+        const Order = z.object({
+          productId: z.number().int().positive(),
+          quantity: z.number().int().max(10),
+          price: z.number().int().positive(),
+        });
+
+        export async function placeOrder(input: z.infer<typeof Order>) {
+          const user = await getUser();
+          if (!user) return { error: 'Bitte melde dich an.' };
+          try {
+            const data = Order.parse(input);
+            return await db.insertOrder({ ...data, userId: user.id });
+          } catch (e) {
+            return { error: String(e) };
+          }
+        }
+    goal: |
+      Drei Probleme mit Folge und die geänderten Zeilen.
+    hint: |
+      Geh jeden Wert durch: Darf der Client ihn bestimmen? Welche Zahlen lässt das Schema durch? Und was geht an den Browser zurück?
+    solution:
+      lang: tsx
+      code: |
+        import { z } from 'zod';
+        type User = { id: number };
+        declare function getUser(): Promise<User | null>;
+        declare const db: {
+          findProduct(id: number): Promise<{ price: number } | null>;
+          insertOrder(o: object): Promise<{ id: number }>;
+        };
+        // ---cut---
+        const Order = z.object({
+          productId: z.number().int().positive(),
+          quantity: z.number().int().min(1).max(10),
+        });
+
+        export async function placeOrder(input: z.infer<typeof Order>) {
+          const user = await getUser();
+          if (!user) return { error: 'Bitte melde dich an.' };
+
+          const result = Order.safeParse(input);
+          if (!result.success) return { error: 'Menge von 1 bis 10.' };
+
+          const { productId, quantity } = result.data;
+          const product = await db.findProduct(productId);
+          if (!product) return { error: 'Produkt nicht gefunden.' };
+
+          const total = product.price * quantity;
+          const order = await db.insertOrder({ productId, quantity, total, userId: user.id });
+          return { error: '', id: order.id };
+        }
+    explanation: |
+      **1. Der Preis kommt vom Client.** Wer will, kauft die Tastatur für einen Cent. Der Server liest ihn aus der Datenbank.
+
+      **2. `quantity` hat keine Untergrenze.** `0` und `-5` kommen durch das Schema.
+
+      **3. Die Rückgabe verrät zu viel.** Im Erfolgsfall geht der ganze Datensatz samt `purchasePrice` an den Browser, im Fehlerfall der Text eines internen Fehlers.
+quiz:
+  - question: 'Der Knopf „Löschen“ erscheint nur für Admins. Die Server Function `deleteProduct` prüft nichts. Wer kann Produkte löschen?'
+    kind: Codeverständnis
+    options:
+      - 'Nur Admins, weil nur sie den Knopf sehen.'
+      - 'Nur angemeldete Nutzer.'
+      - 'Jeder, der die Anfrage selbst schickt.'
+      - 'Niemand, React blockiert Aufrufe ohne Knopf.'
+    answer: 2
+    explanation: |
+      Der Knopf ist nur Anzeige. Die Funktion bleibt ein öffentlicher Endpunkt, solange sie selbst nichts prüft.
+  - question: 'Jemand schickt für `quantity` den Wert `-5`. Was passiert?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        type User = { id: number };
+        type Order = { userId: number };
+        declare function getUser(): Promise<User | null>;
+        declare const db: { findOrder(id: number): Promise<Order | null>; setQuantity(id: number, n: number): Promise<void> };
+        // ---cut---
+        export async function changeQuantity(
+          orderId: number,
+          quantity: number,
+        ) {
+          const user = await getUser();
+          const order = await db.findOrder(orderId);
+          if (!user || order?.userId !== user.id) return;
+          await db.setQuantity(orderId, quantity);
+        }
+    options:
+      - 'Bei der eigenen Bestellung wird `-5` gespeichert.'
+      - 'TypeScript wirft zur Laufzeit einen Fehler.'
+      - 'React lehnt negative Zahlen ab.'
+      - 'Die Funktion bekommt `undefined`.'
+    answer: 0
+    explanation: |
+      Anmeldung und Besitz stimmen, aber niemand prüft den Wert. `-5` ist für TypeScript sogar eine richtige `number`. Hier fehlt ein Schema mit `min(1)`.
+  - question: 'Welche Werte darfst du einer Server Function als Argument übergeben?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Ein `Date`'
+      - 'Das Klick-Event'
+      - 'Ein `FormData`'
+      - 'Eine Instanz deiner Klasse `Cart`'
+    answer: [0, 2]
+    explanation: |
+      `Date` und `FormData` stehen auf der Liste der Doku. Events und Instanzen eigener Klassen lassen sich nicht serialisieren.
+  - question: 'Welcher dieser Werte ist im Browser **nicht** lesbar, wenn du Next.js benutzt?'
+    kind: Codeverständnis
+    options:
+      - 'Der Wert eines versteckten Feldes'
+      - 'Ein Wert, den du mit `bind` übergibst'
+      - 'Ein Feld der Rückgabe, das die Seite nicht anzeigt'
+      - 'Ein Wert, den eine Server Function in einer Server Component als Closure einfängt'
+    answer: 3
+    explanation: |
+      Eingefangene Werte verschlüsselt Next.js. Alle anderen sind lesbar. Ob der Nutzer die Aktion ausführen darf, prüfst du in jedem Fall selbst.
+  - question: 'Was ist an dieser Datei gefährlich?'
+    kind: Fehlersuche
+    code:
+      lang: tsx
+      code: |
+        type User = { id: number };
+        type Product = { id: number; name: string };
+        declare function getUser(): Promise<User | null>;
+        declare const db: { delete(id: number): Promise<void>; update(p: Product): Promise<void> };
+        declare function checkAdmin(user: User | null): void;
+        // ---cut---
+        // actions.ts
+        'use server';
+
+        export async function removeFromDb(id: number) {
+          await db.delete(id); // Hilfsfunktion
+        }
+
+        export async function deleteProduct(id: number) {
+          checkAdmin(await getUser()); // wirft, wenn kein Admin
+          await removeFromDb(id);
+        }
+    options:
+      - '`checkAdmin` läuft im Browser.'
+      - '`removeFromDb` ist exportiert und damit auch eine Server Function, aber ohne Prüfung.'
+      - 'Eine Server Function darf keine andere aufrufen.'
+      - '`''use server''` muss in jeder Funktion noch einmal stehen.'
+    answer: 1
+    explanation: |
+      Am Anfang der Datei gilt `'use server'` für alle Exporte. Lass `export` weg, oder leg die Hilfsfunktion in eine Datei ohne `'use server'`.
+  - question: 'Deine Next.js-App nutzt Server Components, aber keine eigene Server Function. Betraf dich CVE-2025-55182 vom 3. Dezember 2025?'
+    kind: Codeverständnis
+    options:
+      - 'Nein, ohne eigene Server Function gibt es keinen Endpunkt.'
+      - 'Nur, wenn Nutzer sich anmelden können.'
+      - 'Möglicherweise ja, das React-Team nennt diesen Fall ausdrücklich.'
+      - 'Nur in der Entwicklung.'
+    answer: 2
+    explanation: |
+      Laut Meldung reicht es, dass die App Server Components unterstützt. Nicht betroffen waren Apps, deren React-Code keinen Server benutzt.
+sources:
+  - { title: 'React: Server Functions', url: 'https://react.dev/reference/rsc/server-functions' }
+  - { title: 'React: ''use server''', url: 'https://react.dev/reference/rsc/use-server' }
+  - { title: 'React: form', url: 'https://react.dev/reference/react-dom/components/form' }
+  - { title: 'React: Critical Security Vulnerability in React Server Components (3. Dezember 2025)', url: 'https://react.dev/blog/2025/12/03/critical-security-vulnerability-in-react-server-components' }
+  - { title: 'React: Denial of Service and Source Code Exposure (11. Dezember 2025, ergänzt am 26. Januar 2026)', url: 'https://react.dev/blog/2025/12/11/denial-of-service-and-source-code-exposure-in-react-server-components' }
+  - { title: 'React: Sicherheitsmeldungen auf GitHub', url: 'https://github.com/react/react/security/advisories' }
+  - { title: 'React: Meldung zu CVE-2026-126187 (14. Oktober 2026)', url: 'https://github.com/react/react/security/advisories/GHSA-xqc2-xf4c-x3h3' }
+  - { title: 'Next.js: Data Security', url: 'https://nextjs.org/docs/app/guides/data-security' }
+  - { title: 'Next.js: Server Actions and Mutations', url: 'https://nextjs.org/docs/app/guides/server-actions' }
+  - { title: 'Next.js: Mutating Data', url: 'https://nextjs.org/docs/app/getting-started/mutating-data' }
+  - { title: 'Next.js: Security in Server Components and Actions', url: 'https://nextjs.org/blog/security-nextjs-server-components-actions' }
+  - { title: 'OWASP: Authorization Cheat Sheet', url: 'https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html' }
+  - { title: 'OWASP: Broken Access Control', url: 'https://owasp.org/Top10/2025/A01_2025-Broken_Access_Control/' }
+---
+
+import Callout from '@/components/site/Callout';
+import { AntwortDemo, AufrufDemo, PruefungenDemo } from '@/components/react/demos/react/ServerFunctionsDemos';
+
+## Kurz gesagt
+
+Eine **Server Function** läuft auf dem Server, aber du rufst sie im Browser auf wie jede andere Funktion. Das spart dir den eigenen Endpunkt. Es verdeckt aber, dass jeder diese Funktion von außen aufrufen kann.
+
+```tsx
+type Address = { city: string; zip: string };
+declare const db: { save(a: Address): Promise<void> };
+// ---cut---
+'use server';
+
+export async function saveAddress(data: Address) {
+  // Wer ruft hier auf? Und was steht wirklich in data?
+  await db.save(data);
+}
+```
+
+Nach dieser Lektion kannst du:
+
+- erklären, was beim Aufruf einer Server Function passiert
+- sie in Formularen und Klick-Handlern verwenden
+- jede Server Function mit drei Prüfungen absichern
+- entscheiden, was in Argumente und Rückgabe gehört
+- die Sicherheitslücken seit Dezember 2025 einordnen
+
+## Das Problem: ein Formular, zwei Seiten
+
+Im Shop soll der Nutzer seine Adresse speichern. Ohne Server Functions schreibst du einen Endpunkt auf dem Server und einen `fetch` im Browser:
+
+```tsx
+type Address = { city: string; zip: string };
+declare const db: { save(a: Address): Promise<void> };
+// ---cut---
+// Server
+export async function POST(request: Request) {
+  const data: Address = await request.json();
+  await db.save(data);
+  return Response.json({ ok: true });
+}
+
+// Browser
+async function saveAddress(data: Address) {
+  const response = await fetch('/api/address', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+  const result: { ok: boolean } = await response.json();
+  return result;
+}
+```
+
+Beide Seiten beschreiben dieselben Daten, aber nichts verbindet sie. Nennt jemand `zip` auf dem Server um, meldet TypeScript im Browser-Code keinen Fehler. Und das wiederholt sich für jede Kleinigkeit, die du speicherst.
+
+## Eine Funktion auf dem Server aufrufen
+
+### Was beim Aufruf passiert
+
+Mit `'use server'` am Anfang einer Datei wird jede exportierte Funktion darin zur Server Function. Sie muss `async` sein, denn dazwischen liegt immer das Netz:
+
+```tsx
+type Address = { city: string; zip: string };
+declare const db: { save(a: Address): Promise<void> };
+// ---cut---
+// actions.ts
+'use server';
+
+export async function saveAddress(data: Address) {
+  await db.save(data); // die Prüfungen folgen unten
+  return { ok: true };
+}
+```
+
+Im Browser importierst du sie und rufst sie auf:
+
+```tsx
+type Address = { city: string; zip: string };
+declare function saveAddress(data: Address): Promise<{ ok: boolean }>;
+async function run() {
+// ---cut---
+// import { saveAddress } from './actions';
+const result = await saveAddress({
+  city: 'Berlin',
+  zip: '10115',
+});
+// ---cut-after---
+  return result;
+}
+```
+
+Der Code der Funktion landet nicht im Browser. Dort liegt nur ein **Verweis**. Beim Aufruf schickt React einen Request mit diesem Verweis und den Argumenten, in Next.js immer als POST. Die Typen gelten auf beiden Seiten, denn es ist dieselbe Funktion.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AufrufDemo />
+</div>
+
+### Zwei Orte für 'use server'
+
+Am Anfang einer Datei hast du es gerade gesehen. In einer [Server Component](/react/server-components/) darf die Zeile auch **in der Funktion** stehen:
+
+```tsx
+declare function requestReturn(id: number): Promise<void>;
+// ---cut---
+// Server Component
+function ReturnButton({ orderId }: { orderId: number }) {
+  async function returnAction() {
+    'use server';
+    await requestReturn(orderId); // mit Prüfungen
+  }
+  return (
+    <form action={returnAction}>
+      <button>Zurückschicken</button>
+    </form>
+  );
+}
+```
+
+In einer Client Component kannst du keine Server Function schreiben. Du importierst sie dort aus einer Datei mit `'use server'` oder bekommst sie als Prop. Server Components selbst brauchen diese Zeile nicht. Sie markiert nur Funktionen, die der Browser aufrufen darf.
+
+### Was über das Netz darf
+
+Argumente und Rückgabe werden **serialisiert**, also in Text umgewandelt. Das geht nicht mit jedem Wert:
+
+| Als Argument erlaubt | Nicht erlaubt |
+|---|---|
+| Strings, Zahlen, `bigint`, Booleans, `null`, `undefined` | Events |
+| Arrays, `Map`, `Set`, `Date`, `FormData`, Promises | JSX |
+| einfache Objekte mit solchen Werten | Instanzen eigener Klassen |
+| andere Server Functions | normale Funktionen |
+
+Für die Rückgabe gilt dasselbe wie für Props an eine Client Component. Dort ist auch JSX erlaubt. Die vollständigen Listen stehen in der React-Doku.
+
+### Server Function oder Server Action?
+
+Du wirst beide Namen lesen. **Server Function** ist der Oberbegriff. Eine **Server Action** ist eine Server Function, die du an `action` übergibst oder in einer Action aufrufst. Bis September 2024 hieß in der React-Doku alles „Server Action“, und Next.js schreibt es oft noch so.
+
+## Server Functions verwenden
+
+### Im Formular
+
+Meist übergibst du die Funktion einem Formular. Mit `useActionState` bekommst du Meldung und Ladezustand dazu, wie in [Actions und optimistische Updates](/react/actions/):
+
+```tsx
+import { useActionState } from 'react';
+declare function saveAddress(prev: string, data: FormData): Promise<string>;
+// ---cut---
+'use client';
+
+function AddressForm() {
+  const [message, saveAction, isPending] =
+    useActionState(saveAddress, '');
+  return (
+    <form action={saveAction}>
+      <input name="zip" aria-label="Postleitzahl" />
+      <button disabled={isPending}>Speichern</button>
+      <p role="status">{message}</p>
+    </form>
+  );
+}
+```
+
+Die Server Function bekommt hier zuerst den alten State, dann das `FormData`. Was sie zurückgibt, wird zu `message`.
+
+Weil React die Server Function kennt, kann der Nutzer das Formular schon absenden, bevor die [Hydration](/react/ssr-hydration/) fertig ist. Das klappt nur, wenn du die Server Function selbst übergibst. Steckt sie in einer eigenen Funktion im Browser, muss erst dein JavaScript laden.
+
+### Im Klick-Handler
+
+Außerhalb eines Formulars startest du die Transition selbst:
+
+```tsx
+import { useTransition } from 'react';
+declare function addToWishlist(id: number): Promise<void>;
+// ---cut---
+function WishButton({ id }: { id: number }) {
+  const [isPending, startTransition] = useTransition();
+
+  function handleClick() {
+    startTransition(async () => {
+      await addToWishlist(id);
+    });
+  }
+  return (
+    <button disabled={isPending} onClick={handleClick}>
+      Merken
+    </button>
+  );
+}
+```
+
+So kennst du den Ladezustand, und unerwartete Fehler landen bei der nächsten Error Boundary.
+
+### Nicht zum Laden von Daten
+
+Die React-Doku empfiehlt Server Functions nur für **Änderungen**. Frameworks führen sie meist nacheinander aus und merken sich das Ergebnis nicht. Drei Abfragen würden also aufeinander warten. Zum Laden nimmst du eine Server Component oder eine Bibliothek wie [TanStack Query](/react/tanstack-query/).
+
+## Jede Server Function ist ein öffentlicher Endpunkt
+
+### Zwei Wege zur selben Funktion
+
+Der Aufruf sieht aus, als könnte ihn nur dein eigener Code starten. In Wirklichkeit nimmt der Server eine Anfrage aus dem Netz an, und die kann jeder schicken, ohne deine Seite zu öffnen:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 236" role="img" aria-labelledby="rsf-ways-title">
+    <title id="rsf-ways-title">Zwei Wege zur selben Server Function. Links führt der Weg über die Seite mit ihrer Prüfung und den Knopf zur Funktion. Rechts geht eine selbst geschickte Anfrage an der Seite vorbei direkt zur Funktion. Nur die Prüfung in der Funktion liegt auf beiden Wegen.</title>
+    <defs>
+      <marker id="rsf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="8" y="8" width="156" height="42" rx="8" fill="#ffffff" stroke="#8a7a90" />
+      <rect x="176" y="8" width="156" height="42" rx="8" fill="#fde2d4" stroke="#a8380b" />
+      <rect x="8" y="78" width="156" height="58" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="8" y="166" width="324" height="62" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+    </g>
+    <g fill="none" stroke="#5b4a63" strokeWidth="2">
+      <path d="M86 50 V75" markerEnd="url(#rsf-arrow)" />
+      <path d="M86 136 V163" markerEnd="url(#rsf-arrow)" />
+      <path d="M254 50 V163" markerEnd="url(#rsf-arrow)" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" textAnchor="middle">
+      <g fontSize="14" fontWeight="700">
+        <text x="86" y="34">Nutzer der Seite</text>
+        <text x="254" y="34">Eigene Anfrage</text>
+        <text x="86" y="102">Seite mit Knopf</text>
+        <text x="170" y="192">Server Function</text>
+      </g>
+      <g fontSize="13">
+        <text x="86" y="122">Prüfung nur hier?</text>
+        <text x="170" y="214">Prüfung hier: gilt für beide Wege</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Der rechte Weg führt an der Seite und ihrer Prüfung vorbei.</figcaption>
+</figure>
+
+Eine Prüfung auf der Seite, im Layout oder ein ausgeblendeter Knopf entscheidet nur, wer die **Oberfläche** sieht. Die Funktion muss selbst prüfen.
+
+<Callout type="interview" title="Im Interview: Sind Server Functions sicher?">
+„Nur, wenn ich sie wie einen öffentlichen Endpunkt behandle. In jeder Funktion prüfe ich die Anmeldung, die Eingaben und ob dieser Nutzer genau diesen Datensatz ändern darf. Dass die Seite schon geprüft hat, zählt nicht.“
+</Callout>
+
+### Typen schützen nicht
+
+Im Shop kann man die Menge einer Bestellung ändern. Diese Fassung sieht ordentlich aus:
+
+```tsx
+type Order = { id: number; userId: number; quantity: number; price: number };
+declare const db: { updateOrder(order: Order): Promise<void> };
+// ---cut---
+'use server';
+
+export async function changeQuantity(order: Order) {
+  await db.updateOrder(order);
+}
+```
+
+Der Typ `Order` hilft beim Schreiben des Aufrufs. Zur Laufzeit gibt es ihn nicht mehr. Die Funktion speichert deshalb, was ankommt: eine Menge von `-5`, einen anderen Preis oder die Bestellung eines anderen Kunden.
+
+### Drei Prüfungen
+
+Zuerst legen wir fest, was der Client überhaupt schicken darf. Das sind zwei Zahlen, mit [zod](/react/formulare-praxis/) beschrieben:
+
+```tsx
+import { z } from 'zod';
+// ---cut---
+const Input = z.object({
+  orderId: z.number().int().positive(),
+  quantity: z.number().int().min(1).max(10),
+});
+type Input = z.infer<typeof Input>;
+```
+
+`getUser` steht für deine Anmeldung. Die Funktion liest das Cookie der Anfrage und liefert den Nutzer oder `null`:
+
+```tsx
+import { z } from 'zod';
+const Input = z.object({ orderId: z.number(), quantity: z.number() });
+type Input = z.infer<typeof Input>;
+declare function getUser(): Promise<{ id: number } | null>;
+declare const db: {
+  findOrder(id: number): Promise<{ userId: number } | null>;
+  setQuantity(id: number, quantity: number): Promise<void>;
+};
+// ---cut---
+export async function changeQuantity(input: Input) {
+  // 1. Wer fragt?
+  const user = await getUser();
+  if (!user) return { error: 'Bitte melde dich an.' };
+
+  // 2. Ist die Eingabe gültig?
+  const result = Input.safeParse(input);
+  if (!result.success) return { error: 'Menge von 1 bis 10.' };
+
+  // 3. Darf dieser Nutzer genau das?
+  const { orderId, quantity } = result.data;
+  const order = await db.findOrder(orderId);
+  if (order?.userId !== user.id) return { error: 'Nicht gefunden.' };
+
+  await db.setQuantity(orderId, quantity);
+  return { error: '' };
+}
+```
+
+Die erste Frage heißt **Authentifizierung**, die dritte **Autorisierung**. Die dritte wird leicht vergessen: Angemeldet ist der Nutzer ja, und `orderId` ist eine gültige Zahl. Nur gehört die Bestellung jemand anderem. „Nicht gefunden“ steht dort mit Absicht. So verrät die Antwort nicht, dass es diese Bestellung gibt.
+
+Schalte die drei Prüfungen einzeln ein und schau, welche Aufrufe durchkommen:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <PruefungenDemo />
+</div>
+
+### Was der Client nicht bestimmen darf
+
+Manche Werte gehören gar nicht erst in die Argumente:
+
+```tsx
+declare function placeOrder(input: { productId: number; quantity: number; price?: number; userId?: number }): Promise<void>;
+// ---cut---
+// Schlecht: Preis und Nutzer lassen sich frei wählen
+placeOrder({ productId: 7, quantity: 2, price: 4999, userId: 1 });
+
+// Gut: Der Client schickt nur, was er entscheidet
+placeOrder({ productId: 7, quantity: 2 });
+```
+
+Die **Nutzer-ID** liest der Server aus der Anmeldung, den **Preis** aus der Datenbank. Beim Speichern der Adresse fällt damit sogar die dritte Prüfung weg: Die Funktion ändert immer die Adresse von `user.id`.
+
+### Nur zurückgeben, was die Seite braucht
+
+Auch die Antwort ist öffentlich. Gibst du den ganzen Datensatz zurück, kann ihn der Nutzer in den DevTools lesen:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AntwortDemo />
+</div>
+
+Ein Rückgabetyp hilft nicht, er entfernt keine Felder. Bau ein neues Objekt.
+
+Bei **Fehlern** gibt es zwei Fälle. Wirft deine Funktion, kommt in Produktion nur eine Kennung im Browser an, nicht der Text der Meldung. Was du dagegen selbst zurückgibst, wird unverändert geschickt. Gib also nie `error.message` aus einem `catch` weiter. Dort können Tabellennamen oder Pfade stehen. Schreib den echten Fehler ins Protokoll des Servers und zeig dem Nutzer einen eigenen Satz.
+
+### bind, versteckte Felder und Closures
+
+Oft braucht ein Formular noch eine ID, die kein sichtbares Feld ist. Dafür gibt es `bind`. Der Wert kommt dann als erstes Argument an:
+
+```tsx
+declare function cancelOrder(id: number): Promise<void>;
+// ---cut---
+function CancelForm({ id }: { id: number }) {
+  const cancelThis = cancelOrder.bind(null, id);
+  return (
+    <form action={cancelThis}>
+      <button>Stornieren</button>
+    </form>
+  );
+}
+```
+
+Das wirkt, als stünde die ID fest. Sie wandert aber zum Browser und von dort zurück:
+
+| Weg | Im Browser lesbar? |
+|---|---|
+| `<input type="hidden">` | ja, steht im HTML |
+| `bind` | ja, wird nicht verschlüsselt |
+| Closure: `orderId` in `returnAction` oben | in Next.js verschlüsselt |
+
+Nimm für die ersten beiden nur Werte, die der Nutzer sehen darf. Auch auf die Verschlüsselung allein sollst du dich laut Next.js-Doku nicht verlassen. Und in **allen drei Fällen** prüfst du in der Funktion, ob der Nutzer das darf.
+
+### Was Next.js dir abnimmt
+
+- **Schutz vor CSRF.** Eine fremde Webseite könnte im Browser deines angemeldeten Nutzers eine Anfrage auslösen. Next.js erlaubt nur POST und vergleicht den Header `Origin` mit dem Host. Passen sie nicht zusammen, wird die Anfrage abgelehnt.
+- **Schwer zu erratende Kennungen.** Jede Funktion bekommt eine verschlüsselte ID. Unbenutzte Server Functions entfernt der Build.
+- **Begrenzte Größe.** Eine Anfrage darf im Standard höchstens 1 MB groß sein.
+
+Keiner dieser Punkte ersetzt deine drei Prüfungen. Wer eine Anfrage selbst schickt, braucht keine fremde Webseite.
+
+## Die Sicherheitslücken seit Dezember 2025
+
+Bisher ging es um Fehler in deinem Code. Im Dezember 2025 lag der Fehler in React selbst: in den Paketen, die Anfragen an Server Functions lesen.
+
+| Bekannt seit | Was möglich war | Behoben ab (19.2) |
+|---|---|---|
+| 3. Dez. 2025 | **Code auf dem Server ausführen**, ohne Anmeldung (CVE-2025-55182) | 19.2.1 |
+| 11. Dez. 2025 | den Server lahmlegen (CVE-2025-55184, CVE-2025-67779) | 19.2.4 |
+| 11. Dez. 2025 | Quelltext von Server Functions lesen (CVE-2025-55183) | 19.2.4 |
+| 26. Jan. 2026 | den Server lahmlegen (CVE-2026-23864) | 19.2.4 |
+
+Die erste Lücke bekam mit 10,0 den höchsten Schweregrad. Die Korrekturen vom 11. Dezember (bis 19.2.3) waren **unvollständig**, deshalb nennt das React-Team für alle drei späteren Zeilen 19.2.4.
+
+Dabei blieb es nicht. 2026 folgten weitere Meldungen. Am 14. Oktober 2026 kam noch einmal eine kritische: wieder Codeausführung ohne Anmeldung, laut React-Team nur in sehr seltenen Fällen (CVE-2026-126187, behoben in 19.2.9 und 19.3.1). Eine Versionsnummer aus einem Artikel ist also schnell veraltet, auch diese hier.
+
+**Wen betraf das?** Apps mit Server Components, auch ohne eine einzige eigene Server Function. Reine Client-Apps waren nicht betroffen. Der Fehler steckte in `react-server-dom-webpack`, `react-server-dom-parcel` und `react-server-dom-turbopack` und damit in Frameworks wie Next.js.
+
+**Was du daraus machst:**
+
+1. Prüfe, was installiert ist, und nimm die neueste Version deiner Linie:
+
+```bash
+npm ls next react-server-dom-webpack
+npm audit
+```
+
+2. Bei Next.js zählt die Version von `next`. Es bringt die React-Pakete selbst mit, `npm ls` zeigt sie dort nicht einzeln an.
+3. Schreib keine Geheimnisse in den Quelltext. Über die dritte Lücke waren nur fest eingetragene Werte lesbar, `process.env.SECRET` nicht.
+4. Verlass dich nicht auf den Schutz des Hosters. Das React-Team rät, trotzdem zu aktualisieren.
+
+<Callout type="interview" title="Im Interview: Was lernst du aus den Lücken?">
+„Gegen Fehler im Framework helfen meine Prüfungen nicht, da hilft nur ein schnelles Update. Die ersten Korrekturen waren unvollständig, also nehme ich die neueste Version und verfolge die Meldungen.“
+</Callout>
+
+## Typische Fehler
+
+- **Hilfsfunktionen aus der Datei mit `'use server'` exportieren.** Jeder Export wird zur Server Function, auch `removeFromDb` ohne Prüfung. Lass `export` weg oder nimm eine eigene Datei.
+- **`onClick={clearWishlist}` schreiben.** React übergibt dann das Klick-Event als Argument, und das lässt sich nicht serialisieren. TypeScript warnt nicht, wenn die Funktion keine Parameter hat. Richtig ist `onClick={() => clearWishlist()}`.
+- **Nur mit zod prüfen.** Das Schema prüft die Form, nicht das Recht. Die Nummer einer fremden Bestellung besteht jedes Schema.
+
+## Für Fortgeschrittene
+
+- **Prüfungen an einem Ort:** Die Next.js-Doku empfiehlt für neue Projekte einen **Data Access Layer**. Das sind Funktionen, die Rechte prüfen und nur nötige Felder liefern. Server Functions rufen nur noch sie auf. `import 'server-only'` verhindert, dass so eine Datei im Browser landet.
+- **Teure Vorgänge begrenzen:** Verschickt eine Funktion E-Mails, begrenze, wie oft ein Nutzer sie aufrufen darf (Rate Limiting).
+
+## Wie es weitergeht
+
+- [Server Components](/react/server-components/): was auf dem Server bleibt und was über die Grenze darf
+- [Next.js im Überblick](/react/nextjs/): wie die Seite nach einer Änderung neue Daten zeigt
+- [Runtime Safety](/typescript/runtime-safety/): Daten von außen mit einem Schema prüfen

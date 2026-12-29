@@ -1,0 +1,986 @@
+---
+title: memo, useMemo und useCallback
+navTitle: memo & useMemo
+topic: react
+group: performance
+summary: 'Warum Tippen in ein Suchfeld eine ganze Liste mitrendert, wie du das oft ohne Zusatzwerkzeug löst, wie memo Props vergleicht, warum neue Objekte und Funktionen den Vergleich aushebeln und wann sich useMemo und useCallback lohnen.'
+level: Fortgeschritten
+tags: [memo, useMemo, useCallback, Referenzgleichheit, Memoization, Performance]
+cheatsheet:
+  - 'Rendert die Elternkomponente, rendern die Kinder in ihrem JSX mit. Ein Render ist noch keine Änderung am DOM und meist kein Problem.'
+  - 'Interview: Zuerst den Aufbau ändern: State nach unten schieben oder teure Teile als `children` durchreichen. Erst danach `memo`.'
+  - 'Interview: `memo` vergleicht jede Prop mit `Object.is`. Ein neues Objekt, Array, JSX-Element oder eine neue Funktion genügt, und die Komponente rendert.'
+  - '`memo` vergleicht nur Props. Eigener State und ein gelesener Context lösen weiterhin Renders aus.'
+  - '`useMemo` merkt sich das Ergebnis einer Funktion, `useCallback` die Funktion selbst.'
+  - 'Interview: `useCallback` allein spart keinen Render. Es wirkt erst, wenn der Empfänger vergleicht, etwa mit `memo` oder als Abhängigkeit.'
+  - 'Fehlt eine Abhängigkeit, arbeitet die gemerkte Funktion mit alten Werten. Eine Updater-Funktion spart oft die Abhängigkeit.'
+  - 'Alle drei sind nur Optimierungen. Der Code muss auch ohne sie richtig funktionieren.'
+notes:
+  - point: 'Rendert eine Komponente, rendern die Kinder in ihrem JSX mit, auch wenn sich für sie nichts geändert hat.'
+    explain: 'Jedes getippte Zeichen ändert den State in `Shop`. `ProductList` ist ein Kind und rendert mit, obwohl `products` gleich bleibt. Der DOM der Liste ändert sich dabei nicht. Stören tut das erst, wenn das Rendern der Liste spürbar dauert.'
+    code:
+      lang: tsx
+      code: |
+        import { useState } from 'react';
+        type Product = { id: number; name: string };
+        type Props = { products: Product[] };
+        declare function ProductList(props: Props): React.ReactNode;
+        declare function Input(props: { value: string; onText: (text: string) => void }): React.ReactNode;
+        // ---cut---
+        function Shop({ products }: Props) {
+          const [query, setQuery] = useState('');
+          return (
+            <>
+              <Input value={query} onText={setQuery} />
+              <ProductList products={products} />
+            </>
+          );
+        }
+  - point: 'State nach unten schieben: Liegt der State nur in der Komponente, die ihn braucht, rendert der Rest nicht mit.'
+    explain: '`SearchField` hält den Suchtext selbst. Beim Tippen rendert nur `SearchField`. `Shop` läuft nicht, also auch `ProductList` nicht. Dafür brauchst du kein `memo`.'
+    code:
+      lang: tsx
+      code: |
+        declare function SearchField(): React.ReactNode;
+        declare function ProductList(): React.ReactNode;
+        // ---cut---
+        // useState('') steht in SearchField
+        function Shop() {
+          return (
+            <>
+              <SearchField />
+              <ProductList />
+            </>
+          );
+        }
+  - point: 'Teure Teile als `children` durchreichen: Ändert sich der State in der Hülle, überspringt React ihren Inhalt.'
+    explain: 'Das Element `<ProductList />` erzeugt `Shop`. Ändert sich nur der State in `SearchArea`, läuft `Shop` nicht, und in `children` steckt dasselbe Element wie vorher. Rendert `Shop` selbst, rendert auch die Liste.'
+    code:
+      lang: tsx
+      code: |
+        import type { ReactNode } from 'react';
+        declare function SearchArea(props: { children: ReactNode }): ReactNode;
+        declare function ProductList(): ReactNode;
+        // ---cut---
+        // useState('') steht in SearchArea
+        function Shop() {
+          return (
+            <SearchArea>
+              <ProductList />
+            </SearchArea>
+          );
+        }
+  - point: '`memo` überspringt eine Komponente, wenn die Elternkomponente rendert und alle Props gleich geblieben sind.'
+    explain: 'React vergleicht jede Prop mit ihrem vorigen Wert, und zwar mit `Object.is`. Das nennt man flach, weil es nicht in Objekte hineinsieht. `memo` ist eine Optimierung und keine Garantie: React darf trotzdem rendern.'
+    code:
+      lang: tsx
+      code: |
+        import { memo } from 'react';
+        // ---cut---
+        type Props = { name: string; price: number };
+
+        const Row = memo(function Row(p: Props) {
+          return <li>{p.name}: {p.price} ct</li>;
+        });
+  - point: 'Ein Objekt, Array, JSX-Element oder eine Funktion, die beim Rendern entstehen, machen `memo` wirkungslos.'
+    explain: 'Der Inhalt ist gleich, aber es ist jedes Mal ein neuer Wert, und `Object.is` vergleicht die Referenz. Eine einzige solche Prop reicht. Texte und Zahlen vergleicht `Object.is` nach dem Wert.'
+    code:
+      lang: tsx
+      code: |
+        import { memo } from 'react';
+        type Offer = { price: number };
+        const OfferCard = memo(function OfferCard(p: { offer: Offer }) {
+          return <p>{p.offer.price}</p>;
+        });
+        // ---cut---
+        // OfferCard steckt in memo
+        function Shop() {
+          // bei jedem Render ein neues Objekt
+          return <OfferCard offer={{ price: 4999 }} />;
+        }
+        Object.is({ a: 1 }, { a: 1 }); // false
+        Object.is(4999, 4999); // true
+  - point: '`memo` verhindert keinen Render durch eigenen State oder durch einen Context, den die Komponente liest.'
+    explain: '`memo` beantwortet nur eine Frage: Muss ich mitrendern, wenn die Elternkomponente rendert? Ein Klick ändert hier den eigenen State, also rendert `Row`. Genauso ist es, wenn sich der Wert eines gelesenen Context ändert.'
+    code:
+      lang: tsx
+      code: |
+        import { memo, useState } from 'react';
+        // ---cut---
+        const Row = memo(function Row() {
+          const [liked, setLiked] = useState(false);
+          return (
+            <button onClick={() => setLiked(!liked)}>
+              {liked ? 'Gemerkt' : 'Merken'}
+            </button>
+          );
+        });
+  - point: '`useMemo` merkt sich ein Ergebnis und gibt es zurück, solange die Abhängigkeiten gleich bleiben.'
+    explain: 'Das hat zwei Zwecke: eine teure Berechnung nicht zu wiederholen und einem Kind mit `memo` dasselbe Array zu geben. Ohne `useMemo` erzeugt `filter` bei jedem Render ein neues Array. Der erste Render wird dadurch nicht schneller.'
+    code:
+      lang: tsx
+      code: |
+        import { useMemo } from 'react';
+        type Product = { id: number; inStock: boolean };
+        function Shop({ products }: { products: Product[] }) {
+        // ---cut---
+        const available = useMemo(
+          () => products.filter((p) => p.inStock),
+          [products]
+        );
+        // ---cut-after---
+          return <p>{available.length}</p>;
+        }
+  - point: '`useCallback(fn, deps)` merkt sich die Funktion selbst. Es ist dasselbe wie `useMemo(() => fn, deps)`.'
+    explain: 'React ruft deine Funktion dabei nicht auf. Die Funktion im Code entsteht trotzdem bei jedem Render neu. Sind die Abhängigkeiten gleich, gibt React dir aber die alte zurück.'
+    code:
+      lang: tsx
+      code: |
+        import { useCallback, useMemo, useState } from 'react';
+        function Shop() {
+          const [, setId] = useState(0);
+        // ---cut---
+        const handleBuy = useCallback(
+          (id: number) => setId(id),
+          []
+        );
+        // dasselbe:
+        const handleBuy2 = useMemo(
+          () => (id: number) => setId(id),
+          []
+        );
+        // ---cut-after---
+          return <button onClick={() => { handleBuy(1); handleBuy2(1); }}>x</button>;
+        }
+  - point: '`useCallback` allein spart keinen Render. Der Empfänger muss die Funktion auch vergleichen.'
+    explain: 'Steckt `BuyButton` nicht in `memo`, rendert es mit `Shop` mit, egal ob die Funktion gleich bleibt. Sinnvoll ist `useCallback` für Kinder mit `memo` oder wenn die Funktion eine Abhängigkeit ist, zum Beispiel in einem Effect.'
+    code:
+      lang: tsx
+      code: |
+        import { memo, useCallback } from 'react';
+        // ---cut---
+        type Props = { onBuy: () => void };
+        // ohne memo wäre useCallback nutzlos
+        const BuyButton = memo(({ onBuy }: Props) => (
+          <button onClick={onBuy}>Kaufen</button>
+        ));
+        function Shop() {
+          const buy = useCallback(() => alert('ok'), []);
+          return <BuyButton onBuy={buy} />;
+        }
+  - point: 'Fehlt eine Abhängigkeit, sieht die gemerkte Funktion alte Werte. Eine Updater-Funktion macht sie überflüssig.'
+    explain: 'Mit `setCart([...cart, id])` und leerer Liste bliebe `cart` für immer das Array aus dem ersten Render, und frühere Käufe gingen verloren. Der Updater bekommt den aktuellen Stand von React. So ist die Funktion richtig und bleibt trotzdem gleich.'
+    code:
+      lang: tsx
+      code: |
+        import { useCallback, useState } from 'react';
+        function Shop() {
+          const [cart, setCart] = useState<number[]>([]);
+        // ---cut---
+        const handleBuy = useCallback((id: number) => {
+          setCart((prev) => [...prev, id]);
+        }, []);
+        // ---cut-after---
+          return <button onClick={() => handleBuy(1)}>{cart.length}</button>;
+        }
+  - point: '`memo`, `useMemo` und `useCallback` sind nur Optimierungen. Ohne sie muss der Code genauso richtig sein.'
+    explain: 'React darf gemerkte Werte verwerfen. Laut Doku passiert das zum Beispiel in der Entwicklung, wenn du die Datei änderst, oder wenn die Komponente beim ersten Einhängen durch Suspense anhält. Muss ein Wert sicher erhalten bleiben, gehört er in State oder eine Ref.'
+terms:
+  - { term: 'Memoization', definition: 'Ein Ergebnis aufbewahren und wiederverwenden, solange die Eingaben gleich bleiben.' }
+  - { term: 'Referenzgleichheit', definition: 'Zwei Objekte gelten nur dann als gleich, wenn es dasselbe Objekt im Speicher ist. Gleicher Inhalt reicht nicht.' }
+  - { term: 'Flacher Vergleich', definition: 'Vergleicht jede Prop für sich mit `Object.is` und sieht nicht in verschachtelte Objekte hinein.' }
+  - { term: 'memo', definition: 'Funktion, die eine Komponente umschließt. React überspringt sie in der Regel, wenn die Elternkomponente rendert und alle Props gleich sind.' }
+  - { term: 'useMemo', definition: 'Hook, der das Ergebnis einer Berechnung zwischen den Renders aufbewahrt, bis sich eine Abhängigkeit ändert.' }
+  - { term: 'useCallback', definition: 'Hook, der eine Funktion zwischen den Renders aufbewahrt, bis sich eine Abhängigkeit ändert.' }
+related:
+  - react/render-commit
+  - react/react-compiler
+  - react/messen-verbessern
+  - react/concurrent-rendering
+  - react/context
+  - react/effect-abhaengigkeiten
+  - javascript/equality-vergleiche
+interview:
+  - question: 'Was macht memo, und wann rendert die Komponente trotzdem?'
+    level: Junior
+    kind: Zusammenhang
+    short: |
+      `memo` umschließt eine Komponente. Rendert ihre Elternkomponente, vergleicht React jede Prop mit `Object.is`. Sind alle gleich, überspringt React die Komponente. Sie rendert trotzdem, wenn eine Prop neu ist, wenn sich ihr eigener State ändert oder ein Context, den sie liest.
+    detail: |
+      Ohne `memo` rendern Kinder standardmäßig mit, auch bei gleichen Props. Der Vergleich ist flach: Bei Objekten, Arrays und Funktionen zählt die Referenz.
+
+      Die Doku nennt `memo` eine Optimierung und keine Garantie. React darf die Komponente auch bei gleichen Props rendern. Sie muss also ohne `memo` richtig funktionieren.
+    pitfalls:
+      - 'Zu sagen, ohne `memo` rendere eine Komponente nur bei geänderten Props. Ohne `memo` spielen gleiche Props keine Rolle.'
+    followups:
+      - 'Was ist das Gegenstück bei Klassen? `PureComponent`. Es vergleicht zusätzlich den State.'
+  - question: 'Worin unterscheiden sich useMemo und useCallback?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      `useMemo` ruft meine Funktion beim Rendern auf und merkt sich ihr Ergebnis. `useCallback` ruft sie nicht auf, sondern merkt sich die Funktion selbst. `useCallback(fn, deps)` ist dasselbe wie `useMemo(() => fn, deps)`. Beide geben den alten Wert zurück, solange die Abhängigkeiten gleich sind.
+    detail: |
+      `useMemo` nehme ich für teure Berechnungen und für Objekte oder Arrays, deren Referenz gleich bleiben soll. `useCallback` nehme ich für Funktionen, die an ein Kind mit `memo` gehen oder Abhängigkeit eines anderen Hooks sind.
+    pitfalls:
+      - 'Zu behaupten, `useCallback` verhindere, dass die Funktion neu entsteht. Sie entsteht bei jedem Render, React gibt nur die alte zurück.'
+      - 'Zu glauben, `useCallback` mache die Funktion schneller. Ihr Inhalt läuft genauso wie vorher.'
+    followups:
+      - 'Bringt `useCallback` etwas, wenn das Kind nicht in `memo` steckt? Für die Renders nicht. Das Kind rendert sowieso mit.'
+  - question: 'ProductCard steckt in memo und rendert trotzdem bei jedem getippten Zeichen. Warum, und was änderst du?'
+    level: Professional
+    kind: Debugging
+    code:
+      lang: tsx
+      code: |
+        import { memo, useState, type ReactNode } from 'react';
+        type CardProps = { style: { width: number }; children: ReactNode };
+        const ProductCard = memo(function ProductCard({ style, children }: CardProps) {
+          return <div style={style}>{children}</div>;
+        });
+        // ---cut---
+        function Shop() {
+          const [query, setQuery] = useState('');
+          return (
+            <>
+              <input
+                aria-label="Suche"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <ProductCard style={{ width: 200 }}>
+                <p>Keyboard</p>
+              </ProductCard>
+            </>
+          );
+        }
+    short: |
+      Zwei Props sind bei jedem Render neu: das Objekt in `style` und das Element `<p>` in `children`. Ein neuer Wert genügt, damit `memo` nicht greift. Am besten ziehe ich das Suchfeld samt State in eine eigene Komponente. Dann rendert `Shop` beim Tippen gar nicht, und `memo` ist überflüssig.
+    detail: |
+      Bleibt der State in `Shop`, muss ich beide Props stabil machen. Beide hängen von nichts ab, also können sie als Konstanten außerhalb der Komponente stehen. Nur eine der beiden zu reparieren ändert nichts.
+    pitfalls:
+      - 'Nur `style` zu nennen. JSX ist auch ein Objekt und entsteht bei jedem Render neu.'
+    followups:
+      - 'Und wenn in `children` nur ein einzelner Text steht? Er wird nach dem Wert verglichen und stört nicht.'
+  - question: 'Eine Seite ruckelt beim Tippen in ein Feld. Wie gehst du vor?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Ich messe zuerst mit dem Profiler, welche Komponente dabei lange rendert. Dann ändere ich den Aufbau: Der State des Felds wandert in eine eigene Komponente, oder teure Teile kommen als `children` herein. Reicht das nicht, setze ich `memo` um den teuren Teil und halte seine Props stabil. Danach messe ich noch einmal.
+    detail: |
+      Rechnet eine Komponente selbst lange, hilft `useMemo` um die Berechnung, `memo` um ihre Kinder dagegen nicht. Bei sehr langen Listen ist oft die Menge das Problem, dann zeige ich nur den sichtbaren Teil an.
+
+      Nutzt das Projekt den React Compiler, übernimmt er das Merken weitgehend. Messen und State richtig ablegen bleibt meine Aufgabe.
+    pitfalls:
+      - 'Sofort überall `memo` und `useCallback` einzubauen. Der Code wird schwerer zu lesen, und eine einzige neue Prop macht alles wirkungslos.'
+      - 'Nur in der Entwicklung zu messen. Aussagekräftig ist der Produktions-Build, am besten auf einem langsameren Gerät.'
+    followups:
+      - 'Und wenn die Liste wirklich vom Suchtext abhängt? Dann muss sie rendern. Mit `useDeferredValue` kann das Eingabefeld trotzdem zuerst reagieren.'
+  - question: 'Fangfrage: Darf dein Code davon abhängen, dass useMemo nur einmal rechnet?'
+    level: Senior
+    kind: Zusammenhang
+    short: |
+      Nein. `useMemo` ist eine Optimierung und keine Zusage. React darf den gemerkten Wert verwerfen und neu rechnen. Erzeuge ich darin etwa eine Kunden-ID mit `crypto.randomUUID()`, kann sie sich irgendwann ändern. So etwas gehört in den State, zum Beispiel mit `useState(() => crypto.randomUUID())`.
+    detail: |
+      Die Doku nennt konkrete Fälle: In der Entwicklung verwirft React den Wert, wenn ich die Datei bearbeite. In Entwicklung und Produktion verwirft es ihn, wenn die Komponente beim ersten Einhängen durch Suspense anhält. Weitere Fälle können dazukommen.
+
+      Im StrictMode ruft React die Berechnung in der Entwicklung außerdem zweimal auf. Sie muss deshalb rein sein.
+    pitfalls:
+      - 'Mit `useMemo` und leerer Liste etwas „einmal beim Start“ ausführen zu wollen.'
+    followups:
+      - 'Und in einem Effect, der von einem Wert aus `useMemo` abhängt? Er kann einmal öfter laufen. Mit einem richtigen Cleanup schadet das nicht.'
+exercises:
+  - title: 'Wer wird übersprungen?'
+    difficulty: Einfach
+    task: |
+      `Badge` steckt in `memo` und gibt beim Rendern seine `id` aus. Der Nutzer klickt einmal auf „Menü“. Welche Buchstaben stehen danach neu in der Konsole (ohne StrictMode)?
+    start:
+      lang: tsx
+      code: |
+        import { memo, useState, type ReactNode } from 'react';
+        type BadgeProps = { id: string; value?: unknown; children?: ReactNode };
+        const Badge = memo(function Badge({ id, children }: BadgeProps) {
+          console.log(id);
+          return <span>{children}</span>;
+        });
+        // ---cut---
+        function Shop() {
+          const [open, setOpen] = useState(false);
+          const price = 4999;
+          const tags = ['new'];
+          return (
+            <>
+              <button onClick={() => setOpen(!open)}>Menü</button>
+              <Badge id="A" value={price} />
+              <Badge id="B" value={tags} />
+              <Badge id="C" value={setOpen} />
+              <Badge id="D">Neu</Badge>
+              <Badge id="E"><b>Neu</b></Badge>
+            </>
+          );
+        }
+    goal: |
+      Eine Liste der Buchstaben und je ein kurzer Grund.
+    hint: |
+      Frag bei jeder Prop: Entsteht der Wert beim Rendern neu, und vergleicht `Object.is` ihn nach Inhalt oder nach Referenz?
+    solution:
+      lang: text
+      code: |
+        B
+        E
+    explanation: |
+      **A:** `price` ist eine Zahl. 4999 und 4999 sind für `Object.is` gleich, also übersprungen.
+
+      **B:** `tags` ist bei jedem Render ein neues Array. `Badge` rendert.
+
+      **C:** React gibt bei jedem Render dieselbe Funktion `setOpen` zurück, also übersprungen.
+
+      **D:** `children` ist ein Text und wird nach dem Wert verglichen, also übersprungen.
+
+      **E:** `<b>Neu</b>` ist ein Element, also ein Objekt, und entsteht neu. `Badge` rendert.
+  - title: 'memo ohne Wirkung'
+    difficulty: Mittel
+    task: |
+      `ProductList` steckt in `memo`. Trotzdem rendert die Liste beim Tippen und bei jedem Kauf. Finde beide Ursachen und behebe sie. Der State soll in `Shop` bleiben.
+    start:
+      lang: tsx
+      code: |
+        import { memo, useState } from 'react';
+        type Product = { id: number; name: string; inStock: boolean };
+        type ListProps = { products: Product[]; onBuy: (id: number) => void };
+        const ProductList = memo(function ProductList({ products }: ListProps) {
+          return <p>{products.length}</p>;
+        });
+        // ---cut---
+        function Shop({ products }: { products: Product[] }) {
+          const [query, setQuery] = useState('');
+          const [cart, setCart] = useState<number[]>([]);
+          const available = products.filter((p) => p.inStock);
+          return (
+            <>
+              <input
+                aria-label="Suche"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <p>{cart.length} Artikel im Warenkorb</p>
+              <ProductList
+                products={available}
+                onBuy={(id) => setCart([...cart, id])}
+              />
+            </>
+          );
+        }
+    goal: |
+      Weder Tippen noch Kaufen rendert `ProductList`, und der Warenkorb zählt weiter richtig.
+    hint: |
+      Welche Props entstehen bei jedem Render neu? Bei der Funktion: Wie kommst du ohne `cart` als Abhängigkeit aus?
+    solution:
+      lang: tsx
+      code: |
+        import { memo, useCallback, useMemo, useState } from 'react';
+        type Product = { id: number; name: string; inStock: boolean };
+        type ListProps = { products: Product[]; onBuy: (id: number) => void };
+        const ProductList = memo(function ProductList({ products }: ListProps) {
+          return <p>{products.length}</p>;
+        });
+        // ---cut---
+        function Shop({ products }: { products: Product[] }) {
+          const [query, setQuery] = useState('');
+          const [cart, setCart] = useState<number[]>([]);
+
+          const available = useMemo(
+            () => products.filter((p) => p.inStock),
+            [products]
+          );
+          const handleBuy = useCallback((id: number) => {
+            setCart((prev) => [...prev, id]);
+          }, []);
+
+          return (
+            <>
+              <input
+                aria-label="Suche"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <p>{cart.length} Artikel im Warenkorb</p>
+              <ProductList products={available} onBuy={handleBuy} />
+            </>
+          );
+        }
+    explanation: |
+      **1. Das Array.** `filter` gibt immer ein neues Array zurück. `useMemo` hält es fest, bis sich `products` ändert.
+
+      **2. Die Funktion.** Die Pfeilfunktion im JSX entsteht bei jedem Render neu. `useCallback` hält sie fest.
+
+      Nur eine der beiden Änderungen bringt nichts, denn eine neue Prop genügt.
+
+      Mit `setCart([...cart, id])` und `[cart]` als Abhängigkeit wäre das Tippen gelöst, aber jeder Kauf ergäbe eine neue Funktion. Der Updater braucht `cart` nicht.
+  - title: 'Nur zwei Zeilen rendern'
+    difficulty: Anspruchsvoll
+    task: |
+      In einer Liste ist immer eine Zeile ausgewählt. Bei jeder Auswahl rendern alle Zeilen, obwohl sich nur zwei ändern: die alte und die neue. `Row` steckt schon in `memo`. Welche Props bekommt `Row` stattdessen?
+    start:
+      lang: tsx
+      code: |
+        import { memo, useState } from 'react';
+        type Product = { id: number; name: string };
+        // ---cut---
+        type RowProps = {
+          product: Product;
+          selectedId: number;
+          onSelect: () => void;
+        };
+        const Row = memo(function Row(props: RowProps) {
+          const { product, selectedId, onSelect } = props;
+          const mark = product.id === selectedId ? '✓ ' : '';
+          return <button onClick={onSelect}>{mark}{product.name}</button>;
+        });
+
+        function List({ products }: { products: Product[] }) {
+          const [selectedId, setSelectedId] = useState(1);
+          return products.map((p) => (
+            <Row key={p.id} product={p} selectedId={selectedId}
+              onSelect={() => setSelectedId(p.id)} />
+          ));
+        }
+    goal: |
+      Wechselt die Auswahl von Zeile 1 zu Zeile 3, rendern nur diese beiden.
+    hint: |
+      `selectedId` ändert sich für alle Zeilen. Was muss eine einzelne Zeile wirklich wissen? Und wer kennt die `id` beim Klick?
+    solution:
+      lang: tsx
+      code: |
+        import { memo, useState } from 'react';
+        type Product = { id: number; name: string };
+        // ---cut---
+        type RowProps = {
+          product: Product;
+          isSelected: boolean;
+          onSelect: (id: number) => void;
+        };
+        const Row = memo(function Row(props: RowProps) {
+          const { product, isSelected, onSelect } = props;
+          return (
+            <button onClick={() => onSelect(product.id)}>
+              {isSelected ? '✓ ' : ''}{product.name}
+            </button>
+          );
+        });
+
+        function List({ products }: { products: Product[] }) {
+          const [selectedId, setSelectedId] = useState(1);
+          return products.map((p) => (
+            <Row key={p.id} product={p}
+              isSelected={p.id === selectedId}
+              onSelect={setSelectedId} />
+          ));
+        }
+    explanation: |
+      **`isSelected` statt `selectedId`.** Der Wahrheitswert ändert sich nur bei der alten und der neuen Zeile. Alle anderen bekommen weiter `false`.
+
+      **Eine Funktion für alle.** Statt pro Zeile eine neue Pfeilfunktion zu bauen, gibt `List` den Setter weiter. Er bleibt immer gleich. Die Zeile setzt ihre `id` selbst ein.
+
+      `useCallback` pro Zeile geht hier nicht, denn Hooks dürfen nicht in einer Schleife stehen.
+quiz:
+  - question: '`ProductList` steckt **nicht** in `memo`. Der Nutzer tippt zwei Zeichen, ohne StrictMode. Wie oft rendert `ProductList` dabei zusätzlich?'
+    kind: Vorhersage
+    code:
+      lang: tsx
+      code: |
+        import { useCallback, useState } from 'react';
+        declare function ProductList(props: { onBuy: () => void }): React.ReactNode;
+        // ---cut---
+        function Shop() {
+          const [query, setQuery] = useState('');
+          const handleBuy = useCallback(() => alert('Gekauft'), []);
+          return (
+            <>
+              <input
+                aria-label="Suche"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <ProductList onBuy={handleBuy} />
+            </>
+          );
+        }
+    options:
+      - 'Gar nicht, die Funktion bleibt gleich.'
+      - 'Einmal'
+      - 'Zweimal'
+      - 'Viermal'
+    answer: 2
+    explanation: |
+      `handleBuy` bleibt zwar dieselbe Funktion, aber niemand vergleicht sie. Ohne `memo` rendert ein Kind mit, sobald die Elternkomponente rendert. Zwei Zeichen ergeben zwei Renders.
+  - question: 'Der Nutzer kauft erst Artikel 1, dann Artikel 2. Was steht danach in `cart`?'
+    kind: Fehlersuche
+    code:
+      lang: tsx
+      code: |
+        import { useCallback, useState } from 'react';
+        declare function ProductList(props: { onBuy: (id: number) => void }): React.ReactNode;
+        // ---cut---
+        function Shop() {
+          const [cart, setCart] = useState<number[]>([]);
+          const handleBuy = useCallback((id: number) => {
+            setCart([...cart, id]);
+          }, []);
+          return <ProductList onBuy={handleBuy} />;
+        }
+    options:
+      - '`[1, 2]`'
+      - '`[2]`'
+      - '`[1]`'
+      - '`[]`'
+    answer: 1
+    explanation: |
+      Die Funktion stammt aus dem ersten Render, dort ist `cart` leer. Der zweite Kauf rechnet also `[...[], 2]`. Richtig ist `setCart((prev) => [...prev, id])`.
+  - question: 'Eine Komponente steckt in `memo`, und ihre Props bleiben gleich. Was lässt sie trotzdem rendern?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Ihr eigener State ändert sich.'
+      - 'Der Wert eines Context ändert sich, den sie liest.'
+      - 'Die Elternkomponente rendert.'
+      - 'Der State einer Nachbarkomponente ändert sich.'
+    answer: [0, 1]
+    explanation: |
+      `memo` vergleicht nur die Props, wenn die Elternkomponente rendert. Bei gleichen Props wird die Komponente dann übersprungen. Eigener State und Context wirken direkt. Der State einer Nachbarkomponente betrifft sie gar nicht.
+  - question: 'Wann filtert dieser Code die Produkte neu?'
+    kind: Codeverständnis
+    code:
+      lang: tsx
+      code: |
+        import { useMemo } from 'react';
+        type Product = { id: number; price: number };
+        // ---cut---
+        function Shop({ products }: { products: Product[] }) {
+          const range = { min: 1000, max: 5000 };
+          const visible = useMemo(
+            () => products.filter(
+              (p) => p.price >= range.min && p.price <= range.max
+            ),
+            [products, range]
+          );
+          return <p>{visible.length} Produkte</p>;
+        }
+    options:
+      - 'Nur, wenn sich `products` ändert'
+      - 'Nur beim ersten Render'
+      - 'Bei jedem Render'
+      - 'Wenn sich `min` oder `max` ändert'
+    answer: 2
+    explanation: |
+      `range` ist bei jedem Render ein neues Objekt. Damit ist immer eine Abhängigkeit anders, und `useMemo` bringt nichts. Hier gehört `range` als Konstante über die Komponente.
+  - question: '`useCallback` verhindert, dass bei jedem Render eine neue Funktion entsteht.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Die Funktion im Code entsteht jedes Mal. Sind die Abhängigkeiten gleich, wirft React sie weg und gibt dir die alte zurück. Der Gewinn ist die gleiche Referenz.
+  - question: '`Page` zeigt eine langsame Tabelle und einen Hilfetext zum Aufklappen. Der State `open` liegt in `Page`, nur Knopf und Hilfetext brauchen ihn. Das Aufklappen ruckelt messbar. Was änderst du zuerst?'
+    options:
+      - 'Knopf und Hilfetext samt `open` in eine eigene Komponente ziehen'
+      - '`useCallback` um den Handler des Knopfs legen'
+      - '`open` mit `useMemo` merken'
+      - 'Der Tabelle eine eigene Vergleichsfunktion geben'
+    answer: 0
+    explanation: |
+      Liegt `open` in der kleinen Komponente, rendert `Page` beim Klick nicht mehr, und die Tabelle auch nicht. `useCallback` und `useMemo` ändern hier nichts daran, dass `Page` rendert.
+sources:
+  - { title: 'React: memo', url: 'https://react.dev/reference/react/memo' }
+  - { title: 'React: useMemo', url: 'https://react.dev/reference/react/useMemo' }
+  - { title: 'React: useCallback', url: 'https://react.dev/reference/react/useCallback' }
+  - { title: 'React: Render and Commit', url: 'https://react.dev/learn/render-and-commit' }
+  - { title: 'React: React Compiler (Einführung)', url: 'https://react.dev/learn/react-compiler/introduction' }
+---
+import Callout from '@/components/site/Callout';
+import Deeper from '@/components/site/Deeper';
+import { MemoPropDemo, StateOrtDemo, TeureBerechnungDemo } from '@/components/react/demos/react/MemoDemos';
+
+## Kurz gesagt
+
+Rendert eine Komponente, rendern ihre Kinder mit, auch wenn sich für sie nichts geändert hat. Meist ist das egal. Ist ein Kind langsam, kannst du es mit `memo` überspringen lassen:
+
+```tsx
+import { memo } from 'react';
+type Product = { id: number; name: string };
+// ---cut---
+type ListProps = { products: Product[] };
+
+const ProductList = memo(function ProductList({ products }: ListProps) {
+  return (
+    <ul>
+      {products.map((p) => <li key={p.id}>{p.name}</li>)}
+    </ul>
+  );
+});
+```
+
+React vergleicht dann die Props und überspringt die Liste, wenn alle gleich sind. `useMemo` und `useCallback` sorgen dafür, dass Objekte und Funktionen in den Props gleich **bleiben**.
+
+Nach dieser Lektion kannst du
+
+- unnötige Renders oft ohne `memo` vermeiden,
+- erklären, wie `memo` vergleicht und woran es scheitert,
+- `useMemo` und `useCallback` richtig einsetzen,
+- entscheiden, wann sich das alles lohnt.
+
+## Das Problem: Tippen rendert die Liste mit
+
+Ein Shop hat ein Suchfeld und eine große Produktliste. Gesucht wird erst beim Absenden. Beim Tippen ändert sich an der Liste also nichts:
+
+```tsx
+import { useState } from 'react';
+type Product = { id: number; name: string };
+declare function ProductList(props: { products: Product[] }): React.ReactNode;
+// ---cut---
+function Shop({ products }: { products: Product[] }) {
+  const [query, setQuery] = useState('');
+  return (
+    <>
+      <input
+        aria-label="Suche"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+      />
+      <ProductList products={products} />
+    </>
+  );
+}
+```
+
+Tippst du „abc“, rendert `Shop` dreimal, und `ProductList` rendert jedes Mal mit. React fragt dabei nicht, ob sich ihre Props geändert haben.
+
+Ein Render ist noch keine Änderung am DOM. React ruft die Funktion auf, vergleicht und lässt die Liste stehen, siehe [Render und Commit](/react/render-commit/). Bei 20 Produkten merkst du davon nichts. Dauert das Rendern der Liste aber spürbar lange, hängt das Eingabefeld bei jedem Zeichen.
+
+## Erst den Aufbau ändern
+
+Oft liegt der State nur an der falschen Stelle. Dann brauchst du kein `memo`.
+
+### State nach unten schieben
+
+Den Suchtext braucht nur das Feld. Also bekommt es eine eigene Komponente, und der State zieht mit um:
+
+```tsx
+import { useState } from 'react';
+type Product = { id: number; name: string };
+declare function ProductList(props: { products: Product[] }): React.ReactNode;
+// ---cut---
+function SearchField() {
+  const [query, setQuery] = useState('');
+  return (
+    <input
+      aria-label="Suche"
+      value={query}
+      onChange={(e) => setQuery(e.target.value)}
+    />
+  );
+}
+
+function Shop({ products }: { products: Product[] }) {
+  return (
+    <><SearchField /><ProductList products={products} /></>
+  );
+}
+```
+
+Beim Tippen rendert jetzt nur `SearchField`. `Shop` läuft nicht, also auch die Liste nicht.
+
+### Teure Teile als children
+
+Manchmal umschließt der State die Liste. Hier soll der ganze Bereich anders aussehen, sobald jemand sucht. Dann reichst du die Liste als `children` durch:
+
+```tsx
+import { useState, type ReactNode } from 'react';
+declare function ProductList(): ReactNode;
+// ---cut---
+function SearchArea({ children }: { children: ReactNode }) {
+  const [query, setQuery] = useState('');
+  return (
+    <section className={query ? 'searching' : ''}>
+      {/* hier steht das Eingabefeld von oben */}
+      {children}
+    </section>
+  );
+}
+
+function Shop() {
+  return <SearchArea><ProductList /></SearchArea>;
+}
+```
+
+Das Element `<ProductList />` erzeugt `Shop`, und `Shop` läuft beim Tippen nicht. In `children` steckt deshalb **dasselbe Element** wie vorher. React erkennt das und überspringt die Liste.
+
+Tippe in allen drei Varianten ein paar Zeichen und achte auf den Zähler der Liste.
+
+<div className="not-prose demo-island" data-pagefind-ignore><StateOrtDemo /></div>
+
+## memo: gleiche Props, kein Render
+
+Manchmal braucht `Shop` den Suchtext selbst, zum Beispiel an mehreren Stellen der Seite. Dann bleibt der State oben, und du umschließt die Liste mit `memo` wie im ersten Beispiel. Rendert `Shop`, läuft das so ab:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 318" role="img" aria-labelledby="rmm-flow-title">
+    <title id="rmm-flow-title">Entscheidung von oben nach unten: Shop rendert. Frage 1: Steckt ProductList in memo? Bei Nein rendert ProductList. Bei Ja folgt Frage 2: Sind alle Props gleich, geprüft mit Object.is? Bei Nein rendert ProductList. Bei Ja wird ProductList übersprungen.</title>
+    <defs>
+      <marker id="rmm-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="8" y="6" width="190" height="42" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="8" y="86" width="190" height="56" rx="8" fill="#ffffff" stroke="#5b4a63" />
+      <rect x="8" y="180" width="190" height="56" rx="8" fill="#ffffff" stroke="#5b4a63" />
+      <rect x="8" y="272" width="190" height="42" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="252" y="86" width="80" height="150" rx="8" fill="#fde2d4" stroke="#a8380b" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#rmm-arrow)">
+      <line x1="103" y1="48" x2="103" y2="84" />
+      <line x1="103" y1="142" x2="103" y2="178" />
+      <line x1="103" y1="236" x2="103" y2="270" />
+      <line x1="198" y1="114" x2="250" y2="114" />
+      <line x1="198" y1="208" x2="250" y2="208" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="14">
+      <text x="20" y="32" fontWeight="700">Shop rendert</text>
+      <text x="20" y="110">Steckt ProductList</text>
+      <text x="20" y="129">in memo?</text>
+      <text x="20" y="204">Alle Props gleich?</text>
+      <text x="20" y="223">(Object.is)</text>
+      <text x="20" y="298" fontWeight="700">Liste übersprungen</text>
+      <g fontWeight="700">
+        <text x="292" y="157" textAnchor="middle">Liste</text>
+        <text x="292" y="176" textAnchor="middle">rendert</text>
+      </g>
+      <g fontSize="13" fontWeight="700">
+        <text x="112" y="165">ja</text>
+        <text x="112" y="258">ja</text>
+        <text x="210" y="106">nein</text>
+        <text x="210" y="200">nein</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Eine einzige geänderte Prop genügt für den Weg „nein“.</figcaption>
+</figure>
+
+Der Vergleich ist **flach**: React prüft jede Prop für sich mit [`Object.is`](/javascript/equality-vergleiche/) und sieht nicht in Objekte hinein. Im Beispiel reicht `Shop` immer dasselbe Array `products` weiter. Beim Tippen wird die Liste also übersprungen.
+
+### Woran memo scheitert
+
+`Shop` soll nur lieferbare Produkte zeigen und Käufe entgegennehmen. Das ist der typische Fehler:
+
+```tsx
+import { memo, useState } from 'react';
+type Product = { id: number; name: string; inStock: boolean };
+type ListProps = { products: Product[]; onBuy: (id: number) => void };
+const ProductList = memo(function ProductList({ products }: ListProps) {
+  return <p>{products.length}</p>;
+});
+function Shop({ products }: { products: Product[] }) {
+  const [cart, setCart] = useState<number[]>([]);
+// ---cut---
+// im Rumpf von Shop, ProductList steckt in memo
+const available = products.filter((p) => p.inStock);
+
+return (
+  <ProductList
+    products={available}
+    onBuy={(id) => setCart([...cart, id])}
+  />
+);
+// ---cut-after---
+}
+```
+
+Bei jedem Render erzeugt `filter` ein neues Array, und die Pfeilfunktion ist eine neue Funktion. Für `Object.is` sind das andere Werte, auch wenn der Inhalt gleich ist. `memo` vergleicht umsonst, und die Liste rendert jedes Mal.
+
+| Prop | Beim nächsten Render |
+|---|---|
+| Text, Zahl, `true`/`false` | gleich, wenn der Wert gleich ist |
+| `{…}`, `[…]`, Ergebnis von `filter` oder `map` | neu |
+| `() => …` oder `function` in der Komponente | neu |
+| JSX als `children`, etwa `<p>Neu</p>` | neu |
+| State, Setter, `dispatch` | gleich, solange du den State nicht änderst |
+
+Probiere es aus. Das Menü hat mit der Karte nichts zu tun:
+
+<div className="not-prose demo-island" data-pagefind-ignore><MemoPropDemo /></div>
+
+Oft kommst du ohne weiteren Hook aus:
+
+- **Kleinere Props übergeben:** `price={product.price}` statt eines neuen Objekts.
+- **Konstanten herausziehen:** Hängt ein Objekt von nichts ab, schreib es über die Komponente. Es entsteht dann nur einmal.
+
+Für den Rest gibt es `useMemo` und `useCallback`.
+
+### Was memo nicht verhindert
+
+`memo` beantwortet nur die Frage, ob ein Kind **mit der Elternkomponente** mitrendert. Ändert sich der eigene State der Liste, rendert sie. Dasselbe gilt für einen [Context](/react/context/#alle-leser-unter-dem-provider), den sie liest.
+
+In älterem Code übernimmt [`PureComponent`](/react/klassenkomponenten/#renders-überspringen) diese Aufgabe für Klassen. Es vergleicht zusätzlich den State.
+
+<Callout type="interview" title="Im Interview: Warum wirkt memo manchmal nicht?">
+„`memo` vergleicht jede Prop mit `Object.is`. Übergibt die Elternkomponente ein Objekt, ein Array, JSX oder eine Funktion, die beim Rendern entsteht, ist die Referenz jedes Mal neu. Eine solche Prop reicht, und die Komponente rendert trotzdem.“
+</Callout>
+
+## useMemo: ein Ergebnis merken
+
+### Dieselbe Referenz behalten
+
+`useMemo` bewahrt ein Ergebnis zwischen den Renders auf. Der Fachbegriff dafür ist **Memoization**:
+
+```tsx
+import { useMemo } from 'react';
+type Product = { id: number; inStock: boolean };
+function Shop({ products }: { products: Product[] }) {
+// ---cut---
+const available = useMemo(
+  () => products.filter((p) => p.inStock),
+  [products]
+);
+// ---cut-after---
+  return <p>{available.length}</p>;
+}
+```
+
+Beim ersten Render ruft React die Funktion auf und merkt sich das Array. Danach vergleicht es die **Abhängigkeiten** in der Liste, wieder mit `Object.is`. Ist `products` gleich, bekommst du dasselbe Array zurück. Ist es neu, wird neu gefiltert.
+
+In die Liste gehört alles aus Props, State und Komponente, was die Funktion liest. Es gelten dieselben Regeln wie bei [Effects](/react/effect-abhaengigkeiten/).
+
+### Eine teure Berechnung sparen
+
+Der zweite Zweck braucht kein `memo`: Eine langsame Berechnung soll nicht bei jedem Render laufen. Die Demo filtert künstlich langsam. Das Theme hat damit nichts zu tun.
+
+<div className="not-prose demo-island" data-pagefind-ignore><TeureBerechnungDemo /></div>
+
+Ändert sich der Filter, muss auch `useMemo` rechnen. Der erste Render wird ebenfalls nicht schneller.
+
+Was ist teuer? Laut Doku selten etwas, solange du nicht Tausende Objekte erzeugst oder durchläufst. Miss mit `console.time` und `console.timeEnd` um die Berechnung. Ab etwa 1 ms kann sich das Merken lohnen.
+
+## useCallback: eine Funktion merken
+
+`useCallback` macht dasselbe für Funktionen. Es ruft sie nicht auf, sondern gibt dir die gemerkte Funktion zurück:
+
+```tsx
+import { memo, useCallback, useState } from 'react';
+type Product = { id: number; name: string };
+type ListProps = { products: Product[]; onBuy: (id: number) => void };
+const ProductList = memo(function ProductList({ products }: ListProps) {
+  return <p>{products.length}</p>;
+});
+// ---cut---
+function Shop({ products }: { products: Product[] }) {
+  const [cart, setCart] = useState<number[]>([]);
+
+  const handleBuy = useCallback((id: number) => {
+    setCart((prev) => [...prev, id]);
+  }, []);
+
+  return (
+    <>
+      <p>{cart.length} Artikel im Warenkorb</p>
+      <ProductList products={products} onBuy={handleBuy} />
+    </>
+  );
+}
+```
+
+Bei einem Kauf rendert `Shop`. `products` und `handleBuy` sind gleich geblieben, also überspringt React die Liste.
+
+`useCallback(fn, deps)` ist eine kürzere Schreibweise für `useMemo(() => fn, deps)`. Die Pfeilfunktion im Code entsteht weiterhin bei jedem Render. React wirft sie aber weg und gibt dir die alte zurück.
+
+### Allein spart es keinen Render
+
+Nimm im Beispiel `memo` von `ProductList` weg. Jetzt rendert die Liste bei jedem Kauf mit, obwohl `handleBuy` gleich bleibt. Niemand vergleicht die Funktion mehr. `useCallback` lohnt sich nur, wenn der Empfänger darauf achtet: ein Kind mit `memo` oder ein Hook, bei dem die Funktion in den Abhängigkeiten steht.
+
+### Typischer Fehler: eine Abhängigkeit fehlt
+
+Damit die Funktion gleich bleibt, lässt jemand `cart` in der Liste weg:
+
+```tsx
+import { useCallback, useState } from 'react';
+function Shop() {
+  const [cart, setCart] = useState<number[]>([]);
+// ---cut---
+const handleBuy = useCallback((id: number) => {
+  setCart([...cart, id]); // falsch: cart fehlt unten
+}, []);
+// ---cut-after---
+  return <button onClick={() => handleBuy(1)}>{cart.length}</button>;
+}
+```
+
+Kaufst du Artikel 1 und dann Artikel 2, steht im Warenkorb nur `[2]`. Die gemerkte Funktion stammt aus dem ersten Render, und dort ist `cart` leer. Das ist eine **Stale Closure**, also eine Funktion mit veralteten Werten.
+
+Mit `[cart]` stimmt das Ergebnis, aber jeder Kauf erzeugt eine neue Funktion, und die Liste rendert wieder. Besser ist die Updater-Funktion von oben: `setCart((prev) => [...prev, id])`. Sie bekommt den aktuellen Stand von React und braucht `cart` nicht. Das Lint-Plugin `eslint-plugin-react-hooks` meldet fehlende Abhängigkeiten.
+
+<Callout type="interview" title="Im Interview: useMemo oder useCallback?">
+„`useMemo` merkt sich das Ergebnis einer Funktion, `useCallback` die Funktion selbst. Beide sparen für sich genommen keinen Render der Kinder. Sie halten Props stabil, damit `memo` greifen kann. `useMemo` spart außerdem teure Berechnungen.“
+</Callout>
+
+## Wann lohnt es sich?
+
+### Was es kostet
+
+React muss Werte aufbewahren und bei jedem Render vergleichen. Laut Doku schadet das kaum. Der eigentliche Preis ist die Lesbarkeit: mehr Code, mehr Abhängigkeiten, mehr Stellen für Fehler. Und eine einzige neue Prop macht die Mühe zunichte.
+
+### Nur eine Optimierung
+
+Dein Code muss auch **ohne** `memo`, `useMemo` und `useCallback` richtig laufen. React darf Gemerktes verwerfen. Die Doku nennt heute zwei Fälle: in der Entwicklung, wenn du die Datei der Komponente bearbeitest, und wenn die Komponente beim ersten Einhängen durch [Suspense](/react/suspense-use/) anhält. Weitere können dazukommen. Was sicher erhalten bleiben muss, gehört in State oder eine Ref.
+
+### Weitere sinnvolle Fälle
+
+- **Context:** Ein Objekt als `value` ist sonst bei jedem Render neu und rendert alle Leser, siehe [Context](/react/context/#falle-ein-neues-objekt-bei-jedem-render).
+- **Abhängigkeiten von Effects:** Ein neues Objekt startet den Effect jedes Mal neu. Meist geht es aber ohne `useMemo`, siehe [Effect-Abhängigkeiten](/react/effect-abhaengigkeiten/#objekte-und-funktionen-in-der-liste).
+
+### In sechs Schritten entscheiden
+
+1. **Hakt es spürbar?** Wenn nicht, lass es. Sonst [miss zuerst](/react/messen-verbessern/), im Produktions-Build.
+2. **Rechnet eine Komponente selbst lange?** `useMemo` um die Berechnung.
+3. **Rendert ein teures Kind unnötig mit?** State nach unten schieben oder das Kind als `children` durchreichen.
+4. **Geht das nicht?** `memo` um das teure Kind.
+5. **Rendert es immer noch?** Such die Prop, die jedes Mal neu ist. Vereinfache sie, zieh sie heraus oder halte sie mit `useMemo` oder `useCallback` fest.
+6. **Miss noch einmal.** Bringt es nichts, bau es wieder aus.
+
+### Und der React Compiler?
+
+Der [React Compiler](/react/react-compiler/) fügt das Merken beim Build selbst ein. Für neuen Code empfiehlt ihn die Doku, `useMemo` und `useCallback` bleiben für gezielte Kontrolle. Verstehen solltest du sie trotzdem: Viele Projekte laufen ohne Compiler, und State an der richtigen Stelle nimmt er dir nicht ab.
+
+## Typische Fehler
+
+- **Nur eine von mehreren Props reparieren.** Ist `products` stabil, `onBuy` aber neu, rendert die Liste weiter.
+- **Die gemerkte Funktion wieder einpacken.** `onBuy={() => handleBuy(id)}` ist eine neue Funktion, auch wenn `handleBuy` gleich bleibt. Übergib `handleBuy` direkt und lass das Kind die `id` einsetzen.
+- **Neue Objekte als Abhängigkeit.** `useMemo(…, [options])` rechnet bei jedem Render, wenn `options` in der Komponente entsteht. Erzeuge das Objekt in der Funktion selbst.
+- **Mit `memo` einen Fehler verdecken.** Geht durch einen zusätzlichen Render etwas kaputt, ist die Komponente nicht [rein](/react/reine-komponenten-strictmode/).
+
+## Für Fortgeschrittene
+
+<Deeper title="Eine eigene Vergleichsfunktion">
+
+`memo` nimmt als zweites Argument eine Funktion. Gibt sie `true` zurück, überspringt React die Komponente. Das braucht man selten, und es geht leicht schief:
+
+```tsx
+import { memo } from 'react';
+type Product = { id: number; name: string };
+type ListProps = { products: Product[]; onBuy: (id: number) => void };
+declare function ListView(props: ListProps): React.ReactNode;
+// ---cut---
+const ProductList = memo(
+  ListView,
+  // falsch: onBuy fehlt im Vergleich
+  (prev, next) => prev.products === next.products
+);
+```
+
+Die Liste behält jetzt die Funktion `onBuy` aus einem alten Render und damit alte Werte. Die Doku verlangt deshalb, **jede** Prop zu vergleichen, auch Funktionen. Von tiefen Vergleichen rät sie ab, denn sie können langsamer sein als der Render.
+
+</Deeper>
+
+## Wie es weitergeht
+
+- [React Compiler](/react/react-compiler/): wie das Merken automatisch passiert
+- [Concurrent Rendering](/react/concurrent-rendering/): wenn die Liste wirklich vom Suchtext abhängt und trotzdem nichts haken soll
+- [Messen und verbessern](/react/messen-verbessern/): langsame Komponenten finden
