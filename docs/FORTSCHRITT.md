@@ -381,8 +381,8 @@ Infrastruktur: Twoslash prüft jetzt auch `tsx` mit der automatischen JSX-Umwand
 - Alle sechs vollständig gegengelesen, auch alle 57 Fragen. Vier Testfragen und drei Demos gekürzt, damit sie am Handy unter 640 px bleiben. Geprüft: 141 Codeblöcke ohne Fehler (2 weitere ohne Prüfung), Schema, tsc, Build, axe, 820 Sprungmarken.
 - Durchgang über den ganzen Kurs: 97 Seiten bei 375 px ohne Konsolenfehler und ohne seitliches Scrollen, 140 Demos im Startzustand höchstens 621 px.
 - Vitest, Testing Library, user-event und MSW (Version 3) sind nicht installiert: Code nach offizieller Doku, nicht ausgeführt. Next.js-Verhalten nach der Doku 16.5, nicht an einem laufenden Server geprüft.
-- Offen, außerhalb des Kurses: `css/scoping-ansaetze` und `css/css-architektur-begruenden` nennen für CSS-in-JS nur Client Components. styled-components läuft laut eigener Doku seit 6.3 auch in Server Components.
-- Offen: Next.js 16.5.0 → 16.5.3 (Sicherheitsmeldungen vom 15.12.2026, der statische Export ist praktisch nicht betroffen).
+- Danach korrigiert (29.12.2026): `css/scoping-ansaetze` und `css/css-architektur-begruenden` nannten für CSS-in-JS nur Client Components. styled-components läuft laut eigener Doku seit 6.3 auch in Server Components, dort ohne `ThemeProvider`.
+- Next.js und `@next/mdx` von 16.5.0 auf 16.5.3 aktualisiert (29.12.2026, nur Fehler- und Sicherheitskorrekturen).
 - **Nächster Schritt:** Es fehlen noch die Themen Web-Sicherheit und Testing.
 
 ## Thema Performance
