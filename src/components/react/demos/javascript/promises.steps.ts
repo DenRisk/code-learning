@@ -33,7 +33,7 @@ const pending = (mark?: 'new') => ({
 });
 
 export const promiseStates: StepScript = {
-  title: 'Ein Promise wird erfüllt',
+  title: 'Promise-Ablauf',
   task: 'Achte auf state und result des Promise.',
   code: statesCode,
   note: 'Modell: state und result sind die internen Felder [[PromiseState]] und [[PromiseResult]]. Der Weg des Timer-Callbacks über die Task Queue ist weggelassen.',
