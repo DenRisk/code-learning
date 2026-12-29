@@ -195,6 +195,7 @@ Auftrag des Nutzers: auch hier passt jede Demo auf einen Handy-Bildschirm. Vorhe
 - **Rahmen enger:** `Playground` hat am Handy (bis 480 px) weniger Abstand (`src/styles/playground.css`), ebenso `CodeStepper` (`src/styles/code-stepper.css`). Das gilt für alle Themen. Am Desktop bleibt alles gleich.
 - **Texte kürzer:** kürzere Hinweiszeilen, Aufgaben und Ergebnisse, weniger Protokollzeilen. Umgebaut wurde keine Demo.
 - **Korrigiert:** Clean-Code-Demo „Wie tief liegt der Ausgang?“ machte die Seite breiter als den Bildschirm, die Legende im track-Labor (Control Flow) lief über den Rand.
+- **Build:** Gleichnamige Beispieldateien mit anderer Endung (`cart.ts`, `cart.d.ts`) aus zwei Lektionen konnten den Build je nach Reihenfolge abbrechen. `createIsolatedTwoslasher` in `src/lib/twoslash-config.ts` trennt sie.
 - **Nicht geprüft:** Safari und echte Handys.
 
 ### Arbeitsweise mit Subagents

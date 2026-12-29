@@ -4,6 +4,7 @@
 // Ohne Imports aus dem Projekt, damit Node die Datei direkt laden kann.
 import { rendererRich, transformerTwoslash } from '@shikijs/twoslash';
 import type { ShikiTransformer } from 'shiki';
+import { createTwoslasher } from 'twoslash';
 import ts from 'typescript';
 
 /** Strict wie im Kurs vorausgesetzt. Abweichungen schreibt eine Lektion als `// @strictNullChecks: false` in den Code. */
@@ -47,6 +48,27 @@ export const transformerStripTwoslash = (onlyWithoutMeta: boolean): ShikiTransfo
 });
 
 /**
+ * Twoslash behält Dateien früherer Blöcke als leere Dateien im virtuellen Dateisystem. Eine leere `cart.ts`
+ * aus einer Lektion verdeckt so die `cart.d.ts` einer anderen (TS2307), je nach Reihenfolge im Build.
+ * Kommt ein Name mit anderer Endung wieder, beginnt deshalb eine neue Instanz.
+ */
+export function createIsolatedTwoslasher() {
+  const create = () => createTwoslasher({ compilerOptions: twoslashCompilerOptions });
+  let current: ReturnType<typeof create> | undefined;
+  const seen = new Map<string, string>();
+  return (...args: Parameters<ReturnType<typeof create>>) => {
+    const files = [...args[0].matchAll(/^\s*\/\/\s*@filename:\s*(\S+)/gim)].map((m) => m[1]);
+    const stem = (file: string) => file.replace(/(\.d)?\.[cm]?[jt]sx?$/, '');
+    if (files.some((f) => (seen.get(stem(f)) ?? f) !== f)) {
+      current = undefined;
+      seen.clear();
+    }
+    for (const f of files) seen.set(stem(f), f);
+    return (current ??= create())(...args);
+  };
+}
+
+/**
  * Twoslash-Transformer: Fehler und `// ^?`-Abfragen erscheinen als eigene Zeilen unter dem Code
  * (keine Hover-Popups, damit alles mit Tastatur, Screenreader und am Handy lesbar ist).
  * Unerwartete Compilerfehler brechen den Build ab.
@@ -54,6 +76,7 @@ export const transformerStripTwoslash = (onlyWithoutMeta: boolean): ShikiTransfo
 export const twoslashTransformer = (explicitTrigger: boolean) =>
   transformerTwoslash({
     explicitTrigger,
+    twoslasher: createIsolatedTwoslasher(),
     langs: ['ts', 'tsx'],
     throws: true,
     renderer: rendererRich({ queryRendering: 'line', errorRendering: 'line' }),
