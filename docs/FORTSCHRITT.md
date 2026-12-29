@@ -188,6 +188,15 @@ Auftrag des Nutzers: auch die zu hohen Demos in Accessibility kürzen. Von 38 Le
 - **Korrigiert:** Karussell-Code in `bewegung` (ein Mausklick auf „Stoppen“ startete sofort wieder, jetzt `:focus-visible`), Text zur Farbsimulation passte nur zu Deuteranopie, Checkliste verlor im StrictMode den Stand, Zähler im Warenkorb von `aria`.
 - **Nicht geprüft:** Safari und echte Screenreader.
 
+### Demos in JavaScript, TypeScript und Angular gekürzt (28. Dezember 2026)
+
+Auftrag des Nutzers: auch hier passt jede Demo auf einen Handy-Bildschirm. Vorher waren 99 von 472 Demos in 68 Lektionen höher als 640 px (bei 375 px Breite).
+
+- **Rahmen enger:** `Playground` hat am Handy (bis 480 px) weniger Abstand (`src/styles/playground.css`), ebenso `CodeStepper` (`src/styles/code-stepper.css`). Das gilt für alle Themen. Am Desktop bleibt alles gleich.
+- **Texte kürzer:** kürzere Hinweiszeilen, Aufgaben und Ergebnisse, weniger Protokollzeilen. Umgebaut wurde keine Demo.
+- **Korrigiert:** Clean-Code-Demo „Wie tief liegt der Ausgang?“ machte die Seite breiter als den Bildschirm, die Legende im track-Labor (Control Flow) lief über den Rand.
+- **Nicht geprüft:** Safari und echte Handys.
+
 ### Arbeitsweise mit Subagents
 
 Seit Runde 16 sparsam (Wunsch des Nutzers wegen Tokenverbrauchs): ein frischer Agent pro Lektion, höchstens zwei gleichzeitig (seit 11.12.2026 auf Wunsch des Nutzers fünf), höchstens ca. 50 Testfälle pro Playground; Karteikarten (`notes`) schreibt danach ein günstigeres Modell. Brief: Scratchpad `brief-runde17.md`.

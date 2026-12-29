@@ -131,7 +131,7 @@ export function WelcheWerteGeltenPlayground() {
             {b.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -231,7 +231,7 @@ export function WerMeldetWasPlayground() {
             {f.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );

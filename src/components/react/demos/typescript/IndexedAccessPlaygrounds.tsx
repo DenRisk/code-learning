@@ -12,7 +12,7 @@ import '../../../../styles/demos/ts-indexed-access.css';
  * gegengeprüft mit tsc 7.1.2, strict, Dezember 2026). Laufzeitwerte: feste Beispieldaten.
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 const STATUS_UNION = '"cancelled" | "open" | "paid" | "shipped"';
 
 /* ------------------------------------------------------------------------------------------ */

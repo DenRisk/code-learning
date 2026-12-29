@@ -12,7 +12,7 @@ import '../../../../styles/demos/ts-generics-einfuehrung.css';
  * Dezember 2026). Laufzeitwerte: mit Node auf denselben festen Beispieldaten ausgeführt.
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 /* ------------------------------------------------------------------------------------------ */
 /* 1. Was wird aus T?                                                                          */

@@ -155,7 +155,7 @@ export function TestAblaufPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -243,7 +243,7 @@ export function StubOrtPlayground() {
             {MSG_ORT[ort]}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );

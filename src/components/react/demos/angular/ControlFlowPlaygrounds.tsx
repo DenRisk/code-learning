@@ -51,8 +51,8 @@ const STRATEGIES: { key: Strategy; label: string }[] = [
 ];
 
 const NAMES = ['Apfel', 'Birne', 'Kiwi', 'Mango', 'Pflaume', 'Feige', 'Quitte', 'Limette', 'Banane', 'Dattel'];
-const START = 5;
-const MAX_ITEMS = 6;
+const START = 4;
+const MAX_ITEMS = 5;
 
 const keyOf = (s: Strategy, item: Item, index: number): unknown => (s === 'index' ? index : s === 'id' ? item.id : item);
 
@@ -357,7 +357,7 @@ export function TrackLaborPlayground() {
         result={<p>{result}</p>}
         note={
           <>
-            <span className="ngcf-legend">+ neu · ↕ verschoben · ↻ neu befüllt · </span>
+            <span className="ngcf-legend">+ neu · ↕ verschoben · ↻ befüllt · </span>
             <span className="ngcf-legend ngcf-legend-wrong">✗ Notiz falsch</span>
           </>
         }

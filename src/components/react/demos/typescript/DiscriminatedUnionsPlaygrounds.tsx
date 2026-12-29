@@ -114,7 +114,7 @@ export function ZweigPlayground() {
             )}
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -218,7 +218,7 @@ export function VollstaendigkeitPlayground() {
             <p>{o.why}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -315,7 +315,7 @@ export function ZustandsautomatPlayground() {
 
   const call = (fn: Fn) => {
     const ok = FROM[fn].includes(state);
-    setLog((l) => [{ n: (l[0]?.n ?? 0) + 1, from: state, fn, ok }, ...l].slice(0, 3));
+    setLog((l) => [{ n: (l[0]?.n ?? 0) + 1, from: state, fn, ok }, ...l].slice(0, 2));
     setState(ok ? TO[fn] : state);
   };
 
@@ -330,8 +330,8 @@ export function ZustandsautomatPlayground() {
   return (
     <div className="tsdu-mini">
       <Playground
-        title="Welche Übergänge erlaubt der Typ?"
-        task={<p>Ruf Übergangsfunktionen auf. Nur Aufrufe, die zum aktuellen Typ passen, kompilieren.</p>}
+        title="Welcher Übergang passt?"
+        task={<p>Welche Aufrufe passen zum aktuellen Typ?</p>}
         onReset={() => {
           setState('idle');
           setLog([]);
@@ -371,7 +371,7 @@ export function ZustandsautomatPlayground() {
                   <p className="tsdu-verdict" data-ok="false">
                     <code className="tsdu-err">{`TS2345: Argument of type '${TYPE_OF[fromState]}' is not assignable to parameter of type '${PARAM_OF[shownFn]}'.`}</code>
                   </p>
-                  <p>Dieser Übergang steht nicht im Typ. Der Zustand bleibt {fromState}.</p>
+                  <p>Nicht erlaubt, der Zustand bleibt {fromState}.</p>
                 </>
               )
             ) : (
@@ -388,7 +388,7 @@ export function ZustandsautomatPlayground() {
             )}
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );

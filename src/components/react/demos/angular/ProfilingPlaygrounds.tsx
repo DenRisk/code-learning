@@ -169,7 +169,7 @@ export function ProfilerModellPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Die Zeiten sind Modellwerte, keine Messung. Grau: nicht geprüft.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Die Zeiten sind Modellwerte, keine Messung. Grau: nicht geprüft.</>}
       />
     </div>
   );

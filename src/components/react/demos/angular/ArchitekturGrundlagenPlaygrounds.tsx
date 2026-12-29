@@ -118,7 +118,7 @@ export function OrdnerSchnittPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -247,7 +247,7 @@ export function ImportRegelPlayground() {
             {f.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Die Regeln sind eine Konvention.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Die Regeln sind eine Konvention.</>}
       />
     </div>
   );

@@ -419,14 +419,14 @@ export function OutputNamePlayground() {
     const host = hostRef.current;
     const btn = btnRef.current;
     if (!host || !btn) return;
-    const handler = (evt: string) => setLog((l) => [...l, `onPick($event) mit $event = ${evt}`]);
+    const handler = (evt: string) => setLog((l) => [...l, `$event = ${evt}`]);
     const onInner = () => {
       setClicks((c) => c + 1);
       // Kind: this.<name>.emit('p-42') → Angular ruft den abonnierten Eltern-Handler synchron auf
       handler(`'p-42' (Output ${name})`);
     };
     // Heißt der Output wie ein DOM-Event, hört Angular am Host zusätzlich auf das DOM-Event
-    const onHost = (e: Event) => handler(`${e.constructor.name} (DOM-Event, gebubbelt)`);
+    const onHost = (e: Event) => handler(`${e.constructor.name} (DOM-Event)`);
     btn.addEventListener('click', onInner);
     if (name === 'click') host.addEventListener('click', onHost);
     return () => {

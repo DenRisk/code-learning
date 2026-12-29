@@ -12,7 +12,7 @@ import '../../../../styles/demos/ts-as-const-satisfies.css';
  * Dezember 2026. Wo die Fehlercodes abweichen, stehen beide da.
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 /* ------------------------------------------------------------------------------------------ */
 /* 1. Annotation, as, satisfies, as const satisfies                                           */

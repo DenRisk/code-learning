@@ -150,7 +150,7 @@ export function UtilityExplorerPlayground() {
             <p>{util.summary}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -250,7 +250,7 @@ export function PublicUserPlayground() {
             <p>{publicSummary(variant, withToken)}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -341,7 +341,7 @@ export function StatusTablePlayground() {
             <p>{tableSummary(table, refunded)}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );

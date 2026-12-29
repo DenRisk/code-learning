@@ -26,9 +26,9 @@ type EntryId = 'cls' | 'a11y' | 'aria' | 'click' | 'keys';
 const ENTRIES: { id: EntryId; label: string }[] = [
   { id: 'cls', label: '[class.on]' },
   { id: 'a11y', label: 'role + tabindex' },
-  { id: 'aria', label: '[attr.aria-pressed]' },
+  { id: 'aria', label: 'aria-pressed' },
   { id: 'click', label: '(click)' },
-  { id: 'keys', label: '(keydown.enter) / Leertaste' },
+  { id: 'keys', label: 'Tastatur' },
 ];
 
 const START: Record<EntryId, boolean> = { cls: true, a11y: false, aria: false, click: true, keys: false };
@@ -68,8 +68,7 @@ export function HostInspektorPlayground() {
 
   const hostLines = [
     on.cls && "  '[class.on]': 'pressed()',",
-    on.a11y && "  role: 'button',",
-    on.a11y && "  tabindex: '0',",
+    on.a11y && "  role: 'button', tabindex: '0',",
     on.aria && "  '[attr.aria-pressed]': 'pressed()',",
     on.click && "  '(click)': 'toggle()',",
     on.keys && "  '(keydown.enter)': 'toggle()',",
@@ -89,8 +88,8 @@ export function HostInspektorPlayground() {
   const checks: { label: string; ok: boolean; text: string }[] = [
     { label: 'Rolle', ok: on.a11y, text: on.a11y ? 'button' : 'keine' },
     { label: 'Tab-Fokus', ok: on.a11y, text: on.a11y ? 'ja' : 'nein' },
-    { label: 'Zustand', ok: on.aria, text: on.aria ? `pressed=${pressed}` : 'fehlt' },
-    { label: 'Tastatur', ok: on.keys && on.a11y, text: on.keys ? (on.a11y ? 'Enter, Leertaste' : 'nicht fokussierbar') : 'kein Listener' },
+    { label: 'Zustand', ok: on.aria, text: on.aria ? `${pressed}` : 'fehlt' },
+    { label: 'Tastatur', ok: on.keys && on.a11y, text: on.keys ? (on.a11y ? 'ja' : 'kein Fokus') : 'kein Listener' },
   ];
   const missing = checks.filter((c) => !c.ok).map((c) => c.label);
 
@@ -98,7 +97,7 @@ export function HostInspektorPlayground() {
     <Mini>
       <Playground
         title="Host-Inspektor"
-        task={<p>Einträge schalten, dann „Fett“ per Maus und Tastatur bedienen.</p>}
+        task={<p>Schalte Einträge und bediene dann „Fett“.</p>}
         onReset={() => {
           setOn(START);
           setPressed(false);
@@ -170,7 +169,7 @@ export function HostInspektorPlayground() {
             </p>
           </div>
         }
-        note={<>Modell. Vereinfachte Prüfung, der Name kommt aus dem Text.</>}
+        note={<>Modell mit vereinfachter Prüfung.</>}
       />
     </Mini>
   );

@@ -245,7 +245,7 @@ export function WerStoesstAnPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Komponente: Eager.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Komponente: Eager.</>}
       />
     </div>
   );
@@ -427,7 +427,7 @@ export function RunOutsideAngularPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );

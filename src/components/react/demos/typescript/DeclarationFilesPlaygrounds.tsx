@@ -11,7 +11,7 @@ import '../../../../styles/demos/ts-declaration-files.css';
  * tsc 7.1.2 (gegengeprüft mit TypeScript 6.0.3, strict, Dezember 2026) in kleinen Testprojekten.
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 /* ------------------------------------------------------------------------------------------ */
 /* 1. Was landet in .js, was in .d.ts?                                                         */

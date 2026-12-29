@@ -144,7 +144,7 @@ export function Ng0100Playground() {
     <div className="ngcr-mini">
       <Playground
         title="Woher kommt NG0100?"
-        task={<p>Modell: vereinfacht nachgebaut, kein echtes Angular.</p>}
+        task={<p>Vereinfachtes Modell, kein echtes Angular.</p>}
         onReset={() => reset('eager', true)}
         controls={
           <div className="ngcr-ctl">
@@ -383,7 +383,7 @@ export function MarkOderDetectPlayground() {
     <div className="ngcr-mini">
       <Playground
         title="Markieren oder sofort prüfen?"
-        task={<p>Modell: vereinfacht nachgebaut, kein echtes Angular. Alles ist OnPush.</p>}
+        task={<p>Vereinfachtes Modell, kein echtes Angular. Alles ist OnPush.</p>}
         onReset={() => {
           setMethod('mfc');
           setStock(12);

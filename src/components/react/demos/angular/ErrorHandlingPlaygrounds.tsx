@@ -132,7 +132,7 @@ export function FehlerWegPlayground() {
             {w.msg(listener)}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Zonenlose App (Standard seit v21).</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Zonenlose App (Standard seit v21).</>}
       />
     </div>
   );
@@ -269,7 +269,7 @@ export function BoundaryPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. @boundary ist Developer Preview (v22.2).</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. @boundary ist Developer Preview (v22.2).</>}
       />
     </div>
   );

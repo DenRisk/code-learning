@@ -310,7 +310,7 @@ export function KomponentenBaukastenPlayground() {
             <div className="ngka-file" data-dom>
               <p className="ngka-file-name">
                 <span>
-                  Aus <code>{SEL[sel].usage}</code> wird im DOM:
+                  <code>{SEL[sel].usage}</code> im DOM:
                 </span>
               </p>
               <pre className="ngka-code" tabIndex={0} aria-label="Gerenderter DOM">
@@ -436,7 +436,7 @@ export function KomponentenbaumPlayground() {
     <Mini>
       <Playground
         title="Komponentenbaum"
-        task={<p>Modell einer Shop-App: Klick eine Komponente an.</p>}
+        task={<p>Klick eine Komponente der Shop-App an.</p>}
         onReset={() => {
           setSelected('ProductCard');
           setCount('3');
@@ -502,7 +502,7 @@ export function KomponentenbaumPlayground() {
             <strong>
               {inst} {inst === 1 ? 'Instanz' : 'Instanzen'} von {node.id}, {total} in der App.
             </strong>
-            {inst === 0 && ' Kein passendes Element im Template, also keine Instanz.'}
+            {inst === 0 && ' Kein Element, keine Instanz.'}
             {inst > 1 && ' Eine pro passendem Element.'}
           </p>
         }

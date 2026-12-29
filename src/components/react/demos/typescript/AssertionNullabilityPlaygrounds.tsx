@@ -173,7 +173,7 @@ export function KettePlayground() {
             </p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -274,7 +274,7 @@ export function VersandPlayground() {
             </p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -414,7 +414,7 @@ export function FormularPruefungPlayground() {
             <p>{present ? 'Mit Element laufen alle Varianten gleich. Der Unterschied zeigt sich, wenn es fehlt.' : info.why}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );

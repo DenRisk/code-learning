@@ -106,7 +106,7 @@ export function IcuPluralPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -184,7 +184,7 @@ export function LocalePipesPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );

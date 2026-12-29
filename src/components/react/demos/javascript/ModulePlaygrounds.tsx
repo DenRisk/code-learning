@@ -180,7 +180,7 @@ export const GRAPHS: Graph[] = [
 
 const WHY: Record<Graph['id'], string> = {
   chain: 'Erst die Importe, dann der eigene Code. Deshalb läuft api.js zuerst und main.js zuletzt.',
-  shared: 'api.js wird zweimal importiert, läuft aber nur einmal. Beim zweiten Import ist es schon fertig.',
+  shared: 'api.js wird zweimal importiert, läuft aber nur einmal.',
   cycle: 'prices.js läuft vor cart.js. currency ist noch in der TDZ, das Lesen wirft einen ReferenceError.',
   cycleFix: 'Gleicher Zyklus, aber currency wird erst beim Aufruf gelesen. Da ist cart.js schon so weit.',
 };

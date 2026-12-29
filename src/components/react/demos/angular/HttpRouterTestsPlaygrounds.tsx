@@ -159,7 +159,7 @@ export function TestBackendPlayground() {
             {z ? z.msg : START_MSG}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -263,7 +263,7 @@ export function SpyPlayground() {
             {v.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular und kein Vitest.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular und kein Vitest.</>}
       />
     </div>
   );

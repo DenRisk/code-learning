@@ -230,7 +230,7 @@ export function ActionWegPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular und kein echtes NgRx.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular und kein echtes NgRx.</>}
       />
     </div>
   );

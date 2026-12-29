@@ -119,7 +119,7 @@ export function UnionFilterPlayground() {
             </p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -225,7 +225,7 @@ export function EventMatchPlayground() {
             </p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -318,7 +318,7 @@ export function NonNullablePlayground() {
             <p>{f.summary}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );

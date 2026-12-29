@@ -237,7 +237,7 @@ export function CoveragePlayground() {
             {f.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular und keine echte Messung.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular und keine echte Messung.</>}
       />
     </div>
   );

@@ -165,7 +165,7 @@ export function AbonnierenPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Läuft mit echtem RxJS, die Antwort ist simuliert.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Läuft mit echtem RxJS, die Antwort ist simuliert.</>}
       />
     </div>
   );
@@ -293,7 +293,7 @@ export function FehlerArtenPlayground() {
             {f.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );

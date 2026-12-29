@@ -145,7 +145,7 @@ export function ParameterArtenPlayground() {
             </p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );

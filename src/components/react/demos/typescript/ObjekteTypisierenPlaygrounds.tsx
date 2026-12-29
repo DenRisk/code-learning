@@ -167,7 +167,7 @@ export function ModifierPlayground() {
             <p>{modSummary(decl, opId, err)}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -306,7 +306,7 @@ export function IndexSignaturePlayground() {
             <p>{indexSummary(typeId, accessId)}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );

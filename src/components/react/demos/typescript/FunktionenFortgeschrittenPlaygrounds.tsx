@@ -14,7 +14,7 @@ import '../../../../styles/demos/ts-funktionen-fortgeschritten.css';
  * werden auf festen Beispieldaten wirklich ausgeführt (keine Eingaben der Besucher).
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 const subscribe = () => () => {};
 /** true erst im Browser (Laufzeitergebnisse nicht beim Rendern auf dem Server berechnen) */

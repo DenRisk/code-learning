@@ -138,7 +138,7 @@ export function WannLaeuftExpectPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular und kein echter Test-Runner.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular und kein echter Test-Runner.</>}
       />
     </div>
   );

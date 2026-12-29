@@ -176,7 +176,7 @@ function why(op: OpKey, events: InEv[], outs: OutEv[]): string {
   const ot = srcState(events, other);
 
   if (now.some((o) => o.n.kind === 'error')) {
-    return `Ein error in ${e.src} beendet das Ergebnis sofort mit error. Die andere Quelle wird abgemeldet.`;
+    return `Ein error in ${e.src} beendet alles sofort und meldet die andere Quelle ab.`;
   }
   const nexts = now.filter((o) => o.n.kind === 'next');
   const completes = now.some((o) => o.n.kind === 'complete');

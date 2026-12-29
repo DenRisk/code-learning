@@ -14,7 +14,7 @@ import '../../../../styles/demos/ts-varianz.css';
  * 3. Welcher Handler passt zu addEventListener('click')?
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 /* ------------------------------------------------------------------------------------------ */
 /* 1. Typ und Richtung                                                                         */

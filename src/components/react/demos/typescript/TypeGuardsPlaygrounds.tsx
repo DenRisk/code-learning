@@ -13,7 +13,7 @@ import '../../../../styles/demos/ts-type-guards.css';
  * Demo 3 ruft zur Laufzeit echte JavaScript-Funktionen auf festen Beispieldaten auf (keine Eingaben).
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 /* ------------------------------------------------------------------------------------------ */
 /* 1. Was bleibt in welchem Zweig?                                                             */
@@ -119,7 +119,7 @@ export function ZweigePlayground() {
 type FilterCase = 'undef' | 'bangObj' | 'boolean' | 'identity' | 'annotated' | 'twoReturns' | 'paid' | 'bangNum' | 'undefNum';
 
 /** Die vier Bedingungen aus den Release Notes zu 5.5 */
-const CONDITIONS = ['kein Rückgabetyp annotiert', 'genau ein return', 'Parameter nicht verändert', 'boolean, grenzt den Parameter eindeutig ein'] as const;
+const CONDITIONS = ['kein Rückgabetyp annotiert', 'genau ein return', 'Parameter nicht verändert', 'boolean, grenzt eindeutig ein'] as const;
 
 interface FilterInfo {
   label: string;
@@ -230,7 +230,7 @@ export function FilterPlayground() {
     <div className="tsg-mini">
       <Playground
         title="Wann wird filter schmaler?"
-        task={<p>Seit 5.5 leitet TypeScript Type Predicates aus Callbacks ab, wenn alle vier Bedingungen gelten.</p>}
+        task={<p>Seit 5.5 leitet TypeScript das Predicate ab, wenn alle vier Punkte stimmen.</p>}
         onReset={() => setId('undef')}
         controls={<Select label="Callback" value={id} options={FILTER_OPTIONS} onChange={setId} />}
         previewLabel="Modell"

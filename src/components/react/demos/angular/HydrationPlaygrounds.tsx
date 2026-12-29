@@ -142,7 +142,7 @@ export function AbgleichPlayground() {
             {abgleichText(fall, skip)}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Die Prüfung zeigt den Entwicklungsmodus.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Die Prüfung zeigt den Entwicklungsmodus.</>}
       />
     </div>
   );
@@ -267,7 +267,7 @@ export function EventReplayPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Hydrieren steht für das Ende der Hydration.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Hydrieren steht für das Ende der Hydration.</>}
       />
     </div>
   );

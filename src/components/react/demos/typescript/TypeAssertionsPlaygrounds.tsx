@@ -12,7 +12,7 @@ import '../../../../styles/demos/ts-type-assertions.css';
  * parseInt und + sind mit Node auf denselben Eingaben ausgeführt.
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 /* ------------------------------------------------------------------------------------------ */
 /* 1. Lässt TypeScript diese Assertion zu?                                                     */

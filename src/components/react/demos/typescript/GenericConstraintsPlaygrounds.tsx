@@ -12,7 +12,7 @@ import '../../../../styles/demos/ts-generic-constraints.css';
  * Wo 7.1 einen anderen Fehlercode meldet als 6.0, steht der 6.0-Code dabei.
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 /* ------------------------------------------------------------------------------------------ */
 /* 1. Wer passt durch den Constraint?                                                          */

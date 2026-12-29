@@ -64,12 +64,11 @@ function slotOf(m: Marker, hasDefault: boolean): Slot {
   return hasDefault ? 'body' : 'none';
 }
 
-function whyText(id: ChildId, m: Marker, slot: Slot) {
-  const el = `<${id}>`;
-  if (m === 'dyn') return `${el}: Bindung, für select unsichtbar → ${slot === 'none' ? 'kein Slot' : 'Default-Slot'}.`;
-  if (m === 'both') return `${el}: passt auf beide, die erste Stelle (Header) gewinnt.`;
-  if (m === 'as') return `${el}: nur der ngProjectAs-Wert zählt.`;
-  if (slot === 'none') return `${el}: kein passender Slot, nicht im DOM.`;
+function whyText(m: Marker, slot: Slot) {
+  if (m === 'dyn') return `Bindung, unsichtbar für select. ${slot === 'none' ? 'Kein Slot.' : 'Default-Slot.'}`;
+  if (m === 'both') return 'passt auf beide, der Header gewinnt.';
+  if (m === 'as') return 'nur der ngProjectAs-Wert zählt.';
+  if (slot === 'none') return 'kein passender Slot.';
   return null;
 }
 
@@ -82,7 +81,13 @@ export function SlotZuordnungPlayground() {
   const placed = CHILDREN.map((c) => ({ ...c, marker: markers[c.id], slot: slotOf(markers[c.id], hasDefault) }));
   const inSlot = (s: Slot) => placed.filter((p) => p.slot === s);
   const footerEmpty = inSlot('footer').length === 0;
-  const notes = placed.map((p) => whyText(p.id, p.marker, p.slot)).filter(Boolean) as string[];
+  // Gleicher Grund bei mehreren Kindern: ein gemeinsamer Satz
+  const reasons = new Map<string, string[]>();
+  for (const p of placed) {
+    const why = whyText(p.marker, p.slot);
+    if (why) reasons.set(why, [...(reasons.get(why) ?? []), `<${p.tag}>`]);
+  }
+  const notes = [...reasons].map(([why, tags]) => `${tags.join(', ')}: ${why}`);
 
   const summary = (['header', 'body', 'footer'] as Slot[])
     .map((s) => `${SLOT_LABEL[s]}: ${inSlot(s).map((p) => p.tag).join(', ') || (s === 'footer' ? 'Fallback' : 'leer')}`)
@@ -169,7 +174,7 @@ export function SlotZuordnungPlayground() {
         }
         result={
           <div role="status" className="ngcp-result">
-            <p>
+            <p className={notes.length ? 'sr-only' : undefined}>
               <strong>{summary}.</strong>
             </p>
             {notes.map((n) => (
@@ -177,7 +182,7 @@ export function SlotZuordnungPlayground() {
             ))}
           </div>
         }
-        note={<>Modell nach angular.dev und dem Angular-Quelltext (v22).</>}
+        note={<>Modell nach dem Angular-Quelltext (v22).</>}
       />
     </Mini>
   );

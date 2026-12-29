@@ -70,7 +70,7 @@ export function KompositionPlayground() {
         title="Teile zusammensetzen"
         task={
           <p>
-            Jeder Teil bringt Pflicht-Eigenschaften mit. Passt <code>apiOrder</code> noch?
+            Schalte Teile zu. Passt <code>apiOrder</code> noch?
           </p>
         }
         onReset={() => setParts(START_PARTS)}
@@ -100,7 +100,7 @@ export function KompositionPlayground() {
         preview={
           <div className="tsit-stack">
             <pre className="tsit-code" aria-label="Code" tabIndex={0}>
-              <code>{`type OrderDetails =\n  ${typeCode};\n\nconst details: OrderDetails = apiOrder;`}</code>
+              <code>{`type OrderDetails =\n  ${typeCode};\nconst details: OrderDetails = apiOrder;`}</code>
             </pre>
             <div>
               <p className="tsit-small-head">Pflicht-Eigenschaften ({required.length})</p>
@@ -146,7 +146,7 @@ export function KompositionPlayground() {
             )}
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -243,7 +243,7 @@ const CONFLICTS: Record<ConflictCase, ConflictInfo> = {
     outcome: 'allNever',
     error:
       "changed.id → TS2339: Property 'id' does not exist on type 'never'. The intersection 'Changed' was reduced to 'never' because property 'status' has conflicting types in some constituents.",
-    why: 'Literal-Eigenschaft ohne Schnittmenge: Seit 3.9 wird der ganze Typ never.',
+    why: 'Literale ohne Schnittmenge: Der ganze Typ wird never.',
   },
 };
 
@@ -266,8 +266,8 @@ export function KonfliktPlayground() {
   return (
     <div className="tsit-mini">
       <Playground
-        title="Gleicher Name, zwei Typen"
-        task={<p>Gleichnamige Eigenschaften werden geschnitten, nicht überschrieben.</p>}
+        title="Ein Name, zwei Typen"
+        task={<p>Was passiert mit der doppelten Eigenschaft?</p>}
         onReset={() => setId('paid')}
         controls={<Select label="Zweiter Teil" value={id} options={CONFLICT_OPTIONS} onChange={setId} />}
         previewLabel="Modell"
@@ -310,7 +310,7 @@ export function KonfliktPlayground() {
             {c.error && <code className="tsit-err">{c.error}</code>}
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );

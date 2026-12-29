@@ -150,7 +150,7 @@ export function ArrayOderTuplePlayground() {
             </p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft (TypeScript 6.0 und 7.0, strict).</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft (TypeScript 6.0 und 7.0, strict).</>}
       />
     </div>
   );
@@ -333,7 +333,7 @@ export function ReadonlyPlayground() {
         }
         note={
           <>
-            Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft (TypeScript 6.0 und 7.0, strict).
+            Modell. Ergebnisse mit dem Compiler geprüft (TypeScript 6.0 und 7.0, strict).
           </>
         }
       />

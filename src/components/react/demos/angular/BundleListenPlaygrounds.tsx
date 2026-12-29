@@ -146,7 +146,7 @@ export function StartPaketPlayground() {
             {f.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Größen sind Beispielwerte, Budget wie in neuen Projekten.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Größen sind Beispielwerte, Budget wie in neuen Projekten.</>}
       />
     </div>
   );
@@ -252,7 +252,7 @@ export function NgImagePlayground() {
             {b.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Werte laut Quelltext 22.3.x.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Werte laut Quelltext 22.3.x.</>}
       />
     </div>
   );

@@ -456,16 +456,16 @@ export function AuswahlLaborPlayground() {
           </div>
         }
         computed={[
-          { label: 'A: Effect-Läufe', value: `${snap.runs}×` },
-          { label: 'A: ungültig gelesen', value: `${snap.stale}×` },
-          { label: 'B: Wahl verloren', value: `${snap.lost}×` },
+          { label: 'A: Läufe', value: `${snap.runs}×` },
+          { label: 'A: ungültig', value: `${snap.stale}×` },
+          { label: 'B: verloren', value: `${snap.lost}×` },
         ]}
         result={
           <p role="status" className="ngel-result">
             {labText(snap, beforeList)}
           </p>
         }
-        note={<>Modell: eigene Mini-Implementierung, vereinfacht. CD = Change Detection.</>}
+        note={<>Vereinfachter Nachbau. CD = Change Detection.</>}
       />
     </Mini>
   );

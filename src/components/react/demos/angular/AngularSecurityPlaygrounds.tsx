@@ -24,7 +24,7 @@ import '../../../../styles/demos/ng-angular-security.css';
 
 type Verdict = 'sicher' | 'bereinigt' | 'ungeprüft' | 'gefährlich' | 'blockiert';
 
-const NOTE = <>Modell: vereinfacht nachgebaut, kein echtes Angular. Nichts wird ausgeführt.</>;
+const NOTE = <>Vereinfachtes Modell, kein echtes Angular. Nichts wird ausgeführt.</>;
 
 function Badge({ v }: { v: Verdict }) {
   return (

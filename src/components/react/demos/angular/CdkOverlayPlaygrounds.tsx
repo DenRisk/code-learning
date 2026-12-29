@@ -124,7 +124,7 @@ export function PositionPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -274,7 +274,7 @@ export function ClosedPlayground() {
             )}
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. „Esc“ wirkt auch als Taste.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. „Esc“ wirkt auch als Taste.</>}
       />
     </div>
   );

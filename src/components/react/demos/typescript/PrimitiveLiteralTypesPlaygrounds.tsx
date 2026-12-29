@@ -155,7 +155,7 @@ export function LiteralBreitePlayground() {
             <p>{c.why}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -316,7 +316,7 @@ export function EnumAlternativenPlayground() {
         }
         note={
           <>
-            Echte Ausgabe von tsc 7.1 (ohne Modulzeile), unminifiziert.
+            Echte Ausgabe von tsc 7.1, ohne Modulzeile.
           </>
         }
       />

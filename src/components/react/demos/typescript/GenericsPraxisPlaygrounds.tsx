@@ -12,7 +12,7 @@ import '../../../../styles/demos/ts-generics-praxis.css';
  * Dezember 2026). Die Sortierung selbst läuft hier wirklich, mit derselben Vergleichslogik wie sortBy.
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 /* ------------------------------------------------------------------------------------------ */
 /* 1. Eine Funktion, drei Listen                                                               */

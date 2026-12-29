@@ -150,7 +150,7 @@ export function FehlerZeitpunktPlayground() {
             {resultFor(lang, bug)}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -266,7 +266,7 @@ export function TypeErasurePlayground() {
             {erasureResult(js, bug)}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );

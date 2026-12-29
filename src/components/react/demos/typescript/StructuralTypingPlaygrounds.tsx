@@ -193,7 +193,7 @@ export function PasstDasPlayground() {
             <p>{summaryFor(c, mode)}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft (6.0 und 7.1).</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft (6.0 und 7.1).</>}
       />
     </div>
   );

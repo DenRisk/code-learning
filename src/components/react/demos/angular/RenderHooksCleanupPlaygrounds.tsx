@@ -193,13 +193,13 @@ export function RenderHookZaehlerPlayground() {
 
   const sum = (key: 'next' | 'every' | 'effect') => ticks.filter((t) => t[key]).length;
   const last = ticks[ticks.length - 1];
-  const shown = ticks.slice(-4);
+  const shown = ticks.slice(-3);
 
   let text: string;
   if (last.cause === 'start') text = 'Erstes Rendern: Alle drei laufen einmal.';
-  else if (!last.every) text = `Render ${last.n}: Die Komponente ist zerstört. Angular hat ihre Hooks über DestroyRef abgemeldet, keiner läuft.`;
+  else if (!last.every) text = `Render ${last.n}: Die Komponente ist zerstört, ihre Hooks sind abgemeldet. Keiner läuft.`;
   else if (last.cause === 'width') text = `Render ${last.n}: width hat sich geändert. afterEveryRender und afterRenderEffect laufen.`;
-  else text = `Render ${last.n}: Nur etwas anderes in der App hat sich geändert. afterEveryRender läuft trotzdem, afterRenderEffect nicht.`;
+  else text = `Render ${last.n}: Anderes Signal geändert. afterEveryRender läuft trotzdem, afterRenderEffect nicht.`;
 
   return (
     <Mini>
@@ -289,7 +289,7 @@ export function RenderHookZaehlerPlayground() {
             {text}
           </p>
         }
-        note={<>Modell nach angular.dev. Render = ein Durchlauf der Change Detection für die ganze App.</>}
+        note={<>Modell. Render = ein Lauf der Change Detection.</>}
       />
     </Mini>
   );

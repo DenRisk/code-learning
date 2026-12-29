@@ -99,7 +99,7 @@ type Version = { title: string; why: string; code: string; run: (cart: Cart, use
 const VERSIONS: Version[] = [
   {
     title: 'Start',
-    why: 'Der Code aus der Einstiegsfrage. Seine vier Ausgaben sind der Maßstab für alle Schritte.',
+    why: 'Der Code aus der Einstiegsfrage. Seine vier Ausgaben sind der Maßstab.',
     code: [
       'function chk(c, u) {',
       '  if (c.items.length > 0) {',
@@ -409,7 +409,7 @@ export function RefactoringSteps() {
               {previous ? (
                 <span className="jsclean-diff">
                   {' '}
-                  · {changedCount} neu/geändert, {removedCount} entfernt
+                  · {changedCount} neu, {removedCount} entfernt
                 </span>
               ) : null}
             </p>

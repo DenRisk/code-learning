@@ -14,7 +14,7 @@ import '../../../../styles/demos/ts-template-literal-recursive.css';
  * 3. Readonly oder DeepReadonly: welche Zuweisung meldet der Compiler?
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 /* ------------------------------------------------------------------------------------------ */
 /* 1. Welche Strings entstehen?                                                                */

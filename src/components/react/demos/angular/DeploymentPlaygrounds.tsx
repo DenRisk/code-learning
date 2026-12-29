@@ -179,7 +179,7 @@ export function FallbackPlayground() {
             {a.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -334,7 +334,7 @@ export function SwUpdatePlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular und kein echter Service Worker.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular und kein echter Service Worker.</>}
       />
     </div>
   );

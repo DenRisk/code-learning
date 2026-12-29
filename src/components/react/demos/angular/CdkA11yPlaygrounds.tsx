@@ -114,7 +114,7 @@ export function FokusOderZeigerPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -201,7 +201,7 @@ export function AnsagePlayground() {
             {log.length === 0 ? 'Klick auf Archivieren.' : RESULT[mode]}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular, kein Screenreader.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular, kein Screenreader.</>}
       />
     </div>
   );

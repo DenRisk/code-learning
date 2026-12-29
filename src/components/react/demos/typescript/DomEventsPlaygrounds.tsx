@@ -15,7 +15,7 @@ import '../../../../styles/demos/ts-dom-events.css';
  * `tsc` 7.1.2 (strict, lib esnext + dom) geprüft, identisch, Dezember 2026.
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 function Chain({ items, active, label }: { items: readonly string[]; active: number; label: string }) {
   return (

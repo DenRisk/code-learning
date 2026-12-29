@@ -133,7 +133,7 @@ export function VirtualScrollPlayground() {
             {status}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. itemSize 48, Puffer je Seite 200 px.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. itemSize 48, Puffer je Seite 200 px.</>}
       />
     </div>
   );
@@ -243,7 +243,7 @@ export function DropHandlerPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Gezogen wird per Knopf, nicht mit der Maus.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Gezogen wird per Knopf, nicht mit der Maus.</>}
       />
     </div>
   );

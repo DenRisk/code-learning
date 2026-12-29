@@ -162,7 +162,7 @@ export function InferenzPlayground() {
             </p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft (TypeScript 6.0 und 7.0, strict).</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft (TypeScript 6.0 und 7.0, strict).</>}
       />
     </div>
   );
@@ -333,7 +333,7 @@ export function CompilerPipelinePlayground() {
             <p>{text}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft (tsc 7.0.2, strict).</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft (tsc 7.0.2, strict).</>}
       />
     </div>
   );

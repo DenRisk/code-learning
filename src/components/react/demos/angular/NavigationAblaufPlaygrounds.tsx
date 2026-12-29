@@ -163,7 +163,7 @@ export function NavigationEndePlayground() {
             {l.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -300,7 +300,7 @@ export function ScrollWiederherstellenPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Die Seite selbst scrollt nicht.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Die Seite selbst scrollt nicht.</>}
       />
     </div>
   );

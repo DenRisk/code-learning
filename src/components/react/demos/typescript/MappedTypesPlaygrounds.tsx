@@ -14,7 +14,7 @@ import '../../../../styles/demos/ts-mapped-types.css';
  * 3. Homomorph oder nicht: Bleiben readonly und ? erhalten?
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 const PRODUCT = '// Product: readonly id, name, description?';
 
 /* ------------------------------------------------------------------------------------------ */

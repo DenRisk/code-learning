@@ -137,7 +137,7 @@ export function GuardErgebnisPlayground() {
             {f.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Nur eine Auswahl der Router-Events.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Nur eine Auswahl der Router-Events.</>}
       />
     </div>
   );
@@ -236,7 +236,7 @@ export function LazyGuardPlayground() {
             {a.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Ohne Preloading.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Ohne Preloading.</>}
       />
     </div>
   );

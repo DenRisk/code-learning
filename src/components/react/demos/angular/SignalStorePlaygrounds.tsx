@@ -144,7 +144,7 @@ export function PatchStatePlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -281,7 +281,7 @@ export function RxMethodPlayground() {
             {status}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Die Kette ist echtes RxJS.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Die Kette ist echtes RxJS.</>}
       />
     </div>
   );

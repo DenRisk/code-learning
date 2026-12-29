@@ -123,7 +123,7 @@ export function ThemeTokenPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Farben angenähert.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Farben angenähert.</>}
       />
     </div>
   );
@@ -244,7 +244,7 @@ export function HarnessRefactorPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );

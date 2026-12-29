@@ -201,7 +201,7 @@ export function ReviewPlayground() {
             <Link href={f.href}>{f.linkText}</Link>
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );

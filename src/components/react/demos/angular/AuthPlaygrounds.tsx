@@ -105,7 +105,7 @@ export function XsrfPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Keine echten Cookies, kein Netzwerk.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Keine echten Cookies, kein Netzwerk.</>}
       />
     </div>
   );
@@ -243,7 +243,7 @@ export function RefreshPlayground() {
             {a.msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Der Server rotiert im Modell Refresh-Tokens.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Der Server rotiert im Modell Refresh-Tokens.</>}
       />
     </div>
   );

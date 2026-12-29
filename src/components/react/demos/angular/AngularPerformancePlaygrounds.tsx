@@ -127,7 +127,7 @@ export function ComputedOderMethodePlayground() {
               : 'Noch gleich oft. Lass die Uhr ticken.'}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Gezählt wird ein Lauf ohne Dev-Modus.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Gezählt wird ein Lauf ohne Dev-Modus.</>}
       />
     </div>
   );
@@ -282,7 +282,7 @@ export function PipeOderMethodePlayground() {
               : 'Die Methode läuft bei jeder Prüfung für jede Zeile, die Pipe nur für Zeilen mit neuem Objekt.'}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. 4 statt 500 Zeilen.</>}
+        note={<>Vereinfachtes Modell: 4 statt 500 Zeilen.</>}
       />
     </div>
   );

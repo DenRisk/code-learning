@@ -70,7 +70,7 @@ const TEMPLATES: Record<TemplateId, Template> = {
     body: '{\n  data: {T};\n  status: number;\n  receivedAt: string;\n}',
     access: 'res.data',
     accessType: (a) => a,
-    extra: 'Ein generisches Interface wird genauso instanziiert wie ein generischer Type Alias.',
+    extra: 'Beim Interface geht das genauso wie beim Type Alias.',
   },
   result: {
     label: 'Result<T, E = Error> (type)',
@@ -137,7 +137,7 @@ export function VorlagePlayground() {
             </p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -240,7 +240,7 @@ export function TypargumentePlayground() {
             <p>{o.result}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );
@@ -350,7 +350,7 @@ export function CacheKlassePlayground() {
             </p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft.</>}
       />
     </div>
   );

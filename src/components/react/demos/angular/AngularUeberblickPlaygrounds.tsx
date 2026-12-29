@@ -387,7 +387,7 @@ const context = require.context('./', true, /\\.spec\\.ts$/);`,
       name: 'app.component.ts',
       tag: 'umbenannt',
       change: 'Heißt seit v20 in neuen Projekten app.ts, die Klasse App.',
-      purpose: 'Die Wurzel-Komponente. Damals nicht standalone: Sie gehörte zu AppModule.',
+      purpose: 'Die Wurzel-Komponente. Damals gehörte sie zu AppModule.',
       code: `@Component({
   selector: 'app-root',
   templateUrl: './app.component.html',

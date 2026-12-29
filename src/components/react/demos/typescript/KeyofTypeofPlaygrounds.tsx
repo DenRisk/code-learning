@@ -12,7 +12,7 @@ import '../../../../styles/demos/ts-keyof-typeof.css';
  * (strict, Dezember 2026). Laufzeitwerte von typeof: mit Node auf denselben Daten ausgeführt.
  */
 
-const MODEL_NOTE = <>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft.</>;
+const MODEL_NOTE = <>Modell. Ergebnisse mit dem Compiler geprüft.</>;
 
 /* ------------------------------------------------------------------------------------------ */
 /* 1. Welches typeof ist gemeint?                                                              */

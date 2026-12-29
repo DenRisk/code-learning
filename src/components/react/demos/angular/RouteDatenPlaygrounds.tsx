@@ -175,7 +175,7 @@ export function SnapshotVsInputPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -386,7 +386,7 @@ export function UrlTeilePlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. <code>data</code> steht in der Route, nicht in der URL.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. <code>data</code> steht in der Route, nicht in der URL.</>}
       />
     </div>
   );

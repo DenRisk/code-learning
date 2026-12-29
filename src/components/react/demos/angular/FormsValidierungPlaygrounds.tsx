@@ -158,7 +158,7 @@ export function PruefKettePlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Der Server ist ein Timer, vergeben ist nur „anna“.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Der Server ist ein Timer, vergeben ist nur „anna“.</>}
       />
     </div>
   );
@@ -379,7 +379,7 @@ export function DebouncePlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Echtes RxJS, der Server ist ein Timer (500 ms).</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Echtes RxJS, der Server ist ein Timer (500 ms).</>}
       />
     </div>
   );

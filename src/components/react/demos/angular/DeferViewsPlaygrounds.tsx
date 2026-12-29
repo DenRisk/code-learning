@@ -196,7 +196,7 @@ export function PrefetchPlayground() {
             {resultText(view, mode, wait)}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Ladezeit erfunden.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Ladezeit erfunden.</>}
       />
     </div>
   );
@@ -312,7 +312,7 @@ export function LoadingAfterPlayground() {
             {verdict(net, after)}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular. Ladezeiten erfunden.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular. Ladezeiten erfunden.</>}
       />
     </div>
   );

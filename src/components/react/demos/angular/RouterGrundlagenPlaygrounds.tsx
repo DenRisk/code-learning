@@ -255,7 +255,7 @@ function navigateA(s: A, target: string, mode: Mode): { next: A; msg: string } {
     old = [];
     chunk = false;
     app = next++;
-    push(`App #${app} erstellt, Router liest ${finalUrl}`, 'create');
+    push(`App #${app} erstellt`, 'create');
   }
 
   // Wie weit stimmen alte und neue Kette überein? (gleiche Route-Konfiguration = wiederverwenden)
@@ -302,7 +302,7 @@ function navigateA(s: A, target: string, mode: Mode): { next: A; msg: string } {
 
   let msg = msgs.join(' ');
   if (!msg) {
-    if (mode === 'reload') msg = 'Neu geladen: alle Instanzen neu, State weg. Aus derselben URL baut der Router denselben Baum.';
+    if (mode === 'reload') msg = 'State weg, alle Instanzen neu. Dieselbe URL ergibt denselben Baum.';
     else if (mode === 'back') msg = 'Zurück: Der Browser meldet die alte URL (popstate), der Router baut den Baum dazu. Kein neues Dokument.';
     else if (steps[steps.length - 1].route.key === 'nf') msg = "Keine andere Route passt, also die Wildcard '**': NichtGefunden.";
     else if (same > 0) msg = `Das Layout #${old[0].n} bleibt, nur sein inneres Outlet wechselt.`;
@@ -404,8 +404,8 @@ export function UrlKomponentenbaumPlayground() {
                 </ul>
               </div>
             </div>
-            <ol className="ngro-log" aria-label="Protokoll, letzte drei Einträge">
-              {s.log.slice(-3).map((e) => (
+            <ol className="ngro-log" aria-label="Protokoll, letzte zwei Einträge">
+              {s.log.slice(-2).map((e) => (
                 <li key={e.id} data-kind={e.kind}>
                   {e.text}
                 </li>
@@ -418,7 +418,7 @@ export function UrlKomponentenbaumPlayground() {
             {msg}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );
@@ -632,7 +632,7 @@ export function RoutenReihenfolgePlayground() {
             {result}
           </p>
         }
-        note={<>Modell: vereinfacht nachgebaut, kein echtes Angular.</>}
+        note={<>Vereinfachtes Modell, kein echtes Angular.</>}
       />
     </div>
   );

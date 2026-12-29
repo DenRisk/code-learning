@@ -127,7 +127,7 @@ export function FeldWertPlayground() {
             <p>{way.summary}</p>
           </div>
         }
-        note={<>Modell: vereinfacht nachgebaut, Ergebnisse mit dem Compiler geprüft (strict).</>}
+        note={<>Modell. Ergebnisse mit dem Compiler geprüft (strict).</>}
       />
     </div>
   );
