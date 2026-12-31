@@ -10,7 +10,7 @@ import { topics, type Priority } from '@/data/topics';
 
 const LESSONS_DIR = path.join(process.cwd(), 'src', 'content', 'lessons');
 
-export const CODE_LANGS = ['html', 'css', 'js', 'ts', 'tsx', 'jsx', 'bash', 'json', 'text'] as const;
+export const CODE_LANGS = ['html', 'css', 'js', 'ts', 'tsx', 'jsx', 'bash', 'json', 'yaml', 'text'] as const;
 export type CodeLang = (typeof CODE_LANGS)[number];
 
 /** Code in strukturierten Daten (Interviewfragen, Übungen, Quiz) */

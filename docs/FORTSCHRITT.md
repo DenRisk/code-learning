@@ -3,7 +3,7 @@
 Arbeitsstand für die Erweiterung „HTML- und CSS-Kurse“. Wird nach jedem Arbeitsschritt aktualisiert, damit eine neue Session nahtlos weitermachen kann.
 Welche Lektionen fertig sind, zeigt immer aktuell: `npm run status`.
 
-Letzte Aktualisierung: 29. Dezember 2026
+Letzte Aktualisierung: 31. Dezember 2026
 
 ## Stand
 
@@ -383,7 +383,32 @@ Infrastruktur: Twoslash prüft jetzt auch `tsx` mit der automatischen JSX-Umwand
 - Vitest, Testing Library, user-event und MSW (Version 3) sind nicht installiert: Code nach offizieller Doku, nicht ausgeführt. Next.js-Verhalten nach der Doku 16.5, nicht an einem laufenden Server geprüft.
 - Danach korrigiert (29.12.2026): `css/scoping-ansaetze` und `css/css-architektur-begruenden` nannten für CSS-in-JS nur Client Components. styled-components läuft laut eigener Doku seit 6.3 auch in Server Components, dort ohne `ThemeProvider`.
 - Next.js und `@next/mdx` von 16.5.0 auf 16.5.3 aktualisiert (29.12.2026, nur Fehler- und Sicherheitskorrekturen).
-- **Nächster Schritt:** Es fehlen noch die Themen Web-Sicherheit und Testing.
+- **Nächster Schritt:** Testing ist geschrieben (siehe unten), danach fehlt nur noch das Thema Web-Sicherheit.
+
+## Thema Testing (seit 29. Dezember 2026)
+
+Kursplan: `src/data/curriculum/testing.ts`, 8 Kategorien, 32 Lektionen, ohne Framework, mit Vitest und Playwright. Regeln, geprüfte Fakten und die fünf Runden: `docs/TESTING.md`. Brief für Agents: Scratchpad `brief-testing.md`.
+
+| Runde | Lektionen | Stand |
+|---|---|---|
+| 1 | warum-testen, testarten, erster-test, matcher, gute-tests, testfaelle | fertig, 29. Dezember 2026 |
+| 2 | setup-testdaten, async-testen, zeit-zufall, tdd, test-doubles, mocks-vitest | fertig, 31. Dezember 2026 |
+| 3 | testbarer-code, requests-msw, dom-testen, elemente-bedienen, browser-mode, snapshots | fertig, 31. Dezember 2026 |
+| 4 | a11y-automatisch, integrationstests, contract-tests, playwright-start, locators-warten, e2e-struktur, flaky-tests | fertig, 31. Dezember 2026 |
+| 5 | coverage, mutation-property, tests-in-ci, legacy-code, teststrategie, interviewvorbereitung, abschlusstest | fertig, 31. Dezember 2026 |
+
+**Komplett: 32 von 32 Lektionen.** Der Nutzer hat das Veröffentlichen am 31. Dezember 2026 freigegeben.
+
+- Jede Lektion hat Demos, Karteikarten, 5 Interviewfragen, 3 Übungen und 6 Quizfragen.
+- **Tests im Text laufen wirklich:** `TEST_LAB=<ordner> node scripts/check-tests.mjs testing` führt jeden Block mit echtem Vitest oder Playwright aus (ganzer Kurs: 602 Blöcke, 749 Tests, davon 23 Blöcke im Browser Mode und 93 mit Playwright gegen den kleinen Shop aus `scripts/test-shop.mjs`). `check-twoslash.mjs` nimmt mit `TEST_LAB` die Typen aus demselben Ordner. Im Projekt selbst sind keine Testpakete installiert. Einrichten: `docs/TESTING.md`.
+- **Testanzeige der Demos:** `src/components/playground/TestReport.tsx`. Sie ist nachgebaut, Grün und Rot rechnet die Demo mit den echten Funktionen aus.
+- Geprüft nach Runde 5: 846 Codeblöcke ohne Typfehler (2 weitere ohne Prüfung), Build mit 908 Seiten, alle 79 Demos ohne Befund, die neuen bei 375 px in den durchgespielten Zuständen höchstens 639 px hoch, axe auf den neuen Lektionen und ihren Karteikarten ohne Befund (375 und 1280 px), alle Sprungmarken. `anchor-check` meldet in `playwright-start` den Link `/checkout`: Er steht nur in einem Codebeispiel.
+- **Zeitlimit unter Last:** Der Gesamtlauf meldete einen roten Block in `browser-mode` (Klick auf den verdeckten Knopf, Limit 500 ms), während gleichzeitig der Build lief. Allein lief er danach dreimal grün. `check-tests.mjs` also nicht neben einem Build starten.
+- **Abschlusstest:** 57 Fragen in 9 Bereichen (`TestingFinalTest.tsx`). Die dritte Ansicht heißt hier „Ausgabe“ statt „Messung“ (`measureName` in `FinalTest`), weil sie meist aufgezeichnete Läufe zeigt.
+- Nicht ausgeführt: die Tasten im Watch-Modus (aus dem Vitest-Quellcode). Nur aus der Doku: Testcontainers (geprüft wurde mit PGlite, einem echten Postgres in Node), Pact und die Aussagen über Cypress. Die GitHub-Workflows in `tests-in-ci` sind nur als YAML eingelesen, nicht auf GitHub gelaufen.
+- Blöcke mit absichtlich vergessenem Promise oder echtem Zufall tragen `// @norun`, weil sie den gemeinsamen Lauf stören würden (`async-testen`, `zeit-zufall`). Drei weitere in `test-doubles` enthalten nur Hilfsfunktionen oder Prüfungen ohne Test.
+- Bestellung `placeOrder` mit `payment`, `mailer`, `orders` steht in `docs/TESTING.md` und gilt auch für die folgenden Lektionen.
+- `test.for` oder `test.each`: Die Vitest-Doku empfiehlt `test.for` für neuen Code. So steht es in `testfaelle`, spätere Lektionen sagen dasselbe.
 
 ## Thema Performance
 

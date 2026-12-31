@@ -6,6 +6,7 @@ import { htmlGroups } from './curriculum/html';
 import { javascriptGroups } from './curriculum/javascript';
 import { performanceGroups } from './curriculum/performance';
 import { reactGroups } from './curriculum/react';
+import { testingGroups } from './curriculum/testing';
 import { typescriptGroups } from './curriculum/typescript';
 import type { TopicGroup } from './types';
 
@@ -133,11 +134,12 @@ export const topics: Topic[] = [
     id: 'testing',
     title: 'Testing',
     subtitle: 'Vertrauen in Code',
-    description: 'Unit-, Komponenten- und End-to-End-Tests mit Vitest und Playwright.',
+    description:
+      'Tests schreiben, die Fehler finden und Umbauten überstehen: Grundlagen, Unit-Tests, Mocks und Oberflächen mit Vitest, dazu APIs, End-to-End-Tests mit Playwright, Coverage, CI und alter Code.',
     short: 'Zuverlässiger Code mit modernen Test-Methoden.',
     icon: 'flask',
-    status: 'planned',
-    groups: [],
+    status: 'active',
+    groups: testingGroups,
   },
 ];
 

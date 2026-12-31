@@ -1,0 +1,957 @@
+---
+title: 'Tests testen: Mutation und Property-based Testing'
+navTitle: Tests testen
+topic: testing
+group: alltag
+summary: 'Wie Stryker kleine Fehler in deinen Code einbaut und zeigt, welche deine Tests übersehen, und wie du mit fast-check Regeln statt einzelner Beispiele prüfst, samt Gegenbeispiel und Startwert.'
+level: Fortgeschritten
+tags: [Mutation Testing, Stryker, Property-based Testing, fast-check]
+cheatsheet:
+  - 'Interview: Mutation Testing baut kleine Fehler in den Code ein. Wird ein Test rot, ist der Mutant getötet. Bleibt alles grün, hat er überlebt.'
+  - 'Coverage zeigt, welcher Code gelaufen ist. Mutation Testing zeigt, ob ein Test den Fehler dort auch merkt.'
+  - 'Ein überlebender Mutant ist eine Frage, kein Urteil: Fehlt ein Test, oder ist der Mutant gleichwertig?'
+  - 'Mutation Testing kostet Zeit. Fang mit einer Datei voller Regeln an, nicht mit dem ganzen Projekt.'
+  - 'Interview: Eine Eigenschaft ist eine Regel, die für alle gültigen Eingaben gilt. fast-check sucht mit zufälligen Werten nach einem Gegenbeispiel.'
+  - 'Vier Muster: Bereich, Hin- und Rückweg, Reihenfolge egal, Vergleich mit einer einfachen Version.'
+  - 'Vor `fc.assert` gehört seit fast-check 5 immer `await`.'
+  - 'Rechne den Code in der Eigenschaft nicht nach. Sonst steckt derselbe Denkfehler auf beiden Seiten.'
+notes:
+  - point: 'Mutation Testing baut kleine Fehler in deinen Code ein und schaut, ob deine Tests sie merken.'
+    explain: 'Jede geänderte Fassung heißt **Mutant**. Wird mindestens ein Test rot, ist der Mutant getötet. Bleiben alle Tests grün, hat er überlebt. Das Werkzeug Stryker erledigt das für JavaScript und TypeScript.'
+    code:
+      lang: ts
+      code: |
+        function shippingCost(total: number) {
+          return total >= 5000 ? 0 : 499;
+        }
+
+        // Mutant: >= wird zu >
+        function mutant(total: number) {
+          return total > 5000 ? 0 : 499;
+        }
+  - point: 'Einen überlebenden Mutanten tötest du mit einem Test, bei dem Original und Mutant verschiedene Ergebnisse liefern.'
+    explain: 'Wird `>=` zu `>`, unterscheiden sich beide nur bei genau 5000. Tests mit 2000 und 8000 bleiben deshalb grün. Erst der Grenzwert macht den Test beim Mutanten rot.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        function shippingCost(total: number): number {
+          return total >= 5000 ? 0 : 499;
+        }
+        // ---cut---
+        // tötet den Mutanten total > 5000
+        test('ships free from 50 euros', () => {
+          expect(shippingCost(5000)).toBe(0);
+        });
+  - point: 'Ein gleichwertiger Mutant liefert für jede Eingabe dasselbe wie das Original. Kein Test kann ihn töten.'
+    explain: 'Bei 5000 gibt das Original 0 zurück. Mit `>` statt `>=` rechnet der Code 5000 minus 5000, also auch 0. Oft verschwindet so ein Mutant, wenn du den Code kürzer schreibst, hier mit `Math.max`.'
+    code:
+      lang: ts
+      code: |
+        // Mutant mit > statt >= ist gleichwertig
+        function amountToFreeShipping(total: number) {
+          return total >= 5000 ? 0 : 5000 - total;
+        }
+
+        // gleiche Funktion ohne die Grenze
+        function shorter(total: number) {
+          return Math.max(0, 5000 - total);
+        }
+  - point: 'Mutation Testing startet deine Tests für jeden Mutanten neu. Begrenze es deshalb auf wichtige Dateien.'
+    explain: 'In `mutate` steht, welche Dateien Stryker verändern darf. Gut geeignet sind Rechnungen, Regeln und Berechtigungen. Mit `--incremental` prüft Stryker nur, was sich seit dem letzten Lauf geändert hat.'
+    code:
+      lang: json
+      code: |
+        {
+          "testRunner": "vitest",
+          "mutate": ["src/shipping.ts"]
+        }
+  - point: 'Eine Eigenschaft ist eine Regel, die für alle gültigen Eingaben gilt, nicht nur für ein Beispiel.'
+    explain: 'Beim Property-based Testing nennst du die Art der Eingaben und die Regel. fast-check erzeugt die Werte und prüft die Regel standardmäßig 100-mal. Hier: Nach dem Rabatt liegt der Betrag zwischen 0 und dem alten Betrag.'
+    code:
+      lang: ts
+      code: |
+        import { test } from 'vitest';
+        import * as fc from 'fast-check';
+        function applyDiscount(total: number, percent: number): number {
+          return Math.round((total * (100 - percent)) / 100);
+        }
+        // ---cut---
+        const percent = fc.nat(100); // 0 bis 100
+
+        test('stays in range', async () => {
+          await fc.assert(
+            fc.property(fc.nat(), percent, (t, p) => {
+              const result = applyDiscount(t, p);
+              return result >= 0 && result <= t;
+            }),
+          );
+        });
+  - point: '`fc.assert` gibt ein Promise zurück. Ohne `await` davor ist der Test grün, auch wenn die Regel verletzt ist.'
+    explain: 'Das gilt seit fast-check 5, in älteren Artikeln fehlt das `await` oft. Vitest meldet am Ende zwar einen „Unhandled Error“, aber nicht bei diesem Test.'
+    code:
+      lang: ts
+      code: |
+        import { test } from 'vitest';
+        import * as fc from 'fast-check';
+        const rule = fc.property(fc.nat(), (n) => n >= 0);
+        // ---cut---
+        // rule ist eine Eigenschaft aus fc.property(…)
+        test('keeps the rule', async () => {
+          await fc.assert(rule);
+        });
+  - point: 'Findet fast-check eine Eingabe, die die Regel verletzt, verkleinert es sie zu einem Gegenbeispiel.'
+    explain: 'Aus 1501 Cent in 5 Raten wird 1 Cent in 2 Raten. Kleine Werte kannst du im Kopf nachrechnen und siehst den Grund schneller. Es ist nicht immer das kleinste mögliche Gegenbeispiel.'
+    code:
+      lang: text
+      code: |
+        Property failed after 2 tests
+        Counterexample: [1,2]
+        Shrunk 13 time(s)
+  - point: 'Mit `seed` und `path` aus der Meldung wiederholst du genau den roten Fall.'
+    explain: '`seed` ist der Startwert für die zufälligen Werte. `path` ist der Weg zum Gegenbeispiel. Beides kopierst du in den zweiten Parameter von `fc.assert`. Nach der Reparatur löschst du es wieder, sonst prüft der Test nicht mehr mit neuen Werten.'
+    code:
+      lang: ts
+      code: |
+        import { test } from 'vitest';
+        import * as fc from 'fast-check';
+        const rule = fc.property(fc.nat(), (n) => n >= 0);
+        test('replays a run', async () => {
+        // ---cut---
+        // rule ist eine Eigenschaft aus fc.property(…)
+        await fc.assert(rule, {
+          seed: 880,
+          path: '1:1:0',
+        });
+        // ---cut-after---
+        });
+  - point: 'Hin- und Rückweg ist eine gute Eigenschaft: Umwandeln und zurückwandeln ergibt wieder den Anfang.'
+    explain: 'Sie passt immer, wenn es zwei Funktionen gibt, die sich gegenseitig aufheben. Du brauchst dafür keinen erwarteten Wert. Weitere Muster sind der Bereich, die egale Reihenfolge und der Vergleich mit einer einfachen Version.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        import * as fc from 'fast-check';
+        // ---cut---
+        const toText = (cents: number) =>
+          (cents / 100).toFixed(2);
+        const toCents = (text: string) =>
+          Math.round(Number(text) * 100);
+
+        // für jeden Betrag c in Cent:
+        const rule = fc.property(fc.nat(9999), (c) => {
+          expect(toCents(toText(c))).toBe(c);
+        });
+        // ---cut-after---
+        test('round trip', async () => {
+          await fc.assert(rule);
+        });
+  - point: 'Zufällige Werte treffen eine einzelne Grenze fast nie. Grenzwerte prüfst du weiter mit einem Beispiel.'
+    explain: 'Zwischen 0 und 100000 liegt genau ein Wert, bei dem sich `>=` und `>` unterscheiden. fast-check kennt diese Grenze aus deinem Code nicht. Eigenschaften ergänzen Beispiele, sie ersetzen sie nicht.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        function shippingCost(total: number): number {
+          return total >= 5000 ? 0 : 499;
+        }
+        // ---cut---
+        test('ships free from 50 euros', () => {
+          expect(shippingCost(5000)).toBe(0);
+          expect(shippingCost(4999)).toBe(499);
+        });
+terms:
+  - term: Mutant
+    definition: 'Fassung deines Codes mit genau einer kleinen, absichtlichen Änderung, zum Beispiel `>` statt `>=`.'
+  - term: Mutation Score
+    definition: 'Anteil der Mutanten, die deine Tests entdecken, in Prozent.'
+  - term: Gleichwertiger Mutant
+    definition: 'Englisch equivalent mutant. Er liefert für jede Eingabe dasselbe Ergebnis wie das Original und kann deshalb von keinem Test getötet werden.'
+  - term: Eigenschaft (Property)
+    definition: 'Regel, die für alle gültigen Eingaben gelten soll, zum Beispiel: Die Raten ergeben zusammen den Betrag.'
+  - term: Arbitrary
+    definition: 'So heißen in fast-check die Bausteine, die Werte einer bestimmten Art erzeugen, etwa `fc.integer()` oder `fc.array(…)`.'
+  - term: Verkleinern (Shrinking)
+    definition: 'fast-check sucht nach einem Fund kleinere Eingaben, die auch scheitern, und meldet am Ende die kleinste gefundene.'
+related:
+  - testing/coverage
+  - testing/testfaelle
+  - testing/gute-tests
+  - testing/zeit-zufall
+  - testing/tests-in-ci
+interview:
+  - question: 'Was ist Mutation Testing, und was erfährst du dadurch, das dir die Coverage nicht sagt?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Ein Werkzeug wie Stryker baut kleine Fehler in den Code ein, zum Beispiel `>` statt `>=`, und startet jedes Mal die Tests. Wird einer rot, ist der Mutant getötet. Bleiben alle grün, hat er überlebt. Die Coverage sagt nur, dass eine Zeile gelaufen ist. Mutation Testing sagt, ob ein Fehler in dieser Zeile auffallen würde.
+    detail: |
+      Der Unterschied zeigt sich bei Tests ohne sinnvolle Prüfung. Sie führen den Code aus und erhöhen die Coverage, töten aber keinen Mutanten.
+
+      Der Preis ist die Laufzeit, denn die passenden Tests laufen für jeden Mutanten neu. Deshalb nehme ich es gezielt für Code mit vielen Regeln.
+    pitfalls:
+      - 'Zu sagen, Mutation Testing verändere die Tests. Verändert wird der Produktivcode, die Tests bleiben gleich.'
+    followups:
+      - 'Muss der Mutation Score 100 % sein? Nein. Gleichwertige Mutanten kann kein Test töten, und nicht jeder andere ist einen Test wert.'
+  - question: 'Stryker meldet einen überlebenden Mutanten. Wie gehst du vor?'
+    level: Professional
+    kind: Debugging
+    short: |
+      Ich suche eine Eingabe, bei der Original und Mutant verschiedene Ergebnisse liefern. Gibt es sie, schreibe ich dafür einen Test, oft ist es ein Grenzwert. Gibt es keine, ist der Mutant gleichwertig. Dann schaue ich, ob sich der Code kürzer schreiben lässt, oder ich lasse ihn stehen.
+    detail: |
+      Es gibt noch einen dritten Fall: Die geänderte Stelle ist unwichtig, etwa der Text einer Debug-Ausgabe. Ein Test dafür würde mehr kosten als nützen.
+
+      Manchmal zeigt der Mutant auch, dass Code überflüssig ist: Wenn das Entfernen einer Bedingung nichts ändert, wozu steht sie da?
+    pitfalls:
+      - 'Den Test so zu schreiben, dass er genau die Codezeile nachbaut. Er tötet dann den Mutanten, sagt aber nichts über die Anforderung.'
+    followups:
+      - 'Wie blendest du einen gleichwertigen Mutanten aus? Mit einem Kommentar `// Stryker disable next-line` samt Name des Mutators und einer Begründung.'
+  - question: 'Was ist der Unterschied zwischen einem Test mit Beispielen und Property-based Testing? Wann nimmst du was?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Beim Beispiel lege ich Eingabe und Ergebnis fest. Bei einer Eigenschaft beschreibe ich eine Regel für alle Eingaben, und das Werkzeug sucht mit zufälligen Werten nach einem Gegenbeispiel. Beispiele nehme ich für konkrete Anforderungen und Grenzwerte, Eigenschaften zusätzlich bei Umwandlungen, Rechnungen, Sortieren und Parsern.
+    detail: |
+      Ein Beispiel liest sich leichter und zeigt das genaue Ergebnis. Dafür prüft es nur Fälle, an die ich gedacht habe. Die Eigenschaft findet auch andere, sagt aber oft nur „ungefähr richtig“, etwa dass der Betrag nie negativ wird.
+
+      Beides zusammen ist stark: Ein paar Beispiele erklären das Verhalten, eine Eigenschaft sucht nach Lücken.
+    example:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        import * as fc from 'fast-check';
+        function applyDiscount(total: number, percent: number): number {
+          return Math.round((total * (100 - percent)) / 100);
+        }
+        // ---cut---
+        test('takes 20 percent off', () => {
+          expect(applyDiscount(5000, 20)).toBe(4000);
+        });
+
+        test('changes nothing at 0 percent', async () => {
+          await fc.assert(
+            fc.property(fc.nat(), (total) => {
+              expect(applyDiscount(total, 0)).toBe(total);
+            }),
+          );
+        });
+    followups:
+      - 'Findet fast-check auch Grenzwerte? Die Ränder des Bereichs, den ich angebe, ja. Eine Grenze mitten im Code wie 5000 trifft es nur zufällig.'
+  - question: 'Ein Test mit fast-check ist in der CI rot. Der Pull Request hat mit dem Code nichts zu tun, und lokal ist der Test grün. Was machst du?'
+    level: Senior
+    kind: Debugging
+    short: |
+      Ich kopiere `seed` und `path` aus der Meldung in den Test. Damit bekomme ich lokal genau dieses Gegenbeispiel. Dann kläre ich, ob der Code oder die Eigenschaft falsch ist. Ist der Code falsch, war der Fehler schon länger da und wurde jetzt zufällig gefunden.
+    detail: |
+      Ohne festen Startwert prüft jeder Lauf andere Werte. Darum kann ein Lauf rot sein, ohne dass sich etwas geändert hat. Das ist kein Grund, den Test zu wiederholen, bis er grün ist: Das Gegenbeispiel ist gültig.
+
+      Danach übernehme ich es als normalen Test mit festen Werten und entferne `seed` und `path` wieder.
+
+      Stört das Team, dass fremde Funde einen Pull Request aufhalten, kann man im Pull Request einen festen Startwert nehmen und nachts mit neuen Werten suchen.
+    pitfalls:
+      - 'Den Test als flaky abzutun und neu zu starten. Damit wirft man den Fund weg.'
+  - question: 'Würdest du Mutation Testing in einem Projekt einführen, und wie?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Ja, aber klein und nicht als Pflicht bei jedem Push. Ich fange mit einem Modul an, in dem ein Fehler teuer ist, zum Beispiel der Preisberechnung. Wir schauen uns die überlebenden Mutanten gemeinsam an und schreiben die Tests, die wirklich fehlen. Danach läuft es regelmäßig für diese Dateien, etwa nachts.
+    detail: |
+      Es lohnt sich erst, wenn die normalen Tests schnell und zuverlässig sind. Für Code ohne Tests reicht die Coverage, um die Lücken zu sehen.
+
+      Einen Zielwert würde ich nicht vorgeben. Er verleitet dazu, Tests für gleichwertige oder unwichtige Mutanten zu suchen.
+    pitfalls:
+      - 'Gleich das ganze Projekt laufen zu lassen. Das dauert lange, und hunderte Funde liest niemand.'
+    followups:
+      - 'Wie wird es schneller? Weniger Dateien in `mutate`, `--incremental` und schnelle Unit-Tests.'
+exercises:
+  - title: 'Welcher Test tötet den Mutanten?'
+    difficulty: Einfach
+    task: |
+      Stryker macht aus `percent > 100` die Bedingung `percent >= 100`. Beide Tests bleiben grün. Mit welchem Wert für `percent` tötest du den Mutanten?
+    start:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        // ---cut---
+        function applyDiscount(total: number, percent: number): number {
+          if (percent < 0 || percent > 100) {
+            throw new RangeError('percent must be between 0 and 100');
+          }
+          return Math.round((total * (100 - percent)) / 100);
+        }
+
+        test('takes 20 percent off', () => {
+          expect(applyDiscount(5000, 20)).toBe(4000);
+        });
+
+        test('rejects 120 percent', () => {
+          expect(() => applyDiscount(5000, 120)).toThrow(RangeError);
+        });
+    goal: |
+      Ein dritter Test, der mit dem Original grün und mit dem Mutanten rot ist.
+    hint: |
+      Bei welchem einzigen Wert liefern `>` und `>=` verschiedene Ergebnisse?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        function applyDiscount(total: number, percent: number): number {
+          if (percent < 0 || percent > 100) {
+            throw new RangeError('percent must be between 0 and 100');
+          }
+          return Math.round((total * (100 - percent)) / 100);
+        }
+        // ---cut---
+        test('allows a discount of 100 percent', () => {
+          expect(applyDiscount(5000, 100)).toBe(0);
+        });
+    explanation: |
+      Das Original erlaubt 100 Prozent und gibt 0 zurück. Der Mutant wirft einen `RangeError`, und der Test wird rot.
+
+      20 und 120 liegen auf derselben Seite, egal ob dort `>` oder `>=` steht. Ein überlebender Mutant bei einem Vergleich heißt fast immer: Der Grenzwert fehlt.
+  - title: 'Eine Eigenschaft reicht nicht'
+    difficulty: Mittel
+    task: |
+      `sortByPrice` soll Artikel nach Preis sortieren. Die Eigenschaft ist grün, obwohl die Funktion Unsinn macht. Warum? Und welche zweite Eigenschaft deckt es auf?
+    start:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        import * as fc from 'fast-check';
+        // ---cut---
+        function sortByPrice(prices: number[]): number[] {
+          return [];
+        }
+
+        test('sorts from cheap to expensive', async () => {
+          await fc.assert(
+            fc.property(fc.array(fc.nat()), (prices) => {
+              const sorted = sortByPrice(prices);
+              for (let i = 1; i < sorted.length; i++) {
+                expect(sorted[i - 1]).toBeLessThanOrEqual(sorted[i]);
+              }
+            }),
+          );
+        });
+    goal: |
+      Eine zweite Eigenschaft, die bei `return []` rot ist und bei einer richtigen Sortierung grün.
+    hint: |
+      Was darf beim Sortieren nicht verloren gehen?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        import * as fc from 'fast-check';
+        // ---cut---
+        function sortByPrice(prices: number[]): number[] {
+          return [...prices].sort((a, b) => a - b);
+        }
+
+        test('keeps every price', async () => {
+          await fc.assert(
+            fc.property(fc.array(fc.nat()), (prices) => {
+              const rest = [...prices];
+              for (const price of sortByPrice(prices)) {
+                const index = rest.indexOf(price);
+                expect(index).not.toBe(-1);
+                rest.splice(index, 1);
+              }
+              expect(rest).toEqual([]);
+            }),
+          );
+        });
+    explanation: |
+      Eine leere Liste ist immer sortiert. Die Schleife läuft kein einziges Mal, und es wird nichts geprüft.
+
+      Die zweite Eigenschaft streicht jeden sortierten Preis aus einer Kopie der Eingabe. Fehlt einer, bleibt etwas übrig. Kommt einer dazu, findet `indexOf` ihn nicht.
+
+      Frag dich bei jeder Eigenschaft: **Welche falsche Funktion würde sie auch bestehen?** Meist brauchst du zwei oder drei Eigenschaften zusammen.
+  - title: 'Grün, obwohl es ein Gegenbeispiel gibt'
+    difficulty: Anspruchsvoll
+    task: |
+      Mit einem Gutschein soll niemand mehr bezahlen als ohne. Der Test ist mit diesem Startwert grün. Ein Kollege findet trotzdem einen Fall: 50 € mit 1 Prozent Rabatt.
+
+      1. Was kostet die Bestellung mit und ohne Rabatt?
+      2. Warum hat fast-check den Fall nicht gefunden, und was änderst du an den Eingaben?
+      3. Ist der Code falsch?
+    start:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        import * as fc from 'fast-check';
+        function shippingCost(total: number): number {
+          return total >= 5000 ? 0 : 499;
+        }
+        function applyDiscount(total: number, percent: number): number {
+          return Math.round((total * (100 - percent)) / 100);
+        }
+        // ---cut---
+        function toPay(total: number, percent: number): number {
+          const reduced = applyDiscount(total, percent);
+          return reduced + shippingCost(reduced);
+        }
+
+        const total = fc.nat(100_000);
+        const percent = fc.integer({ min: 0, max: 100 });
+
+        test('a discount never costs more', async () => {
+          await fc.assert(
+            fc.property(total, percent, (t, p) => {
+              expect(toPay(t, p)).toBeLessThanOrEqual(toPay(t, 0));
+            }),
+            { seed: 880 },
+          );
+        });
+    goal: |
+      Eingaben, mit denen fast-check das Gegenbeispiel findet, und eine Antwort auf die dritte Frage.
+    hint: |
+      Ab 5000 ist der Versand kostenlos. Für welche Beträge kann ein kleiner Rabatt das ändern?
+    solution:
+      lang: ts
+      code: |
+        // @fails: Counterexample: [5000,1]
+        import { expect, test } from 'vitest';
+        import * as fc from 'fast-check';
+        function shippingCost(total: number): number {
+          return total >= 5000 ? 0 : 499;
+        }
+        function applyDiscount(total: number, percent: number): number {
+          return Math.round((total * (100 - percent)) / 100);
+        }
+        function toPay(total: number, percent: number): number {
+          const reduced = applyDiscount(total, percent);
+          return reduced + shippingCost(reduced);
+        }
+        // ---cut---
+        // nahe an der Versandgrenze suchen
+        const total = fc.integer({ min: 4500, max: 5500 });
+        const percent = fc.integer({ min: 0, max: 20 });
+
+        test('a discount never costs more', async () => {
+          await fc.assert(
+            fc.property(total, percent, (t, p) => {
+              expect(toPay(t, p)).toBeLessThanOrEqual(toPay(t, 0));
+            }),
+          );
+        }); // rot, Counterexample: [5000,1]
+    explanation: |
+      **Kosten:** Ohne Rabatt sind es 50,00 €, der Versand ist frei. Mit 1 Prozent sind es 49,50 € plus 4,99 € Versand, also 54,49 €.
+
+      **Eingaben:** Der Fehler betrifft nur Beträge knapp über 5000 mit kleinem Rabatt. Zwischen 0 und 100000 treffen 100 zufällige Paare diesen Bereich selten. Bei einem Versuch mit 300 Startwerten waren es 12, mit den engeren Eingaben alle 300.
+
+      **Code:** Das kann der Test nicht entscheiden. Vielleicht soll die Versandgrenze für den Betrag vor dem Rabatt gelten, vielleicht ist es so gewollt. Die Eigenschaft hat eine Frage aufgedeckt, die jemand mit Wissen über den Shop beantworten muss.
+quiz:
+  - question: 'Stryker ersetzt `count > 0` durch `count >= 0`. Mit welchem Testwert tötest du den Mutanten?'
+    code:
+      lang: ts
+      code: |
+        function cartLabel(count: number): string {
+          return count > 0 ? `${count} items` : 'Cart is empty';
+        }
+    options:
+      - '`cartLabel(1)`'
+      - '`cartLabel(5)`'
+      - '`cartLabel(0)`'
+      - 'Mit keinem, der Mutant ist gleichwertig.'
+    answer: 2
+    explanation: |
+      Bei 0 liefert das Original `Cart is empty`, der Mutant `0 items`. Bei 1 und 5 sind beide Bedingungen wahr, und das Ergebnis ist gleich.
+  - question: 'Überlebt ein Mutant, fehlt immer ein Test.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Oft fehlt ein Test, aber nicht immer. Ein gleichwertiger Mutant liefert für jede Eingabe dasselbe wie das Original. Ihn kann kein Test töten.
+  - question: 'Die Eigenschaft ist verletzt, denn der Betrag wird negativ. Was siehst du?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // @norun
+        import { test } from 'vitest';
+        import * as fc from 'fast-check';
+        // ---cut---
+        const minus = (total: number, percent: number) => total - percent;
+
+        test('is never negative', () => {
+          fc.assert(
+            fc.property(fc.nat(), fc.nat(100), (t, p) => minus(t, p) >= 0),
+          );
+        });
+    options:
+      - 'Der Test ist rot und zeigt das Gegenbeispiel.'
+      - 'Der Test ist grün, am Ende steht ein „Unhandled Error“.'
+      - 'Der Test ist grün, und es gibt keinen Hinweis.'
+      - 'Der Test wird übersprungen.'
+    answer: 1
+    explanation: |
+      `fc.assert` gibt seit fast-check 5 ein Promise zurück. Ohne `await` ist der Test zu Ende, bevor der Fehler ankommt. Vitest meldet ihn am Ende des Laufs, aber nicht bei diesem Test.
+  - question: 'Welche Eigenschaften gelten für jedes richtige `applyDiscount(total, percent)` mit 0 bis 100 Prozent und einem Betrag ab 0 Cent?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Das Ergebnis liegt zwischen 0 und `total`.'
+      - 'Das Ergebnis ist immer kleiner als `total`.'
+      - 'Bei 0 Prozent kommt `total` heraus.'
+      - 'Zweimal 10 Prozent ergeben dasselbe wie einmal 20 Prozent.'
+    answer: [0, 2]
+    explanation: |
+      „Immer kleiner“ stimmt bei 0 Prozent nicht. Zweimal 10 Prozent sind zusammen 19 Prozent, weil der zweite Rabatt vom kleineren Betrag abgeht. Auch eine Eigenschaft kann falsch sein. Prüfe bei Rot deshalb immer beide Seiten.
+  - question: 'Der Test läuft 100-mal und ist grün. Trotzdem ist der Rabatt falsch. Was ist das Problem?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        import * as fc from 'fast-check';
+        // ---cut---
+        function memberPrice(total: number): number {
+          return Math.round(total * 0.09); // gemeint: 10 % Rabatt
+        }
+
+        test('gives 10 percent off', async () => {
+          await fc.assert(
+            fc.property(fc.nat(100_000), (total) => {
+              expect(memberPrice(total)).toBe(Math.round(total * 0.09));
+            }),
+          );
+        });
+    options:
+      - '100 Läufe sind zu wenig, es müssten 1000 sein.'
+      - 'Es fehlt ein fester Startwert.'
+      - 'Die Eigenschaft wiederholt die Formel aus dem Code samt ihrem Fehler.'
+      - '`fc.nat` erzeugt nur gerade Zahlen.'
+    answer: 2
+    explanation: |
+      Beide Seiten rechnen mit `0.09` statt `0.9`. Mehr Läufe ändern daran nichts. Ein Beispiel wie `memberPrice(1000)` mit dem Ergebnis 900 deckt den Fehler sofort auf.
+  - question: 'Ein Test mit fast-check war in der CI rot, bei dir ist er grün. In der Meldung stehen `seed`, `path` und ein Gegenbeispiel. Was ist der beste erste Schritt?'
+    options:
+      - 'Den Lauf in der CI wiederholen, bis er grün ist.'
+      - '`seed` und `path` in den Test übernehmen und den Fall lokal nachstellen.'
+      - '`numRuns` auf 10 senken.'
+      - 'Den Test löschen, weil er mit Zufall arbeitet.'
+    answer: 1
+    explanation: |
+      Mit beiden Werten prüft fast-check wieder genau dieses Gegenbeispiel. Ein neuer Lauf nimmt andere Werte und verdeckt den Fund, der Fehler bleibt aber da.
+sources:
+  - title: 'Stryker: What is mutation testing?'
+    url: https://stryker-mutator.io/docs/
+  - title: 'Stryker: Mutant states and metrics'
+    url: https://stryker-mutator.io/docs/mutation-testing-elements/mutant-states-and-metrics/
+  - title: 'Stryker: Disable mutants'
+    url: https://stryker-mutator.io/docs/stryker-js/disable-mutants/
+  - title: 'Stryker: Vitest Runner'
+    url: https://stryker-mutator.io/docs/stryker-js/vitest-runner/
+  - title: 'Stryker: Incremental'
+    url: https://stryker-mutator.io/docs/stryker-js/incremental/
+  - title: 'fast-check: What is Property-Based Testing?'
+    url: https://fast-check.dev/docs/introduction/what-is-property-based-testing/
+  - title: 'fast-check: Read test reports'
+    url: https://fast-check.dev/docs/tutorials/quick-start/read-test-reports/
+  - title: 'fast-check: From 4.x to 5.x'
+    url: https://fast-check.dev/docs/migration-guide/from-4.x-to-5.x/
+---
+
+import Callout from '@/components/site/Callout';
+import { EigenschaftenDemo, MutantenDemo, VerkleinernDemo } from '@/components/react/demos/testing/MutationPropertyDemos';
+
+## Kurz gesagt
+
+Alle Tests sind grün. Aber würden sie einen Fehler überhaupt merken? Und was ist mit den Eingaben, an die du nicht gedacht hast? Für beide Fragen gibt es ein Werkzeug.
+
+**Mutation Testing** baut kleine Fehler in deinen Code ein und schaut, ob ein Test rot wird. **Property-based Testing** prüft eine Regel mit vielen zufälligen Werten statt mit einem festen Beispiel.
+
+```ts
+function shippingCost(total: number): number {
+  return total >= 5000 ? 0 : 499;
+}
+```
+
+Wenn hier jemand `>=` durch `>` ersetzt: Wird bei dir ein Test rot?
+
+Nach dieser Lektion kannst du:
+
+- erklären, was ein überlebender Mutant bedeutet und wie du ihn tötest
+- entscheiden, wo sich Mutation Testing lohnt
+- eine Regel als Eigenschaft mit fast-check prüfen
+- mit Gegenbeispiel und Startwert einen Fehler nachstellen
+
+## Mutation Testing: Fehler mit Absicht
+
+Unser Shop hat für die Versandkosten zwei Tests. Die Beträge sind in Cent, ab 50 € ist der Versand frei:
+
+```ts
+import { expect, test } from 'vitest';
+function shippingCost(total: number): number {
+  return total >= 5000 ? 0 : 499;
+}
+// ---cut---
+test('ships free for a large order', () => {
+  expect(shippingCost(8000)).toBe(0);
+});
+
+test('charges shipping for a small order', () => {
+  expect(shippingCost(2000)).toBe(499);
+});
+```
+
+Beide sind grün, und beide Zweige der Funktion laufen. Die [Coverage](/testing/coverage/) ist also voll. Jetzt ändern wir im Code `>=` zu `>`. Eine Bestellung über genau 50 € kostet damit plötzlich Versand. Die Tests? Immer noch grün.
+
+Genau diesen Versuch macht ein Werkzeug für dich, und zwar an vielen Stellen. Jede Fassung mit einer kleinen Änderung heißt **Mutant**. Für jeden Mutanten laufen die Tests noch einmal:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 268" role="img" aria-labelledby="tmut-flow-title">
+    <title id="tmut-flow-title">Aus dem Code total größer gleich 5000 wird der Mutant total größer 5000. Danach laufen die Tests. Ist mindestens einer rot, ist der Mutant getötet. Sind alle grün, hat er überlebt.</title>
+    <defs>
+      <marker id="tmut-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="70" y="6" width="200" height="44" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="70" y="76" width="200" height="44" rx="8" fill="#fff3d6" stroke="#8a6100" />
+      <rect x="110" y="146" width="120" height="32" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="8" y="210" width="154" height="50" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="178" y="210" width="154" height="50" rx="8" fill="#fde2d4" stroke="#a8380b" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tmut-arrow)">
+      <line x1="170" y1="50" x2="170" y2="74" />
+      <line x1="170" y1="120" x2="170" y2="144" />
+      <line x1="140" y1="178" x2="100" y2="207" />
+      <line x1="200" y1="178" x2="240" y2="207" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" textAnchor="middle">
+      <g fontSize="13">
+        <text x="170" y="24">Dein Code</text>
+        <text x="170" y="94">Mutant</text>
+        <text x="85" y="231">ein Test wird rot</text>
+        <text x="255" y="231">alle bleiben grün</text>
+      </g>
+      <g fontSize="14" fontWeight="700">
+        <text x="170" y="167">Tests laufen</text>
+        <text x="85" y="250">getötet</text>
+        <text x="255" y="250">überlebt</text>
+      </g>
+      <g fontSize="13" fontFamily="ui-monospace, monospace">
+        <text x="170" y="42">{'total >= 5000'}</text>
+        <text x="170" y="112">{'total > 5000'}</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Rot ist hier das gute Ergebnis: Die Tests haben den Fehler gemerkt.</figcaption>
+</figure>
+
+Wird mindestens ein Test rot, ist der Mutant **getötet**. Bleiben alle grün, hat er **überlebt**. Dann könnte derselbe Fehler auch aus Versehen in den Code kommen, und niemand würde es merken.
+
+## Ein Lauf mit Stryker
+
+Für JavaScript und TypeScript gibt es **Stryker**. Du installierst den Kern und den Teil, der Vitest startet:
+
+```bash
+npm i -D @stryker-mutator/core @stryker-mutator/vitest-runner
+```
+
+In `stryker.config.json` steht, welche Dateien es verändern darf. Wir nehmen nur eine:
+
+```json
+{
+  "testRunner": "vitest",
+  "mutate": ["src/shipping.ts"],
+  "reporters": ["clear-text"]
+}
+```
+
+`npx stryker run` startet den Lauf. Stryker baut aus unserer Zeile fünf Mutanten. Vier werden getötet, einer nicht:
+
+```text
+[Survived] EqualityOperator
+src/shipping.ts:2:10
+-     return total >= 5000 ? 0 : 499;
++     return total > 5000 ? 0 : 499;
+Tests ran:
+    ships free for a large order
+    charges shipping for a small order
+```
+
+Die Zeile mit `-` ist dein Code, die mit `+` der Mutant. Darunter stehen die Tests, die gelaufen sind und nichts gemerkt haben.
+
+Wie tötest du ihn? Such eine Eingabe, bei der Original und Mutant **verschiedene Ergebnisse** liefern. Hier gibt es nur eine, den Grenzwert:
+
+```ts
+import { expect, test } from 'vitest';
+function shippingCost(total: number): number {
+  return total >= 5000 ? 0 : 499;
+}
+// ---cut---
+test('ships free from exactly 50 euros', () => {
+  expect(shippingCost(5000)).toBe(0);
+});
+```
+
+Mit dem Original ist der Test grün. Der Mutant liefert 499, und der Test wird rot. Beim nächsten Lauf sind alle fünf Mutanten tot. Der Anteil der entdeckten Mutanten heißt **Mutation Score**. Er steigt hier von 80 auf 100 Prozent.
+
+Probiere die fünf Mutanten durch, erst ohne und dann mit dem dritten Test.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <MutantenDemo />
+</div>
+
+<Callout type="interview" title="Im Interview: Coverage oder Mutation Testing?">
+„Die Coverage zeigt, welcher Code beim Testen gelaufen ist. Mutation Testing zeigt, ob ein Fehler in diesem Code auffallen würde.“
+</Callout>
+
+## Wenn kein Test helfen kann
+
+Nicht jeder Überlebende ist eine Lücke. Der Shop zeigt an, wie viel bis zum kostenlosen Versand fehlt:
+
+```ts
+import { expect, test } from 'vitest';
+// ---cut---
+function amountToFreeShipping(total: number): number {
+  return total >= 5000 ? 0 : 5000 - total;
+}
+// ---cut-after---
+test('is zero at the limit', () => {
+  expect(amountToFreeShipping(5000)).toBe(0);
+  expect(amountToFreeShipping(4999)).toBe(1);
+});
+```
+
+Auch hier macht Stryker aus `>=` ein `>`, und der Mutant überlebt sogar einen Test mit genau 5000. Rechne nach: Das Original gibt 0 zurück. Der Mutant rechnet `5000 - 5000`, also auch 0. Für jede andere Zahl sind sich beide ohnehin einig.
+
+So ein Mutant heißt **gleichwertig**. Kein Test kann ihn töten, denn er ist kein Fehler. Du hast drei Möglichkeiten:
+
+- **Den Code kürzer schreiben.** `Math.max(0, 5000 - total)` macht dasselbe ohne die Grenze. Damit verschwindet der Mutant.
+- **Ihn ausblenden**, mit einem Kommentar über der Zeile: `// Stryker disable next-line EqualityOperator: same result`.
+- **Ihn stehen lassen.** Ein Score unter 100 Prozent ist in Ordnung.
+
+## Was es kostet und wo es lohnt
+
+Für jeden Mutanten laufen Tests. Stryker wählt zwar nur die aus, die die geänderte Stelle berühren. Bei großen Projekten dauert es trotzdem. Zwei Einstellungen helfen:
+
+- **`mutate`** begrenzt den Lauf auf wenige Dateien.
+- **`--incremental`** merkt sich die Ergebnisse und prüft beim nächsten Mal nur, was sich an Code und Tests geändert hat.
+
+Meine Empfehlung: Nimm es für Code mit vielen Regeln, bei dem ein Fehler teuer ist, etwa Preise, Berechtigungen oder das Lesen von Dateiformaten. Starte es ab und zu von Hand oder nachts, nicht bei jedem Push. Für Code, der nur Daten weiterreicht, lohnt es sich selten. Und wo noch gar keine Tests sind, brauchst du es nicht: Dort überlebt alles.
+
+Auch für Tests, die eine KI geschrieben hat, ist es eine gute Kontrolle. Du siehst schnell, ob sie etwas prüfen oder nur grün sind.
+
+## Property-based Testing: Regel statt Beispiel
+
+Jetzt zur zweiten Frage: Was ist mit Eingaben, an die du nicht gedacht hast? Der Shop bietet Ratenzahlung an. `splitAmount` teilt einen Betrag in gleiche Raten:
+
+```ts
+import { expect, test } from 'vitest';
+// ---cut---
+function splitAmount(total: number, parts: number): number[] {
+  const rate = Math.round(total / parts);
+  return Array.from({ length: parts }, () => rate);
+}
+
+test('splits 90 euros into three rates', () => {
+  expect(splitAmount(9000, 3)).toEqual([3000, 3000, 3000]);
+});
+```
+
+Der Test ist grün. Wir haben uns aber ein bequemes Beispiel ausgesucht, das glatt aufgeht.
+
+Statt weiterer Beispiele suchen wir eine Regel, die **immer** gelten muss: Alle Raten zusammen ergeben den Betrag. So eine Regel heißt **Eigenschaft**, englisch Property. Die Bibliothek **fast-check** prüft sie mit vielen erzeugten Werten. Sie läuft in deinem normalen Vitest-Test (`npm i -D fast-check`):
+
+```ts
+// @fails: Counterexample: [1,2]
+import { expect, test } from 'vitest';
+function splitAmount(total: number, parts: number): number[] {
+  const rate = Math.round(total / parts);
+  return Array.from({ length: parts }, () => rate);
+}
+// ---cut---
+import * as fc from 'fast-check';
+
+const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
+const total = fc.nat(100_000); // 0 bis 100000
+const parts = fc.integer({ min: 1, max: 12 });
+
+test('rates add up to the total', async () => {
+  await fc.assert(
+    fc.property(total, parts, (t, p) => {
+      expect(sum(splitAmount(t, p))).toBe(t);
+    }),
+    { seed: 880 },
+  );
+});
+```
+
+Lies es von innen nach außen:
+
+- **`total` und `parts`** beschreiben, welche Werte erlaubt sind. fast-check nennt solche Bausteine Arbitraries.
+- **`fc.property`** verbindet sie mit der Regel. Die Funktion bekommt je einen erzeugten Wert für `t` und `p`.
+- **`fc.assert`** führt die Regel aus, normalerweise mit 100 verschiedenen Eingaben.
+- **`seed`** legt die Zufallswerte fest. Wir setzen ihn hier nur, damit du dieselbe Ausgabe bekommst.
+
+Achte auf das `await`. Seit fast-check 5 gibt `fc.assert` immer ein Promise zurück. Vergisst du es, ist der Test grün, auch wenn die Regel verletzt ist. Vitest zeigt dann nur am Ende des Laufs einen „Unhandled Error“. In älteren Artikeln fehlt das `await` oft, weil es vorher meist nicht nötig war.
+
+## Gegenbeispiel und Startwert
+
+Der Test ist rot. fast-check hat ein **Gegenbeispiel** gefunden, also eine Eingabe, bei der die Regel nicht gilt:
+
+```text
+Error: Property failed after 2 tests
+{ seed: 880, path: "1:1:0:0:0:0:0:0:0:0:0:0:2:1", endOnFailure: true }
+Counterexample: [1,2]
+Shrunk 13 time(s)
+
+Caused by: AssertionError: expected 2 to be 1 // Object.is equality
+```
+
+Schon die zweite Eingabe war falsch. `[1,2]` heißt: 1 Cent in 2 Raten. `Math.round(0.5)` ergibt 1, also zahlt der Kunde zweimal 1 Cent, zusammen 2 statt 1.
+
+### Verkleinern
+
+Hat fast-check wirklich zufällig so eine handliche Eingabe erwischt? Nein. Gefunden hat es 1501 Cent in 5 Raten. Danach probiert es kleinere Werte und behält jeden, der auch scheitert. Das heißt **Verkleinern** (Shrinking), hier 13-mal. Das Ergebnis ist nicht immer das kleinste mögliche, aber fast immer leichter zu verstehen als der erste Fund.
+
+Schiebe dich durch die Schritte und schalte danach die Reparatur ein.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <VerkleinernDemo />
+</div>
+
+Die Reparatur rundet ab und verteilt den Rest: Bei 1501 in 5 Raten bleibt 1 Cent übrig, den bekommt die erste Rate.
+
+```ts
+import { expect, test } from 'vitest';
+import * as fc from 'fast-check';
+// ---cut---
+function splitAmount(total: number, parts: number): number[] {
+  const rate = Math.floor(total / parts);
+  const rest = total % parts;
+  return Array.from({ length: parts }, (_, i) =>
+    i < rest ? rate + 1 : rate,
+  );
+}
+// ---cut-after---
+test('rates add up to the total', async () => {
+  await fc.assert(
+    fc.property(fc.nat(100_000), fc.integer({ min: 1, max: 12 }), (t, p) => {
+      expect(splitAmount(t, p).reduce((a, b) => a + b, 0)).toBe(t);
+    }),
+  );
+});
+test('gives the first rate the extra cent', () => {
+  expect(splitAmount(1501, 5)).toEqual([301, 300, 300, 300, 300]);
+});
+```
+
+### Einen roten Lauf wiederholen
+
+Ohne `seed` nimmt fast-check bei jedem Lauf andere Werte. Ein Test kann also in der CI rot sein und bei dir grün. Darum steht in der Meldung alles, was du zum Nachstellen brauchst. Kopiere es in den zweiten Parameter von `fc.assert`:
+
+```ts
+import { test } from 'vitest';
+import * as fc from 'fast-check';
+const property = fc.property(fc.nat(100_000), fc.integer({ min: 1, max: 12 }), () => true);
+test('replays the run', async () => {
+// ---cut---
+await fc.assert(property, {
+  seed: 880,
+  path: '1:1:0:0:0:0:0:0:0:0:0:0:2:1',
+});
+// ---cut-after---
+});
+```
+
+`property` steht hier für die Eigenschaft von oben. `seed` erzeugt dieselben Werte, `path` springt direkt zum Gegenbeispiel. Ist der Fehler behoben, nimm beides wieder heraus. Übernimm das Gegenbeispiel lieber als normalen Test mit festen Werten. Dann wird es bei jedem Lauf geprüft.
+
+<Callout type="interview" title="Im Interview: Sind Tests mit Zufall nicht flaky?">
+„Ein roter Lauf ist hier ein echter Fund, kein Wackeln. Mit `seed` und `path` aus der Meldung stelle ich ihn genau nach.“
+</Callout>
+
+## Gute Eigenschaften finden
+
+Der schwierige Teil ist die Regel. Diese vier Muster passen oft:
+
+| Muster | Frage | Im Shop |
+|---|---|---|
+| Bereich | Welche Werte sind nie erlaubt? | Nach dem Rabatt liegt der Betrag zwischen 0 und dem alten Betrag. |
+| Hin- und Rückweg | Komme ich wieder zum Anfang? | Betrag in Text umwandeln und zurück |
+| Reihenfolge egal | Was darf nichts ändern? | Umgedrehter Warenkorb, gleiche Summe |
+| Einfache Version | Gibt es einen langsamen, aber klaren Weg? | Neue, schnelle Suche findet dasselbe wie eine Schleife |
+
+Der Hin- und Rückweg ist besonders praktisch, weil du kein erwartetes Ergebnis brauchst. Hier wird ein Betrag zu Text und wieder zu Cent:
+
+```ts
+// @fails: Counterexample: [65380]
+import { expect, test } from 'vitest';
+import * as fc from 'fast-check';
+// ---cut---
+const toText = (cents: number) => (cents / 100).toFixed(2);
+const toCents = (text: string) => Math.trunc(Number(text) * 100);
+
+test('text and back gives the same amount', async () => {
+  await fc.assert(
+    fc.property(fc.nat(100_000), (cents) => {
+      expect(toCents(toText(cents))).toBe(cents);
+    }),
+    { seed: 1 },
+  );
+});
+```
+
+Der Test ist rot, das Gegenbeispiel ist 65380. Aus `'653.80'` werden 65379 Cent. Kommazahlen sind im Computer nicht genau, und `Math.trunc` schneidet alles hinter dem Komma ab. Mit `Math.round` ist die Eigenschaft grün. Bei 12,99 € wäre der Fehler übrigens nicht aufgefallen, bei 19,99 € schon. Auf so ein Beispiel musst du erst einmal kommen.
+
+Eine Eigenschaft allein lässt oft noch falschen Code durch. Baue in der Demo Fehler in `applyDiscount` ein und schau, wer sie findet.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <EigenschaftenDemo />
+</div>
+
+### Den Code nicht nachrechnen
+
+Der häufigste Fehler ist eine Eigenschaft, die dieselbe Formel noch einmal enthält:
+
+```ts
+import { expect, test } from 'vitest';
+import * as fc from 'fast-check';
+const total = fc.nat(100_000);
+const percent = fc.integer({ min: 0, max: 100 });
+// ---cut---
+// falsch: gibt den Rabatt zurück, nicht den neuen Betrag
+const applyDiscount = (total: number, percent: number) =>
+  Math.round((total * percent) / 100);
+
+test('applies the discount', async () => {
+  await fc.assert(
+    fc.property(total, percent, (t, p) => {
+      const expected = Math.round((t * p) / 100);
+      expect(applyDiscount(t, p)).toBe(expected);
+    }),
+  );
+});
+```
+
+Hundert Läufe, alle grün, und trotzdem falsch. Der Denkfehler steckt auf beiden Seiten. Beschreibe stattdessen, was am Ergebnis gelten muss: Bei 0 Prozent ändert sich nichts. Diese Regel ist sofort rot.
+
+## Beispiele bleiben wichtig
+
+Eigenschaften ersetzen deine normalen Tests nicht. Ein Beispiel zeigt dem Leser, was genau herauskommen soll. Und einzelne Grenzen findet der Zufall kaum: Ob bei genau 5000 der Versand frei ist, prüft unter rund 100 000 möglichen Beträgen nur ein einziger. fast-check kennt diese Zahl aus deinem Code nicht. Der Grenzwert gehört also weiter in einen Test mit festem Wert, siehe [Die richtigen Testfälle finden](/testing/testfaelle/).
+
+Nimm Eigenschaften zusätzlich, wenn es viele mögliche Eingaben und eine klare Regel gibt: beim Umwandeln, Rechnen, Sortieren oder Zerlegen von Text. Fällt dir keine Regel ein, die einfacher ist als der Code, bleib bei Beispielen.
+
+## Typische Fehler
+
+- **Den Mutation Score zum Ziel machen.** Dann entstehen Tests für unwichtige Mutanten. Frag bei jedem Überlebenden: Würde mich dieser Fehler stören?
+- **Stryker gleich auf das ganze Projekt loslassen.** Fang mit einer Datei an und lies die Funde wirklich.
+- **Bei Rot sofort den Code ändern.** Auch die Eigenschaft kann falsch sein. „Der Rabatt macht den Betrag immer kleiner“ stimmt bei 0 Prozent nicht.
+- **Zu viele Werte wegwerfen.** Mit `fc.pre(…)` überspringst du unpassende Eingaben. Bleibt kaum etwas übrig, bricht fast-check mit einem Fehler ab. Erzeuge lieber gleich passende Werte, etwa mit `min` und `max`.
+
+## Für Fortgeschrittene
+
+- **`examples: [[100, 3]]`** im zweiten Parameter von `fc.assert` prüft deine eigenen Werte immer zuerst, danach kommen die zufälligen.
+- **`numRuns: 1000`** erhöht die Zahl der Läufe. Oft hilft es mehr, die Eingaben enger um die spannende Stelle zu legen.
+- **Browser Mode:** Der Vitest-Runner von Stryker unterstützt ihn laut Doku derzeit nicht.
+
+## Wie es weitergeht
+
+- [Coverage richtig lesen](/testing/coverage/): was die Prozentzahl zählt und was nicht
+- [Tests in der CI](/testing/tests-in-ci/): was bei jedem Push läuft und was besser nachts
+- [Zeit und Zufall kontrollieren](/testing/zeit-zufall/): Zufall im eigenen Code festlegen

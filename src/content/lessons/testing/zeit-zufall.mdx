@@ -1,0 +1,1016 @@
+---
+title: Zeit und Zufall kontrollieren
+navTitle: Zeit und Zufall
+topic: testing
+group: unit
+summary: 'Wie du Wartezeiten mit Fake Timern vorspulst, wann du die Async-Variante brauchst, wie du Datum und Zeitzone im Test festlegst und wie du Code mit Math.random zuverlässig prüfst.'
+level: Fortgeschritten
+tags: [Fake Timer, setSystemTime, Zeitzone, Math.random, Vitest]
+cheatsheet:
+  - '`vi.useFakeTimers()` ersetzt die Uhr. Danach vergeht Zeit erst, wenn du sie mit `vi.advanceTimersByTime(300)` vorspulst.'
+  - 'Interview: `advanceTimersByTimeAsync` brauchst du, sobald nach einem Timer noch ein `await` kommt. Nur diese Variante lässt zwischendurch Promises weiterlaufen.'
+  - 'Nach jedem Test zurück zur echten Uhr: `vi.useRealTimers()` in `afterEach`.'
+  - '`vi.setSystemTime(''2026-11-30T23:59:59Z'')` legt das Datum fest. Timer löst es nicht aus.'
+  - 'Interview: Lokal grün und in der CI einen Tag daneben? Dann rechnen die Rechner in verschiedenen Zeitzonen. Lege `TZ` in der Vitest-Config fest oder übergib `timeZone`.'
+  - 'Zufall als Parameter mit Vorgabe: `spinDiscount(random = Math.random)`. Im Test übergibst du `() => 0.999`.'
+  - 'Fake Timer lassen Promises, `queueMicrotask`, `AbortSignal.timeout` und `Math.random` unverändert.'
+notes:
+  - point: 'Mit `vi.useFakeTimers()` läuft im Test eine falsche Uhr, die du selbst vorspulst.'
+    explain: '`setTimeout` trägt seinen Timer dann bei der falschen Uhr ein. `vi.advanceTimersByTime(300)` stellt sie 300 ms weiter und führt aus, was bis dahin fällig ist. Echte Wartezeit entsteht dabei nicht.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test, vi } from 'vitest';
+        test('runs after 300 ms', () => {
+        // ---cut---
+        vi.useFakeTimers();
+        let saved = false;
+        setTimeout(() => { saved = true; }, 300);
+
+        vi.advanceTimersByTime(299);
+        expect(saved).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(saved).toBe(true);
+        // ---cut-after---
+        vi.useRealTimers();
+        });
+  - point: 'Stell nach jedem Test mit `vi.useRealTimers()` auf die echte Uhr zurück.'
+    explain: 'Die falsche Uhr bleibt sonst für die nächsten Tests derselben Datei an. Wartet dort ein Test auf einen echten Timer, läuft er in den Timeout. In `afterEach` klappt das Zurückstellen auch nach einem roten Test.'
+    code:
+      lang: ts
+      code: |
+        import { afterEach, beforeEach, vi } from 'vitest';
+        import { test } from 'vitest';
+        // ---cut---
+        beforeEach(() => {
+          vi.useFakeTimers();
+        });
+
+        afterEach(() => {
+          vi.useRealTimers();
+        });
+        // ---cut-after---
+        test('has fake timers', () => {});
+  - point: 'Steht nach dem Timer noch ein `await`, spule mit `advanceTimersByTimeAsync` vor.'
+    explain: '`advanceTimersByTime` startet den Callback, kehrt aber zurück, bevor es hinter dem ersten `await` weitergeht. Die Async-Variante lässt Promises zwischendurch weiterlaufen. Vergiss das `await` davor nicht.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test, vi } from 'vitest';
+        const loadPrice = async () => 499;
+        test('loads later', async () => {
+        vi.useFakeTimers();
+        // ---cut---
+        let price = 0;
+        setTimeout(async () => {
+          price = await loadPrice(); // 499
+        }, 300);
+
+        await vi.advanceTimersByTimeAsync(300);
+        expect(price).toBe(499);
+        // ---cut-after---
+        vi.useRealTimers();
+        });
+  - point: '`vi.setSystemTime(…)` legt fest, welches Datum dein Code sieht.'
+    explain: '`Date.now()` und `new Date()` liefern danach den festen Zeitpunkt. So prüfst du auch die letzte Sekunde vor einem Ablaufdatum. Ein `Z` am Ende des Strings bedeutet UTC und macht den Zeitpunkt auf jedem Rechner gleich.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test, vi } from 'vitest';
+        test('fixes the date', () => {
+        // ---cut---
+        vi.useFakeTimers();
+        vi.setSystemTime('2026-11-30T23:59:59Z');
+
+        const end = Date.parse('2026-12-01T00:00:00Z');
+        expect(Date.now() < end).toBe(true);
+        // ---cut-after---
+        vi.useRealTimers();
+        });
+  - point: '`vi.setSystemTime` verstellt nur das Datum und löst keine Timer aus.'
+    explain: 'Das ist wie das Umstellen der Uhr am Computer. Ein Timer mit 1000 ms ist danach immer noch 1000 ms entfernt. Zum Auslösen brauchst du `vi.advanceTimersByTime`, das Timer und Datum gemeinsam weiterstellt.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test, vi } from 'vitest';
+        test('does not fire timers', () => {
+        // ---cut---
+        vi.useFakeTimers();
+        let done = false;
+        setTimeout(() => { done = true; }, 1000);
+
+        vi.setSystemTime('2030-01-01T00:00:00Z');
+        expect(done).toBe(false);
+        vi.advanceTimersByTime(1000);
+        expect(done).toBe(true);
+        // ---cut-after---
+        vi.useRealTimers();
+        });
+  - point: 'Ein Datum als Text hängt von der Zeitzone des Rechners ab.'
+    explain: '23:30 Uhr UTC ist in Berlin schon der nächste Tag. Ohne `timeZone` nimmt `toLocaleDateString` die Zone des Rechners, und die CI läuft oft in UTC. Mit `timeZone` ist das Ergebnis überall gleich.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        test('depends on the zone', () => {
+        // ---cut---
+        const date = new Date('2027-01-31T23:30:00Z');
+        const day = (timeZone: string) =>
+          date.toLocaleDateString('de-DE', { timeZone });
+
+        expect(day('UTC')).toBe('31.1.2027');
+        expect(day('Europe/Berlin')).toBe('1.2.2027');
+        // ---cut-after---
+        });
+  - point: 'Die Zeitzone für alle Tests legst du in der Vitest-Config mit `process.env.TZ` fest.'
+    explain: 'Dann rechnet jeder Rechner in derselben Zone, dein Laptop und die CI. Zeigt dein Code dem Nutzer Zeiten in dessen eigener Zone an, prüfe zusätzlich eine zweite Zone. Ein fester Wert würde solche Fehler sonst verdecken.'
+    code:
+      lang: ts
+      code: |
+        // vitest.config.ts
+        import { defineConfig } from 'vitest/config';
+
+        process.env.TZ = 'Europe/Berlin';
+
+        export default defineConfig({});
+  - point: 'Übergib den Zufall als Parameter mit `Math.random` als Vorgabe.'
+    explain: 'Im Shop ruft der Code `spinDiscount()` ohne Argument auf. Der Test übergibt eine eigene Funktion und bestimmt so das Ergebnis. Prüfe die Ränder: 0 ist möglich, 1 nie.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        test('uses the edges', () => {
+        // ---cut---
+        function spinDiscount(random = Math.random) {
+          const percents = [5, 10, 15, 20];
+          return percents[Math.floor(random() * 4)];
+        }
+
+        expect(spinDiscount(() => 0)).toBe(5);
+        expect(spinDiscount(() => 0.999)).toBe(20);
+        // ---cut-after---
+        });
+  - point: 'Kannst du den Code nicht ändern, ersetzt `vi.spyOn(Math, ''random'')` den Zufall.'
+    explain: '`mockReturnValue(0)` lässt `Math.random()` immer 0 liefern. Das gilt für jeden Code, der in diesem Test `Math.random` aufruft. Stell danach mit `vi.restoreAllMocks()` das Original wieder her.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test, vi } from 'vitest';
+        test('replaces random', () => {
+        // ---cut---
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        expect(Math.random()).toBe(0);
+
+        vi.restoreAllMocks(); // wieder echt
+        // ---cut-after---
+        });
+  - point: 'Ein Zufallsgenerator mit festem Startwert liefert bei jedem Lauf dieselbe Zahlenfolge.'
+    explain: 'Der Startwert heißt auch Seed. So kannst du viele verschiedene Werte prüfen, und ein roter Test lässt sich genau wiederholen. `Math.random` nimmt keinen Startwert an, du brauchst dafür eine eigene kleine Funktion oder eine Bibliothek.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        test('repeats the numbers', () => {
+        // ---cut---
+        function seededRandom(seed: number) {
+          return () => {
+            seed = (seed * 16807) % 2147483647;
+            return seed / 2147483647;
+          };
+        }
+        const a = seededRandom(42);
+        const b = seededRandom(42);
+        expect(a()).toBe(b()); // gleicher Startwert
+        // ---cut-after---
+        });
+terms:
+  - term: Fake Timer
+    definition: 'Ersatz für `setTimeout`, `setInterval`, `Date` und weitere Zeitfunktionen. Die Zeit vergeht erst, wenn der Test sie vorspult.'
+  - term: Debounce
+    definition: 'Eine Funktion erst aufrufen, wenn für eine bestimmte Zeit kein neues Ereignis kam, zum Beispiel beim Tippen in der Suche.'
+  - term: Startwert (Seed)
+    definition: 'Zahl, mit der ein Zufallsgenerator beginnt. Gleicher Startwert bedeutet gleiche Zahlenfolge.'
+  - term: UTC
+    definition: 'Weltweite Bezugszeit ohne Sommerzeit. In Datums-Strings steht dafür ein `Z` am Ende.'
+related:
+  - testing/async-testen
+  - testing/gute-tests
+  - testing/setup-testdaten
+  - testing/mocks-vitest
+  - testing/testbarer-code
+  - testing/flaky-tests
+  - javascript/date-intl-regex
+  - javascript/async-praxis
+interview:
+  - question: 'Wie testest du eine debounce-Funktion, ohne wirklich zu warten?'
+    level: Junior
+    kind: Zusammenhang
+    short: |
+      Mit Fake Timern. Ich rufe `vi.useFakeTimers()` auf, tippe im Test mehrmals und spule mit `vi.advanceTimersByTime` vor. Kurz vor Ablauf darf noch nichts passiert sein, danach genau ein Aufruf mit dem letzten Wert. In `afterEach` stelle ich auf die echte Uhr zurück.
+    detail: |
+      Der Test ist schnell und vor allem genau: Ich kann 299 ms und 300 ms unterscheiden. Mit echter Wartezeit geht das nicht zuverlässig, weil ein Timer auch später laufen kann als verlangt.
+
+      Wichtig sind beide Prüfungen. Nur am Ende zu schauen beweist nicht, dass wirklich gewartet wurde.
+    pitfalls:
+      - '`vi.useFakeTimers()` erst nach dem Aufruf einzuschalten. Ein Timer, der schon läuft, bleibt echt.'
+    followups:
+      - 'Was machst du bei `setInterval`? Dasselbe: Vorspulen um das Dreifache löst drei Aufrufe aus.'
+  - question: 'Wozu gibt es advanceTimersByTimeAsync neben advanceTimersByTime?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Die normale Variante läuft ohne Pause durch. Code hinter einem `await` kommt dabei nicht dran, denn Promises gehen erst weiter, wenn der laufende Code fertig ist. Die Async-Variante gibt zwischendurch ab, sodass Promises weiterlaufen und neue Timer anlegen können. Ich nehme sie, sobald Timer und Promises zusammenkommen.
+    detail: |
+      Beispiel Polling: Ein Callback lädt Daten mit `await` und startet danach den nächsten Timer. Mit `advanceTimersByTime(3000)` läuft nur der erste Durchgang. Der zweite Timer entsteht zu spät. Mit `await vi.advanceTimersByTimeAsync(3000)` laufen alle drei.
+    pitfalls:
+      - 'Das `await` vor `advanceTimersByTimeAsync` zu vergessen. Dann prüft der Test wieder zu früh.'
+    followups:
+      - 'Kann man immer die Async-Variante nehmen? Ja, sie kann alles, was die andere kann. Der Test muss dann `async` sein.'
+  - question: 'Der Test ist bei dir grün und in der CI rot. Erwartet war der 1.2., in der CI kommt der 31.1. heraus. Was ist los?'
+    level: Professional
+    kind: Debugging
+    short: |
+      Das sieht nach Zeitzone aus. Der Code formatiert ein Datum in der Zone des Rechners, und die CI läuft vermutlich in UTC. Soll der Shop immer Berliner Zeit zeigen, übergebe ich `timeZone` im Code. Soll die Zone des Nutzers gelten, lege ich sie im Test mit `TZ` fest.
+    detail: |
+      Zuerst kläre ich die Anforderung, denn vielleicht hat die CI einen echten Fehler gefunden. Ein Server in UTC würde dem Kunden dann den falschen Tag zeigen.
+
+      Nachstellen kann ich es lokal, indem ich die Tests mit `TZ=UTC` starte. In der Vitest-Config sorgt `process.env.TZ` dafür, dass alle Rechner gleich rechnen.
+    pitfalls:
+      - 'Die Erwartung auf den 31.1. zu ändern. Dann ist der Test in der CI grün und lokal rot.'
+    followups:
+      - 'Geht das auch pro Test? Ja, mit `vi.stubEnv(''TZ'', …)`. Laut Vitest-Doku aber nicht mit `pool: ''threads''`.'
+  - question: 'Wie testest du Code, der Math.random benutzt?'
+    level: Professional
+    kind: Architektur
+    short: |
+      Am liebsten übergebe ich den Zufall als Parameter mit `Math.random` als Vorgabe. Im Test setze ich feste Werte ein, vor allem die Ränder 0 und knapp unter 1. Kann ich den Code nicht ändern, nehme ich `vi.spyOn(Math, 'random')`. Für viele Werte nutze ich einen Generator mit festem Startwert.
+    detail: |
+      Nur zu prüfen, ob irgendein erlaubter Wert herauskommt, reicht nicht. Tritt der Fehler nur bei jedem achten Aufruf auf, ist der Test meistens grün. Niemand weiß dann, ob ein roter Lauf ernst zu nehmen ist.
+    pitfalls:
+      - 'Den Test bei Rot noch einmal zu starten, bis er grün ist.'
+    followups:
+      - 'Kann man `Math.random` einen Startwert geben? Nein, laut MDN wählt ihn die Umgebung, und du kannst ihn nicht setzen.'
+  - question: 'Fangfrage: Fake Timer sind an, du spulst eine Minute vor, und der Timeout deiner Funktion löst trotzdem nicht aus. Warum?'
+    level: Senior
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        import { expect, test, vi } from 'vitest';
+        // ---cut---
+        test('aborts after 5 seconds', async () => {
+          vi.useFakeTimers();
+          const signal = AbortSignal.timeout(5000);
+
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(signal.aborted).toBe(false); // immer noch
+        });
+    short: |
+      `AbortSignal.timeout` benutzt nicht das `setTimeout`, das Vitest ersetzt hat. Es zählt mit der echten Zeit weiter. Ich gebe das Signal deshalb von außen hinein. Dann kann der Test einen eigenen `AbortController` nehmen und selbst abbrechen.
+    detail: |
+      Fake Timer ersetzen Funktionen auf dem globalen Objekt. Was daran vorbeigeht, bleibt echt: `AbortSignal.timeout`, Importe aus `node:timers/promises` und Timer, die vor `vi.useFakeTimers()` gestartet wurden.
+
+      Alternativ baut man den Abbruch mit `AbortController` und `setTimeout`. Diesen Timer kann Vitest vorspulen.
+    pitfalls:
+      - 'Den Timeout des Tests hochzusetzen und echt zu warten. Der Test wird langsam und bleibt ungenau.'
+    followups:
+      - 'Kann Vitest `node:timers/promises` ersetzen? Seit 5.1 mit der Option `fakeNodeBuiltins`, sie ist standardmäßig aus.'
+exercises:
+  - title: 'Was wurde gesucht?'
+    difficulty: Einfach
+    task: |
+      `search` ist mit 300 ms Wartezeit entprellt. Jeder Aufruf startet die Wartezeit neu. Was steht an den Stellen A, B und C in `searched`?
+    start:
+      lang: ts
+      code: |
+        // @noErrors
+        vi.useFakeTimers();
+
+        search('cup');
+        vi.advanceTimersByTime(200); // A
+        search('mug');
+        vi.advanceTimersByTime(200); // B
+        vi.advanceTimersByTime(100); // C
+    goal: |
+      Drei Listen und die Uhrzeit der falschen Uhr an jeder Stelle.
+    hint: |
+      Rechne aus, wann der Timer von `mug` abläuft.
+    solution:
+      lang: ts
+      code: |
+        import { expect, test, vi } from 'vitest';
+        function debounce(fn: (term: string) => void, ms: number) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          return (term: string) => {
+            clearTimeout(timer);
+            timer = setTimeout(() => fn(term), ms);
+          };
+        }
+        const searched: string[] = [];
+        const search = debounce((term) => { searched.push(term); }, 300);
+        // ---cut---
+        test('searches the last term', () => {
+          vi.useFakeTimers();
+
+          search('cup');
+          vi.advanceTimersByTime(200);
+          expect(searched).toEqual([]); // A
+          search('mug');
+          vi.advanceTimersByTime(200);
+          expect(searched).toEqual([]); // B
+          vi.advanceTimersByTime(100);
+          expect(searched).toEqual(['mug']); // C
+        });
+    explanation: |
+      **A, 200 ms:** Der Timer von `cup` wäre bei 300 ms fällig.
+
+      **B, 400 ms:** `mug` hat den alten Timer bei 200 ms gelöscht und einen neuen für 500 ms gestellt. `cup` wird nie gesucht.
+
+      **C, 500 ms:** Der Timer läuft ab, und `mug` wird gesucht.
+
+      Typischer Irrtum: bei B schon `['cup']` zu erwarten, weil insgesamt mehr als 300 ms vergangen sind.
+  - title: 'Heute noch verschickt?'
+    difficulty: Mittel
+    task: |
+      Bestellungen vor 14 Uhr gehen am selben Tag raus. Dieser Test ist morgens grün und abends rot. Schreibe ihn so um, dass er immer dasselbe Ergebnis hat und die Grenze prüft.
+    start:
+      lang: ts
+      code: |
+        // @noErrors
+        function shipsToday(): boolean {
+          return new Date().getHours() < 14;
+        }
+
+        test('ships today', () => {
+          expect(shipsToday()).toBe(true);
+        });
+    goal: |
+      Zwei Testfälle, direkt vor der Grenze und auf der Grenze. Beide sind zu jeder Uhrzeit und in jeder Zeitzone grün.
+    hint: |
+      `getHours()` liefert die Ortszeit des Rechners. Mit welcher Schreibweise legst du auch das Datum in Ortszeit an?
+    solution:
+      lang: ts
+      code: |
+        import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+        function shipsToday(): boolean {
+          return new Date().getHours() < 14;
+        }
+        // ---cut---
+        beforeEach(() => { vi.useFakeTimers(); });
+        afterEach(() => { vi.useRealTimers(); });
+
+        test('ships today before 2 pm', () => {
+          vi.setSystemTime(new Date(2027, 0, 11, 13, 59));
+          expect(shipsToday()).toBe(true);
+        });
+
+        test('ships tomorrow from 2 pm', () => {
+          vi.setSystemTime(new Date(2027, 0, 11, 14, 0));
+          expect(shipsToday()).toBe(false);
+        });
+    explanation: |
+      `new Date(2027, 0, 11, 13, 59)` ist der 11. Januar, 13:59 Uhr **in der Zeitzone des Rechners**. `getHours()` rechnet in derselben Zone, also kommt überall 13 heraus.
+
+      Mit `'2027-01-11T13:59:00Z'` wäre es in Berlin schon 14:59 Uhr, und der erste Test wäre dort rot.
+
+      Offen bleibt eine Frage an den Code: Auf einem Server in UTC endet der Versandtag um 14 Uhr UTC. Gilt die Uhrzeit im Lager, muss der Code mit dessen Zeitzone rechnen.
+  - title: 'Der zweite Versuch kommt nie'
+    difficulty: Anspruchsvoll
+    task: |
+      `loadWithRetry` versucht es nach einem Fehler eine Sekunde später noch einmal. Der Test endet mit `Test timed out in 5000ms.` Warum löst das Vorspulen den Timer nicht aus? Ändere nur den Test.
+    start:
+      lang: ts
+      code: |
+        // @noErrors
+        async function loadWithRetry(load: () => Promise<number>) {
+          try {
+            return await load();
+          } catch {
+            await new Promise((done) => setTimeout(done, 1000));
+            return load();
+          }
+        }
+
+        test('tries again after a second', async () => {
+          vi.useFakeTimers();
+          let calls = 0;
+          const result = loadWithRetry(async () => {
+            calls++;
+            if (calls === 1) throw new Error('offline');
+            return 499;
+          });
+
+          vi.advanceTimersByTime(1000);
+          expect(await result).toBe(499);
+        });
+    goal: |
+      Der Test ist grün, ohne echte Wartezeit. Du kannst erklären, wann der Timer entsteht.
+    hint: |
+      Ist der `catch`-Block schon gelaufen, wenn `advanceTimersByTime` aufgerufen wird?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test, vi } from 'vitest';
+        async function loadWithRetry(load: () => Promise<number>) {
+          try {
+            return await load();
+          } catch {
+            await new Promise((done) => setTimeout(done, 1000));
+            return load();
+          }
+        }
+        // ---cut---
+        test('tries again after a second', async () => {
+          vi.useFakeTimers();
+          let calls = 0;
+          const result = loadWithRetry(async () => {
+            calls++;
+            if (calls === 1) throw new Error('offline');
+            return 499;
+          });
+
+          await vi.advanceTimersByTimeAsync(1000);
+          expect(await result).toBe(499);
+        });
+    explanation: |
+      `loadWithRetry` hält beim ersten `await` an. Der `catch`-Block läuft erst, wenn der Test selbst eine Pause macht. **Beim Vorspulen gibt es also noch keinen Timer.** Danach wartet `await result` auf einen Timer, den niemand mehr vorspult.
+
+      `advanceTimersByTimeAsync` lässt zuerst die Promises laufen. Der `catch`-Block stellt seinen Timer, und das Vorspulen löst ihn aus.
+
+      Typischer Fehler: `await loadWithRetry(…)` in einer Zeile zu schreiben. Dann kommt der Test nie bis zum Vorspulen. Deshalb steht das Promise zuerst in `result`.
+quiz:
+  - question: 'Welche dieser Dinge ersetzt `vi.useFakeTimers()` ohne weitere Optionen?'
+    kind: Mehrfachauswahl
+    options:
+      - '`setInterval`'
+      - '`Math.random`'
+      - '`Date`'
+      - '`queueMicrotask`'
+    answer: [0, 2]
+    explanation: |
+      Timer und Datum gehören zur falschen Uhr. `queueMicrotask` und `process.nextTick` bleiben laut Doku echt, solange du sie nicht ausdrücklich nennst. `Math.random` hat mit Zeit nichts zu tun.
+  - question: 'Was steht am Ende in `saved`?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        vi.useFakeTimers();
+        let saved = 0;
+        setInterval(() => { saved++; }, 1000);
+
+        vi.advanceTimersByTime(2500);
+    options:
+      - '`0`, weil keine echte Zeit vergangen ist'
+      - '`1`, weil jeder Aufruf nur den nächsten Timer auslöst'
+      - '`2`, weil bei 1000 und 2000 ms ausgelöst wird'
+      - '`3`, weil aufgerundet wird'
+    answer: 2
+    explanation: |
+      Die Uhr geht 2500 ms weiter und löst alles aus, was bis dahin fällig ist. Der dritte Aufruf käme bei 3000 ms. Nur den nächsten Timer löst `vi.advanceTimersToNextTimer()` aus.
+  - question: 'Warum ist diese Prüfung rot, obwohl der Code stimmt?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        vi.useFakeTimers();
+        let price = 0;
+        setTimeout(async () => {
+          price = await loadPrice(); // liefert 499
+        }, 300);
+
+        vi.advanceTimersByTime(300);
+        expect(price).toBe(499);
+    options:
+      - 'Der Timer ist erst nach 301 ms fällig.'
+      - '`toBe` kann keine Werte aus einem Promise vergleichen.'
+      - 'Fake Timer ersetzen auch Promises, deshalb kommt nie ein Preis.'
+      - 'Der Teil nach `await` ist bei der Prüfung noch nicht gelaufen.'
+    answer: 3
+    explanation: |
+      Der Callback startet bei 300 ms und hält am `await` an. Der Test prüft sofort weiter. Mit `await vi.advanceTimersByTimeAsync(300)` kommt das Promise vorher dran. Promises bleiben mit Fake Timern echt.
+  - question: '`vi.setSystemTime` auf morgen zu stellen löst einen Timer aus, der in einer Stunde fällig ist.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      `setSystemTime` verstellt nur das Datum. Der Timer ist danach immer noch eine Stunde entfernt. Zum Auslösen brauchst du `vi.advanceTimersByTime(3_600_000)`.
+  - question: 'Der Test prüft, ob `spinDiscount()` einen der vier Rabatte liefert, und ist ungefähr bei jedem achten Lauf rot. Was ist der beste nächste Schritt?'
+    kind: Codeverständnis
+    options:
+      - 'Den Test bei Rot automatisch wiederholen.'
+      - 'Den Zufall festlegen und die Randwerte prüfen.'
+      - 'Die Erwartung um `undefined` erweitern.'
+      - 'Den Test löschen, weil Zufall nicht testbar ist.'
+    answer: 1
+    explanation: |
+      Der Test findet einen echten Fehler, nur nicht bei jedem Lauf. Mit festen Werten findest du ihn jedes Mal. Wiederholen und Erweitern machen den Test grün und lassen den Fehler im Shop.
+  - question: 'Welche Prüfung hat in Berlin, New York und in der CI dasselbe Ergebnis?'
+    kind: Codeverständnis
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        const date = new Date('2027-01-31T23:30:00Z');
+    options:
+      - '`expect(date.getDate()).toBe(31)`'
+      - '`expect(date.toLocaleDateString(''de-DE'')).toBe(''31.1.2027'')`'
+      - '`expect(date.toISOString()).toBe(''2027-01-31T23:30:00.000Z'')`'
+      - '`expect(date.getHours()).toBe(23)`'
+    answer: 2
+    explanation: |
+      `toISOString` gibt immer UTC aus. `getDate`, `getHours` und `toLocaleDateString` ohne `timeZone` rechnen in der Zone des Rechners. In Berlin ist es zu diesem Zeitpunkt schon der 1. Februar, 0:30 Uhr.
+sources:
+  - title: 'Vitest: Timers'
+    url: https://vitest.dev/guide/mocking/timers
+  - title: 'Vitest: Mocking Dates'
+    url: https://vitest.dev/guide/mocking/dates
+  - title: 'Vitest: Fake Timers in der vi-API'
+    url: https://vitest.dev/api/vi#fake-timers
+  - title: 'Vitest: Einstellung fakeTimers'
+    url: https://vitest.dev/config/faketimers
+  - title: 'Vitest: Zeitzone und Worker Threads'
+    url: https://vitest.dev/guide/common-errors#time-zone-does-not-change-in-worker-threads
+  - title: 'MDN: Math.random'
+    url: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/random
+---
+
+import Callout from '@/components/site/Callout';
+import { DebounceDemo, UmgebungDemo, ZufallDemo } from '@/components/react/demos/testing/ZeitZufallDemos';
+
+## Kurz gesagt
+
+Ein Test soll bei gleichem Code immer dasselbe Ergebnis haben. Wartezeiten, das heutige Datum und Zufall stören dabei. Deshalb legst du sie im Test selbst fest. Für die Zeit gibt es **Fake Timer**: eine falsche Uhr, die du vorspulst.
+
+```ts
+import { expect, test, vi } from 'vitest';
+// ---cut---
+test('hides the message after 3 seconds', () => {
+  vi.useFakeTimers();
+  let visible = true;
+  setTimeout(() => { visible = false; }, 3000);
+
+  vi.advanceTimersByTime(3000);
+  expect(visible).toBe(false);
+});
+```
+
+Der Test springt drei Sekunden weiter, ohne sie abzuwarten.
+
+Nach dieser Lektion kannst du:
+
+- Code mit `setTimeout` testen, ohne zu warten
+- erklären, wann du die Async-Variante beim Vorspulen brauchst
+- Datum und Zeitzone im Test festlegen
+- Code mit Zufall so prüfen, dass er Fehler jedes Mal findet
+
+## Wartezeiten vorspulen
+
+### Ein Test, der zu früh prüft
+
+Die Suche im Shop soll nicht bei jedem Buchstaben starten, sondern erst nach 300 ms Pause. Das heißt **Debounce** und ist in [Asynchrone Programmierung in der Praxis](/javascript/async-praxis/) genauer erklärt:
+
+```ts
+// @fails: expected [] to deeply equal [ 'mug' ]
+import { expect, test } from 'vitest';
+// ---cut---
+function debounce(fn: (term: string) => void, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return (term: string) => {
+    clearTimeout(timer); // alten Timer löschen
+    timer = setTimeout(() => fn(term), ms);
+  };
+}
+
+test('searches after a pause', () => {
+  const searched: string[] = [];
+  const search = debounce((term) => { searched.push(term); }, 300);
+
+  search('mug');
+  expect(searched).toEqual(['mug']);
+});
+```
+
+Die Funktion stimmt, der Test ist trotzdem rot:
+
+```text
+AssertionError: expected [] to deeply equal [ 'mug' ]
+```
+
+`search('mug')` stellt nur einen Timer. Die Prüfung läuft sofort danach. Du könntest 300 ms warten, aber bei hundert solchen Tests sind das 30 Sekunden.
+
+### Die falsche Uhr
+
+`vi.useFakeTimers()` ersetzt `setTimeout` durch eine Version mit eigener Uhr. Sie steht still, bis du sie mit `vi.advanceTimersByTime` weiterstellst:
+
+```ts
+import { expect, test, vi } from 'vitest';
+function debounce(fn: (term: string) => void, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return (term: string) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(term), ms);
+  };
+}
+// ---cut---
+test('searches once after a pause', () => {
+  vi.useFakeTimers();
+  const searched: string[] = [];
+  const search = debounce((term) => { searched.push(term); }, 300);
+
+  search('mu');
+  vi.advanceTimersByTime(200);
+  search('mug');
+  vi.advanceTimersByTime(299);
+  expect(searched).toEqual([]);
+
+  vi.advanceTimersByTime(1);
+  expect(searched).toEqual(['mug']);
+});
+```
+
+Beim zweiten Aufruf sind 200 ms vergangen. Der Timer für `mu` wird gelöscht, und die 300 ms beginnen neu. Nach 299 ms ist noch nichts passiert, eine Millisekunde später läuft die Suche einmal mit `mug`. So genau könntest du mit echter Zeit nicht prüfen.
+
+Spule selbst vor. Bau danach den Fehler ein und schau, welche Suchen zu viel sind.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <DebounceDemo />
+</div>
+
+Soll alles laufen, was noch aussteht, nimm `vi.runAllTimers()`. Bei einem `setInterval`, das nie endet, bricht Vitest nach 10.000 Timern mit einem Fehler ab.
+
+### Die Uhr zurückstellen
+
+Die falsche Uhr bleibt an, bis du sie abschaltest. Der nächste Test in der Datei wartet dann vielleicht auf einen Timer, den niemand vorspult, und endet mit `Test timed out in 5000ms.` Stell sie deshalb nach jedem Test zurück:
+
+```ts
+import { afterEach, beforeEach, test, vi } from 'vitest';
+// ---cut---
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+// ---cut-after---
+test('runs with fake timers', () => {});
+```
+
+`beforeEach` läuft vor und `afterEach` nach jedem Test, auch wenn er rot war. Mehr dazu steht in [Aufräumen und Testdaten](/testing/setup-testdaten/). `useRealTimers` verwirft alle Timer, die noch offen sind.
+
+## Wenn Promises dazukommen
+
+Nach der Pause lädt die Suche ihre Treffer. Im Callback des Timers steht jetzt also ein `await`:
+
+```ts
+// @fails: expected [] to deeply equal [ 'Mug' ]
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+// ---cut---
+test('shows the results', () => {
+  const load = async () => ['Mug'];
+  let shown: string[] = [];
+  setTimeout(async () => {
+    shown = await load();
+  }, 300);
+
+  vi.advanceTimersByTime(300);
+  expect(shown).toEqual(['Mug']);
+});
+```
+
+```text
+AssertionError: expected [] to deeply equal [ 'Mug' ]
+```
+
+Der Timer ist gelaufen, `load` wurde aufgerufen. Aber Promises bleiben auch mit Fake Timern echt. Der Teil nach `await` kommt erst dran, wenn der laufende Code fertig ist, und das ist hier der Test selbst. Er prüft also zu früh. Warum das so ist, erklärt die Lektion [Event Loop](/javascript/event-loop/).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 226" role="img" aria-labelledby="tzz-async-title">
+    <title id="tzz-async-title">Oben, advanceTimersByTime: Erst startet der Timer das Laden, dann prüft der Test und ist rot, erst danach kommen die Treffer. Unten, advanceTimersByTimeAsync mit await: Der Timer startet das Laden, dann kommen die Treffer, dann prüft der Test und ist grün.</title>
+    <defs>
+      <marker id="tzz-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="6" y="34" width="94" height="56" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="123" y="34" width="94" height="56" rx="8" fill="#fde2d4" stroke="#a8380b" />
+      <rect x="240" y="34" width="94" height="56" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="6" y="156" width="94" height="56" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="123" y="156" width="94" height="56" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="240" y="156" width="94" height="56" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tzz-arrow)">
+      <line x1="100" y1="62" x2="120" y2="62" />
+      <line x1="217" y1="62" x2="237" y2="62" />
+      <line x1="100" y1="184" x2="120" y2="184" />
+      <line x1="217" y1="184" x2="237" y2="184" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226">
+      <g fontSize="14" fontWeight="700">
+        <text x="6" y="20">advanceTimersByTime</text>
+        <text x="6" y="142">await advanceTimersByTimeAsync</text>
+      </g>
+      <g fontSize="14" textAnchor="middle">
+        <text x="53" y="58">Timer läuft,</text>
+        <text x="53" y="76">lädt</text>
+        <text x="170" y="58">Test prüft:</text>
+        <text x="170" y="76" fontWeight="700">rot</text>
+        <text x="287" y="58">Treffer</text>
+        <text x="287" y="76">sind da</text>
+        <text x="53" y="180">Timer läuft,</text>
+        <text x="53" y="198">lädt</text>
+        <text x="170" y="180">Treffer</text>
+        <text x="170" y="198">sind da</text>
+        <text x="287" y="180">Test prüft:</text>
+        <text x="287" y="198" fontWeight="700">grün</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Die Async-Variante lässt Promises weiterlaufen, bevor der Test prüft.</figcaption>
+</figure>
+
+Die Lösung ist `advanceTimersByTimeAsync` mit `await` davor:
+
+```ts
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+// ---cut---
+test('shows the results', async () => {
+  const load = async () => ['Mug'];
+  let shown: string[] = [];
+  setTimeout(async () => {
+    shown = await load();
+  }, 300);
+
+  await vi.advanceTimersByTimeAsync(300);
+  expect(shown).toEqual(['Mug']);
+});
+```
+
+Das hilft auch, wenn erst nach einem `await` der nächste Timer entsteht, zum Beispiel bei einem zweiten Versuch nach einer Pause. Die einfache Variante findet diesen Timer nicht, weil es ihn beim Vorspulen noch nicht gibt.
+
+<Callout type="interview" title="Im Interview: Wozu die Async-Variante?">
+„`advanceTimersByTime` löst Timer aus, lässt aber keine Promises weiterlaufen. Sobald im Callback ein `await` steht, nehme ich `await vi.advanceTimersByTimeAsync(…)`.“
+</Callout>
+
+## Was die falsche Uhr ersetzt
+
+Laut Doku ersetzt Vitest alles, was es global gibt, außer `nextTick` und `queueMicrotask`. Nicht alles mit Zeit läuft aber über diese globalen Funktionen:
+
+| Funktion | Mit Fake Timern |
+|---|---|
+| `setTimeout`, `setInterval`, `setImmediate` | ersetzt |
+| `Date`, `performance.now()` | ersetzt |
+| `requestAnimationFrame`, wenn vorhanden | ersetzt |
+| Promises, `queueMicrotask`, `process.nextTick` | echt |
+| `AbortSignal.timeout`, `node:timers/promises` | echt |
+
+Mit `vi.useFakeTimers({ toFake: ['Date'] })` ersetzt du nur, was in der Liste steht.
+
+## Das Datum festlegen
+
+### Ein Test mit Ablaufdatum
+
+Ein Gutschein gilt bis Ende November 2026. Dieser Test war grün, als er geschrieben wurde:
+
+```ts
+// @fails: expected false to be true
+import { expect, test } from 'vitest';
+// ---cut---
+type Coupon = { code: string; validUntil: string };
+
+function isValid(coupon: Coupon): boolean {
+  return Date.now() < Date.parse(coupon.validUntil);
+}
+
+test('accepts a coupon before it ends', () => {
+  const coupon = { code: 'FALL10', validUntil: '2026-12-01T00:00:00Z' };
+  expect(isValid(coupon)).toBe(true);
+});
+```
+
+Seit dem 1. Dezember ist er rot, ohne dass jemand den Code geändert hat. Ein Ablaufdatum im Jahr 2099 verschiebt das Problem nur. Und den wichtigsten Fall, die letzte Sekunde, prüft der Test gar nicht.
+
+### Ein fester Zeitpunkt
+
+`vi.setSystemTime` stellt das Datum der falschen Uhr:
+
+```ts
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+type Coupon = { code: string; validUntil: string };
+function isValid(coupon: Coupon): boolean {
+  return Date.now() < Date.parse(coupon.validUntil);
+}
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+// ---cut---
+test('ends the coupon at midnight', () => {
+  const coupon = { code: 'FALL10', validUntil: '2026-12-01T00:00:00Z' };
+
+  vi.setSystemTime('2026-11-30T23:59:59Z');
+  expect(isValid(coupon)).toBe(true);
+
+  vi.setSystemTime('2026-12-01T00:00:00Z');
+  expect(isValid(coupon)).toBe(false);
+});
+```
+
+Jetzt sieht `Date.now()` genau den Zeitpunkt aus dem Test, heute und in fünf Jahren. Das `Z` steht für UTC, die Weltzeit. Ohne `Z` würde jeder Rechner die Uhrzeit in seiner eigenen Zeitzone lesen.
+
+`setSystemTime` löst keine Timer aus. Umgekehrt gilt: `advanceTimersByTime` stellt auch das Datum weiter.
+
+Eigenen Code kannst du auch ohne Vitest steuerbar machen, wenn du die Zeit übergibst: `isValid(coupon, now = Date.now())`. Wann sich das lohnt, zeigt [Testbaren Code schreiben](/testing/testbarer-code/).
+
+## Die Zeitzone festlegen
+
+Eine Bestellung kommt am 31. Januar um 23:30 Uhr UTC. In Berlin ist da schon der 1. Februar. Der Test wurde auf einem Laptop in Berlin geschrieben:
+
+```ts
+// @fails: expected '31.1.2027' to be '1.2.2027'
+import { expect, test, vi } from 'vitest';
+vi.stubEnv('TZ', 'UTC');
+// ---cut---
+function orderDate(iso: string): string {
+  return new Date(iso).toLocaleDateString('de-DE');
+}
+
+test('shows the order date', () => {
+  expect(orderDate('2027-01-31T23:30:00Z')).toBe('1.2.2027');
+});
+```
+
+Auf dem Laptop ist er grün. In der CI, deren Rechner auf UTC steht, ist er rot:
+
+```text
+AssertionError: expected '31.1.2027' to be '1.2.2027' // Object.is equality
+```
+
+Ohne weitere Angabe nimmt `toLocaleDateString` die Zeitzone des Rechners. Frag zuerst, welche Zone gelten soll:
+
+**Immer die Zeit des Shops:** Dann gehört die Zone in den Code. Der Test hat ein echtes Problem gefunden, denn auch ein Server in UTC würde den falschen Tag anzeigen.
+
+```ts
+import { expect, test, vi } from 'vitest';
+vi.stubEnv('TZ', 'UTC');
+// ---cut---
+function orderDate(iso: string): string {
+  return new Date(iso).toLocaleDateString('de-DE', {
+    timeZone: 'Europe/Berlin',
+  });
+}
+
+test('shows the order date', () => {
+  expect(orderDate('2027-01-31T23:30:00Z')).toBe('1.2.2027');
+});
+```
+
+**Die Zeit des Nutzers:** Dann bleibt der Code, wie er ist, und du legst die Zone für die Tests fest:
+
+```ts
+// vitest.config.ts
+import { defineConfig } from 'vitest/config';
+
+process.env.TZ = 'Europe/Berlin';
+
+export default defineConfig({});
+```
+
+Damit rechnen alle Rechner gleich. Für einen einzelnen Test in einer anderen Zone gibt es `vi.stubEnv('TZ', 'America/New_York')`, danach `vi.unstubAllEnvs()`. Lass `TZ` dabei auch in der Config stehen. Ohne diesen Ausgangswert blieb in unserem Versuch unter Windows die andere Zone aktiv. Mit der Einstellung `pool: 'threads'` wirkt das laut Doku nicht.
+
+Die Demo zeigt den Gutschein und die Bestellung an verschiedenen Tagen und Orten.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <UmgebungDemo />
+</div>
+
+<Callout type="interview" title="Im Interview: Lokal grün, in der CI rot">
+„Ist ein Datum um einen Tag verschoben, prüfe ich zuerst die Zeitzone. Ich starte die Tests lokal mit `TZ=UTC` und kläre dann, ob der Code oder der Test die Zone festlegen muss.“
+</Callout>
+
+## Den Zufall festlegen
+
+### Manchmal rot
+
+Am Glücksrad gewinnt der Kunde 5, 10, 15 oder 20 Prozent Rabatt. `Math.random()` liefert eine Zahl von 0 bis knapp unter 1:
+
+```ts
+// @norun
+import { expect, test } from 'vitest';
+// ---cut---
+const PERCENTS = [5, 10, 15, 20];
+
+function spinDiscount(): number {
+  const index = Math.round(Math.random() * PERCENTS.length);
+  return PERCENTS[index];
+}
+
+test('gives one of the four discounts', () => {
+  expect(PERCENTS).toContain(spinDiscount());
+});
+```
+
+Hast du den Fehler gesehen? `Math.round` rundet Werte ab 3,5 auf 4, und `PERCENTS[4]` gibt es nicht. Das trifft ungefähr jeden achten Aufruf. In den anderen Fällen ist der Test grün, und der Fehler bleibt unentdeckt.
+
+Lass den Test in der Demo mehrmals laufen und vergleiche das mit einem festen Wert.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ZufallDemo />
+</div>
+
+### Den Zufall übergeben
+
+Am klarsten ist es, wenn die Funktion ihren Zufall als Parameter bekommt. Mit `Math.random` als Vorgabe ändert sich für den Shop nichts:
+
+```ts
+import { expect, test } from 'vitest';
+const PERCENTS = [5, 10, 15, 20];
+// ---cut---
+function spinDiscount(random = Math.random): number {
+  const index = Math.floor(random() * PERCENTS.length);
+  return PERCENTS[index];
+}
+
+test('maps the edges to the first and last discount', () => {
+  expect(spinDiscount(() => 0)).toBe(5);
+  expect(spinDiscount(() => 0.999)).toBe(20);
+});
+```
+
+Der Test bestimmt, was „zufällig“ herauskommt, und prüft gezielt die Ränder. `Math.floor` rundet immer ab, der Index ist also höchstens 3. Mit `Math.round` wäre die zweite Prüfung bei jedem Lauf rot.
+
+### Math.random ersetzen
+
+Kannst du die Funktion nicht ändern, ersetzt `vi.spyOn` die Methode `Math.random`:
+
+```ts
+import { afterEach, expect, test, vi } from 'vitest';
+const PERCENTS = [5, 10, 15, 20];
+function spinDiscount(): number {
+  return PERCENTS[Math.floor(Math.random() * PERCENTS.length)];
+}
+// ---cut---
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+test('gives 20 percent at the upper edge', () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0.999);
+  expect(spinDiscount()).toBe(20);
+});
+```
+
+Der Ersatz gilt für jeden Code, der `Math.random` aufruft, auch in Bibliotheken. Ohne `restoreAllMocks` liefert es in den folgenden Tests der Datei weiter 0,999. Mehr zu `spyOn` steht in [Mocks mit Vitest](/testing/mocks-vitest/).
+
+### Ein fester Startwert
+
+Willst du viele verschiedene Werte prüfen, hilft ein Generator mit **Startwert** (englisch Seed). Er rechnet aus einer Zahl die nächste aus. Gleicher Startwert, gleiche Folge. `Math.random` nimmt keinen Startwert an, deshalb schreiben wir einen kleinen Generator:
+
+```ts
+import { expect, test } from 'vitest';
+const PERCENTS = [5, 10, 15, 20];
+function spinDiscount(random = Math.random): number {
+  return PERCENTS[Math.floor(random() * PERCENTS.length)];
+}
+// ---cut---
+function seededRandom(seed: number) {
+  return () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647; // zwischen 0 und 1
+  };
+}
+
+test('gives every discount at some point', () => {
+  const random = seededRandom(42);
+  const wins = Array.from({ length: 100 }, () => spinDiscount(random));
+  expect(new Set(wins)).toEqual(new Set(PERCENTS));
+});
+```
+
+Hundert Drehungen, und jeder Rabatt kommt vor. Der Test bekommt bei jedem Lauf dieselben hundert Zahlen. Wird er rot, kannst du genau diesen Fall wiederholen. Der Startwert muss eine ganze Zahl größer als 0 sein. Für Tests reicht dieser Generator, für Passwörter oder geheime Codes nicht. `Math.random` ist dafür laut MDN ebenfalls ungeeignet.
+
+## Typische Fehler
+
+- **`useFakeTimers` zu spät aufrufen.** Ein Timer, der vorher gestartet wurde, bleibt echt. Schalte die falsche Uhr ein, bevor dein Code läuft.
+- **Das `await` vor `advanceTimersByTimeAsync` vergessen.** Dann prüft der Test wieder zu früh.
+- **Auf ein Promise warten, das einen Timer braucht.** `await saveLater()` hängt, wenn erst die nächste Zeile vorspult. Merk dir das Promise, spule vor und warte danach darauf.
+- **Die Erwartung mit `new Date()` ausrechnen.** Liegt Mitternacht zwischen Aufruf und Prüfung, passt das Datum nicht mehr.
+
+## Für Fortgeschrittene
+
+- **`vi.setSystemTime` ohne Fake Timer** ersetzt nur das Datum, die Timer laufen echt weiter. Auch das macht `vi.useRealTimers()` rückgängig.
+- **`vi.waitFor` und `expect.poll`** spulen bei eingeschalteten Fake Timern selbst vor, während sie warten.
+- **Zufällige Eingaben als Methode:** fast-check erzeugt viele Werte und nennt bei Rot den Startwert. Mehr in [Tests testen](/testing/mutation-property/).
+
+## Wie es weitergeht
+
+- [Testgetrieben entwickeln](/testing/tdd/): erst der Test, dann der Code
+- [Asynchronen Code testen](/testing/async-testen/): `await`, `resolves` und Timeouts ohne falsche Uhr
+- [Flaky Tests finden und beheben](/testing/flaky-tests/): was du tust, wenn ein Test nur manchmal rot ist

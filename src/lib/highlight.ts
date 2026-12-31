@@ -4,7 +4,7 @@ import type { CodeLang } from './content';
 import { plumTheme } from './shiki-theme';
 import { stripTwoslash, transformerTrimTrailingLines, twoslashTransformer } from './twoslash-config';
 
-const LANGS = ['html', 'css', 'js', 'ts', 'tsx', 'jsx', 'bash', 'json'] as const;
+const LANGS = ['html', 'css', 'js', 'ts', 'tsx', 'jsx', 'bash', 'json', 'yaml'] as const;
 
 let highlighter: Promise<Highlighter> | null = null;
 const getHighlighter = () => (highlighter ??= createHighlighter({ themes: [plumTheme], langs: [...LANGS] }));

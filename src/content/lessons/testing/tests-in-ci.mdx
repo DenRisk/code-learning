@@ -1,0 +1,816 @@
+---
+title: Tests in der CI
+navTitle: Tests in der CI
+topic: testing
+group: alltag
+summary: 'Wie eine Pipeline Fehler früh meldet, wie ein kleiner Workflow für GitHub Actions aussieht, wie du Tests auf mehrere Maschinen verteilst und warum vor dem Merge immer alles laufen muss.'
+level: Fortgeschritten
+tags: [CI, GitHub Actions, Sharding, Pipeline, Artefakte]
+cheatsheet:
+  - 'Interview: Schnelle Prüfungen zuerst: Typen und Linter, Unit-Tests, Integrationstests, E2E. So kommt die erste Rückmeldung früh.'
+  - 'Gleiche Umgebung: `npm ci` statt `npm install`, Node-Version aus `.nvmrc`, `TZ` in der Vitest-Config.'
+  - 'Jeder Job läuft auf einer frischen Maschine. `needs` legt fest, worauf er wartet.'
+  - '`--shard=1/3` verteilt Tests auf Maschinen. Der Reporter `blob` sammelt Rohdaten, `merge-reports` macht daraus einen Bericht.'
+  - 'Interview: `--changed` ist eine schnelle erste Antwort. Vor dem Merge laufen alle Tests auf dem gemeinsamen Stand.'
+  - 'Bericht und Trace als Artefakt hochladen, mit `if: ${{ !cancelled() }}`. Sonst fehlen sie genau dann, wenn etwas rot ist.'
+  - 'Interview: Ein übersprungener Job gilt bei GitHub als bestanden. Ein Abschluss-Job mit `always()` prüft, ob wirklich alle grün waren.'
+notes:
+  - point: 'CI heißt: Ein Server führt bei jeder Änderung dieselben Prüfungen aus.'
+    explain: 'CI steht für Continuous Integration. Der Server holt den Code, installiert die Pakete und startet die Tests. Endet ein Befehl mit einem Fehler, ist der Lauf rot. So hängt nichts davon ab, ob jemand die Tests auf dem Laptop gestartet hat.'
+    code:
+      lang: bash
+      code: |
+        npm ci
+        npx tsc --noEmit
+        npx vitest run
+        npx playwright test
+  - point: 'Schnelle Prüfungen laufen zuerst, damit ein einfacher Fehler nach kurzer Zeit auffällt.'
+    explain: 'Typen und Unit-Tests brauchen keinen Browser. Sind sie rot, müssen die langsamen E2E-Tests gar nicht starten. In GitHub Actions wartet ein Job mit `needs` auf einen anderen. Ohne `needs` starten alle Jobs gleichzeitig.'
+    code:
+      lang: yaml
+      code: |
+        jobs:
+          checks:
+            runs-on: ubuntu-latest
+            # Typen und Unit-Tests
+          e2e:
+            needs: checks
+            runs-on: ubuntu-latest
+            # Playwright
+  - point: '`npm ci` installiert genau die Versionen aus `package-lock.json`.'
+    explain: 'Passt die Datei nicht zur `package.json`, bricht `npm ci` ab. `npm install` würde sie stattdessen anpassen, und die CI testet dann vielleicht andere Versionen. Die Node-Version liest der Workflow aus `.nvmrc`.'
+    code:
+      lang: yaml
+      code: |
+        - uses: actions/checkout@v7
+        - uses: actions/setup-node@v7
+          with:
+            node-version-file: .nvmrc
+            cache: npm
+        - run: npm ci
+  - point: 'Ein vergessenes `test.only` darf in der CI nicht grün sein.'
+    explain: 'Mit `only` läuft nur dieser eine Test, alle anderen werden übersprungen. Playwright meldet das mit `forbidOnly` als Fehler. Vitest verbietet `.only` von selbst, sobald die Variable `CI` gesetzt ist. GitHub Actions setzt sie immer.'
+    code:
+      lang: ts
+      code: |
+        import { defineConfig } from '@playwright/test';
+        // ---cut---
+        // playwright.config.ts
+        export default defineConfig({
+          forbidOnly: !!process.env.CI,
+        });
+  - point: 'Mit `--shard` verteilst du Tests auf mehrere Maschinen.'
+    explain: 'Jede Maschine führt einen Teil aus, hier ein Drittel. Fertig ist der Lauf, wenn die langsamste Maschine fertig ist. Jede muss sich außerdem erst einrichten. Eine Matrix startet denselben Job für jeden Wert.'
+    code:
+      lang: yaml
+      code: |
+        strategy:
+          fail-fast: false
+          matrix:
+            shard: [1, 2, 3]
+        steps:
+          - run: >
+              npx playwright test
+              --shard=${{ matrix.shard }}/3
+  - point: 'Playwright verteilt ohne `fullyParallel` ganze Dateien, eine große Datei bremst dann alle.'
+    explain: 'Mit `fullyParallel: true` verteilt Playwright einzelne Tests, und die Maschinen sind gleichmäßiger ausgelastet. Vitest teilt bei `--shard` immer nach Dateien. Dort hilft es, eine sehr große Testdatei aufzuteilen.'
+    code:
+      lang: ts
+      code: |
+        import { defineConfig } from '@playwright/test';
+        // ---cut---
+        // playwright.config.ts
+        export default defineConfig({
+          fullyParallel: true,
+        });
+  - point: 'Der Reporter `blob` speichert Rohdaten, ein letzter Schritt macht aus allen Teilen einen Bericht.'
+    explain: 'Jeder Shard schreibt seinen eigenen Bericht. In Vitest führst du sie mit `--merge-reports` zusammen, in Playwright mit `merge-reports`. Ob gemergt werden darf, entscheiden die Shards selbst: `playwright merge-reports` endete in unserem Versuch auch mit einem roten Test grün.'
+    code:
+      lang: bash
+      code: |
+        # auf zwei Maschinen
+        npx vitest run --reporter=blob --shard=1/2
+        npx vitest run --reporter=blob --shard=2/2
+        # danach
+        npx vitest run --merge-reports
+  - point: '`vitest run --changed origin/main` startet nur Tests, die eine geänderte Datei importieren.'
+    explain: 'Vitest fragt Git nach den Änderungen und folgt den Importen. Liest ein Test eine Datei selbst mit `readFileSync`, bemerkt Vitest den Zusammenhang nicht. In der CI braucht `checkout` dafür die ganze Git-Historie.'
+    code:
+      lang: yaml
+      code: |
+        - uses: actions/checkout@v7
+          with:
+            fetch-depth: 0
+        # nach dem Einrichten:
+        - run: npx vitest run --changed origin/main
+  - point: 'Zwei Branches können einzeln grün und zusammen rot sein.'
+    explain: 'Ein Branch ändert die Grenze für kostenlosen Versand von 50 auf 40 €. Ein anderer bringt diesen Test mit, der bei 45 € noch Versandkosten erwartet. Git meldet keinen Konflikt. Das zeigt erst ein Lauf auf dem gemeinsamen Stand.'
+    code:
+      lang: ts
+      code: |
+        // @fails: expected +0 to be 499
+        import { expect, test } from 'vitest';
+        // ---cut---
+        // Branch A, vorher 5000
+        const shippingCost = (total: number) =>
+          total >= 4000 ? 0 : 499;
+
+        // Branch B
+        test('charges shipping for 45 euros', () => {
+          expect(shippingCost(4500)).toBe(499);
+        });
+  - point: 'Lade den Testbericht auch dann hoch, wenn die Tests rot sind.'
+    explain: 'Nach dem Job ist die Maschine weg. Ein Artefakt bleibt am Lauf hängen, und du kannst es herunterladen. Ohne die Bedingung überspringt GitHub den Schritt nach einem roten Test. In `playwright-report` liegen auch die Traces.'
+    code:
+      lang: yaml
+      code: |
+        - run: npx playwright test
+        - uses: actions/upload-artifact@v7
+          if: ${{ !cancelled() }}
+          with:
+            name: playwright-report
+            path: playwright-report
+            retention-days: 7
+  - point: 'Ein übersprungener Job gilt bei GitHub als bestanden, auch wenn er Pflicht ist.'
+    explain: 'Wartet der Pflicht-Job `e2e` auf `checks` und ist `checks` rot, wird `e2e` übersprungen, und der Merge ist frei. Ein Abschluss-Job mit `always()` läuft in jedem Fall. Mach nur ihn zur Pflicht.'
+    code:
+      lang: yaml
+      code: |
+        # Job all-green
+        needs: [checks]
+        if: ${{ always() }}
+        runs-on: ubuntu-latest
+        steps:
+          - if: ${{ needs.checks.result != 'success' }}
+            run: exit 1
+terms:
+  - term: CI
+    definition: 'Continuous Integration. Änderungen kommen oft und in kleinen Stücken zusammen, und ein Server prüft jede automatisch.'
+  - term: Pipeline
+    definition: 'Die ganze Folge von Prüfungen, die bei einer Änderung läuft. Bei GitHub Actions steht sie in einem Workflow.'
+  - term: Job
+    definition: 'Teil eines Workflows, der auf einer eigenen, frischen Maschine läuft. Jobs starten gleichzeitig, außer `needs` legt eine Reihenfolge fest.'
+  - term: Shard
+    definition: 'Ein Teil der Tests, der auf einer eigenen Maschine läuft, zum Beispiel `--shard=1/3`.'
+  - term: Artefakt
+    definition: 'Datei oder Ordner, die nach dem Lauf erhalten bleiben und die du herunterladen kannst, etwa ein Testbericht.'
+  - term: Required status check
+    definition: 'Prüfung, die bestanden sein muss, bevor GitHub einen Pull Request mergen lässt.'
+related:
+  - testing/flaky-tests
+  - testing/testarten
+  - testing/playwright-start
+  - testing/zeit-zufall
+  - testing/coverage
+  - testing/teststrategie
+interview:
+  - question: 'Welche Prüfungen laufen bei dir bei jedem Push, und in welcher Reihenfolge?'
+    level: Junior
+    kind: Zusammenhang
+    short: |
+      Zuerst Typen, Linter und Unit-Tests, weil sie schnell sind. Danach Integrationstests und E2E-Tests, gern nebeneinander. So bekomme ich bei einem einfachen Fehler schnell eine Antwort. Vor dem Merge muss alles grün sein.
+    detail: |
+      Die Reihenfolge ändert nichts daran, was gefunden wird. Sie ändert nur, wann ich es erfahre und wie viel Rechenzeit ein roter Lauf kostet.
+
+      Startet alles gleichzeitig, kommt die Antwort am frühesten. Dafür laufen auch bei einem Tippfehler die teuren Tests mit. Bei einem kleinen Projekt ist das völlig in Ordnung.
+    pitfalls:
+      - 'E2E-Tests nur nachts laufen zu lassen, ohne den Preis zu nennen: Der Fehler ist dann schon in `main`, und mehrere Änderungen kommen als Ursache infrage.'
+    followups:
+      - 'Laufen die Tests nicht schon lokal? Einige ja, etwa die betroffenen vor dem Push. Verlassen kann sich das Team nur auf die CI.'
+  - question: 'Ein Test ist bei dir jedes Mal grün und in der CI jedes Mal rot. Wo suchst du?'
+    level: Professional
+    kind: Debugging
+    short: |
+      Jedes Mal rot spricht für einen festen Unterschied in der Umgebung, nicht für Zufall. Ich vergleiche Node-Version, installierte Pakete, Zeitzone, Betriebssystem und Umgebungsvariablen. Dann stelle ich die Bedingung lokal nach.
+    detail: |
+      Oft hilft schon ein `npm ci` auf dem eigenen Rechner. Dann sind dieselben Pakete installiert wie in der CI.
+
+      Weitere typische Ursachen: Eine Datei fehlt im Commit und liegt nur bei mir. Linux unterscheidet bei Dateinamen Groß- und Kleinschreibung, Windows normalerweise nicht. Oder eine Variable aus meiner `.env` ist in der CI nicht gesetzt.
+    pitfalls:
+      - 'Den Lauf neu zu starten. Ist er jedes Mal rot, ändert das nichts.'
+    followups:
+      - 'Und wenn er nur manchmal rot ist? Dann ist er flaky, und ich suche nach Tempo, geteilten Daten oder Zufall.'
+  - question: 'Eure Pipeline braucht 40 Minuten. Wie machst du sie schneller?'
+    level: Professional
+    kind: Architektur
+    short: |
+      Ich messe zuerst, welche Schritte die Zeit kosten. Dann ziehe ich schnelle Prüfungen nach vorn und starte unabhängige Jobs gleichzeitig. Sind die E2E-Tests der Engpass, verteile ich sie mit `--shard`. Und ich frage, welche davon ein kleinerer Test ersetzen kann.
+    detail: |
+      Shards helfen nur bis zu einem Punkt. Jede Maschine muss Code, Pakete und Browser holen, und der Lauf dauert so lange wie die langsamste. Verteilt Playwright ganze Dateien, bleibt eine große Datei der Engpass. Mit `fullyParallel: true` verteilt es einzelne Tests.
+
+      Für die erste Antwort im Pull Request kann ich nur betroffene Tests starten. Vor dem Merge läuft trotzdem alles.
+    pitfalls:
+      - 'Sofort mehr Maschinen zu bestellen, ohne zu wissen, wo die Zeit bleibt.'
+      - '`retries` als Mittel für mehr Tempo zu nennen. Wiederholungen machen einen Lauf länger.'
+    followups:
+      - 'Warum nicht den Browser-Cache? Die Playwright-Doku rät davon ab: Den Cache zu laden dauert etwa so lange wie der Download.'
+  - question: 'Fangfrage: Nur der Job e2e ist Pflicht. Kann hier jemand mit roten Unit-Tests mergen?'
+    level: Senior
+    kind: Codeanalyse
+    code:
+      lang: yaml
+      code: |
+        jobs:
+          checks:
+            runs-on: ubuntu-latest
+            steps:
+              # …
+              - run: npx vitest run
+          e2e:
+            needs: checks
+            runs-on: ubuntu-latest
+            steps:
+              # …
+              - run: npx playwright test
+    short: |
+      Ja. Ist `checks` rot, wird `e2e` übersprungen, und ein übersprungener Job zählt bei GitHub als bestanden. Ich mache deshalb beide Jobs zur Pflicht oder ergänze einen Abschluss-Job mit `if: always()`, der alle Ergebnisse prüft.
+    detail: |
+      Der Abschluss-Job liest `needs.checks.result` und `needs.e2e.result`. Mögliche Werte sind `success`, `failure`, `cancelled` und `skipped`. Alles außer `success` beendet ihn mit einem Fehler.
+
+      Anders ist es, wenn ein ganzer Workflow wegen eines Pfadfilters nicht startet. Dann bleibt die Pflichtprüfung offen, und der Merge ist blockiert.
+    pitfalls:
+      - 'Anzunehmen, dass `needs` beide Jobs zur Pflicht macht. Es regelt nur die Reihenfolge.'
+    followups:
+      - 'Warum `always()` am Abschluss-Job? Sonst würde auch er übersprungen, sobald ein Job davor rot ist.'
+  - question: 'Reicht es, im Pull Request nur die betroffenen Tests auszuführen?'
+    level: Senior
+    kind: Vergleich
+    short: |
+      Als schnelle erste Antwort ja, als Freigabe nein. Die Auswahl folgt den Importen. Sie übersieht zum Beispiel Dateien, die erst zur Laufzeit gelesen werden. Vor dem Merge laufen alle Tests, und zwar auf dem gemeinsamen Stand mit `main`.
+    detail: |
+      Der gemeinsame Stand ist wichtig: Zwei Pull Requests können einzeln grün und zusammen rot sein, ohne dass Git einen Konflikt meldet. Der eine ändert eine Regel, der andere verlässt sich auf die alte.
+
+      Gegen dieses Problem hilft die Regel, dass ein Branch vor dem Merge auf dem Stand von `main` sein muss. Bei vielen Pull Requests am Tag nimmt eine Merge Queue dem Team das Aktualisieren ab.
+    pitfalls:
+      - 'Einen Lauf ohne betroffene Tests als Beweis zu nehmen. Vitest endet dann mit Erfolg, ohne etwas geprüft zu haben.'
+    followups:
+      - 'Was braucht `--changed` in der CI? Die Git-Historie, bei `actions/checkout` also `fetch-depth: 0`.'
+exercises:
+  - title: 'Wann kommt die Antwort?'
+    difficulty: Einfach
+    task: |
+      Drei Prüfungen laufen nacheinander: Typen (1 Minute), Unit-Tests (3 Minuten), E2E-Tests (12 Minuten). Bei Rot endet die Pipeline. In deiner Änderung steckt ein Fehler, den ein Unit-Test findet.
+
+      Nach wie vielen Minuten weißt du es bei diesen drei Varianten? Und wie viel Rechenzeit verbraucht jede?
+    start:
+      lang: text
+      code: |
+        A  Typen, Unit, E2E nacheinander
+        B  E2E, Unit, Typen nacheinander
+        C  alle drei gleichzeitig
+    goal: |
+      Sechs Zahlen: Wartezeit und Rechenzeit für A, B und C.
+    hint: |
+      Bei C hält ein roter Job die anderen nicht an.
+    solution:
+      lang: text
+      code: |
+        A  rot nach  4 Minuten, Rechenzeit  4
+        B  rot nach 15 Minuten, Rechenzeit 15
+        C  rot nach  3 Minuten, Rechenzeit 16
+    explanation: |
+      **A:** 1 Minute Typen, dann 3 Minuten Unit-Tests. Die E2E-Tests starten nicht.
+
+      **B:** Erst 12 Minuten E2E, dann 3 Minuten Unit-Tests. Der Fehler ist derselbe, die Antwort kommt elf Minuten später.
+
+      **C:** Die Unit-Tests starten sofort. Dafür laufen Typen und E2E-Tests auch zu Ende, zusammen 16 Minuten.
+
+      C ist also am schnellsten und am teuersten. Wie wichtig dir das eine oder das andere ist, entscheidet das Projekt.
+  - title: 'Vier Schwächen im Workflow'
+    difficulty: Mittel
+    task: |
+      Dieser Job läuft und wird manchmal rot. Dann fehlt der Bericht, und niemand kann das Ergebnis lokal nachstellen. Finde vier Stellen, die du ändern würdest.
+    start:
+      lang: yaml
+      code: |
+        e2e:
+          runs-on: ubuntu-latest
+          steps:
+            - uses: actions/checkout@v7
+            - run: npm install
+            - run: npx playwright install
+            - run: npx playwright test
+            - uses: actions/upload-artifact@v7
+              with:
+                name: playwright-report
+                path: playwright-report
+    goal: |
+      Vier Änderungen, jede mit einem Satz Begründung.
+    hint: |
+      Welche Node-Version läuft hier? Und was passiert mit dem letzten Schritt, wenn der vorletzte rot ist?
+    solution:
+      lang: yaml
+      code: |
+        e2e:
+          runs-on: ubuntu-latest
+          steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v7
+              with:
+                node-version-file: .nvmrc
+            - run: npm ci
+            - run: npx playwright install --with-deps
+            - run: npx playwright test
+            - uses: actions/upload-artifact@v7
+              if: ${{ !cancelled() }}
+              with:
+                name: playwright-report
+                path: playwright-report
+    explanation: |
+      - **Node-Version:** Ohne `setup-node` läuft die Version, die auf der Maschine vorinstalliert ist. Sie kann sich ändern.
+      - **`npm ci`:** installiert genau die Versionen aus `package-lock.json`.
+      - **`--with-deps`:** installiert auch die Systempakete, die der Browser unter Linux braucht.
+      - **`if: ${{ !cancelled() }}`:** Sonst überspringt GitHub das Hochladen, sobald ein Test rot ist.
+
+      Außerdem sinnvoll: `needs`, damit der Job erst nach den schnellen Prüfungen startet.
+  - title: 'Lohnen sich mehr Maschinen?'
+    difficulty: Anspruchsvoll
+    task: |
+      Eine Maschine braucht 2 Minuten zum Einrichten. Danach laufen fünf Testdateien nacheinander. Playwright verteilt ganze Dateien.
+
+      Wie lange dauert der Lauf mindestens mit einer, zwei und vier Maschinen? Was änderst du, bevor du eine fünfte bestellst?
+    start:
+      lang: text
+      code: |
+        checkout.spec.ts  10 Minuten
+        cart.spec.ts       2 Minuten
+        login.spec.ts      2 Minuten
+        search.spec.ts     2 Minuten
+        account.spec.ts    2 Minuten
+    goal: |
+      Drei Zeiten und ein Vorschlag mit Begründung.
+    hint: |
+      Eine Datei wird nicht geteilt. Rechne für jede Zahl von Maschinen die günstigste Verteilung aus.
+    solution:
+      lang: text
+      code: |
+        1 Maschine:   2 + 18 = 20 Minuten
+        2 Maschinen:  2 + 10 = 12 Minuten
+        4 Maschinen:  2 + 10 = 12 Minuten
+    explanation: |
+      Bei zwei Maschinen bekommt eine `checkout.spec.ts` mit 10 Minuten, die andere den Rest mit 8 Minuten. Ab da ändert sich nichts mehr: Schneller als die größte Datei wird der Lauf nicht.
+
+      Der Vorschlag ist deshalb `fullyParallel: true`. Dann verteilt Playwright einzelne Tests. Bei vier Maschinen wären es im besten Fall 2 + 18 / 4 = 6,5 Minuten.
+
+      Voraussetzung: Die Tests in `checkout.spec.ts` hängen nicht voneinander ab. Das ist ein **Mindestwert**. In der Praxis verteilt Playwright nicht immer so günstig, weil es auf die Zahl der Tests achtet und nicht auf ihre Dauer.
+quiz:
+  - question: 'Ein Job wartet mit `needs: checks`. Der Job `checks` ist rot. Was passiert mit dem zweiten Job, wenn sonst nichts eingestellt ist?'
+    kind: Vorhersage
+    options:
+      - 'Er läuft trotzdem, weil jeder Job eine eigene Maschine hat.'
+      - 'Er wird übersprungen, und GitHub wertet das als bestanden.'
+      - 'Er wird übersprungen, und GitHub wertet das als gescheitert.'
+      - 'Er wartet, bis jemand `checks` neu startet.'
+    answer: 1
+    explanation: |
+      `needs` verlangt, dass der andere Job erfolgreich war. Sonst wird der Job übersprungen, und das zählt bei Pflichtprüfungen als bestanden. Ist nur er Pflicht, kann man trotz Rot mergen.
+  - question: 'Warum fehlt nach einem roten Testlauf der Bericht?'
+    kind: Fehlersuche
+    code:
+      lang: yaml
+      code: |
+        - run: npx playwright test
+        - uses: actions/upload-artifact@v7
+          with:
+            name: playwright-report
+            path: playwright-report
+    options:
+      - 'Playwright schreibt bei roten Tests keinen HTML-Bericht.'
+      - 'Der Ordner muss vorher mit `merge-reports` erzeugt werden.'
+      - 'Nach einem roten Schritt laufen die folgenden Schritte nicht mehr.'
+      - 'Artefakte lassen sich nur auf `main` hochladen.'
+    answer: 2
+    explanation: |
+      Ohne eigene Bedingung läuft ein Schritt nur, wenn alle davor erfolgreich waren. Mit `if: ${{ !cancelled() }}` lädt GitHub den Bericht auch nach einem roten Test hoch.
+  - question: 'Vitest meldet bei `--changed`: „No affected test files found, exiting with code 0“. Was weißt du jetzt?'
+    kind: Codeverständnis
+    options:
+      - 'Die Änderung ist sicher, alle Tests wären grün.'
+      - 'Vitest hat keine Testdatei gefunden, die eine geänderte Datei importiert.'
+      - 'Der Lauf ist rot, weil kein Test gelaufen ist.'
+      - 'Es gibt keine Änderungen gegenüber `main`.'
+    answer: 1
+    explanation: |
+      Es ist kein Test gelaufen, und trotzdem endet der Befehl mit Erfolg. Geändert haben kann sich zum Beispiel eine JSON-Datei, die ein Test selbst von der Festplatte liest. Deshalb laufen vor dem Merge alle Tests.
+  - question: 'Drei Shards laufen, einer davon ist rot. Welche Aussagen stimmen?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Ohne `fail-fast: false` bricht GitHub die anderen Shards ab.'
+      - 'Der Lauf ist so schnell fertig wie der schnellste Shard.'
+      - 'Der Job, der die Berichte zusammenführt, braucht eine eigene `if`-Bedingung.'
+      - 'Jeder Shard muss Code und Pakete selbst holen.'
+    answer: [0, 2, 3]
+    explanation: |
+      `fail-fast` ist in einer Matrix eingeschaltet. Ein Job mit `needs` wird nach Rot übersprungen, wenn er keine Bedingung wie `!cancelled()` hat. Jede Maschine beginnt leer. Falsch ist nur die zweite Aussage: Du wartest auf den langsamsten Shard.
+  - question: 'Die Unit-Tests zweier Pull Requests sind grün, und Git meldet keinen Konflikt. Dann ist `main` nach beiden Merges auch grün.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Git vergleicht nur Textstellen. Ändert der eine Pull Request eine Regel und verlässt sich der andere auf die alte, sind beide allein grün und zusammen rot. Das zeigt erst ein Lauf auf dem gemeinsamen Stand.
+  - question: 'In welcher Reihenfolge sollten diese Schritte im Job `e2e` stehen?'
+    kind: Reihenfolge
+    code:
+      lang: text
+      code: |
+        A  npx playwright test
+        B  actions/checkout
+        C  npm ci
+        D  Bericht hochladen
+        E  npx playwright install --with-deps
+    options:
+      - 'B, C, E, A, D'
+      - 'C, B, E, A, D'
+      - 'B, E, C, D, A'
+      - 'B, C, A, E, D'
+    answer: 0
+    explanation: |
+      Erst muss der Code da sein, denn `npm ci` liest die `package-lock.json`. Danach steht Playwright in der richtigen Version bereit und lädt die passenden Browser. Den Bericht gibt es erst nach den Tests.
+sources:
+  - title: 'GitHub Docs: Building and testing Node.js'
+    url: https://docs.github.com/en/actions/tutorials/build-and-test-code/nodejs
+  - title: 'GitHub Docs: Workflow syntax'
+    url: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+  - title: 'GitHub Docs: Troubleshooting required status checks'
+    url: https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks
+  - title: 'GitHub Docs: About protected branches'
+    url: https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches
+  - title: 'actions/upload-artifact'
+    url: https://github.com/actions/upload-artifact
+  - title: 'Playwright: Continuous Integration'
+    url: https://playwright.dev/docs/ci
+  - title: 'Playwright: Sharding'
+    url: https://playwright.dev/docs/test-sharding
+  - title: 'Vitest: Improving Performance'
+    url: https://vitest.dev/guide/improving-performance
+  - title: 'Vitest: Running Only Affected Tests'
+    url: https://vitest.dev/guide/recipes/affected-tests
+  - title: 'npm Docs: npm ci'
+    url: https://docs.npmjs.com/cli/v11/commands/npm-ci
+---
+
+import Callout from '@/components/site/Callout';
+import { ChangedDemo, PipelineDemo, ShardDemo } from '@/components/react/demos/testing/TestsInCiDemos';
+
+## Kurz gesagt
+
+Tests helfen nur, wenn sie laufen. Auf deinem Laptop vergisst du sie irgendwann. **CI** steht für Continuous Integration: Ein Server holt sich bei jeder Änderung den Code und führt immer dieselben Befehle aus. Für unseren Shop sind es diese vier:
+
+```bash
+npm ci
+npx tsc --noEmit
+npx vitest run
+npx playwright test
+```
+
+Endet ein Befehl mit einem Fehler, ist der Lauf rot, und die Änderung sollte so nicht gemergt werden. Die ganze Folge von Schritten heißt **Pipeline**.
+
+Nach dieser Lektion kannst du:
+
+- eine Pipeline so ordnen, dass Fehler früh auffallen
+- einen kleinen Workflow für GitHub Actions schreiben und erklären
+- langsame Tests auf mehrere Maschinen verteilen und die Berichte zusammenführen
+- entscheiden, wann nur betroffene Tests laufen und wann alle
+- Pflichtprüfungen ohne Schlupfloch einrichten
+
+## Das Schnelle zuerst
+
+Du pushst und arbeitest weiter. Kommt das Rot nach einer Minute, weißt du noch, was du geändert hast. Kommt es nach einer halben Stunde, bist du längst bei etwas anderem.
+
+Deshalb stehen die schnellen Prüfungen vorn:
+
+1. **Typen und Linter.** Sie lesen den Code nur und führen ihn nicht aus.
+2. **Unit-Tests.** Kleine Tests ohne Browser und Netzwerk.
+3. **Integrationstests.** Sie brauchen zum Beispiel eine Datenbank.
+4. **End-to-End-Tests.** Sie starten die ganze Anwendung und einen Browser.
+
+Ein Tippfehler im Typ stoppt so die Pipeline, bevor ein Browser startet. In der Demo steckt ein Typfehler in deiner Änderung. Stell die Reihenfolge um und beobachte, wann er auffällt. Probiere danach Fehler an anderen Stellen.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <PipelineDemo />
+</div>
+
+Alles gleichzeitig zu starten ist auch eine gute Lösung. Du bekommst die Antwort am schnellsten, zahlst aber bei jedem Tippfehler auch die E2E-Tests. Ein üblicher Mittelweg: schnelle Prüfungen in einem Job, danach die langsamen Jobs nebeneinander.
+
+<Callout type="interview" title="Im Interview: In welcher Reihenfolge?">
+„Erst Typen, Linter und Unit-Tests, weil sie schnell sind und viele Fehler finden. Dann Integrations- und E2E-Tests. Mir ist wichtig, dass die erste Rückmeldung schnell kommt. Vor dem Merge muss alles grün sein.“
+</Callout>
+
+## Ein kompletter Workflow
+
+Bei GitHub Actions beschreibst du die Pipeline in einer YAML-Datei. Ein **Workflow** besteht aus **Jobs**, jeder Job läuft auf einer eigenen, frischen Maschine. Unserer liegt in `.github/workflows/tests.yml` und beginnt so:
+
+```yaml
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx vitest run
+```
+
+Unter `on` steht der Auslöser: jeder Push in einen Pull Request und jeder Push auf `main`. `uses` bindet fertige Bausteine ein. Hier holen sie den Code und richten Node ein. Die Schritte unter `steps` laufen nacheinander, beim ersten Fehler ist Schluss.
+
+Bei `pull_request` prüft GitHub nicht deinen Branch allein. Es testet einen Probe-Merge aus deinem Branch und `main`.
+
+Darunter folgt der zweite Job, eingerückt wie `checks`:
+
+```yaml
+  e2e:
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      # checkout, setup-node und npm ci wie oben
+      - run: npx playwright install --with-deps
+      - run: npx playwright test
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: playwright-report
+          path: playwright-report
+          retention-days: 7
+```
+
+Ohne `needs` würden beide Jobs gleichzeitig starten. Mit `needs: checks` wartet `e2e`, bis `checks` grün ist. Weil jede Maschine leer beginnt, muss auch dieser Job Code und Pakete holen. Dazu kommen die Browser und die Systempakete, die sie brauchen (`--with-deps`). Den Shop selbst startet Playwright über `webServer`, siehe [Der erste End-to-End-Test](/testing/playwright-start/).
+
+Integrationstests mit einer Datenbank bekämen einen dritten Job neben `e2e`. Der letzte Schritt hebt den Bericht auf, dazu später mehr.
+
+## Dieselbe Umgebung wie bei dir
+
+„Bei mir läuft es“ heißt oft: Zwei Rechner sind verschieden eingerichtet. Diese Dinge legst du fest:
+
+- **Pakete:** `npm ci` installiert genau die Versionen aus `package-lock.json`. Passt die Datei nicht zur `package.json`, bricht es ab. `npm install` würde die Datei stattdessen anpassen.
+- **Node:** Die Version steht in `.nvmrc`. Der Workflow liest sie, und das Team benutzt dieselbe Datei.
+- **Zeitzone:** Setz `TZ` in der Vitest-Config. Warum, zeigt [Zeit und Zufall kontrollieren](/testing/zeit-zufall/).
+
+Einen Unterschied willst du aber: In der CI soll es strenger zugehen. GitHub setzt dafür die Variable `CI`, und deine Config kann sie abfragen:
+
+```ts
+import { defineConfig } from '@playwright/test';
+// ---cut---
+// playwright.config.ts
+export default defineConfig({
+  forbidOnly: !!process.env.CI,
+  retries: process.env.CI ? 2 : 0,
+  workers: process.env.CI ? 1 : undefined,
+  reporter: 'html',
+  use: { trace: 'on-first-retry' },
+});
+```
+
+`forbidOnly` macht den Lauf rot, wenn jemand ein `test.only` vergessen hat. Sonst liefe nur dieser eine Test, und alles wäre grün. Vitest verbietet `.only` in der CI von selbst:
+
+```text
+Error: [Vitest] Unexpected .only modifier. Remove it or pass --allowOnly argument to bypass this error
+```
+
+`workers: 1` empfiehlt die Playwright-Doku für die CI, weil sich dann keine Tests um die Rechenleistung streiten. `retries` startet rote Tests neu. Das hält die Pipeline am Laufen, behebt aber nichts. Mehr dazu unter [Flaky Tests](/testing/flaky-tests/).
+
+## Auf mehrere Maschinen verteilen
+
+### Erst auf einer Maschine
+
+Vitest führt Testdateien schon von allein parallel aus. Ohne Watch-Modus nutzt es alle Kerne bis auf einen, die Maschine ist also gut ausgelastet. Dauert es trotzdem zu lange, nimmst du mehrere Maschinen. Das trifft zuerst die E2E-Tests. Jede bekommt einen Teil der Tests, einen **Shard** (englisch für Scherbe):
+
+```bash
+npx playwright test --shard=1/3
+npx playwright test --shard=2/3
+npx playwright test --shard=3/3
+```
+
+Ohne weitere Einstellung verteilt Playwright ganze Dateien. Mit `fullyParallel: true` in der Config verteilt es einzelne Tests. Unser Shop hat eine große Datei mit acht Tests und vier kleine mit je zwei. Was bringt da die dritte Maschine? Und was ändert `fullyParallel`?
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ShardDemo />
+</div>
+
+Der Lauf ist erst fertig, wenn die langsamste Maschine fertig ist. Vitest kann ebenfalls `--shard`, teilt aber immer nach Dateien. Dort hilft es, eine riesige Testdatei aufzuteilen.
+
+### Die Shards starten
+
+Eine **Matrix** startet denselben Job mehrmals, jedes Mal mit einem anderen Wert:
+
+```yaml
+  e2e:
+    needs: checks
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      # Einrichten wie oben
+      - run: npx playwright test --shard=${{ matrix.shard }}/3
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: blob-${{ matrix.shard }}
+          path: blob-report
+```
+
+Ohne `fail-fast: false` bricht GitHub alle anderen Shards ab, sobald einer rot ist. Du würdest dann nur einen Teil der Fehler sehen.
+
+### Aus drei Berichten einen machen
+
+Drei Maschinen schreiben drei Berichte. Setz dafür in der Playwright-Config `reporter: process.env.CI ? 'blob' : 'html'`. Der Reporter `blob` speichert die Rohdaten statt einer fertigen Seite, und ein letzter Job führt sie zusammen.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 210" role="img" aria-labelledby="tci-merge-title">
+    <title id="tci-merge-title">Drei Shards laufen nebeneinander. Jeder lädt einen eigenen Blob-Bericht hoch. Der Job report wartet auf alle drei und macht daraus einen gemeinsamen HTML-Bericht.</title>
+    <defs>
+      <marker id="tci-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="8" y="8" width="100" height="46" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="120" y="8" width="100" height="46" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="232" y="8" width="100" height="46" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="70" y="92" width="200" height="40" rx="8" fill="#ffffff" stroke="#5b4a63" />
+      <rect x="70" y="164" width="200" height="40" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tci-arrow)">
+      <line x1="58" y1="54" x2="112" y2="89" />
+      <line x1="170" y1="54" x2="170" y2="89" />
+      <line x1="282" y1="54" x2="228" y2="89" />
+      <line x1="170" y1="132" x2="170" y2="161" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="14" fill="#1e1226" textAnchor="middle">
+      <g fontWeight="700">
+        <text x="58" y="27">Shard 1/3</text>
+        <text x="170" y="27">Shard 2/3</text>
+        <text x="282" y="27">Shard 3/3</text>
+        <text x="170" y="189">ein HTML-Bericht</text>
+      </g>
+      <text x="58" y="45">report-1.zip</text>
+      <text x="170" y="45">report-2.zip</text>
+      <text x="282" y="45">report-3.zip</text>
+      <text x="170" y="117">Job report: merge-reports</text>
+    </g>
+  </svg>
+  <figcaption>Jeder Shard gibt seine Rohdaten ab. Lesbar wird es erst nach dem Zusammenführen.</figcaption>
+</figure>
+
+```yaml
+  report:
+    needs: e2e
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      # checkout, setup-node und npm ci wie oben
+      - uses: actions/download-artifact@v8
+        with:
+          path: blobs
+          pattern: blob-*
+          merge-multiple: true
+      - run: npx playwright merge-reports --reporter html blobs
+```
+
+`if: ${{ !cancelled() }}` ist hier entscheidend. Ohne diese Zeile entfällt der Job, sobald ein Shard rot ist, und genau dann brauchst du den Bericht. Danach lädst du `playwright-report` hoch wie im ersten Workflow.
+
+Mit Vitest sind es zwei ähnliche Befehle. Die Berichte liegen in `.vitest/blob`:
+
+```bash
+npx vitest run --reporter=blob --shard=1/2
+npx vitest run --merge-reports
+```
+
+`upload-artifact` überspringt Ordner, die mit einem Punkt beginnen. Für `.vitest` brauchst du deshalb `include-hidden-files: true`.
+
+Wir haben beides mit einem roten Test ausprobiert. `vitest run --merge-reports` endete rot, `playwright merge-reports` endete **grün**, obwohl der rote Test im Bericht stand. Fehlte der Bericht des roten Shards, war auch Vitest grün. Ob gemergt werden darf, entscheiden deshalb die Shards, nicht der Bericht.
+
+## Nur betroffene Tests
+
+Du änderst eine Zeile in `shipping.ts`. Müssen dafür alle Tests laufen? Vitest kann die passenden heraussuchen:
+
+```bash
+npx vitest run --changed origin/main
+```
+
+Vitest fragt Git, welche Dateien sich gegenüber `origin/main` geändert haben. Dann startet es die Testdateien, die eine davon importieren, direkt oder über andere Dateien. Am Ende steht zum Beispiel:
+
+```text
+ Test Files  1 failed | 1 passed (2)
+   Affected  2 of 5 test files (related to 1 changed file)
+```
+
+In der CI braucht `actions/checkout` dafür `fetch-depth: 0`. Sonst holt es nur den neuesten Commit, und der Vergleich mit `main` ist nicht möglich.
+
+In der Demo steckt in jeder Änderung ein Fehler. Welchen übersieht `--changed`?
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ChangedDemo />
+</div>
+
+Vitest folgt den Importen. Die Länderliste liest der Test aber selbst mit `readFileSync`, davon weiß Vitest nichts. Playwright hat mit `--only-changed` etwas Ähnliches. Seine Doku nennt es eine Heuristik, die Tests übersehen kann, und rät, danach immer alle auszuführen.
+
+Nimm die Auswahl also lokal oder als schnelle erste Antwort im Pull Request. Vor dem Merge laufen alle Tests.
+
+### Einzeln grün, zusammen rot
+
+Auch ein voller Lauf hilft nur, wenn er den richtigen Stand prüft. Kim macht den Versand schon ab 40 € kostenlos. Zur selben Zeit schreibt Alex einen neuen Test für eine Bestellung über 45 €:
+
+```ts
+// @fails: expected 4500 to be 4999
+import { expect, test } from 'vitest';
+function checkoutTotal(total: number): number {
+  return total + shippingCost(total);
+}
+// ---cut---
+// Branch von Kim: vorher stand hier 5000
+function shippingCost(total: number): number {
+  return total >= 4000 ? 0 : 499;
+}
+
+// Branch von Alex: checkoutTotal addiert den Versand
+test('charges shipping for 45 euros', () => {
+  expect(checkoutTotal(4500)).toBe(4999);
+});
+```
+
+Jeder Branch ist für sich grün. Git meldet keinen Konflikt, denn die beiden haben verschiedene Dateien geändert. Zusammen ist der Test rot: `expected 4500 to be 4999`.
+
+Das zeigt erst ein Lauf auf dem gemeinsamen Stand. Wie du ihn erzwingst, steht unten bei den Pflichtprüfungen.
+
+<Callout type="interview" title="Im Interview: Reichen betroffene Tests?">
+„Als schnelle Rückmeldung ja, als Freigabe nein. Die Auswahl folgt den Importen und übersieht zum Beispiel Dateien, die erst zur Laufzeit gelesen werden. Vor dem Merge lasse ich alles laufen, auf dem aktuellen Stand von `main`.“
+</Callout>
+
+## Wenn es rot ist: Berichte aufheben
+
+Die Maschine ist nach dem Job weg, und mit ihr alle Dateien. Was du später ansehen willst, lädst du als **Artefakt** hoch. So nennt GitHub Dateien, die am Lauf hängen bleiben und die du herunterladen kannst.
+
+Bei Playwright ist das der HTML-Bericht. Er enthält auch die Traces, also die Aufzeichnungen der wiederholten Tests. Entpacke die Datei und öffne sie:
+
+```bash
+npx playwright show-report playwright-report
+```
+
+Achte auf drei Dinge:
+
+- **Die Bedingung.** Nach einem roten Schritt überspringt GitHub alle weiteren. Erst `if: ${{ !cancelled() }}` lädt den Bericht auch bei Rot hoch.
+- **Die Frist.** Standard sind 90 Tage. Mit `retention-days` räumst du früher auf.
+- **Der Inhalt.** Ein Trace enthält Seiteninhalte und Anfragen. Benutze Testkonten, keine echten Kundendaten.
+
+Für Vitest brauchst du auf GitHub meist kein Artefakt. Es erkennt GitHub Actions und schreibt rote Tests als Anmerkung direkt an die Codezeile.
+
+## Pflichtprüfungen vor dem Merge
+
+Eine rote Pipeline hält zunächst niemanden auf. Der Merge-Knopf funktioniert weiter. Erst in den Regeln für `main` legst du fest, welche Jobs bestehen müssen. GitHub nennt sie **Required status checks**.
+
+Eine Falle steckt in `needs`. Angenommen, nur `e2e` ist Pflicht. Ist `checks` rot, wird `e2e` übersprungen, und ein übersprungener Job zählt für GitHub als bestanden. Der Merge ist frei, obwohl die Unit-Tests rot sind.
+
+Dagegen hilft ein kleiner Job am Ende, der alle anderen auswertet. Nur er ist Pflicht:
+
+```yaml
+  all-green:
+    needs: [checks, e2e]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+        if: >-
+          ${{ needs.checks.result != 'success'
+          || needs.e2e.result != 'success' }}
+```
+
+`always()` sorgt dafür, dass der Job selbst nie übersprungen wird. `exit 1` beendet ihn mit einem Fehler, sobald einer der beiden nicht `success` meldet. Praktisch ist das auch mit Shards: Du trägst einen Namen ein statt drei.
+
+Bleibt der Fall von Kim und Alex. Der Probe-Merge ist so alt wie dein letzter Push. Mit der Regel „Require branches to be up to date before merging“ musst du deinen Branch erst auf den Stand von `main` bringen, und die Tests laufen neu.
+
+<Callout type="interview" title="Im Interview: Pipeline als Pflicht">
+„Ich mache die Prüfungen verpflichtend, sonst ist Rot nur ein Hinweis. Dabei achte ich auf übersprungene Jobs, denn die gelten bei GitHub als bestanden. Ein Abschluss-Job prüft deshalb, ob wirklich alle erfolgreich waren.“
+</Callout>
+
+## Typische Fehler
+
+- **Rot neu starten, bis es grün ist.** Damit gewöhnt sich das Team ab, die Meldung zu lesen. Such die Ursache.
+- **`npm install` in der CI.** Dann testet die Pipeline womöglich andere Versionen, als im Repository stehen.
+- **Vitest findet die Playwright-Tests.** Es sucht auch nach `*.spec.ts` und scheitert daran. Begrenz es in der Vitest-Config auf deinen Ordner, etwa mit `include: ['src/**/*.test.ts']`.
+- **Shards ohne Messung.** Jede Maschine muss sich erst einrichten. Dauert das länger als die Tests, sparst du kaum Zeit.
+
+## Für Fortgeschrittene
+
+- **Alte Läufe abbrechen:** Mit `concurrency` und `cancel-in-progress: true` beendet ein neuer Push den Lauf des vorigen. Für `main` lässt du das besser weg, dort soll jeder Stand geprüft sein.
+- **Merge Queue:** GitHub reiht fertige Pull Requests auf und prüft jeden zusammen mit denen vor ihm. Der Workflow braucht dafür zusätzlich den Auslöser `merge_group`.
+- **Obergrenze:** `globalTimeout` in der Playwright-Config beendet einen hängenden Lauf so, dass noch ein Bericht entsteht.
+
+## Wie es weitergeht
+
+- [Flaky Tests finden und beheben](/testing/flaky-tests/): wenn die Pipeline mal rot und mal grün ist
+- [Coverage richtig lesen](/testing/coverage/): was die Zahl im Bericht aussagt
+- [Teststrategie für ein Projekt](/testing/teststrategie/): welche Tests überhaupt in die Pipeline gehören

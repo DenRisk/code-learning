@@ -1,0 +1,1100 @@
+---
+title: 'Login, Testdaten und Struktur'
+navTitle: Login und Struktur
+topic: testing
+group: e2e
+summary: 'Wie End-to-End-Tests schnell an ihren Ausgangszustand kommen: Daten über die API anlegen, die Anmeldung einmal speichern, jedem Test ein eigenes Konto geben, Wiederholtes in Fixtures und Page Objects legen und gezielt Antworten ersetzen.'
+level: Fortgeschritten
+tags: [Playwright, storageState, Fixtures, Page Object, page.route]
+cheatsheet:
+  - 'Den Ausgangszustand legst du über die API an, geprüft wird die Oberfläche. `page.request` teilt sich die Cookies mit der Seite, die Fixture `request` hat eigene.'
+  - 'Interview: Anmelden muss sich nur ein Setup-Projekt. Es speichert Cookies und Local Storage mit `storageState` in eine Datei, alle Tests starten damit.'
+  - 'Die gespeicherte Datei gehört in `.gitignore`. Wer sie hat, ist angemeldet.'
+  - 'Interview: Ein eigener Browser-Kontext trennt Cookies, nicht die Daten auf dem Server. Tests, die etwas ändern, brauchen ein eigenes Konto.'
+  - 'Fixture mit `test.extend`: Vor `use` wird aufgebaut, danach aufgeräumt, auch nach einem roten Test.'
+  - 'Page Object: Locators und Schritte einer Seite an einem Ort. Es lohnt sich erst, wenn mehrere Tests dieselbe Seite bedienen.'
+  - 'Interview: `page.route` nehme ich für Fehlerfälle und fremde Dienste. Der Hauptweg läuft gegen das echte Backend.'
+notes:
+  - point: 'Was ein Test nur als Ausgangslage braucht, legst du über die API an statt über Klicks.'
+    explain: '`page.request` schickt Requests ohne Umweg über die Seite. Es teilt sich die Cookies mit ihr, deshalb landet der Artikel im richtigen Warenkorb. Der Test ist kürzer und wird nicht rot, wenn eine andere Seite kaputt ist.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test('shows the cart', async ({ page }) => {
+          await page.request.post('/api/cart', {
+            data: { id: 1 },
+          });
+
+          await page.goto('/cart');
+          await expect(page.getByText('1 x Mug'))
+            .toBeVisible();
+        });
+  - point: 'Die Fixture `request` hat eigene Cookies, `page.request` benutzt die der Seite.'
+    explain: 'Ist kein `storageState` gesetzt, füllst du mit `request` einen Warenkorb, den die Seite nie sieht. Nimm `request` für Dinge, die nicht am Cookie hängen, zum Beispiel ein neues Konto.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test('has its own cookies', async ({
+          page, request,
+        }) => {
+          await request.post('/api/cart', {
+            data: { id: 1 },
+          });
+          await page.goto('/cart');
+          await expect(page.getByText('empty'))
+            .toBeVisible();
+        });
+  - point: 'Prüfe Antworten beim Vorbereiten mit `toBeOK`, denn ein Status 404 wirft keinen Fehler.'
+    explain: 'Ohne die Prüfung läuft der Test mit falschen Daten weiter und wird erst später an einer anderen Stelle rot. `toBeOK` verlangt einen Status von 200 bis 299 und zeigt sonst die Antwort des Servers in der Meldung.'
+    code:
+      lang: ts
+      code: |
+        // @fails: toBeOK
+        import { expect, test } from '@playwright/test';
+        test('unknown product', async ({ page }) => {
+        // ---cut---
+        // Artikel 99 gibt es nicht: Status 404
+        const added = await page.request.post(
+          '/api/cart',
+          { data: { id: 99 } },
+        );
+        await expect(added).toBeOK(); // rot
+        // ---cut-after---
+        });
+  - point: '`storageState` speichert Cookies und Local Storage in eine Datei. So meldet sich nur ein Setup-Test an.'
+    explain: 'Der Setup-Test bedient die Loginseite, wartet auf ein Zeichen der Anmeldung und speichert. Alle anderen Tests laden die Datei und sind sofort angemeldet. `kim` ist hier ein fertiges Testkonto.'
+    code:
+      lang: ts
+      code: |
+        // @norun
+        import { expect, test as setup } from '@playwright/test';
+        // ---cut---
+        setup('signs in', async ({ page }) => {
+          const kim = { email: 'kim@example.com',
+            password: 'test1234' };
+          const login = await page.request.post(
+            '/api/login', { data: kim });
+          await expect(login).toBeOK();
+          await page.context().storageState({
+            path: 'playwright/.auth/user.json',
+          });
+        });
+  - point: 'In der Config läuft das Setup als eigenes Projekt, von dem die anderen Projekte abhängen.'
+    explain: '`dependencies` sorgt dafür, dass das Setup zuerst fertig ist. `storageState` unter `use` lädt die gespeicherte Anmeldung für jeden Test des Projekts. Der Ordner `playwright/.auth` gehört in `.gitignore`.'
+    code:
+      lang: ts
+      code: |
+        import { defineConfig } from '@playwright/test';
+        const file = 'playwright/.auth/user.json';
+        export default defineConfig({
+        // ---cut---
+        projects: [
+          { name: 'setup', testMatch: /\.setup\.ts/ },
+          {
+            name: 'chromium',
+            use: { storageState: file },
+            dependencies: ['setup'],
+          },
+        ],
+        // ---cut-after---
+        });
+  - point: 'Gäste testest du mit einem leeren `storageState`, sonst sind auch diese Tests angemeldet.'
+    explain: '`test.use` gilt für die ganze Datei oder für einen `describe`-Block. Das brauchst du für den Test der Loginseite selbst und für alles, was nur Besucher ohne Konto sehen.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test.use({
+          storageState: { cookies: [], origins: [] },
+        });
+
+        test('asks to sign in', async ({ page }) => {
+          await page.goto('/account');
+          await expect(page).toHaveURL('/login');
+        });
+  - point: 'Ein eigener Browser-Kontext pro Test trennt nur den Browser. Das Konto auf dem Server teilen sich die Tests trotzdem.'
+    explain: 'Legt ein Test eine Bestellung an, sieht sie jeder andere Test mit demselben Konto. Meldet sich einer ab, kann das die Sitzung aller beenden. Ein gemeinsames Konto passt deshalb nur, wenn die Tests nichts ändern.'
+  - point: 'Eine Fixture baut vor `use` auf und räumt danach ab, auch wenn der Test rot war.'
+    explain: 'Hier bekommt jeder Test, der `account` nennt, ein neues angemeldetes Konto. Die zufällige Adresse verhindert, dass ein zweiter Lauf an einem vorhandenen Konto scheitert. Lädt die Config eine gespeicherte Anmeldung, setzt du `storageState` in der Fixture zurück.'
+    code:
+      lang: ts
+      code: |
+        import { test as base } from '@playwright/test';
+        type Account = { email: string; password: string };
+        export const test = base.extend<{ account: Account }>({
+        // ---cut---
+        account: async ({ page }, use) => {
+          const id = crypto.randomUUID();
+          const data = { email: `${id}@example.com`,
+            password: 'test1234' };
+          const api = page.request;
+          await api.post('/api/users', { data });
+          await api.post('/api/login', { data });
+          await use(data); // jetzt läuft der Test
+          await api.delete('/api/orders');
+        },
+        // ---cut-after---
+        });
+  - point: 'Ein Konto pro Worker verhindert Streit zwischen gleichzeitigen Tests, nicht zwischen Tests im selben Worker.'
+    explain: 'Ein Worker ist ein eigener Prozess, der seine Tests nacheinander ausführt. Mit `scope: ''worker''` entsteht die Fixture einmal je Prozess. Das spart Zeit, aber der nächste Test findet die Daten des vorigen, wenn niemand aufräumt.'
+  - point: 'Ein Page Object sammelt Locators und Schritte einer Seite in einer Klasse.'
+    explain: 'Ändert sich eine Beschriftung, passt du eine Stelle an statt zehn Tests. Benenne Methoden nach dem, was der Nutzer tut. Für eine Seite, die nur ein Test bedient, brauchst du keine Klasse.'
+    code:
+      lang: ts
+      code: |
+        import type { Page } from '@playwright/test';
+        // ---cut---
+        class CartPage {
+          constructor(private page: Page) {}
+
+          async applyCoupon(code: string) {
+            const input = this.page
+              .getByLabel('Coupon code');
+            await input.fill(code);
+            await input.press('Enter');
+          }
+        }
+  - point: '`page.route` fängt Requests der Seite ab. So testest du einen Fehler, den du dem echten Server schwer entlockst.'
+    explain: 'Die Regel muss stehen, bevor der Request losgeht. `**` am Anfang passt auf jeden Server. Hier antwortet Playwright selbst mit Status 500, und der Test prüft, was der Nutzer dann liest.'
+    code:
+      lang: ts
+      code: |
+        import { test } from '@playwright/test';
+        test('fails', async ({ page }) => {
+        // ---cut---
+        await page.route('**/api/orders', (route) =>
+          route.fulfill({ status: 500 }),
+        );
+        // erst danach auf „Place order“ klicken
+        // ---cut-after---
+        });
+  - point: 'Den Hauptweg lässt du gegen das echte Backend laufen, sonst beweist der Test nur deine eigene Antwort.'
+    explain: 'Ist die Antwort auf „Bestellung anlegen“ ersetzt, bleibt der Test grün, auch wenn der Server jede Bestellung ablehnt. Ersetze Fehlerfälle und fremde Dienste. Was dein Server selbst an andere schickt, sieht `page.route` nicht.'
+terms:
+  - term: storageState
+    definition: 'Gespeicherter Zustand eines Browser-Kontexts: Cookies und Local Storage, auf Wunsch auch IndexedDB. Tests können damit angemeldet starten.'
+  - term: Setup-Projekt
+    definition: 'Eigenes Projekt in der Playwright-Config, das vor den anderen läuft und etwas vorbereitet, meist die Anmeldung.'
+  - term: Worker
+    definition: 'Eigener Prozess, in dem Playwright Tests ausführt. Mehrere Worker laufen gleichzeitig, in jedem läuft ein Test nach dem anderen.'
+  - term: Fixture
+    definition: 'Vorbereitetes Ding, das ein Test als Parameter bekommt, zum Beispiel `page` oder ein eigenes `account`. Aufbau und Aufräumen stehen an einer Stelle.'
+  - term: Page Object
+    definition: 'Klasse, die eine Seite für Tests beschreibt: ihre Locators und die Schritte, die ein Nutzer dort macht.'
+related:
+  - testing/playwright-start
+  - testing/locators-warten
+  - testing/flaky-tests
+  - testing/setup-testdaten
+  - testing/requests-msw
+  - testing/integrationstests
+  - angular/e2e-tests
+interview:
+  - question: 'Wie vermeidest du, dass sich jeder End-to-End-Test über die Loginseite anmeldet?'
+    level: Junior
+    kind: Zusammenhang
+    short: |
+      Ich melde mich einmal in einem Setup-Projekt an und speichere den Zustand des Browsers mit `storageState` in eine Datei. Die anderen Projekte hängen davon ab und laden die Datei. So starten ihre Tests schon angemeldet.
+    detail: |
+      In der Datei stehen Cookies und Local Storage. Sie gehört in `.gitignore`, denn wer sie hat, kann sich als dieses Konto ausgeben.
+
+      Die Loginseite selbst testet weiterhin mindestens ein eigener Test. Er startet mit leerem Zustand: `test.use({ storageState: { cookies: [], origins: [] } })`.
+    example:
+      lang: ts
+      code: |
+        // @filename: auth.setup.ts
+        import { expect, test as setup } from '@playwright/test';
+        setup('signs in', async ({ page }) => {
+          await expect(await page.request.post('/api/login', { data: { email: 'kim@example.com', password: 'test1234' } })).toBeOK();
+          await page.context().storageState({ path: 'playwright/.auth/user.json' });
+        });
+        // @filename: account.spec.ts
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test.use({ storageState: 'playwright/.auth/user.json' });
+
+        test('opens the orders page', async ({ page }) => {
+          await page.goto('/account');
+          await expect(page).toHaveURL('/account');
+        });
+    pitfalls:
+      - 'Die Anmeldung in `beforeEach` über die Loginseite. Das funktioniert, kostet aber in jedem Test Zeit und macht alle Tests rot, wenn nur der Login kaputt ist.'
+    followups:
+      - 'Reicht ein Konto für alle Tests? Nur solange die Tests nichts auf dem Server ändern.'
+  - question: 'Alle Tests laden dieselbe gespeicherte Anmeldung. Was kann dabei schiefgehen?'
+    level: Senior
+    kind: Zusammenhang
+    short: |
+      Die Tests teilen sich dann ein Konto auf dem Server. Legt einer eine Bestellung an, sehen sie alle anderen. Meldet sich einer ab, kann das die Sitzung für alle beenden. Solange die Tests nur lesen, ist das in Ordnung. Tests, die etwas ändern, bekommen ein eigenes Konto.
+    detail: |
+      Der eigene Browser-Kontext pro Test hilft hier nicht. Er trennt den Speicher im Browser, aber alle Kontexte starten mit demselben Cookie. Hängt daran eine Sitzung auf dem Server, ist es für alle dieselbe.
+
+      Ob es auffällt, hängt von der Reihenfolge und der Zahl der Worker ab. Genau das macht solche Fehler so mühsam.
+    pitfalls:
+      - 'Den Kontext mit einer frischen Datenbank zu verwechseln.'
+      - 'Mit `workers: 1` zu antworten. Dann stören sich die Tests immer noch, nur nacheinander.'
+    followups:
+      - 'Konto pro Test oder pro Worker? Pro Test, wenn das Anlegen schnell geht. Pro Worker, wenn es teuer ist, dann muss jeder Test aufräumen.'
+  - question: 'Die Tests sind einzeln grün. Laufen beide, ist der zweite rot. Was ist los, und was änderst du?'
+    level: Professional
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        test('lists a new order', async ({ page }) => {
+          await createOrder(page, 'kim@example.com');
+          await page.goto('/account');
+          await expect(page.getByRole('listitem')).toHaveCount(1);
+        });
+
+        test('greets new customers', async ({ page }) => {
+          await page.goto('/account');
+          await expect(page.getByText('No orders yet')).toBeVisible();
+        });
+    short: |
+      Beide Tests benutzen Kims Konto. Der erste legt eine Bestellung an, danach stimmt „No orders yet“ nicht mehr. Ich gebe jedem Test ein eigenes Konto, am besten über eine Fixture, die es per API anlegt.
+    detail: |
+      Auch der erste Test ist nicht stabil: Beim zweiten Lauf gegen denselben Server findet er zwei Bestellungen. Mit einem neuen Konto pro Test stimmen beide Annahmen immer.
+    pitfalls:
+      - 'Die Reihenfolge der Tests zu tauschen. Das verschiebt das Problem bis zum nächsten Lauf.'
+    followups:
+      - 'Warum nicht am Ende des ersten Tests löschen? Ist er vorher rot, läuft diese Zeile nie. In einer Fixture steht das Aufräumen hinter `use` und läuft trotzdem.'
+  - question: 'Was ist ein Page Object, und wann verzichtest du darauf?'
+    level: Professional
+    kind: Architektur
+    short: |
+      Eine Klasse, die eine Seite für Tests beschreibt: Locators und Schritte wie `applyCoupon`. Ändert sich die Seite, passe ich eine Stelle an. Ich verzichte darauf, wenn nur ein Test die Seite benutzt oder wenn die Methoden bloß einzelne Klicks umbenennen.
+    detail: |
+      Oft reicht eine Funktion wie `createOrder(page, email)`. Ein Page Object lohnt sich, wenn mehrere Tests dieselbe Seite auf verschiedene Weise bedienen.
+
+      Die fachlichen Prüfungen lasse ich im Test. Dann sieht man beim Lesen, was er beweist.
+    pitfalls:
+      - 'Für jede Seite von Anfang an eine Klasse anzulegen, dazu eine Basisklasse mit allem, was vielleicht nützlich wird.'
+    followups:
+      - 'Was hat das mit Fixtures zu tun? Eine Fixture kann das fertige Page Object an den Test übergeben. Sie regelt Aufbau und Aufräumen, das Page Object die Bedienung.'
+  - question: 'Wann ersetzt du in einem End-to-End-Test eine Antwort mit page.route und wann nicht?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Ich ersetze Fehler, die ich dem echten Server schwer entlocke, und fremde Dienste, die ich nicht kontrolliere. Den Hauptweg lasse ich echt. Ersetze ich dort die Antwort, prüft der Test nur noch, dass meine Oberfläche meine eigene Antwort anzeigt.
+    detail: |
+      `page.route` sitzt zwischen der Seite und dem Netz. Es sieht nur Requests, die der Browser schickt. Ruft mein Backend selbst einen Zahlungsdienst auf, muss ich das im Backend lösen, etwa mit dem Testmodus des Anbieters.
+    pitfalls:
+      - 'Alle Antworten zu ersetzen, weil die Tests dann schnell und immer grün sind. Dafür gibt es günstigere Tests.'
+    followups:
+      - 'Wo prüfst du, ob ersetzte Antworten noch zum Server passen? Mit Vertragstests oder mit wenigen Tests gegen das echte Backend.'
+exercises:
+  - title: 'Welches Konto passt?'
+    difficulty: Einfach
+    task: |
+      Vier Tests für den Shop. Welcher kann sich ein gespeichertes Konto mit anderen teilen, welcher braucht ein eigenes, und welcher darf gar nicht angemeldet sein?
+    start:
+      lang: ts
+      code: |
+        const tests = [
+          'shows the email address at checkout', // A
+          'signs out', // B
+          'rejects a wrong password', // C
+          'lists a new order', // D
+        ];
+    goal: |
+      Vier Antworten, jede mit einem Satz Begründung.
+    hint: |
+      Frag bei jedem Test: Was ist danach auf dem Server anders?
+    solution:
+      lang: ts
+      code: |
+        const accounts = {
+          'shows the email address at checkout': 'shared', // A
+          'signs out': 'own', // B
+          'rejects a wrong password': 'none', // C
+          'lists a new order': 'own', // D
+        };
+    explanation: |
+      **A** liest nur. Danach ist alles wie vorher, das gemeinsame Konto passt.
+
+      **B** beendet die Sitzung auf dem Server. Alle Tests mit demselben Cookie wären ebenfalls abgemeldet.
+
+      **C** prüft die Loginseite. Wer schon angemeldet ist, prüft hier nicht mehr den Weg eines Gasts. Also mit leerem `storageState` starten.
+
+      **D** legt eine Bestellung an. Andere Tests mit diesem Konto würden sie sehen.
+  - title: 'Umweg abkürzen'
+    difficulty: Mittel
+    task: |
+      Dieser Test soll den Gutschein prüfen. Die Hälfte der Zeilen füllt nur den Warenkorb. Kürze den Weg dorthin ab. Das Poster hat die Nummer 2.
+    start:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test('applies a coupon', async ({ page }) => {
+          await page.goto('/');
+          await page
+            .getByRole('listitem')
+            .filter({ hasText: 'Poster' })
+            .getByRole('button', { name: 'Add to cart' })
+            .click();
+          await page.getByRole('link', { name: 'Cart (1)' }).click();
+
+          await page.getByLabel('Coupon code').fill('SAVE10');
+          await page.getByRole('button', { name: 'Apply' }).click();
+          await expect(page.getByText('Total: €22.98')).toBeVisible();
+        });
+    goal: |
+      Der Test öffnet als erste Seite den Warenkorb, und das Poster liegt schon darin.
+    hint: |
+      Der Warenkorb hängt am Cookie der Seite. Welcher Request benutzt dieses Cookie?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test('applies a coupon', async ({ page }) => {
+          const added = await page.request.post('/api/cart', {
+            data: { id: 2 },
+          });
+          await expect(added).toBeOK();
+          await page.goto('/cart');
+
+          await page.getByLabel('Coupon code').fill('SAVE10');
+          await page.getByRole('button', { name: 'Apply' }).click();
+          await expect(page.getByText('Total: €22.98')).toBeVisible();
+        });
+    explanation: |
+      `page.request` benutzt das Cookie der Seite. Das Poster landet also in dem Warenkorb, den `/cart` danach zeigt.
+
+      **Typischer Fehler:** die Fixture `request`. Sie hat eigene Cookies, der Warenkorb der Seite bliebe leer.
+
+      Die Summe stimmt weiter: 19,99 € minus 10 % sind 17,99 €, dazu 4,99 € Versand. Dass der Knopf „Add to cart“ funktioniert, muss jetzt ein anderer Test prüfen.
+  - title: 'Ein Test, der nichts beweist'
+    difficulty: Anspruchsvoll
+    task: |
+      Der Test heißt „saves the order“. Er bleibt aber grün, wenn der Server jede Bestellung ablehnt. Warum? Schreibe ihn so um, dass er seinen Namen verdient. Die Fixture `account` liefert ein neues, angemeldetes Konto, dessen Adresse an der Kasse schon eingetragen ist.
+    start:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test('saves the order', async ({ page }) => {
+          await page.route('**/api/orders', (route) =>
+            route.fulfill({ status: 201, json: { id: 7 } }),
+          );
+          await page.request.post('/api/cart', { data: { id: 3 } });
+
+          await page.goto('/checkout');
+          await page.getByLabel('Email').fill('kim@example.com');
+          await page.getByRole('button', { name: 'Place order' }).click();
+          await expect(page).toHaveURL('/orders/7');
+        });
+    goal: |
+      Lehnt der Server die Bestellung ab, ist der Test rot. Andere Tests stört er nicht.
+    hint: |
+      Wer beantwortet hier den Request? Und wo kann der Nutzer sehen, dass die Bestellung gespeichert ist?
+    solution:
+      lang: ts
+      code: |
+        // @filename: fixtures.ts
+        import { expect, test as base } from '@playwright/test';
+        export { expect };
+        type Account = { email: string; password: string };
+        export const test = base.extend<{ account: Account }>({
+          storageState: { cookies: [], origins: [] },
+          account: async ({ page }, use) => {
+            const data = { email: `${crypto.randomUUID()}@example.com`, password: 'test1234' };
+            await expect(await page.request.post('/api/users', { data })).toBeOK();
+            await page.request.post('/api/login', { data });
+            await use(data);
+            await page.request.delete('/api/orders');
+          },
+        });
+        // @filename: orders.spec.ts
+        // ---cut---
+        import { expect, test } from './fixtures';
+
+        test('saves the order', async ({ account, page }) => {
+          await page.request.post('/api/cart', { data: { id: 3 } });
+
+          await page.goto('/checkout');
+          await page.getByRole('button', { name: 'Place order' }).click();
+          await expect(
+            page.getByRole('heading', { name: 'Thank you' }),
+          ).toBeVisible();
+
+          await page.goto('/account');
+          await expect(page.getByRole('listitem')).toContainText('€13.98');
+        });
+    explanation: |
+      Im ersten Test antwortet `page.route`. Der Server erfährt nichts von der Bestellung. Geprüft wird nur, dass die Oberfläche zur Nummer aus der eigenen Antwort springt.
+
+      In der Lösung geht der Request zum Server. „Thank you“ zeigt, dass die Bestellung angenommen wurde. Die Liste unter `/account` zeigt, dass sie gespeichert ist, mit 8,99 € plus 4,99 € Versand.
+
+      `account` sorgt dafür, dass genau eine Bestellung in der Liste steht. Mit Kims Konto könnten dort auch Bestellungen aus anderen Tests stehen.
+quiz:
+  - question: 'Warum ist dieser Test rot?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        // @fails: 1 x Mug
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test('shows the cart', async ({ page, request }) => {
+          await request.post('/api/cart', { data: { id: 1 } });
+
+          await page.goto('/cart');
+          await expect(page.getByText('1 x Mug')).toBeVisible();
+        });
+    options:
+      - 'Der Request ist noch nicht fertig, wenn die Seite lädt.'
+      - '`request` und die Seite haben verschiedene Cookies.'
+      - 'Ein Test darf Daten nicht am Browser vorbei anlegen.'
+      - '`toBeVisible` wartet nicht auf die Seite.'
+    answer: 1
+    explanation: |
+      Der Warenkorb hängt am Cookie. Die Fixture `request` hat eigene Cookies, also füllt sie einen anderen Warenkorb. Mit `page.request` ist der Test grün. Auf die Antwort wartet das `await`, und `toBeVisible` wartet von selbst.
+  - question: 'Alle Tests starten mit derselben Datei aus `storageState`. Der Shop merkt sich zu jedem Cookie, wer angemeldet ist. Wie endet der zweite Test?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // @fails: toHaveURL
+        // @filename: auth.setup.ts
+        import { expect, test as setup } from '@playwright/test';
+        setup('signs in', async ({ page }) => {
+          await expect(await page.request.post('/api/login', { data: { email: 'alex@example.com', password: 'test1234' } })).toBeOK();
+          await page.context().storageState({ path: 'playwright/.auth/signout.json' });
+        });
+        // @filename: account.spec.ts
+        import { expect, test } from '@playwright/test';
+        test.use({ storageState: 'playwright/.auth/signout.json' });
+        // ---cut---
+        test('signs out', async ({ page }) => {
+          await page.goto('/account');
+          await page.getByRole('button', { name: 'Sign out' }).click();
+          await expect(
+            page.getByRole('link', { name: 'Sign in' }),
+          ).toBeVisible();
+        });
+
+        test('opens the orders page', async ({ page }) => {
+          await page.goto('/account');
+          await expect(page).toHaveURL('/account');
+        });
+    options:
+      - 'Grün, denn jeder Test hat einen eigenen Kontext.'
+      - 'Grün, denn die Datei wird vor jedem Test neu geladen.'
+      - 'Rot, denn der erste Test hat die Datei gelöscht.'
+      - 'Rot, denn der Server kennt die Anmeldung zu diesem Cookie nicht mehr.'
+    answer: 3
+    explanation: |
+      Der eigene Kontext und die Datei sind in Ordnung, das Cookie ist da. Der Server hat die Anmeldung dahinter aber beendet und leitet auf `/login` um. Der Test zum Abmelden braucht ein eigenes Konto.
+  - question: 'Was speichert `storageState` ohne weitere Optionen in die Datei?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Cookies'
+      - 'Local Storage'
+      - 'Session Storage'
+      - 'Bestellungen auf dem Server'
+    answer: [0, 1]
+    explanation: |
+      Session Storage speichert Playwright nicht. IndexedDB kommt nur mit `indexedDB: true` dazu. Daten auf dem Server gehören nicht zum Browser, deshalb teilen sich Tests mit demselben Konto die Bestellungen.
+  - question: 'Der Test mit `account` ist rot. Was passiert mit der letzten Zeile der Fixture?'
+    kind: Codeverständnis
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        account: async ({ page }, use) => {
+          const account = await createAccount(page);
+          await use(account);
+          await page.request.delete('/api/orders');
+        },
+    options:
+      - 'Sie läuft trotzdem, nach dem Test.'
+      - 'Sie läuft nicht, weil der Test einen Fehler geworfen hat.'
+      - 'Sie ist schon vor dem Test gelaufen.'
+      - 'Sie läuft erst, wenn alle Tests fertig sind.'
+    answer: 0
+    explanation: |
+      `use` übergibt das Konto und wartet, bis der Test zu Ende ist, egal ob grün oder rot. Danach geht es in der Fixture weiter. Stünde das Löschen am Ende des Tests, würde es bei Rot ausfallen. „Erst wenn alle fertig sind“ träfe eher auf eine Fixture mit `scope: 'worker'` zu.
+  - question: 'Ein Konto pro Worker, zwei Tests in derselben Datei. Der erste legt eine Bestellung an, der zweite erwartet „No orders yet“. Niemand räumt auf. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Beide sind grün, weil jeder Worker sein Konto hat.'
+      - 'Der zweite ist rot, weil beide im selben Worker laufen.'
+      - 'Der erste ist rot, weil beide gleichzeitig laufen.'
+      - 'Playwright gibt dem zweiten Test ein neues Konto.'
+    answer: 1
+    explanation: |
+      Tests einer Datei laufen im Standard nacheinander im selben Worker, also mit demselben Konto. Das Konto pro Worker schützt nur vor Tests, die gleichzeitig in anderen Workern laufen.
+  - question: 'Dein Backend ruft beim Bestellen einen Zahlungsdienst auf. Mit `page.route` kannst du dessen Antwort im Test ersetzen.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      `page.route` sieht nur Requests, die die Seite im Browser schickt. Der Aufruf vom Backend zum Zahlungsdienst läuft woanders. Den ersetzt du im Backend, zum Beispiel mit dem Testmodus des Anbieters.
+sources:
+  - title: 'Playwright: Authentication'
+    url: https://playwright.dev/docs/auth
+  - title: 'Playwright: Fixtures'
+    url: https://playwright.dev/docs/test-fixtures
+  - title: 'Playwright: API testing'
+    url: https://playwright.dev/docs/api-testing
+  - title: 'Playwright: Page object models'
+    url: https://playwright.dev/docs/pom
+  - title: 'Playwright: Network'
+    url: https://playwright.dev/docs/network
+  - title: 'Playwright: Best Practices'
+    url: https://playwright.dev/docs/best-practices
+  - title: 'Playwright: Parallelism'
+    url: https://playwright.dev/docs/test-parallel
+---
+
+import Callout from '@/components/site/Callout';
+import Deeper from '@/components/site/Deeper';
+import { ErsetzenDemo, KontoDemo } from '@/components/react/demos/testing/E2eStrukturDemos';
+
+## Kurz gesagt
+
+Fast jeder End-to-End-Test braucht eine Ausgangslage: einen vollen Warenkorb, einen angemeldeten Kunden, eine alte Bestellung. Klickt sich jeder Test das selbst zusammen, dauert alles lange. Und ist nur die Loginseite kaputt, sind alle Tests rot.
+
+Deshalb bereitest du die Ausgangslage auf kürzerem Weg vor und bedienst im Browser nur das, worum es geht:
+
+```ts
+import { expect, test } from '@playwright/test';
+// ---cut---
+test('shows the item in the cart', async ({ page }) => {
+  await page.request.post('/api/cart', { data: { id: 1 } });
+
+  await page.goto('/cart');
+  await expect(page.getByText('1 x Mug')).toBeVisible();
+});
+```
+
+Die Tasse kommt per Request in den Warenkorb, geprüft wird die Seite.
+
+Nach dieser Lektion kannst du:
+
+- Testdaten über die API anlegen
+- die Anmeldung einmal speichern und wiederverwenden
+- erklären, wann Tests ein eigenes Konto brauchen, und es mit einer Fixture bereitstellen
+- entscheiden, ob sich ein Page Object lohnt
+- Antworten gezielt mit `page.route` ersetzen
+
+Die Grundlagen von Playwright stehen in [Der erste End-to-End-Test](/testing/playwright-start/).
+
+## Daten über die API vorbereiten
+
+Ein Test für die Bestellübersicht braucht eine Bestellung. Über die Oberfläche wären das: Produkt wählen, Warenkorb öffnen, zur Kasse gehen, bestellen. Das prüft schon der Test für den Kaufweg. Hier reichen zwei Requests:
+
+```ts
+import { expect, type Page } from '@playwright/test';
+// ---cut---
+async function createOrder(page: Page, email: string) {
+  await page.request.post('/api/cart', { data: { id: 1 } });
+
+  const response = await page.request.post('/api/orders', {
+    data: { email },
+  });
+  await expect(response).toBeOK();
+}
+```
+
+`page.request` schickt Requests, ohne die Seite zu bedienen, aber mit ihren Cookies. Das ist wichtig: Unser Shop erkennt am Cookie, wem der Warenkorb gehört. `data` wird als JSON verschickt.
+
+`toBeOK` verlangt einen Status von 200 bis 299. Ohne diese Zeile fällt ein Fehler nicht auf: Auch bei Status 400 läuft der Test weiter und wird später an einer Stelle rot, die mit der Ursache nichts zu tun hat.
+
+### request ist nicht page.request
+
+Es gibt auch eine **Fixture** `request`, also ein vorbereitetes Objekt, das der Test als Parameter bekommt. Sie hat **eigene Cookies**:
+
+```ts
+// @fails: 1 x Mug
+import { expect, test } from '@playwright/test';
+// ---cut---
+test('shows the cart', async ({ page, request }) => {
+  await request.post('/api/cart', { data: { id: 1 } });
+
+  await page.goto('/cart');
+  await expect(page.getByText('1 x Mug')).toBeVisible();
+});
+```
+
+```text
+Error: expect(locator).toBeVisible() failed
+
+Locator: getByText('1 x Mug')
+Expected: visible
+Timeout: 5000ms
+Error: element(s) not found
+```
+
+Die Tasse liegt in einem Warenkorb, zu dem die Seite kein Cookie hat. Mit `page.request` ist der Test grün. `request` passt für alles, was nicht am Cookie hängt, zum Beispiel einen neuen Nutzer anlegen.
+
+## Anmeldung wiederverwenden
+
+### Einmal anmelden und speichern
+
+Playwright kann den Zustand des Browsers nach der Anmeldung in eine Datei schreiben, den **`storageState`**: Cookies und Local Storage.
+
+Das erledigt ein kleiner Test, der vor allen anderen läuft:
+
+```ts
+// @filename: auth.setup.ts
+// ---cut---
+// auth.setup.ts
+import { expect, test as setup } from '@playwright/test';
+
+setup('signs in', async ({ page }) => {
+  await page.goto('/login');
+  await page.getByLabel('Email').fill('kim@example.com');
+  await page.getByLabel('Password').fill('test1234');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page).toHaveURL('/account');
+
+  await page.context().storageState({
+    path: 'playwright/.auth/user.json',
+  });
+});
+```
+
+`setup` ist das normale `test`, beim Import umbenannt. Die Prüfung vor dem Speichern ist nötig: Der Klick wartet nicht auf die Antwort des Servers. Ohne sie speicherst du vielleicht einen Browser, der noch nicht angemeldet ist.
+
+In einem echten Projekt kommt das Passwort aus einer Umgebungsvariable, nicht aus dem Code.
+
+### Die Config dazu
+
+Jetzt fehlt noch die Reihenfolge. In der Config wird das Setup zu einem eigenen **Projekt**, also einer Gruppe von Tests mit eigenen Einstellungen:
+
+```ts
+// playwright.config.ts
+import { defineConfig, devices } from '@playwright/test';
+
+export default defineConfig({
+  projects: [
+    { name: 'setup', testMatch: /.*\.setup\.ts/ },
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        storageState: 'playwright/.auth/user.json',
+      },
+      dependencies: ['setup'],
+    },
+  ],
+});
+```
+
+`testMatch` wählt die Dateien des Projekts. Durch `dependencies` startet `chromium` erst, wenn das Setup grün war. `storageState` lädt die Datei in jeden **Browser-Kontext**, das frische, getrennte Profil eines Tests. Auch `request` startet mit diesen Cookies. Ein Test öffnet also direkt `/account` und ist angemeldet.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 262" role="img" aria-labelledby="tstr-state-title">
+    <title id="tstr-state-title">Das Setup schreibt Cookies in user.json. Zwei Tests laden sie, jeder in einen eigenen Kontext. Auf dem Server benutzen beide das Konto kim und sehen dieselben Bestellungen.</title>
+    <defs>
+      <marker id="tstr-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="8" y="8" width="136" height="46" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="196" y="8" width="136" height="46" rx="8" fill="#fff6d9" stroke="#8a6500" />
+      <rect x="8" y="104" width="150" height="50" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="182" y="104" width="150" height="50" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="8" y="204" width="324" height="50" rx="8" fill="#fde2d4" stroke="#a8380b" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tstr-arrow)">
+      <line x1="144" y1="31" x2="193" y2="31" />
+      <line x1="230" y1="54" x2="120" y2="101" />
+      <line x1="272" y1="54" x2="260" y2="101" />
+      <line x1="83" y1="154" x2="83" y2="201" />
+      <line x1="257" y1="154" x2="257" y2="201" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" textAnchor="middle">
+      <g fontSize="14" fontWeight="700">
+        <text x="76" y="27">Setup</text>
+        <text x="264" y="27">user.json</text>
+        <text x="83" y="125">Test 1</text>
+        <text x="257" y="125">Test 2</text>
+        <text x="170" y="225">Server: Konto kim</text>
+      </g>
+      <g fontSize="12.5">
+        <text x="76" y="45">meldet sich an</text>
+        <text x="264" y="45">Cookies</text>
+        <text x="83" y="144">eigener Kontext</text>
+        <text x="257" y="144">eigener Kontext</text>
+        <text x="170" y="244">dieselben Bestellungen für beide</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>Eine Anmeldung, viele Tests. Der Browser ist getrennt, das Konto auf dem Server nicht.</figcaption>
+</figure>
+
+Die Datei enthält gültige Cookies. Wer sie hat, kann sich als dieses Konto ausgeben. Sie gehört deshalb nicht ins Repository:
+
+```text
+# .gitignore
+playwright/.auth/
+```
+
+### Tests ohne Anmeldung
+
+Jetzt sind alle Tests angemeldet, auch die für Gäste. Dort setzt du den Zustand zurück:
+
+```ts
+import { expect, test } from '@playwright/test';
+// ---cut---
+test.use({ storageState: { cookies: [], origins: [] } });
+
+test('asks guests to sign in', async ({ page }) => {
+  await page.goto('/account');
+  await expect(page).toHaveURL('/login');
+});
+```
+
+<Callout type="interview" title="Im Interview: Wie gehst du mit dem Login um?">
+„Ein Setup-Projekt meldet sich einmal an und speichert den `storageState`. Alle anderen Tests laden ihn. Die Loginseite prüft ein eigener Test, der ohne Anmeldung startet.“
+</Callout>
+
+## Wenn sich Tests ein Konto teilen
+
+Playwright gibt jedem Test einen eigenen Browser-Kontext. Sind die Tests damit unabhängig? Diese beiden sind mit Kims Konto angemeldet, und jeder für sich ist grün:
+
+```ts
+// @fails: No orders yet
+// @filename: auth.setup.ts
+import { expect, test as setup } from '@playwright/test';
+setup('signs in', async ({ page }) => {
+  await expect(await page.request.post('/api/login', { data: { email: 'kim@example.com', password: 'test1234' } })).toBeOK();
+  await page.context().storageState({ path: 'playwright/.auth/shared.json' });
+});
+// @filename: account.spec.ts
+import { expect, test, type Page } from '@playwright/test';
+test.use({ storageState: 'playwright/.auth/shared.json' });
+async function createOrder(page: Page, email: string) {
+  await page.request.post('/api/cart', { data: { id: 1 } });
+  await expect(await page.request.post('/api/orders', { data: { email } })).toBeOK();
+}
+// ---cut---
+test('lists a new order', async ({ page }) => {
+  await createOrder(page, 'kim@example.com');
+  await page.goto('/account');
+  await expect(page.getByRole('listitem')).toHaveCount(1);
+});
+
+test('greets new customers', async ({ page }) => {
+  await page.goto('/account');
+  await expect(page.getByText('No orders yet')).toBeVisible();
+});
+```
+
+Zusammen ist der zweite rot. Der Kontext trennt Cookies und Speicher **im Browser**. Die Bestellung liegt aber auf dem Server, in Kims Konto, und das benutzen beide. Startest du sie noch einmal gegen denselben Server, ist auch der erste rot: Dann hat Kim zwei Bestellungen.
+
+Ein Konto für jeden **Worker** klingt nach einer Lösung. Ein Worker ist ein eigener Prozess, der Tests ausführt. Im Standard laufen mehrere Dateien gleichzeitig, die Tests einer Datei nacheinander im selben Worker.
+
+Finde heraus, wann ein Konto pro Worker reicht und wann nicht:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <KontoDemo />
+</div>
+
+Daraus ergibt sich, welches Konto passt:
+
+| Konto | Passt, wenn … | Darauf achten |
+|---|---|---|
+| eins für alle | die Tests nur lesen | nichts ändern, nicht abmelden |
+| eins pro Worker | Tests Daten ändern und das Anlegen teuer ist | nach jedem Test aufräumen |
+| eins pro Test | das Anlegen über die API schnell geht | alte Konten ab und zu löschen |
+
+„Nicht abmelden“ ist leicht zu übersehen. Alle Tests haben dasselbe Cookie. Beendet der Server beim Abmelden die Sitzung dahinter, sind auch die anderen Tests abgemeldet.
+
+## Ein eigenes Konto als Fixture
+
+### Aufbauen und aufräumen mit use
+
+Ein neues Konto braucht zwei Requests: anlegen und anmelden. Das packen wir in eine eigene Fixture. Wie das in Vitest geht, zeigt [Aufräumen und Testdaten](/testing/setup-testdaten/#fixtures-mit-testextend). In Playwright sieht es etwas anders aus:
+
+```ts
+// @filename: fixtures.ts
+type Account = { email: string; password: string };
+// ---cut---
+// fixtures.ts
+import { expect, test as base } from '@playwright/test';
+
+export const test = base.extend<{ account: Account }>({
+  storageState: { cookies: [], origins: [] },
+
+  account: async ({ page }, use) => {
+    const email = `${crypto.randomUUID()}@example.com`;
+    const data = { email, password: 'test1234' };
+    const created = await page.request.post('/api/users', { data });
+    await expect(created).toBeOK();
+    await page.request.post('/api/login', { data });
+
+    await use(data);
+    await page.request.delete('/api/orders');
+  },
+});
+export { expect };
+```
+
+Alles vor `use` ist der Aufbau. `use(data)` übergibt das Konto an den Test und wartet, bis er fertig ist. Danach läuft das Aufräumen, hier das Löschen der eigenen Bestellungen, **auch wenn der Test rot war**.
+
+Die Adresse ist zufällig. Mit einer festen Adresse würde schon der zweite Lauf scheitern, weil es das Konto dann gibt.
+
+Warum der leere `storageState`? Sonst startet `page` mit Kims Cookie aus der Config. Die Anmeldung würde Kims Sitzung überschreiben, und alle Tests mit diesem Cookie wären auf einmal jemand anderes.
+
+### Die Fixture benutzen
+
+Der Test importiert `test` jetzt aus deiner Datei und nennt `account` als Parameter:
+
+```ts
+// @filename: fixtures.ts
+import { expect, test as base } from '@playwright/test';
+export { expect };
+type Account = { email: string; password: string };
+export const test = base.extend<{ account: Account }>({
+  storageState: { cookies: [], origins: [] },
+  account: async ({ page }, use) => {
+    const data = { email: `${crypto.randomUUID()}@example.com`, password: 'test1234' };
+    await expect(await page.request.post('/api/users', { data })).toBeOK();
+    await page.request.post('/api/login', { data });
+    await use(data);
+    await page.request.delete('/api/orders');
+  },
+});
+// @filename: account.spec.ts
+import type { Page } from '@playwright/test';
+async function createOrder(page: Page, email: string) {
+  await page.request.post('/api/cart', { data: { id: 1 } });
+  await page.request.post('/api/orders', { data: { email } });
+}
+// ---cut---
+import { expect, test } from './fixtures';
+
+test('lists a new order', async ({ page, account }) => {
+  await createOrder(page, account.email);
+  await page.goto('/account');
+  await expect(page.getByRole('listitem')).toHaveCount(1);
+});
+
+test('greets new customers', async ({ page, account }) => {
+  await page.goto('/account');
+  await expect(page.getByText('No orders yet')).toBeVisible();
+});
+```
+
+Beide Tests sind grün, in jeder Reihenfolge und auch gleichzeitig. Der zweite muss `account` nennen, obwohl er es nicht benutzt: Playwright baut nur Fixtures auf, die ein Test verlangt.
+
+<Deeper title="Ein Konto pro Worker">
+
+Ist das Anlegen teuer, erzeugst du das Konto einmal je Prozess. Dafür steht die Fixture in einem Array mit `scope: 'worker'`, und ihr Typ kommt an die zweite Stelle in den spitzen Klammern:
+
+```ts
+import { expect, test as base } from '@playwright/test';
+type Account = { email: string; password: string };
+// ---cut---
+const test = base.extend<{}, { account: Account }>({
+  account: [
+    async ({ browser }, use) => {
+      const email = `${crypto.randomUUID()}@example.com`;
+      const data = { email, password: 'test1234' };
+      const page = await browser.newPage();
+      const created = await page.request.post('/api/users', { data });
+      await expect(created).toBeOK();
+      await page.close();
+      await use(data);
+    },
+    { scope: 'worker' },
+  ],
+});
+// ---cut-after---
+test('creates an account', async ({ account }) => {
+  expect(account.email).toContain('@example.com');
+});
+```
+
+Die Fixture `page` gibt es hier nicht, denn sie gehört immer zu einem einzelnen Test. Anmelden musst du dich mit diesem Konto noch. Die Playwright-Doku speichert dafür einen `storageState` je Worker.
+
+</Deeper>
+
+## Page Objects
+
+### Eine Stelle statt zehn
+
+Zehn Tests benutzen das Gutscheinfeld im Warenkorb. Heißt es morgen „Voucher“ statt „Coupon code“, änderst du zehn Tests. Ein **Page Object** ist eine Klasse, die eine Seite für Tests beschreibt: ihre Locators und die Schritte, die ein Nutzer dort macht.
+
+```ts
+// @filename: cart-page.ts
+// ---cut---
+// cart-page.ts
+import type { Locator, Page } from '@playwright/test';
+
+export class CartPage {
+  readonly total: Locator;
+
+  constructor(private readonly page: Page) {
+    this.total = page.getByText('Total:');
+  }
+
+  async applyCoupon(code: string) {
+    await this.page.getByLabel('Coupon code').fill(code);
+    await this.page.getByRole('button', { name: 'Apply' }).click();
+  }
+}
+```
+
+`total` ist nur eine Beschreibung. Gesucht wird das Element erst, wenn der Test etwas damit macht, siehe [Locators und automatisches Warten](/testing/locators-warten/). Der Test liest sich jetzt wie eine Anleitung:
+
+```ts
+// @filename: cart-page.ts
+import type { Locator, Page } from '@playwright/test';
+export class CartPage {
+  readonly total: Locator;
+  constructor(private readonly page: Page) {
+    this.total = page.getByText('Total:');
+  }
+  async applyCoupon(code: string) {
+    await this.page.getByLabel('Coupon code').fill(code);
+    await this.page.getByRole('button', { name: 'Apply' }).click();
+  }
+}
+// @filename: cart.spec.ts
+import { expect, test } from '@playwright/test';
+import { CartPage } from './cart-page';
+// ---cut---
+test('takes 10 percent off', async ({ page }) => {
+  await page.request.post('/api/cart', { data: { id: 2 } });
+  await page.goto('/cart');
+
+  const cart = new CartPage(page);
+  await cart.applyCoupon('SAVE10');
+  await expect(cart.total).toHaveText('Total: €22.98');
+});
+```
+
+Das Poster kostet 19,99 €. Mit 10 % Rabatt sind es 17,99 €, dazu 4,99 € Versand.
+
+Lass die Prüfung im Test. Steckt sie in `applyCoupon`, sieht man dem Test nicht mehr an, was er beweist. Und ein Test für einen falschen Gutschein könnte die Methode nicht benutzen.
+
+### Wann es zu viel ist
+
+Eine Methode wie `clickApplyButton()` bringt nichts. Sie gibt einem Klick nur einen zweiten Namen, und wer den Test liest, muss in zwei Dateien nachsehen. Gute Methoden fassen zusammen, was der Nutzer vorhat, etwa `applyCoupon`.
+
+Fang mit dem Locator direkt im Test an. Wiederholen sich Schritte, reicht oft eine Funktion wie `createOrder`. Ein Page Object lohnt sich, wenn mehrere Tests dieselbe Seite auf verschiedene Weise bedienen.
+
+## Antworten ersetzen mit page.route
+
+### Einen Fehler auslösen
+
+Was sieht der Kunde, wenn der Server beim Bestellen ausfällt? `page.route` fängt Requests der Seite ab und antwortet selbst:
+
+```ts
+import { expect, test } from '@playwright/test';
+// ---cut---
+test('shows an error when the order fails', async ({ page }) => {
+  await page.route('**/api/orders', (route) =>
+    route.fulfill({ status: 500 }),
+  );
+  await page.request.post('/api/cart', { data: { id: 1 } });
+
+  await page.goto('/checkout');
+  await page.getByLabel('Email').fill('kim@example.com');
+  await page.getByRole('button', { name: 'Place order' }).click();
+  await expect(page.getByRole('alert')).toHaveText(
+    'Something went wrong. Please try again.',
+  );
+});
+```
+
+Das Muster muss auf die ganze Adresse passen. `**` steht für beliebig viele Zeichen, hier also für jeden Server. `fulfill` antwortet, ohne dass der Request ins Netz geht.
+
+Die Regel steht am Anfang, weil sie nur für Requests gilt, die danach losgehen. Steht sie erst hinter dem Klick, erreicht die Bestellung den echten Server, und der Test ist rot.
+
+### Fremde Dienste fernhalten
+
+Statistik, Karten, Chat: Fällt so ein Dienst aus, kann dein Test rot werden, obwohl der Shop in Ordnung ist. Die Playwright-Doku rät, nur zu testen, was du kontrollierst. Mit `abort` brichst du solche Requests ab:
+
+```ts
+import { test } from '@playwright/test';
+test('blocks tracking', async ({ page }) => {
+// ---cut---
+await page.route('https://tracking.example/**', (route) =>
+  route.abort(),
+);
+// ---cut-after---
+});
+```
+
+### Was du nicht ersetzt
+
+Mit `fulfill` könntest du auch die erfolgreiche Bestellung vorspielen. Was beweist der Test dann noch? Baue Fehler ein und vergleiche:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ErsetzenDemo />
+</div>
+
+Lehnt der Server alles ab, merkt das nur der Test mit dem echten Backend. Lass deshalb den Hauptweg echt: anmelden, bestellen, Bestellung ansehen. Ersetze Fehlerfälle und fremde Dienste. Brauchst du viele ersetzte Antworten, passt oft eine kleinere Testart besser, siehe [Requests ersetzen mit MSW](/testing/requests-msw/).
+
+`page.route` hat außerdem eine Grenze. Es sieht nur Requests, die **die Seite im Browser** schickt:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 196" role="img" aria-labelledby="tstr-route-title">
+    <title id="tstr-route-title">Zwischen Seite und Backend sitzt page.route. Den Request vom Backend zum Zahlungsdienst sieht es nicht.</title>
+    <defs>
+      <marker id="tstr-arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="6" y="14" width="78" height="54" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="120" y="14" width="92" height="54" rx="8" fill="#fff6d9" stroke="#8a6500" strokeDasharray="5 3" />
+      <rect x="248" y="14" width="86" height="54" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="214" y="134" width="120" height="50" rx="8" fill="#fde2d4" stroke="#a8380b" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tstr-arrow2)">
+      <line x1="84" y1="41" x2="117" y2="41" />
+      <line x1="212" y1="41" x2="245" y2="41" />
+      <line x1="291" y1="68" x2="291" y2="131" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="13" textAnchor="middle">
+      <text x="45" y="46" fontWeight="700">Seite</text>
+      <text x="166" y="46" fontWeight="700" fontFamily="ui-monospace, monospace">page.route</text>
+      <text x="291" y="46" fontWeight="700">Backend</text>
+      <text x="274" y="164" fontWeight="700">Zahlungsdienst</text>
+      <text x="280" y="96" textAnchor="end">Diesen Request sieht</text>
+      <text x="280" y="113" textAnchor="end">page.route nicht.</text>
+    </g>
+  </svg>
+</figure>
+
+Ruft dein Backend einen Zahlungsdienst auf, löst du das im Backend, etwa mit dem Testmodus des Anbieters.
+
+<Callout type="interview" title="Im Interview: Was ersetzt du in E2E-Tests?">
+„Fehler, die ich dem echten Server schwer entlocke, und Dienste, die uns nicht gehören. Den Hauptweg lasse ich gegen das echte Backend laufen, sonst prüfe ich nur meine eigene Antwort.“
+</Callout>
+
+## Typische Fehler
+
+- **Die Datei mit der Anmeldung einchecken.** Trag den Ordner in `.gitignore` ein, bevor du das Setup zum ersten Mal startest.
+- **Tests bauen aufeinander auf.** Test 2 erwartet die Bestellung aus Test 1. Allein ist er rot. Jeder Test legt an, was er braucht.
+- **Alles über die API.** Dann prüft niemand mehr, ob der Knopf „Add to cart“ funktioniert. Jeder wichtige Weg braucht einen Test, der ihn komplett bedient.
+
+## Für Fortgeschrittene
+
+- **Mehrere Rollen:** Lass das Setup zwei Dateien speichern, etwa `user.json` und `admin.json`. Mit `test.use({ storageState: … })` wählst du je Datei oder `describe`-Block eine aus.
+- **Andere Speicher:** IndexedDB kommt nur mit `storageState({ path, indexedDB: true })` in die Datei. Session Storage speichert Playwright nicht, die Doku zeigt dafür ein eigenes Skript.
+- **UI-Modus:** Dort läuft das Setup-Projekt nicht von selbst. Ist die Anmeldung abgelaufen, startest du `auth.setup.ts` einmal von Hand.
+
+## Wie es weitergeht
+
+- [Flaky Tests finden und beheben](/testing/flaky-tests/): was du tust, wenn Tests sich trotzdem stören
+- [Verträge zwischen Frontend und Backend](/testing/contract-tests/): ob ersetzte Antworten noch zum Server passen
+- [Integrationstests für APIs](/testing/integrationstests/): Daten je Test trennen, ohne Browser

@@ -1,0 +1,972 @@
+---
+title: Tests im echten Browser
+navTitle: Browser Mode
+topic: testing
+group: oberflaeche
+summary: 'Wie Vitest deine Tests in Chromium statt in jsdom ausführt: den Browser Mode einrichten, Elemente mit Locators finden, mit expect.element warten, Layout und Fokus wirklich prüfen und wissen, wann sich das lohnt.'
+level: Fortgeschritten
+tags: [Browser Mode, Locator, expect.element, Vitest, Playwright]
+cheatsheet:
+  - 'Interview: Im Browser Mode laufen Vitest-Tests auf einer echten Seite in einem echten Browser. jsdom ist nur ein Nachbau ohne Layout.'
+  - 'Einrichten: `@vitest/browser-playwright` installieren, `browser` in der Config einschalten, Chromium laden.'
+  - 'Ein Locator wie `page.getByRole(…)` ist eine Suchbeschreibung. Gesucht wird erst beim Klicken oder Prüfen.'
+  - 'Interview: `await expect.element(locator)` wiederholt die Prüfung, bis sie passt oder die Zeit abläuft. `expect(locator)` prüft genau einmal.'
+  - 'Nimm den Browser für Layout, Fokus, Überdeckung und CSS. Rechenregeln bleiben Node-Tests.'
+  - 'Mit `projects` laufen Node-Tests und Browser-Tests in einem Befehl.'
+  - 'Interview: Browser Mode prüft einen Teil der Oberfläche allein. Playwright prüft ganze Wege durch die laufende Anwendung.'
+notes:
+  - point: 'Der Browser Mode von Vitest führt Tests auf einer echten Seite in einem echten Browser aus.'
+    explain: 'Testcode und Oberfläche laufen zusammen in dieser Seite. Es gibt also echtes Layout, echtes CSS und echten Fokus. **jsdom** ist dagegen ein Nachbau in Node.js, dort sind alle Maße 0.'
+    code:
+      lang: ts
+      code: |
+        // @browser
+        import { expect, test } from 'vitest';
+        import { page } from 'vitest/browser';
+        // ---cut---
+        test('has a real width', () => {
+          document.body.innerHTML =
+            '<button style="width: 120px">Buy</button>';
+          const button = page.getByRole('button');
+          const box = button.element()
+            .getBoundingClientRect();
+
+          expect(box.width).toBe(120); // jsdom: 0
+        });
+  - point: 'Zum Einschalten brauchst du einen Anbieter, der den Browser steuert. Üblich ist Playwright.'
+    explain: 'Das Paket heißt `@vitest/browser-playwright`. In `instances` steht, welche Browser laufen sollen. Mit `headless: true` läuft der Browser ohne Fenster.'
+    code:
+      lang: ts
+      code: |
+        import { playwright } from '@vitest/browser-playwright';
+        import { defineConfig } from 'vitest/config';
+        // ---cut---
+        export default defineConfig({
+          test: {
+            browser: {
+              enabled: true,
+              headless: true,
+              provider: playwright(),
+              instances: [{ browser: 'chromium' }],
+            },
+          },
+        });
+  - point: 'Ein Locator beschreibt, wie ein Element gefunden wird. Gesucht wird erst, wenn du ihn benutzt.'
+    explain: '`page.getByRole(…)` gibt also kein Element zurück. Deshalb darf der Locator schon vor dem Element da sein: `click` sucht so lange, bis der Knopf auftaucht.'
+    code:
+      lang: ts
+      code: |
+        // @browser
+        import { test } from 'vitest';
+        import { page } from 'vitest/browser';
+        // ---cut---
+        test('clicks a late button', async () => {
+          document.body.innerHTML = '';
+          const buy = page.getByRole('button');
+
+          setTimeout(() => {
+            document.body.innerHTML =
+              '<button>Buy</button>';
+          }, 100);
+          await buy.click(); // wartet
+        });
+  - point: '`await expect.element(locator)` wiederholt eine Prüfung, bis sie passt oder die Zeit abläuft.'
+    explain: 'Oberflächen ändern sich oft erst nach einer Antwort vom Server. `expect(locator)` schaut nur einmal hin und ist dann rot. `expect.element` braucht immer ein `await`.'
+    code:
+      lang: ts
+      code: |
+        // @browser
+        import { expect, test } from 'vitest';
+        import { page } from 'vitest/browser';
+        // ---cut---
+        test('waits for the text', async () => {
+          document.body.innerHTML = '<output></output>';
+          const status = page.getByRole('status');
+          setTimeout(() => {
+            status.element().textContent = 'Saved';
+          }, 100);
+
+          await expect.element(status)
+            .toHaveTextContent('Saved');
+        });
+  - point: '`toHaveTextContent` verlangt im Browser Mode den ganzen Text, nicht nur einen Teil.'
+    explain: 'In jest-dom reicht ein Teil des Textes. Im Browser Mode ist `10% off` gegen `110% off` rot. Für einen Teil oder ein Muster nimmst du dort `toMatchTextContent`.'
+    code:
+      lang: ts
+      code: |
+        // @browser
+        import { expect, test } from 'vitest';
+        import { page } from 'vitest/browser';
+        // ---cut---
+        test('compares the whole text', () => {
+          document.body.innerHTML =
+            '<output>110% off</output>';
+          const out = page.getByRole('status');
+
+          expect(out).not.toHaveTextContent('10% off');
+          expect(out).toMatchTextContent('10% off');
+        });
+  - point: 'Mit `page.viewport(breite, höhe)` prüfst du ein Layout auf einem kleinen Bildschirm.'
+    explain: 'Media Queries reagieren wie auf einem Gerät dieser Größe. Ohne Angabe ist die Testseite 414 mal 896 Pixel groß. Die neue Größe bleibt für die folgenden Tests in der Datei bestehen.'
+    code:
+      lang: ts
+      code: |
+        // @browser
+        import { expect, test } from 'vitest';
+        import { page } from 'vitest/browser';
+        // ---cut---
+        test('uses the small layout', async () => {
+          await page.viewport(320, 640);
+          const wide = matchMedia('(min-width: 600px)');
+
+          expect(window.innerWidth).toBe(320);
+          expect(wide.matches).toBe(false);
+        });
+  - point: 'Ein Klick im Browser Mode scheitert, wenn etwas den Knopf verdeckt.'
+    explain: 'Vor dem Klick prüft Playwright, ob der Knopf sichtbar ist und den Klick wirklich abbekommt. Liegt ein Banner darüber, steht in der Meldung `intercepts pointer events`. In jsdom geht derselbe Klick durch.'
+    code:
+      lang: ts
+      code: |
+        // @browser
+        import { expect, test } from 'vitest';
+        import { page } from 'vitest/browser';
+        // ---cut---
+        test('cannot click it', async () => {
+          document.body.innerHTML = `
+            <button>Buy</button>
+            <b style="position:fixed; inset:0">Hi</b>`;
+          const buy = page.getByRole('button');
+
+          await expect(buy.click({ timeout: 500 }))
+            .rejects.toThrow('intercepts pointer');
+        });
+  - point: 'Setz `actionTimeout`, sonst wartet ein roter Browser-Test, bis die ganze Testzeit vorbei ist.'
+    explain: 'Im Browser Mode hat ein Test 15 Sekunden. Ohne eigene Grenze wartet ein Klick auf einen verdeckten Knopf fast so lange. `actionTimeout` begrenzt ihn, hier auf zwei Sekunden.'
+    code:
+      lang: ts
+      code: |
+        import { playwright } from '@vitest/browser-playwright';
+        // ---cut---
+        // in vitest.config.ts, unter test.browser
+        const provider = playwright({
+          actionTimeout: 2_000,
+        });
+  - point: '`vi.spyOn` auf den Export eines Moduls geht im Browser Mode nicht. Nimm `vi.mock` mit `{ spy: true }`.'
+    explain: 'Der Browser lädt die Module selbst, und deren Exporte lassen sich nicht überschreiben. Mit `{ spy: true }` überwacht Vitest alle Exporte, sie arbeiten aber weiter wie vorher.'
+    code:
+      lang: ts
+      code: |
+        // @filename: shipping.ts
+        // @browser
+        export function shippingCost(total: number): number {
+          return total >= 5000 ? 0 : 499;
+        }
+        // @filename: shipping.test.ts
+        import { expect, test, vi } from 'vitest';
+        // ---cut---
+        import { shippingCost } from './shipping';
+
+        vi.mock('./shipping', { spy: true });
+
+        test('records the call', () => {
+          expect(shippingCost(1000)).toBe(499);
+          expect(shippingCost).toHaveBeenCalled();
+        });
+  - point: 'Mit `projects` laufen schnelle Node-Tests und Browser-Tests nebeneinander in einem Befehl.'
+    explain: 'Jedes Projekt hat einen Namen und eigene Dateien, hier getrennt über die Endung `.browser.test.ts`. Mit `npx vitest --project unit` startest du nur eines davon.'
+    code:
+      lang: text
+      code: |
+        src/shipping.test.ts         unit     Node.js
+        src/coupon.browser.test.ts   browser  Chromium
+  - point: 'Browser Mode ersetzt End-to-End-Tests nicht. Er prüft einen Teil der Oberfläche, nicht die ganze Anwendung.'
+    explain: 'Der Test läuft in der Seite selbst. Öffnet ein Link eine andere Seite, ist der Test weg. Für Wege über mehrere Seiten nimmst du ein Werkzeug wie Playwright, das den Browser von außen steuert.'
+terms:
+  - term: Browser Mode
+    definition: 'Betriebsart von Vitest, in der Tests auf einer Seite in einem echten Browser laufen statt in Node.js.'
+  - term: Locator
+    definition: 'Beschreibung, wie ein Element zu finden ist, zum Beispiel über Rolle und Name. Gesucht wird bei jeder Benutzung neu.'
+  - term: Anbieter (Provider)
+    definition: 'Werkzeug, das für Vitest den Browser startet und bedient. Zur Wahl stehen Playwright, WebdriverIO und `preview`.'
+  - term: headless
+    definition: 'Der Browser läuft ohne sichtbares Fenster. Es ist trotzdem ein echter Browser mit Layout und CSS.'
+  - term: Viewport
+    definition: 'Sichtbarer Bereich der Seite. Seine Breite entscheidet über Media Queries.'
+related:
+  - testing/dom-testen
+  - testing/elemente-bedienen
+  - testing/snapshots
+  - testing/playwright-start
+  - testing/locators-warten
+  - testing/async-testen
+interview:
+  - question: 'Was ist der Unterschied zwischen jsdom und dem Browser Mode von Vitest?'
+    level: Junior
+    kind: Vergleich
+    short: |
+      jsdom ist ein Nachbau des DOM in Node.js. Es kennt Elemente und Events, berechnet aber kein Layout. Im Browser Mode laufen die Tests in einem echten Browser, zum Beispiel Chromium. Dort stimmen Größen, CSS, Fokus und Klicks.
+    detail: |
+      Für „Klick, dann erscheint dieser Text“ liefern beide dasselbe Ergebnis. Der Unterschied zeigt sich, wenn das Aussehen mitspielt: ein verdeckter Knopf, eine Zeile, die auf dem Handy zu breit ist, oder eine Media Query.
+
+      Dafür braucht der Browser Mode einen installierten Browser, auch in der CI.
+    pitfalls:
+      - 'Einen Browser ohne Fenster (headless) mit jsdom gleichzusetzen. Headless ist ein echter Browser, nur ohne sichtbares Fenster.'
+    followups:
+      - 'Ist der Browser Mode noch experimentell? Nein, seit Vitest 4.0 nicht mehr.'
+  - question: 'Warum ist dieser Test im Browser Mode manchmal grün und manchmal rot?'
+    level: Professional
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        await page.getByRole('button', { name: 'Apply' }).click();
+
+        expect(page.getByRole('status'))
+          .toHaveTextContent('10% off');
+    short: |
+      `expect` prüft genau einmal, direkt nach dem Klick. Kommt der Text erst mit einer Antwort, entscheidet die Geschwindigkeit. Ich schreibe `await expect.element(…)`. Das wiederholt die Prüfung, bis der Text da ist oder die Zeit abläuft.
+    detail: |
+      Ein Klick braucht im Browser Mode selbst ein paar Millisekunden. Antwortet die Funktion sofort, ist der Text zufällig schon da. In der CI kann das anders sein.
+
+      Eine feste Pause wäre keine gute Lösung. Sie ist entweder zu kurz oder macht jeden Lauf langsamer.
+    pitfalls:
+      - 'Den Test bei Rot zu wiederholen, bis er grün ist. Die Ursache bleibt.'
+    followups:
+      - 'Was passiert, wenn man das `await` vor `expect.element` vergisst? Der Test wird rot, und die Meldung sagt, dass das `await` fehlt.'
+  - question: 'Welche Tests würdest du in den Browser legen und welche nicht?'
+    level: Professional
+    kind: Zusammenhang
+    short: |
+      In den Browser legen würde ich, was Layout, CSS, Fokus oder echte Klicks braucht: Dialoge, Menüs, Drag-and-drop, kleine Bildschirme. Rechenregeln teste ich direkt in Node.js. Beides läuft als zwei Projekte in einer Config.
+    detail: |
+      Für Formulare mit etwas Logik gehen beide Wege. In einem neuen Projekt würde ich Oberflächentests gleich im Browser Mode schreiben, auch die Vitest-Doku empfiehlt das für Komponenten. Bestehende jsdom-Tests stelle ich nur um, wenn sie Lücken haben oder viele Attrappen brauchen.
+    pitfalls:
+      - 'Alles umzustellen, nur weil es geht. Eine Funktion wie `shippingCost` braucht keinen DOM.'
+    followups:
+      - 'Ist der Browser immer langsamer als jsdom? Das hängt vom Projekt ab, man sollte es messen. Einen Browser starten kostet Zeit, jsdom laden aber auch.'
+  - question: 'Wozu noch Playwright, wenn Vitest schon im Browser läuft?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Beide steuern einen echten Browser, aber sie prüfen Verschiedenes. Im Browser Mode hänge ich einen Teil der Oberfläche allein ein und ersetze seine Umgebung. Playwright öffnet die laufende Anwendung und geht einen ganzen Weg, zum Beispiel vom Warenkorb bis zur Bestellung.
+    detail: |
+      Im Browser Mode läuft der Testcode in der Seite. Deshalb kann er Funktionen direkt aufrufen und übergeben. Er kann aber die Seite nicht verlassen, denn dann ist auch der Test weg.
+
+      Playwright steuert den Browser von außen. Seitenwechsel und Login sind dort normal. Jeder Test bekommt außerdem einen frischen Browser-Kontext. Vitest macht das laut Doku nicht: Tests in einer Datei teilen sich die Seite.
+    pitfalls:
+      - 'Zu sagen, Vitest benutze Playwright, also sei es dasselbe. Vitest nutzt Playwright nur, um den Browser zu starten und zu bedienen.'
+    followups:
+      - 'Was sagt die Vitest-Doku? Der Browser Mode ersetzt End-to-End-Werkzeuge nicht vollständig, sie empfiehlt beides zusammen.'
+  - question: 'Fangfrage: Ein Test vergleicht `scrollWidth` mit `clientWidth` und ist in jsdom grün. Passt der Inhalt also?'
+    level: Senior
+    kind: Codeanalyse
+    short: |
+      Das weiß man nicht. In jsdom sind beide Werte 0, und `0 <= 0` stimmt immer. Der Test kann gar nicht rot werden. Er muss in einem echten Browser laufen, mit einer festen Breite des Bildschirms.
+    detail: |
+      Gefährlich ist hier das Grün. Ein roter Test fällt auf, ein sinnlos grüner nicht. Deshalb lohnt es sich, einen neuen Layout-Test einmal absichtlich rot zu machen, zum Beispiel mit einem viel zu breiten Element.
+    pitfalls:
+      - 'Die Werte im Test selbst festzulegen, damit er „funktioniert“. Dann prüft man nur die eigenen Zahlen.'
+    followups:
+      - 'Wie legt man die Breite im Browser Mode fest? Mit `await page.viewport(320, 640)` oder mit `browser.viewport` in der Config.'
+exercises:
+  - title: 'Node, jsdom oder Browser?'
+    difficulty: Einfach
+    task: |
+      Vier Dinge sollen getestet werden. Wo würdest du den Test laufen lassen?
+
+      - **A:** `applyDiscount` rundet auf ganze Cent.
+      - **B:** Das Menü ragt bei 320 Pixel Breite nicht aus dem Bild.
+      - **C:** Nach einem unbekannten Code steht „Unknown coupon“ da.
+      - **D:** Vom Warenkorb kommt man über die Kasse zur Bestellbestätigung.
+    goal: |
+      Vier Zuordnungen, jeweils mit einem Grund.
+    hint: |
+      Frag dich: Braucht der Test einen DOM? Braucht er Layout? Braucht er mehrere Seiten?
+    solution:
+      lang: text
+      code: |
+        A  Node.js           nur eine Rechnung
+        B  Browser Mode      braucht Layout
+        C  Browser Mode      oder jsdom, beides geht
+        D  Playwright        mehrere Seiten
+    explanation: |
+      **A** ist eine Funktion mit Zahlen. Ein Browser würde nichts beitragen.
+
+      **B** hängt an echten Breiten. In jsdom wären sie 0.
+
+      **C** ist reines Verhalten: Klick und Text. Der Nachbau genügt. Hat das Projekt schon den Browser Mode, nimm ihn.
+
+      **D** führt über mehrere Seiten. Ein Test im Browser Mode verschwindet beim Seitenwechsel.
+  - title: 'Der wacklige Test'
+    difficulty: Mittel
+    task: |
+      Dieser Test ist rot. `loadCart` braucht 100 ms, bis der Warenkorb da ist. Was ist falsch, und wie sieht die richtige Prüfung aus?
+    start:
+      lang: ts
+      code: |
+        // @browser
+        // @fails: Cannot find element
+        import { expect, test } from 'vitest';
+        import { page } from 'vitest/browser';
+        function loadCart() {
+          document.body.innerHTML = '';
+          setTimeout(() => {
+            document.body.innerHTML = '<ul><li>Mug</li></ul>';
+          }, 100);
+        }
+        // ---cut---
+        test('shows the cart', async () => {
+          loadCart();
+
+          const item = page.getByRole('listitem');
+          expect(item).toHaveTextContent('Mug');
+        });
+    goal: |
+      Ein grüner Test ohne feste Pause.
+    hint: |
+      Der Locator ist nicht das Problem. Wie oft schaut `expect` nach?
+    solution:
+      lang: ts
+      code: |
+        // @browser
+        import { expect, test } from 'vitest';
+        import { page } from 'vitest/browser';
+        function loadCart() {
+          document.body.innerHTML = '';
+          setTimeout(() => {
+            document.body.innerHTML = '<ul><li>Mug</li></ul>';
+          }, 100);
+        }
+        // ---cut---
+        test('shows the cart', async () => {
+          loadCart();
+
+          const item = page.getByRole('listitem');
+          await expect.element(item)
+            .toHaveTextContent('Mug');
+        });
+    explanation: |
+      Ein **Locator** darf früher da sein als sein Element. Die Zeile mit `getByRole` ist also in Ordnung.
+
+      `expect(item)` sucht genau einmal, und zu diesem Zeitpunkt ist die Seite leer. **`expect.element`** sucht und prüft wiederholt. Nach gut 100 ms findet es den Eintrag.
+
+      Typischer Fehler: `await` nur vor `expect(item)` schreiben. Das wartet auf nichts.
+  - title: 'Passt die Zeile aufs Handy?'
+    difficulty: Anspruchsvoll
+    task: |
+      Der Test soll beweisen, dass die Zeile bei 320 Pixel Breite passt. Er ist grün, obwohl Nutzer mit kleinen Handys seitlich scrollen müssen. Er läuft schon im Browser Mode. Warum merkt er nichts?
+    start:
+      lang: ts
+      code: |
+        // @browser
+        import { expect, test } from 'vitest';
+        import { page } from 'vitest/browser';
+        await page.viewport(414, 896);
+        function showCartRow(root: HTMLElement) {
+          root.innerHTML = `
+            <div style="display: flex; gap: 16px">
+              <span style="flex: none; width: 200px">Mug</span>
+              <button style="flex: none; width: 140px">Remove</button>
+            </div>`;
+          return root.querySelector('div')!;
+        }
+        // ---cut---
+        // showCartRow: Name 200 px, Abstand 16 px, Knopf 140 px
+        test('fits on a small phone', () => {
+          const row = showCartRow(document.body);
+
+          expect(row.scrollWidth)
+            .toBeLessThanOrEqual(row.clientWidth);
+        });
+    goal: |
+      Ein Test, der bei diesem Layout rot ist. Dazu eine Idee, wie das Layout repariert wird.
+    hint: |
+      Rechne die Breite der Zeile aus. Wie breit ist die Testseite, wenn du nichts angibst?
+    solution:
+      lang: ts
+      code: |
+        // @browser
+        // @fails: expected 356 to be less than or equal to 320
+        import { expect, test } from 'vitest';
+        import { page } from 'vitest/browser';
+        function showCartRow(root: HTMLElement) {
+          root.innerHTML = `
+            <div style="display: flex; gap: 16px">
+              <span style="flex: none; width: 200px">Mug</span>
+              <button style="flex: none; width: 140px">Remove</button>
+            </div>`;
+          return root.querySelector('div')!;
+        }
+        // ---cut---
+        test('fits on a small phone', async () => {
+          await page.viewport(320, 640);
+          const row = showCartRow(document.body);
+
+          // rot: expected 356 to be … 320
+          expect(row.scrollWidth)
+            .toBeLessThanOrEqual(row.clientWidth);
+        });
+    explanation: |
+      Die Zeile braucht 200 + 16 + 140 = **356 Pixel**. Die Testseite ist ohne Angabe **414 Pixel** breit, dort passt sie.
+
+      Mit `page.viewport(320, 640)` prüft der Test die Größe, um die es geht, und wird rot. Repariert wird das Layout zum Beispiel mit `flex-wrap: wrap`. Dann rutscht der Knopf in die nächste Zeile.
+
+      Merke: Ein echter Browser allein reicht nicht. Der Testname sagt „small phone“, also muss der Test diese Breite auch einstellen.
+quiz:
+  - question: 'Was passiert in dieser Zeile, wenn der Knopf noch nicht auf der Seite ist?'
+    kind: Codeverständnis
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        const buy = page.getByRole('button', { name: 'Buy' });
+    options:
+      - 'Ein Fehler, weil kein Element gefunden wird.'
+      - 'Nichts, gesucht wird erst beim Klicken oder Prüfen.'
+      - 'Die Zeile wartet, bis der Knopf erscheint.'
+      - '`buy` ist `null`.'
+    answer: 1
+    explanation: |
+      `page.getByRole` gibt einen Locator zurück, also nur die Beschreibung der Suche. Ein Fehler käme bei `getByRole` aus Testing Library, denn das sucht sofort. Gewartet wird erst bei `await buy.click()`.
+  - question: '`check` antwortet nach 300 ms. Wie endet dieser Test im Browser Mode?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        await button.click();
+        expect(status).toHaveTextContent('10% off');
+    options:
+      - 'Grün, weil `click` auf die Antwort wartet.'
+      - 'Grün, weil Locators automatisch warten.'
+      - 'Rot, weil die Prüfung nur einmal läuft.'
+      - 'Rot, weil `toHaveTextContent` nur mit `expect.element` geht.'
+    answer: 2
+    explanation: |
+      `click` ist fertig, sobald geklickt wurde. Was die Anwendung danach tut, weiß es nicht. Auf den Text wartet nur `await expect.element(status)`. Die Matcher selbst gibt es auch am normalen `expect`.
+  - question: 'Welche dieser Fehler findet ein Test im Browser Mode, ein Test mit jsdom aber nicht?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Ein Cookie-Banner liegt über dem Knopf.'
+      - 'Der Text heißt „10 off“ statt „10% off“.'
+      - 'Die Zeile ist breiter als ein kleines Handy.'
+      - 'Der Klick-Handler fehlt.'
+    answer: [0, 2]
+    explanation: |
+      Überdeckung und Breite gibt es nur mit Layout. Texte und Handler prüft jsdom genauso gut.
+  - question: 'Ein Browser-Test klickt auf einen Link zu `/checkout` und soll dort weiterprüfen. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Der Link öffnet einen neuen Tab, der Test läuft weiter.'
+      - 'Der Lauf bricht mit einem Fehler ab, weil der Test in der verlassenen Seite lief.'
+      - 'Nichts, der Browser Mode ignoriert Links.'
+      - 'Der Test wartet, bis die neue Seite geladen ist.'
+    answer: 1
+    explanation: |
+      Der Testcode läuft in der Seite selbst. Wechselt sie, verliert Vitest die Verbindung. Wege über mehrere Seiten prüft man mit einem Werkzeug, das den Browser von außen steuert, etwa Playwright.
+  - question: 'Der Browser Mode ersetzt End-to-End-Tests, weil er denselben Browser benutzt.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Entscheidend ist, was läuft, nicht welcher Browser. Im Browser Mode ist es ein einzelner Teil der Oberfläche, im End-to-End-Test die ganze Anwendung. Auch die Vitest-Doku empfiehlt, beides zu nutzen.
+  - question: 'Im Browser Mode wirft `vi.spyOn(shipping, ''shippingCost'')` einen Fehler. `shipping` kommt aus `import * as shipping`. Was hilft?'
+    kind: Fehlersuche
+    options:
+      - '`await` vor `vi.spyOn` schreiben'
+      - '`headless: false` einstellen'
+      - 'Den Test in `beforeEach` verschieben'
+      - '`vi.mock(''./shipping'', { spy: true })` benutzen'
+    answer: 3
+    explanation: |
+      Im Browser lassen sich die Exporte eines Moduls nicht überschreiben. Mit `{ spy: true }` ersetzt Vitest sie schon beim Laden durch überwachte Fassungen. In Node.js hätte `vi.spyOn` funktioniert.
+sources:
+  - title: 'Vitest: Browser Mode'
+    url: https://vitest.dev/guide/browser/
+  - title: 'Vitest: Why Browser Mode'
+    url: https://vitest.dev/guide/browser/why
+  - title: 'Vitest: Locators'
+    url: https://vitest.dev/api/browser/locators
+  - title: 'Vitest: Assertion API'
+    url: https://vitest.dev/api/browser/assertions
+  - title: 'Vitest: Playwright-Anbieter'
+    url: https://vitest.dev/config/browser/playwright
+  - title: 'Vitest: Test Projects'
+    url: https://vitest.dev/guide/projects
+  - title: 'Vitest 4.0: Browser Mode is Stable'
+    url: https://vitest.dev/blog/vitest-4
+  - title: 'Playwright: Isolation'
+    url: https://playwright.dev/docs/browser-contexts
+---
+
+import Callout from '@/components/site/Callout';
+import { UmgebungenDemo, WartenDemo } from '@/components/react/demos/testing/BrowserModeDemos';
+
+## Kurz gesagt
+
+Tests für die Oberfläche laufen oft in jsdom, einem Nachbau ohne Layout. Im **Browser Mode** führt Vitest dieselbe Art Test in einem echten Browser aus. Du schreibst weiter `test` und `expect`, bekommst aber echtes CSS, echte Größen und echte Klicks.
+
+```ts
+// @browser
+import { expect, test } from 'vitest';
+// ---cut---
+import { page } from 'vitest/browser';
+
+test('shows the checkout button', async () => {
+  document.body.innerHTML = '<button>Checkout</button>';
+  const button = page.getByRole('button', { name: 'Checkout' });
+
+  await expect.element(button).toBeVisible();
+});
+```
+
+Nach dieser Lektion kannst du:
+
+- den Browser Mode mit Playwright einrichten
+- Elemente mit Locators finden und mit `expect.element` auf sie warten
+- Fehler finden, die jsdom nicht sehen kann
+- entscheiden, welcher Test in Node.js, im Browser Mode oder in Playwright läuft
+
+## Grün, obwohl es nicht passt
+
+Im Warenkorb steht eine Zeile mit Name und Knopf. Sie soll auf ein kleines Handy passen. Der Test vergleicht die Breite des Inhalts (`scrollWidth`) mit dem sichtbaren Platz (`clientWidth`) und läuft in jsdom:
+
+```ts
+// @vitest-environment jsdom
+import { expect, test } from 'vitest';
+// ---cut---
+function showCartRow(root: HTMLElement) {
+  root.innerHTML = `
+    <div style="display: flex; gap: 16px">
+      <span style="flex: none; width: 200px">Mug</span>
+      <button style="flex: none; width: 140px">Remove</button>
+    </div>`;
+  return root.querySelector('div')!;
+}
+
+test('fits on a small phone', () => {
+  const row = showCartRow(document.body);
+
+  expect(row.scrollWidth)
+    .toBeLessThanOrEqual(row.clientWidth);
+});
+```
+
+Die Zeile braucht 356 Pixel, ein kleines Handy hat 320. Trotzdem ist der Test grün. jsdom berechnet kein Layout, beide Werte sind 0, und `0 <= 0` stimmt immer. [Den DOM testen](/testing/dom-testen/) zeigt weitere solche Lücken.
+
+Dieser Test braucht einen Browser. Genau dafür gibt es den Browser Mode. Seit Vitest 4.0 gilt er offiziell als stabil.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 268" role="img" aria-labelledby="tbro-arch-title">
+    <title id="tbro-arch-title">Oben steht Vitest in Node.js. Es schickt die Testdatei an den Browser und bekommt das Ergebnis zurück. Unten steht der Browser, gestartet von Playwright. In seiner Seite laufen Testcode und Formular zusammen.</title>
+    <defs>
+      <marker id="tbro-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="8" y="8" width="324" height="56" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="8" y="124" width="324" height="136" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="22" y="180" width="140" height="64" rx="8" fill="#ffffff" stroke="#0e5c4b" />
+      <rect x="178" y="180" width="140" height="64" rx="8" fill="#ffffff" stroke="#0e5c4b" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tbro-arrow)">
+      <line x1="60" y1="64" x2="60" y2="120" />
+      <line x1="196" y1="124" x2="196" y2="68" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="14">
+      <g fontWeight="700">
+        <text x="20" y="31">Vitest in Node.js</text>
+        <text x="20" y="147">Chromium</text>
+        <text x="92" y="207" textAnchor="middle">Testcode</text>
+        <text x="248" y="207" textAnchor="middle">Formular</text>
+      </g>
+      <g fontSize="13">
+        <text x="20" y="51">startet den Browser über Playwright</text>
+        <text x="20" y="167">eine echte Seite mit Layout und CSS</text>
+        <text x="92" y="227" textAnchor="middle">klickt und prüft</text>
+        <text x="248" y="227" textAnchor="middle">reagiert</text>
+      </g>
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="70" y="98">Testdatei</text>
+      <text x="206" y="98">grün oder rot</text>
+    </g>
+  </svg>
+  <figcaption>Testcode und Oberfläche laufen zusammen in einer Seite im Browser.</figcaption>
+</figure>
+
+## Einrichten
+
+Vitest steuert den Browser nicht selbst, sondern über einen **Anbieter** (Provider). Die Doku empfiehlt zum Einstieg Playwright. Der zweite Befehl lädt den Browser herunter:
+
+```bash
+npm install -D vitest @vitest/browser-playwright
+npx playwright install chromium
+```
+
+Dann schaltest du den Browser in der Config ein:
+
+```ts
+// vitest.config.ts
+import { playwright } from '@vitest/browser-playwright';
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  test: {
+    browser: {
+      enabled: true,
+      headless: true,
+      provider: playwright({ actionTimeout: 2_000 }),
+      instances: [{ browser: 'chromium' }],
+    },
+  },
+});
+```
+
+`instances` zählt die Browser auf. Möglich sind auch `firefox` und `webkit`, die Technik hinter Safari. `headless: true` heißt: ohne sichtbares Fenster. In der CI ist das Standard. Lässt du es lokal weg, öffnet sich ein Fenster, in dem du die Tests und dein Formular siehst.
+
+`actionTimeout` begrenzt, wie lange ein Klick warten darf. Ohne diese Grenze wartet er, bis die Zeit des Tests vorbei ist, und das sind im Browser Mode 15 Sekunden.
+
+## Derselbe Test im Browser
+
+Als Beispiel dient das Gutschein-Formular `mountCoupon` aus den letzten Lektionen. `check` liefert den Rabatt, danach steht der Text im Absatz mit `role="status"`:
+
+```ts
+// @browser
+import { expect, test } from 'vitest';
+function mountCoupon(root: HTMLElement, check: (code: string) => Promise<number>) {
+  root.innerHTML = '<form><label>Coupon code <input name="code" required></label><button>Apply</button><p role="status"></p></form>';
+  const form = root.querySelector('form')!;
+  const status = root.querySelector('p')!;
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const percent = await check(String(new FormData(form).get('code')));
+    status.textContent = percent ? `${percent}% off` : 'Unknown coupon';
+  });
+}
+// ---cut---
+import { page } from 'vitest/browser';
+
+const check = async (code: string) =>
+  code === 'SAVE10' ? 10 : 0;
+
+test('shows the discount', async () => {
+  mountCoupon(document.body, check);
+
+  await page.getByLabelText('Coupon code').fill('SAVE10');
+  await page.getByRole('button', { name: 'Apply' }).click();
+
+  await expect.element(page.getByRole('status'))
+    .toHaveTextContent('10% off');
+});
+```
+
+Der Aufbau ist derselbe wie mit jsdom: Formular einhängen, tippen, klicken, Ergebnis prüfen. Testing Library und jest-dom brauchst du hier nicht, beides ist eingebaut:
+
+| Mit jsdom | Im Browser Mode |
+|---|---|
+| `screen.getByRole(…)` | `page.getByRole(…)` |
+| `user.type(feld, 'SAVE10')` | `locator.fill('SAVE10')` |
+| `user.click(knopf)` | `locator.click()` |
+| `await screen.findByText(…)` | `await expect.element(…)` |
+
+Eine Falle beim Umstellen: `toHaveTextContent` vergleicht hier den **ganzen** Text. In jest-dom reicht ein Teil. Für einen Teil nimmst du im Browser Mode `toMatchTextContent`.
+
+### Ein Locator ist eine Beschreibung
+
+`page.getByRole(…)` gibt kein Element zurück, sondern einen **Locator**. Er merkt sich nur, wie gesucht wird. Die Suche startet erst, wenn du klickst oder prüfst, und zwar jedes Mal neu. Deshalb darf ein Locator früher da sein als sein Element.
+
+Eindeutig muss er trotzdem sein. Stehen zwei Artikel im Warenkorb, passt dieser auf beide Knöpfe:
+
+```ts
+// @browser
+// @fails
+import { expect, test } from 'vitest';
+import { page } from 'vitest/browser';
+// ---cut---
+test('removes the mug', async () => {
+  document.body.innerHTML = `<ul>
+    <li>Mug <button>Remove</button></li>
+    <li>Poster <button>Remove</button></li></ul>`;
+
+  await page.getByRole('button', { name: 'Remove' }).click();
+});
+```
+
+```text
+Error: locator.click: Error: strict mode violation: getByRole('button', { name: 'Remove', exact: true }) resolved to 2 elements:
+```
+
+Vitest rät nicht, welcher Knopf gemeint ist, sondern bricht ab. Grenze zuerst die Zeile ein, dann den Knopf darin:
+
+```ts
+// @browser
+import { expect, test } from 'vitest';
+import { page } from 'vitest/browser';
+test('removes the mug', async () => {
+  document.body.innerHTML = `<ul>
+    <li>Mug <button onclick="this.parentElement.remove()">Remove</button></li>
+    <li>Poster <button>Remove</button></li></ul>`;
+  // ---cut---
+  await page.getByRole('listitem')
+    .filter({ hasText: 'Mug' })
+    .getByRole('button', { name: 'Remove' })
+    .click();
+  // ---cut-after---
+  await expect.element(page.getByRole('listitem')).toMatchTextContent('Poster');
+});
+```
+
+### expect.element wartet
+
+Echte Antworten brauchen Zeit. Hier antwortet `slowCheck` nach 300 ms, und die Prüfung steht in einem normalen `expect`:
+
+```ts
+// @browser
+// @fails: Expected element to have text content
+import { expect, test } from 'vitest';
+import { page } from 'vitest/browser';
+function mountCoupon(root: HTMLElement, check: (code: string) => Promise<number>) {
+  root.innerHTML = '<form><label>Coupon code <input name="code" required></label><button>Apply</button><p role="status"></p></form>';
+  const form = root.querySelector('form')!;
+  const status = root.querySelector('p')!;
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const percent = await check(String(new FormData(form).get('code')));
+    status.textContent = percent ? `${percent}% off` : 'Unknown coupon';
+  });
+}
+const slowCheck = () => new Promise<number>((done) => setTimeout(() => done(10), 300));
+// ---cut---
+test('shows the discount', async () => {
+  mountCoupon(document.body, slowCheck);
+  await page.getByLabelText('Coupon code').fill('SAVE10');
+  await page.getByRole('button', { name: 'Apply' }).click();
+
+  expect(page.getByRole('status'))
+    .toHaveTextContent('10% off');
+});
+```
+
+```text
+Expected element to have text content:
+  10% off
+Received:
+```
+
+Hinter `Received` steht nichts, denn der Absatz ist noch leer. `expect` schaut genau einmal hin, gleich nach dem Klick. Mit `await expect.element(…)` wiederholt Vitest die Prüfung, bis sie passt oder die Zeit abläuft. Das ist dieselbe Idee wie bei [`expect.poll`](/testing/async-testen/#wiederholt-prüfen-mit-expectpoll), nur für Elemente.
+
+Probiere beide Prüfungen aus, auch mit „sofort“.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <WartenDemo />
+</div>
+
+Antwortet `check` sofort, ist auch das normale `expect` grün. Darauf ist kein Verlass: Schon 10 ms Verzögerung machten den Test in unserem Lauf rot. Nimm für Locators deshalb immer `expect.element`.
+
+<Callout type="interview" title="Im Interview: Wie wartest du auf die Oberfläche?">
+„Ich baue keine festen Pausen ein. `await expect.element(locator)` wiederholt Suche und Prüfung, bis der Zustand stimmt oder die Zeit abläuft.“
+</Callout>
+
+## Was nur der Browser sieht
+
+### Layout
+
+Zurück zur Zeile, die nicht passt. Im Browser stellst du mit `page.viewport` zuerst die Bildschirmgröße ein:
+
+```ts
+// @browser
+// @fails: expected 356 to be less than or equal to 320
+import { expect, test } from 'vitest';
+import { page } from 'vitest/browser';
+function showCartRow(root: HTMLElement) {
+  root.innerHTML = `
+    <div style="display: flex; gap: 16px">
+      <span style="flex: none; width: 200px">Mug</span>
+      <button style="flex: none; width: 140px">Remove</button>
+    </div>`;
+  return root.querySelector('div')!;
+}
+// ---cut---
+test('fits on a small phone', async () => {
+  await page.viewport(320, 640);
+  const row = showCartRow(document.body);
+
+  expect(row.scrollWidth)
+    .toBeLessThanOrEqual(row.clientWidth);
+});
+```
+
+```text
+AssertionError: expected 356 to be less than or equal to 320
+```
+
+Jetzt ist der Test zu Recht rot. Mit `flex-wrap: wrap` rutscht der Knopf in die nächste Zeile, und der Test wird grün.
+
+Ohne `page.viewport` ist die Testseite 414 Pixel breit, und die Zeile hätte gepasst. Die eingestellte Größe gilt auch für die nächsten Tests in der Datei. Setz sie also in jedem Test, der davon abhängt.
+
+### Echte Klicks
+
+Mit Playwright klickt nicht dein Testcode, sondern der Browser selbst. Vorher prüft Playwright, ob der Knopf sichtbar ist und den Klick abbekommt. Hier liegt ein Banner über allem:
+
+```ts
+// @browser
+// @fails
+import { expect, test } from 'vitest';
+import { page } from 'vitest/browser';
+// ---cut---
+test('applies the coupon', async () => {
+  document.body.innerHTML = `
+    <button>Apply</button>
+    <div style="position: fixed; inset: 0">Cookies</div>`;
+
+  await page.getByRole('button', { name: 'Apply' })
+    .click({ timeout: 1000 });
+});
+```
+
+```text
+TimeoutError: locator.click: Timeout 1000ms exceeded.
+…
+- <div>Cookies</div> intercepts pointer events
+```
+
+Die letzte Zeile nennt den Schuldigen. In jsdom wäre der Klick durchgegangen.
+
+### Fokus und CSS
+
+Zwei weitere Unterschiede, beide nachgemessen:
+
+- **Fokus:** Klickst du bei leerem Pflichtfeld auf „Apply“, springt ein echter Browser in das Feld. In jsdom bleibt der Fokus auf dem Knopf. Ein Test darauf ist dort rot, obwohl alles funktioniert.
+- **CSS-Dateien:** Im Browser Mode wirken importierte CSS-Dateien. In Node.js ersetzt Vitest sie standardmäßig durch leere.
+
+jsdom irrt sich also in beide Richtungen. Finde in der Demo je einen Fall.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <UmgebungenDemo />
+</div>
+
+<Callout type="interview" title="Im Interview: Wann reicht jsdom nicht?">
+„Sobald das Ergebnis von Layout, CSS oder Fokus abhängt. Tückisch sind Tests, die in jsdom grün sind, weil dort alle Maße 0 sind.“
+</Callout>
+
+## Was der Browser kostet
+
+Zuerst Aufwand: Auf jedem Rechner und in der CI muss ein passender Browser liegen. Nach einem Update von Playwright fehlt er oft. Dann hilft wieder `npx playwright install`.
+
+Dann Zeit: Laut Doku dauert der Start länger, weil Anbieter und Browser hochfahren. Heißt das, jsdom ist schneller? Wir haben 20 Dateien mit je einem kleinen Test gestartet. Auf unserem Rechner dauerte der ganze Befehl:
+
+- Node.js ohne DOM (`shippingCost`): knapp 3 Sekunden
+- Browser Mode (Gutschein-Formular): rund 4 Sekunden
+- jsdom (dasselbe Formular): rund 11 Sekunden
+
+jsdom muss für jede Datei neu geladen werden, das kostet ebenfalls. In deinem Projekt kann es anders aussehen. Miss also selbst, bevor du wegen der Zeit entscheidest. Sicher ist nur: Am schnellsten sind Tests, die keinen DOM brauchen.
+
+## Grenzen
+
+**Exporte lassen sich nicht mit `vi.spyOn` überwachen.** Im Browser Mode lädt der Browser die Module selbst, und deren Exporte sind fest. `vi.spyOn(shipping, 'shippingCost')` wirft deshalb `Cannot spy on export "shippingCost"`. Stattdessen überwachst du das ganze Modul:
+
+```ts
+// @filename: shipping.ts
+// @browser
+export function shippingCost(total: number): number {
+  return total >= 5000 ? 0 : 499;
+}
+// @filename: shipping.test.ts
+import { expect, test, vi } from 'vitest';
+// ---cut---
+import { shippingCost } from './shipping';
+
+vi.mock('./shipping', { spy: true });
+
+test('can replace the shipping cost', () => {
+  vi.mocked(shippingCost).mockReturnValue(0);
+
+  expect(shippingCost(1000)).toBe(0);
+});
+```
+
+Mit `{ spy: true }` arbeiten alle Funktionen normal weiter, bis du eine ersetzt. Mehr dazu steht in [Mocks mit Vitest](/testing/mocks-vitest/).
+
+**`alert`, `confirm` und `prompt` öffnen kein Fenster.** Sie würden die Seite anhalten und damit auch den Test. Vitest ersetzt sie: `confirm` liefert `false`. Brauchst du eine andere Antwort, schreib `vi.spyOn(window, 'confirm').mockReturnValue(true)`.
+
+**Tests in einer Datei teilen sich die Seite.** Der DOM bleibt stehen, bis du ihn ersetzt. Auch `localStorage` und Cookies können laut Doku in spätere Dateien wandern. Räume in `beforeEach` auf, wie in [Aufräumen und Testdaten](/testing/setup-testdaten/).
+
+## Node und Browser nebeneinander
+
+`shippingCost` braucht keinen Browser, das Formular schon. Mit `projects` bekommt jede Gruppe eigene Einstellungen:
+
+```ts
+import { playwright } from '@vitest/browser-playwright';
+import { defineConfig } from 'vitest/config';
+
+const browser = {
+  enabled: true,
+  headless: true,
+  provider: playwright({ actionTimeout: 2_000 }),
+  instances: [{ browser: 'chromium' as const }],
+};
+// ---cut---
+// vitest.config.ts, browser enthält die Einstellungen von oben
+export default defineConfig({
+  test: {
+    projects: [
+      { test: {
+        name: 'unit',
+        include: ['src/**/*.test.ts'],
+        exclude: ['src/**/*.browser.test.ts'],
+      } },
+      { test: {
+        name: 'browser',
+        include: ['src/**/*.browser.test.ts'],
+        browser,
+      } },
+    ],
+  },
+});
+```
+
+Der Dateiname entscheidet. `npx vitest` startet beide Projekte, und in der Ausgabe steht, wo ein Test lief:
+
+```text
+✓ |unit| src/shipping.test.ts > charges shipping below 50 euros
+✓ |browser (chromium)| src/coupon.browser.test.ts > applies a coupon
+```
+
+Beim Programmieren reicht oft `npx vitest --project unit`.
+
+## Browser Mode oder Playwright?
+
+Playwright kennst du bisher als Anbieter, der für Vitest klickt. Es hat aber auch einen eigenen Testrunner für [End-to-End-Tests](/testing/playwright-start/). Der Unterschied liegt darin, wo der Test läuft:
+
+| Frage | Vitest Browser Mode | Playwright |
+|---|---|---|
+| Wo läuft der Testcode? | in der Seite | in Node.js, steuert von außen |
+| Was wird geprüft? | ein Teil, z. B. das Formular | die laufende Anwendung |
+| Umgebung ersetzen | Funktion direkt übergeben | Netzwerk ersetzen |
+| Mehrere Seiten | nein | ja |
+
+Das „nein“ ist wörtlich gemeint. Klickt dein Test auf einen Link, der die Seite wechselt, bricht der Lauf ab: `Cannot connect to the iframe`. Der Test lief ja in der Seite, die gerade verschwunden ist.
+
+Als Faustregel: Rechenregeln in Node.js, einzelne Formulare und Dialoge im Browser Mode, die wichtigsten Wege durch den Shop mit Playwright. Auch die Vitest-Doku rät, den Browser Mode mit End-to-End-Tests zu ergänzen.
+
+<Callout type="interview" title="Im Interview: Ersetzt das Playwright?">
+„Nein. Im Browser Mode teste ich einen Teil der Oberfläche für sich, mit echtem Layout. Playwright öffnet die ganze Anwendung und geht einen Weg über mehrere Seiten.“
+</Callout>
+
+## Typische Fehler
+
+- **`await` vergessen.** Ohne `await` startet `click()` gar nicht erst. Vitest macht den Test rot und schreibt `The call was not awaited`.
+- **`@testing-library/user-event` weiterbenutzen.** Es spielt Events in JavaScript nach. Laut Doku solltest du die Locators oder `userEvent` aus `vitest/browser` nehmen.
+- **Alles in den Browser verschieben.** Zehn Grenzwerte für den Versand prüfst du mit einem Node-Test an der Funktion.
+- **Nur eine Bildschirmbreite prüfen.** Layoutfehler zeigen sich oft erst bei 320 Pixeln.
+
+## Wie es weitergeht
+
+- [Snapshots und Bildvergleiche](/testing/snapshots/): das Aussehen mit einem gespeicherten Bild vergleichen
+- [Barrierefreiheit automatisch prüfen](/testing/a11y-automatisch/): fehlende Namen und Rollen finden
+- [Der erste End-to-End-Test](/testing/playwright-start/): einen ganzen Kaufweg prüfen

@@ -1,0 +1,814 @@
+---
+title: Flaky Tests finden und beheben
+navTitle: Flaky Tests
+topic: testing
+group: e2e
+summary: 'Warum manche Tests mal grün und mal rot sind, wie du den schlechten Moment nachstellst, was der Trace Viewer zeigt, warum Wiederholen den Fehler nur überdeckt und wie eine Quarantäne mit Frist aussieht.'
+level: Fortgeschritten
+tags: [Flaky, Playwright, Trace Viewer, retries, Quarantäne]
+cheatsheet:
+  - 'Flaky heißt: Derselbe Test ist bei gleichem Code mal grün und mal rot.'
+  - 'Interview: Häufige Ursachen sind fehlendes Warten, geteilte Daten, Reihenfolge, Zeit und Zufall, Animationen und fremde Dienste.'
+  - 'Erst nachstellen, dann reparieren: `--repeat-each=20`, den Test allein starten, `--workers=1`, Requests mit `page.route` bremsen.'
+  - 'Die Reparatur gilt erst als bewiesen, wenn der Test auch im nachgestellten schlechten Moment grün ist.'
+  - 'Ein Trace zeigt je Schritt Seite, Netzwerk und Konsole. Lies ihn vom Fehler aus rückwärts.'
+  - '`on-first-retry` zeichnet erst die Wiederholung auf. Für den roten ersten Versuch brauchst du `retain-on-failure`.'
+  - 'Interview: `retries` macht die Pipeline grün, nicht den Test zuverlässig. Steckt der Fehler im Produkt, trifft er weiter die Nutzer.'
+  - 'Quarantäne heißt: aus der Pflichtprüfung nehmen, weiter laufen lassen, mit Ticket und Frist.'
+notes:
+  - point: 'Ein Test ist flaky, wenn er bei gleichem Code mal grün und mal rot ist.'
+    explain: 'Der Grund ist etwas, das der Test nicht festlegt: das Tempo des Servers, Daten eines anderen Tests, die Uhrzeit. Gefährlich ist die Gewöhnung. Wer Rot dreimal weggeklickt hat, übersieht beim vierten Mal einen echten Fehler.'
+  - point: 'Mit `--repeat-each` startet Playwright jeden Test mehrmals. So siehst du, wie oft er scheitert.'
+    explain: 'Aus „manchmal rot“ wird ein Fehler, den du untersuchen kannst. Zehn grüne Läufe beweisen aber noch nichts, wenn der Test nur selten scheitert. In Vitest heißt die Option `--repeats`.'
+    code:
+      lang: bash
+      code: |
+        npx playwright test --repeat-each=20
+        npx vitest run --repeats=20
+  - point: 'Ist ein Test allein immer rot, verlässt er sich auf einen anderen Test.'
+    explain: 'Ihm fehlt etwas, das sonst vorher ein anderer Test anlegt, zum Beispiel eine Bestellung. Lass jeden Test seine Daten selbst anlegen. Mit `-g` wählst du Tests nach ihrem Namen aus.'
+    code:
+      lang: bash
+      code: |
+        npx playwright test -g "shows the last order"
+  - point: 'Ist alles grün, sobald nur ein Worker läuft, teilen sich wahrscheinlich parallele Tests ihre Daten.'
+    explain: 'Ein Worker ist ein Prozess, der Tests ausführt. Mit einem einzigen laufen alle nacheinander, niemand kommt sich in die Quere. Das ist ein Versuch zum Suchen, keine Lösung. Auch weniger Last auf dem Rechner kann der Grund sein.'
+    code:
+      lang: bash
+      code: |
+        npx playwright test --workers=1
+  - point: 'Mit `page.route` bremst du eine Anfrage, bis der schlechte Moment bei jedem Lauf eintritt.'
+    explain: 'Der Request wartet hier eine Sekunde und geht dann normal weiter. Ein Test mit einer zu kurzen Pause ist jetzt immer rot. Nach der Reparatur muss er mit derselben Bremse grün sein.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        test('waits for a slow server', async ({ page }) => {
+        // ---cut---
+        await page.route('**/api/cart', async (r) => {
+          await new Promise((done) => {
+            setTimeout(done, 1000);
+          });
+          await r.continue();
+        });
+        // ---cut-after---
+        await page.goto('/');
+        await page.getByRole('button', { name: 'Add to cart' }).first().click();
+        await expect(page.getByRole('status')).toHaveText('Added to cart');
+        });
+  - point: 'Warte auf ein sichtbares Zeichen, bevor du die Seite wechselst. Sonst bricht der Wechsel laufende Anfragen ab.'
+    explain: 'Nach dem Klick auf „Add to cart“ ist die Anfrage noch unterwegs. Erst der Text „Added to cart“ beweist, dass der Server geantwortet hat. `toHaveText` wartet selbst darauf, eine feste Pause ist nur geraten.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        test('shows the mug in the cart', async ({ page }) => {
+        await page.goto('/');
+        const addButton = page.getByRole('button', { name: 'Add to cart' }).first();
+        // ---cut---
+        await addButton.click();
+        await expect(page.getByRole('status'))
+          .toHaveText('Added to cart');
+        await page.goto('/cart');
+        // ---cut-after---
+        await expect(page.getByText('1 x Mug')).toBeVisible();
+        });
+  - point: 'Gib jedem Test einen eigenen Nutzer. Dann können parallele Tests seine Daten nicht verändern.'
+    explain: 'Eine zufällige Adresse macht den Test nicht flaky, denn keine Prüfung hängt von ihr ab. Sie muss nur jedes Mal neu sein. Das klappt auch, wenn derselbe Test zwanzigmal parallel läuft.'
+    code:
+      lang: ts
+      code: |
+        const user = {
+          email: `${crypto.randomUUID()}@example.com`,
+          password: 'test1234',
+        };
+  - point: 'Ein Trace ist die Aufzeichnung eines Testlaufs mit Seite, Netzwerk und Konsole zu jedem Schritt.'
+    explain: 'Öffne ihn aus dem HTML-Bericht oder mit `show-trace`. Fang beim roten Schritt an und geh rückwärts. Such die erste Stelle, an der die Seite anders aussieht als erwartet, und schau dort ins Netzwerk.'
+    code:
+      lang: bash
+      code: |
+        npx playwright show-report
+        npx playwright show-trace path/to/trace.zip
+  - point: '`on-first-retry` zeichnet erst die Wiederholung auf. Bei einem flaky Test ist die oft grün.'
+    explain: 'Den roten ersten Versuch behältst du mit `retain-on-failure`. Dann wird jeder Lauf aufgezeichnet und bei Grün wieder gelöscht. Das kostet Zeit. `retain-on-failure-and-retries` behält beide, dann kannst du vergleichen.'
+    code:
+      lang: ts
+      code: |
+        import { defineConfig } from '@playwright/test';
+        // ---cut---
+        // playwright.config.ts
+        export default defineConfig({
+          retries: process.env.CI ? 2 : 0,
+          use: { trace: 'retain-on-failure' },
+        });
+  - point: '`retries` startet einen roten Test neu. Der Fehler bleibt, du siehst ihn nur seltener.'
+    explain: 'Ist der zweite Versuch grün, zählt Playwright den Test als „flaky“, und der Lauf gilt als bestanden. Mit `failOnFlakyTests` scheitert der Lauf trotzdem. Steckt der Fehler im Produkt, hat der Nutzer keinen zweiten Versuch.'
+    code:
+      lang: ts
+      code: |
+        import { defineConfig } from '@playwright/test';
+        // ---cut---
+        export default defineConfig({
+          retries: 1,
+          failOnFlakyTests: true,
+        });
+  - point: 'Quarantäne: Der flaky Test blockiert niemanden mehr, läuft aber weiter und hat eine Frist.'
+    explain: 'Markiere ihn mit einem Tag und nimm ihn mit `--grep-invert` aus der Pflichtprüfung. Ein eigener Job führt nur die markierten Tests aus. Ohne Ticket und Datum bleibt er dort für immer, und du hast eine Lücke.'
+    code:
+      lang: bash
+      code: |
+        npx playwright test --grep-invert "@flaky"
+        npx playwright test --grep "@flaky"
+terms:
+  - term: Flaky Test
+    definition: 'Test, der bei gleichem Code mal grün und mal rot ist. Man sagt auch: Er flackert.'
+  - term: Race Condition
+    definition: 'Das Ergebnis hängt davon ab, welcher von zwei gleichzeitigen Abläufen zuerst fertig wird. Kann im Test stecken oder in der Anwendung.'
+  - term: Worker
+    definition: 'Prozess, in dem Playwright Tests ausführt. Mehrere Worker arbeiten gleichzeitig.'
+  - term: Trace
+    definition: 'Aufzeichnung eines Testlaufs mit Seitenzustand, Netzwerk, Konsole und Quellcode zu jedem Schritt. Man öffnet sie im Trace Viewer.'
+  - term: Quarantäne
+    definition: 'Flaky Tests laufen getrennt von den zuverlässigen und blockieren die Pipeline nicht, bis sie repariert sind.'
+related:
+  - testing/locators-warten
+  - testing/e2e-struktur
+  - testing/async-testen
+  - testing/zeit-zufall
+  - testing/setup-testdaten
+  - testing/tests-in-ci
+  - angular/e2e-tests
+interview:
+  - question: 'Was ist ein flaky Test, und warum ist er ein Problem?'
+    level: Junior
+    kind: Definition
+    short: |
+      Ein flaky Test ist bei gleichem Code mal grün und mal rot. Damit verliert Rot seine Bedeutung: Das Team startet den Lauf neu, statt nachzusehen, und übersieht irgendwann einen echten Fehler. Typische Ursachen sind fehlendes Warten, geteilte Daten, Zeit und Zufall und fremde Dienste.
+    detail: |
+      Der Schaden trifft nicht nur den einen Test. Wer sich angewöhnt hat, auf „Nochmal“ zu klicken, tut das auch bei den zuverlässigen Tests. Martin Fowler vergleicht das mit einer Infektion, die sich auf die ganze Testsammlung ausbreitet.
+
+      E2E-Tests sind besonders anfällig, weil Browser, Netzwerk, Server und Datenbank zusammenspielen. Unit-Tests können aber genauso flackern, etwa durch das Datum oder durch eine Variable, die sich zwei Tests teilen.
+    pitfalls:
+      - 'Zu sagen, das liege eben am Browser. Meist gibt es eine konkrete Ursache, die sich finden lässt.'
+    followups:
+      - 'Kann die Ursache auch im Produkt liegen? Ja, zum Beispiel, wenn zwei Antworten sich überholen. Dann hat der Test einen echten Fehler gefunden.'
+  - question: 'Ein E2E-Test ist lokal immer grün und in der CI manchmal rot. Wie gehst du vor?'
+    level: Professional
+    kind: Debugging
+    short: |
+      Ich sehe mir zuerst Meldung und Trace des roten Laufs an. Dann stelle ich den Fehler nach: den Test oft wiederholen, ihn allein starten, mit einem Worker starten und die Requests bremsen. Jeder Versuch schließt eine Ursache aus oder macht sie wahrscheinlicher. Erst wenn ich ihn verlässlich rot bekomme, repariere ich.
+    detail: |
+      Der CI-Rechner ist oft langsamer und führt vielleicht mehr Tests gleichzeitig aus. Dazu kommen andere Umgebungen, etwa eine andere Zeitzone. Deshalb zeigt sich dort, was am Laptop zufällig passt.
+
+      - Allein immer rot: Der Test braucht einen anderen.
+      - Mit einem Worker immer grün: Parallele Tests stören sich.
+      - Gebremst immer rot: Der Test wartet auf das Falsche.
+
+      Zum Schluss lasse ich den reparierten Test mit derselben Bremse laufen. Er muss jetzt auch dort grün sein.
+    pitfalls:
+      - 'Als Erstes die Zeitgrenze zu erhöhen oder eine Pause einzubauen. Der Test wird langsamer und bleibt vom Tempo abhängig.'
+    followups:
+      - 'Und wenn du ihn nicht nachstellen kannst? Dann zeichne ich mit `retain-on-failure` den nächsten roten Lauf in der CI auf.'
+  - question: 'Würdest du in der CI retries einschalten?'
+    level: Professional
+    kind: Zusammenhang
+    short: |
+      Ja, für E2E-Tests mit ein oder zwei Wiederholungen, aber nur, wenn die flaky Tests sichtbar bleiben. Playwright zählt sie getrennt. Ich sehe mir diese Liste regelmäßig an und lege Tickets an. Ohne das verdeckt `retries` nur, dass etwas nicht stimmt.
+    detail: |
+      Eine Wiederholung hilft gegen Störungen, die niemand im Team beheben kann, etwa einen abgestürzten Browser. Sie verhindert auch, dass ein einzelner Aussetzer alle blockiert.
+
+      Der Preis: Ein Fehler, der jeden fünften Versuch trifft, macht mit zwei Wiederholungen nur noch 8 von 1000 Läufen rot. Steckt er im Produkt, trifft er trotzdem jeden fünften Nutzer.
+
+      Strenger geht es mit `failOnFlakyTests`. Dann wird zwar wiederholt, der Lauf scheitert aber, sobald ein Test flaky war.
+    pitfalls:
+      - '`retries` als Lösung zu bezeichnen. Es ist ein Puffer, bis die Ursache behoben ist.'
+    followups:
+      - 'Und bei Unit-Tests? Da lasse ich sie aus. Dort habe ich Zeit, Daten und Abhängigkeiten selbst in der Hand.'
+  - question: 'Dieser Test ist allein grün und zusammen mit den anderen manchmal rot. Was vermutest du?'
+    level: Professional
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        // @norun
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test('shows no orders at first', async ({ page }) => {
+          await page.request.post('/api/login', {
+            data: { email: 'kim@example.com', password: 'test1234' },
+          });
+          await page.goto('/account');
+          await expect(page.getByText('No orders yet')).toBeVisible();
+        });
+    short: |
+      Der Test meldet sich mit einem festen Nutzer an und erwartet, dass dieser keine Bestellungen hat. Ein anderer Test, der als Kim bestellt, macht ihn rot. Ob das passiert, hängt davon ab, wer schneller ist. Ich würde im Test einen eigenen Nutzer anlegen.
+    detail: |
+      Playwright gibt jedem Test einen frischen Browser-Kontext mit eigenen Cookies. Die Bestellungen liegen aber auf dem Server, und dort gibt es Kim nur einmal.
+
+      Vorher alle Bestellungen von Kim zu löschen, reicht bei parallelen Tests nicht. Zwischen dem Löschen und der Prüfung kann der andere Test wieder bestellen. Außerdem nimmst du ihm vielleicht seine Bestellung weg.
+    pitfalls:
+      - 'Alles mit einem Worker laufen zu lassen. Das verdeckt die Abhängigkeit und macht den Lauf langsam.'
+    followups:
+      - 'Darf die E-Mail-Adresse zufällig sein? Ja. Sie muss nur neu sein, keine Prüfung hängt von ihrem Wert ab.'
+  - question: 'Du übernimmst ein Projekt, in dem fast jeder CI-Lauf wegen flaky Tests rot ist. Wie gehst du vor?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Zuerst mache ich Rot wieder glaubwürdig: Die flaky Tests kommen in Quarantäne, der Rest wird zur Pflicht. Dann sortiere ich die Liste nach Ursache und nach Wert des Tests. Oft steckt hinter vielen Tests dieselbe Ursache, etwa ein gemeinsamer Testnutzer. Für die Quarantäne gilt eine Frist oder eine Obergrenze.
+    detail: |
+      - **Messen:** Die Berichte der letzten Läufe zeigen, welche Tests wie oft flaky waren.
+      - **Gemeinsame Ursachen zuerst:** eigene Daten je Test, keine festen Pausen, fremde Dienste ersetzen.
+      - **Bei jedem Test fragen,** ob er als E2E-Test nötig ist. Manche Regel lässt sich als Unit-Test zuverlässig prüfen.
+      - **Neue verhindern:** Neue E2E-Tests vor dem Merge mehrmals laufen lassen, zum Beispiel mit `--repeat-each=10`.
+
+      Löschen ist erlaubt, wenn niemand den Test repariert. Dann sollte das Team aber wissen, was jetzt nicht mehr geprüft wird.
+    pitfalls:
+      - 'Alle Tests auf einmal reparieren zu wollen, während die Pipeline weiter rot ist. Dann vertraut ihr wochenlang niemand.'
+    followups:
+      - 'Was, wenn die Quarantäne voll ist? Dann wird erst repariert oder gelöscht, bevor ein weiterer Test hineinkommt.'
+exercises:
+  - title: 'Welche Ursache ist es?'
+    difficulty: Einfach
+    task: |
+      Drei Tests flackern. Du hast jeden zehnmal in vier Varianten laufen lassen. Welche Ursache ist jeweils am wahrscheinlichsten?
+    start:
+      lang: text
+      code: |
+        Test  normal  allein  1 Worker  gebremst
+        A     2 rot   2 rot   2 rot     10 rot
+        B     3 rot   10 rot  0 rot     4 rot
+        C     1 rot   0 rot   0 rot     2 rot
+    goal: |
+      Zu jedem Test eine Ursache und der Versuch, der sie verrät.
+    hint: |
+      Such in jeder Zeile zuerst nach 0 und nach 10.
+    solution:
+      lang: text
+      code: |
+        A: wartet nicht richtig
+           (gebremst immer rot)
+        B: braucht einen anderen Test
+           (allein immer rot)
+        C: teilt sich Daten
+           (allein und mit 1 Worker immer grün)
+    explanation: |
+      **Test A** reagiert nur auf das Tempo. Andere Tests sind egal, denn auch allein ist er manchmal rot.
+
+      **Test B** ist allein immer rot. Ihm fehlt etwas, das ein anderer Test anlegt. Mit einem Worker läuft der andere Test immer vorher, deshalb ist dort alles grün.
+
+      **Test C** ist grün, solange niemand gleichzeitig läuft. Ein paralleler Test verändert seine Daten.
+
+      Zehn Läufe sind ein Hinweis, kein Beweis. Bei Test C würde ich noch hundert Läufe allein machen, bevor ich die Ursache für sicher halte.
+  - title: 'Den Test reparieren'
+    difficulty: Mittel
+    task: |
+      Dieser Test entfernt die Tasse aus dem Warenkorb. Er ist an schnellen Tagen grün. Nenne die Zeile, die das Problem macht, und ersetze sie. Der Shop lädt die Seite nach dem Entfernen neu und zeigt dann „Your cart is empty“.
+    start:
+      lang: ts
+      code: |
+        // @norun
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test('removes the mug', async ({ page }) => {
+          await page.request.post('/api/cart', { data: { id: 1 } });
+          await page.goto('/cart');
+
+          await page.getByRole('button', { name: 'Remove' }).click();
+          await page.waitForTimeout(200);
+          expect(await page.getByRole('listitem').count()).toBe(0);
+        });
+    goal: |
+      Keine feste Pause mehr. Der Test ist auch grün, wenn der Server eine Sekunde braucht.
+    hint: |
+      Welcher Text erscheint erst, wenn das Entfernen wirklich geklappt hat?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test('removes the mug', async ({ page }) => {
+          await page.request.post('/api/cart', { data: { id: 1 } });
+          await page.goto('/cart');
+
+          await page.getByRole('button', { name: 'Remove' }).click();
+          await expect(page.getByText('Your cart is empty')).toBeVisible();
+        });
+    explanation: |
+      `waitForTimeout(200)` ist geraten. Braucht der Server länger, zählt `count()` zu früh. Es sieht genau einmal nach und liefert 1.
+
+      `await expect(…).toBeVisible()` schaut immer wieder nach, bis der Text da ist. Die Pause fällt weg.
+
+      Der Text ist auch die bessere Prüfung. Null Listeneinträge gibt es auch auf einer Fehlerseite, „Your cart is empty“ nur im leeren Warenkorb.
+  - title: 'Test oder Produkt?'
+    difficulty: Anspruchsvoll
+    task: |
+      Der Rabatt wird in zwei Schritten geladen und gespeichert. Der Test ruft `addDiscount` zweimal gleichzeitig auf und ist rot: Statt 15 kommt 10 heraus. Eine Kollegin schlägt vor, die Aufrufe im Test nacheinander zu starten. Was hältst du davon, und wo liegt der Fehler?
+    start:
+      lang: ts
+      code: |
+        // @fails: expected 10 to be 15
+        import { expect, test } from 'vitest';
+        // ---cut---
+        const store = { percent: 0 };
+        const load = async () => store.percent;
+
+        async function addDiscount(percent: number) {
+          const current = await load();
+          store.percent = current + percent;
+        }
+
+        test('adds up two discounts', async () => {
+          await Promise.all([addDiscount(5), addDiscount(10)]);
+          expect(store.percent).toBe(15);
+        });
+    goal: |
+      Eine Entscheidung mit Begründung und eine Version, bei der beide Rabatte ankommen.
+    hint: |
+      Welchen Wert lesen die beiden Aufrufe in `current`? Und können im Shop zwei Aufrufe gleichzeitig laufen?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        // ---cut---
+        const store = { percent: 0 };
+
+        async function addDiscount(percent: number) {
+          store.percent += percent; // lesen und schreiben ohne Pause
+        }
+
+        test('adds up two discounts', async () => {
+          await Promise.all([addDiscount(5), addDiscount(10)]);
+          expect(store.percent).toBe(15);
+        });
+    explanation: |
+      Beide Aufrufe lesen 0, bevor einer schreibt. Der zweite überschreibt dann das Ergebnis des ersten. Das ist ein Fehler im **Produkt**, denn auch zwei schnelle Klicks lösen ihn aus.
+
+      Die Aufrufe im Test hintereinander zu starten, macht ihn grün und lässt den Fehler im Shop. Der Test würde genau den Fall nicht mehr prüfen, der schiefgeht.
+
+      In der Lösung liegt zwischen Lesen und Schreiben kein `await` mehr. Liegt der Wert auf einem Server, muss dieser das Addieren in einem Schritt erledigen, etwa in einer Datenbankabfrage.
+quiz:
+  - question: 'Ein Test ist zusammen mit den anderen manchmal rot. Allein gestartet ist er jedes Mal rot. Was ist am wahrscheinlichsten?'
+    kind: Fehlersuche
+    options:
+      - 'Der Server ist zu langsam.'
+      - 'Er verlässt sich auf Daten, die ein anderer Test anlegt.'
+      - 'Ein paralleler Test löscht seine Daten.'
+      - 'Die Animationen sind zu lang.'
+    answer: 1
+    explanation: |
+      Allein fehlt ihm die Vorbereitung durch den anderen Test, deshalb ist er immer rot. Würde ein paralleler Test stören, wäre er allein gerade grün. Die Lösung: Der Test legt seine Daten selbst an.
+  - question: 'In der Config stehen `retries: 1` und `trace: ''on-first-retry''`. Ein Test ist im ersten Versuch rot und im zweiten grün. Welchen Trace bekommst du?'
+    kind: Vorhersage
+    options:
+      - 'Den des roten ersten Versuchs.'
+      - 'Den des grünen zweiten Versuchs.'
+      - 'Beide.'
+      - 'Keinen, weil der Test am Ende grün ist.'
+    answer: 1
+    explanation: |
+      Aufgezeichnet wird erst die Wiederholung, und die war hier grün. Den roten Versuch behältst du mit `retain-on-failure`, beide mit `retain-on-failure-and-retries`.
+  - question: 'Playwright meldet am Ende `1 flaky` und `2 passed`. Mehr ist nicht eingestellt als `retries: 2`. Wie endet der Lauf in der CI?'
+    kind: Vorhersage
+    options:
+      - 'Er scheitert, weil ein Test rot war.'
+      - 'Er gilt als bestanden.'
+      - 'Er startet alle Tests noch einmal.'
+      - 'Er wartet auf eine Bestätigung.'
+    answer: 1
+    explanation: |
+      Ein flaky Test war nach einer Wiederholung grün, das reicht. Soll der Lauf trotzdem scheitern, brauchst du `failOnFlakyTests` oder `--fail-on-flaky-tests`.
+  - question: 'Welche Maßnahmen beheben eine Ursache? Mehrere Antworten sind richtig.'
+    kind: Mehrfachauswahl
+    options:
+      - '`retries` von 1 auf 3 erhöhen'
+      - 'Jeder Test legt einen eigenen Nutzer an'
+      - '`waitForTimeout` von 300 auf 3000 erhöhen'
+      - 'Mit `toHaveText` auf die Bestätigung im Shop warten'
+    answer: [1, 3]
+    explanation: |
+      Eigene Daten beenden den Streit zwischen Tests, das Warten auf ein sichtbares Zeichen macht den Test vom Tempo unabhängig. Mehr Wiederholungen und längere Pausen senken nur die Zahl der roten Läufe.
+  - question: 'Einen flaky Test mit `test.fixme` zu markieren ist dasselbe wie eine Quarantäne, bei der er in einem eigenen Job weiterläuft.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Playwright führt einen Test mit `fixme` gar nicht aus. Du erfährst also nicht, ob er noch flackert. In der Quarantäne läuft er weiter und sammelt Traces, blockiert aber niemanden.
+  - question: 'Du ersetzt eine Pause durch eine Prüfung, die selbst wartet. Wie zeigst du am besten, dass der Test jetzt stabil ist?'
+    options:
+      - 'Er ist einmal grün, also passt es.'
+      - 'Du startest ihn mit `--workers=1`.'
+      - 'Du bremst die Anfrage so, dass die alte Fassung immer rot war. Die neue ist damit grün.'
+      - 'Du schaltest `retries` ein und wartest eine Woche.'
+    answer: 2
+    explanation: |
+      Einmal grün war auch die alte Fassung. Erst der nachgestellte schlechte Moment unterscheidet beide. `--workers=1` macht den Lauf eher ruhiger und prüft das Tempo nicht.
+sources:
+  - title: 'Playwright: Retries'
+    url: https://playwright.dev/docs/test-retries
+  - title: 'Playwright: Trace viewer'
+    url: https://playwright.dev/docs/trace-viewer
+  - title: 'Playwright: Best Practices'
+    url: https://playwright.dev/docs/best-practices
+  - title: 'Playwright: Command line'
+    url: https://playwright.dev/docs/test-cli
+  - title: 'Playwright: Annotations und Tags'
+    url: https://playwright.dev/docs/test-annotations
+  - title: 'Martin Fowler: Eradicating Non-Determinism in Tests'
+    url: https://martinfowler.com/articles/nonDeterminism.html
+  - title: 'Vitest: retry'
+    url: https://vitest.dev/config/retry
+  - title: 'Vitest: sequence'
+    url: https://vitest.dev/config/sequence
+---
+
+import Callout from '@/components/site/Callout';
+import { RetriesDemo, TraceDemo, ZehnmalDemo } from '@/components/react/demos/testing/FlakyTestsDemos';
+
+## Kurz gesagt
+
+Ein Test ist **flaky** (englisch für unzuverlässig), wenn er bei gleichem Code mal grün und mal rot ist. Dann hängt er an etwas, das er nicht selbst festlegt: am Tempo des Servers, an den Daten eines anderen Tests, an der Uhrzeit. Such diese Ursache, statt den Lauf neu zu starten. Der erste Schritt:
+
+```bash
+npx playwright test cart.spec.ts --repeat-each=20
+```
+
+Playwright startet jeden Test der Datei zwanzigmal. Aus „manchmal rot“ wird so ein Fehler, den du untersuchen kannst.
+
+Nach dieser Lektion kannst du:
+
+- mit vier Versuchen eingrenzen, warum ein Test flackert
+- den schlechten Moment fest einbauen und damit deine Reparatur beweisen
+- in einem Trace die Stelle finden, an der es schiefging
+- erklären, was `retries` leistet und was es verdeckt
+
+## Warum das so teuer ist
+
+Die Pipeline ist rot. Du klickst auf „Nochmal“, sie ist grün, du mergst. Beim dritten Mal liest niemand mehr die Meldung. Beim vierten Mal war es ein echter Fehler.
+
+Ein einziger flaky Test nimmt so allen anderen die Glaubwürdigkeit. Dabei kann Rot dreierlei bedeuten:
+
+- **Der Test ist ungenau.** Er prüft zu früh oder verlässt sich auf fremde Daten.
+- **Die Umgebung stört.** Ein fremder Dienst antwortet nicht.
+- **Das Produkt hat einen Fehler,** der sich nur in bestimmten Momenten zeigt.
+
+Welcher Fall es ist, weißt du erst nach der Suche.
+
+## Vier Versuche
+
+Rate nicht, sondern ändere immer nur eine Sache und lass den Test jedes Mal mehrmals laufen:
+
+| Versuch | Ergebnis | Dahinter steckt wohl |
+|---|---|---|
+| Allein: `-g "shows the last order"` | immer rot | Er braucht einen anderen Test |
+| Nacheinander: `--workers=1` | immer grün | Parallele Tests teilen sich Daten |
+| Server gebremst | immer rot | Er wartet nicht richtig |
+| Allein, ungebremst | manchmal rot | Tempo, Zeit oder Zufall |
+
+`-g` wählt Tests nach ihrem Namen aus. Ein **Worker** ist ein Prozess, der Tests ausführt. Im Normalfall arbeiten mehrere gleichzeitig. `--workers=1` dient hier nur der Suche. Dauerhaft eingeschaltet macht es den Lauf langsam, und die Abhängigkeit bleibt.
+
+Die Demo zeigt drei Tests, die wir so untersucht haben. Findest du die Ursachen?
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ZehnmalDemo />
+</div>
+
+Test B war nur einmal von zehn rot. Zehn grüne Läufe beweisen also wenig. Je seltener ein Test scheitert, desto mehr Läufe brauchst du.
+
+## Nicht auf das Richtige gewartet
+
+### Den schlechten Moment einbauen
+
+Dieser Test legt eine Tasse in den Warenkorb und öffnet dann den Warenkorb:
+
+```ts
+import { expect, test } from '@playwright/test';
+// ---cut---
+test('shows the mug in the cart', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add to cart' })
+    .first().click();
+  await page.waitForTimeout(300); // Server braucht 100 ms
+  await page.goto('/cart');
+  await expect(page.getByText('1 x Mug')).toBeVisible();
+});
+```
+
+Am Laptop ist er grün. Der Klick schickt eine Anfrage, die Antwort ist nach 100 ms da. Braucht der Server einmal länger als 300 ms, wechselt der Test die Seite zu früh. Der Browser bricht die Anfrage ab, und der Korb bleibt leer.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 196" role="img" aria-labelledby="tfla-race-title">
+    <title id="tfla-race-title">Zwei Zeitachsen. Oben antwortet der Server nach 100 Millisekunden, der Test wechselt nach 300 Millisekunden die Seite: grün. Unten braucht der Server länger als 300 Millisekunden, der Seitenwechsel bricht die Anfrage ab: rot.</title>
+    <g fontFamily="system-ui, sans-serif" fontSize="14" fill="#1e1226">
+      <text x="10" y="20" fontWeight="700">Schneller Server: grün</text>
+      <text x="10" y="106" fontWeight="700">Langsamer Server: rot</text>
+    </g>
+    <g strokeWidth="1.5">
+      <rect x="10" y="32" width="70" height="30" rx="6" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="10" y="118" width="210" height="30" rx="6" fill="#fde2d4" stroke="#a8380b" />
+      <rect x="220" y="118" width="110" height="30" rx="6" fill="none" stroke="#a8380b" strokeDasharray="4 4" />
+      <line x1="220" y1="26" x2="220" y2="68" stroke="#5b4a63" strokeWidth="2.5" />
+      <line x1="220" y1="112" x2="220" y2="154" stroke="#5b4a63" strokeWidth="2.5" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fontSize="13" fill="#1e1226">
+      <text x="18" y="52">Anfrage</text>
+      <text x="228" y="52">Seitenwechsel</text>
+      <text x="18" y="138">Anfrage</text>
+      <text x="232" y="138">abgebrochen</text>
+      <text x="220" y="176" textAnchor="middle">300 ms</text>
+      <text x="10" y="176">Klick</text>
+    </g>
+  </svg>
+  <figcaption>Der Test ist gleich. Nur das Tempo des Servers entscheidet.</figcaption>
+</figure>
+
+Warte nicht darauf, dass das von allein passiert. `page.route` fängt Requests ab. Hier hält es die Anfrage eine Sekunde fest:
+
+```ts
+// @fails: element(s) not found
+import { expect, test } from '@playwright/test';
+test('shows the mug in the cart', async ({ page }) => {
+// ---cut---
+await page.route('**/api/cart', async (route) => {
+  await new Promise((done) => setTimeout(done, 1000));
+  await route.continue();
+});
+// ---cut-after---
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add to cart' })
+    .first().click();
+  await page.waitForTimeout(300);
+  await page.goto('/cart');
+  await expect(page.getByText('1 x Mug')).toBeVisible();
+});
+```
+
+Steht das am Anfang des Tests, ist er bei jedem Lauf rot:
+
+```text
+Error: expect(locator).toBeVisible() failed
+
+Locator: getByText('1 x Mug')
+Expected: visible
+Timeout: 5000ms
+Error: element(s) not found
+```
+
+### Reparieren und beweisen
+
+Eine längere Pause verschiebt das Problem. Besser wartet der Test auf das Zeichen, das auch ein Kunde sieht. Der Shop zeigt „Added to cart“, sobald die Antwort da ist:
+
+```ts
+import { expect, test } from '@playwright/test';
+test('shows the mug in the cart', async ({ page }) => {
+  await page.route('**/api/cart', async (route) => {
+    await new Promise((done) => setTimeout(done, 1000));
+    await route.continue();
+  });
+  await page.goto('/');
+  const addButton = page.getByRole('button', { name: 'Add to cart' }).first();
+// ---cut---
+await addButton.click();
+await expect(page.getByRole('status'))
+  .toHaveText('Added to cart');
+await page.goto('/cart');
+// ---cut-after---
+  await expect(page.getByText('1 x Mug')).toBeVisible();
+});
+```
+
+Mit der eingebauten Bremse ist der Test jetzt grün. Das ist dein Beweis, danach nimmst du sie wieder heraus. Welche Prüfungen von selbst warten, erklärt [Locators und automatisches Warten](/testing/locators-warten/).
+
+### Animationen
+
+Auch eine Animation kostet Zeit. Dieser Hinweis blendet 300 ms lang aus und verschwindet erst dann von der Seite. Der Test sieht sofort nach:
+
+```ts
+// @fails: Object.is equality
+import { expect, test } from '@playwright/test';
+test('closes the message', async ({ page }) => {
+await page.setContent(`<div role="status">Added to cart</div><button onclick="const s=document.querySelector('[role=status]');s.style.transition='opacity .3s';s.style.opacity=0;s.addEventListener('transitionend',()=>s.remove())">Close</button>`);
+// ---cut---
+await page.getByRole('button', { name: 'Close' }).click();
+expect(await page.getByRole('status').count()).toBe(0);
+// ---cut-after---
+});
+```
+
+`count()` zählt genau einmal und findet den Hinweis noch. `await expect(page.getByRole('status')).toHaveCount(0)` wartet, bis er weg ist.
+
+## Geteilte Daten und Reihenfolge
+
+Playwright gibt jedem Test eigene Cookies. Was auf dem Server liegt, teilen sich trotzdem alle. Hier benutzen zwei Tests denselben Nutzer:
+
+```ts
+// @fails: element(s) not found
+import { expect, test } from '@playwright/test';
+// ---cut---
+const kim = { email: 'kim@example.com', password: 'test1234' };
+
+test('places an order', async ({ request }) => {
+  await request.post('/api/cart', { data: { id: 1 } });
+  await request.post('/api/orders', { data: { email: kim.email } });
+});
+
+test('shows no orders at first', async ({ page }) => {
+  await page.request.post('/api/login', { data: kim });
+  await page.goto('/account');
+  await expect(page.getByText('No orders yet')).toBeVisible();
+});
+```
+
+In einer Datei laufen beide nacheinander, der zweite ist also immer rot. Verteil sie auf zwei Dateien, und sie laufen gleichzeitig. Dann gewinnt mal der eine, mal der andere, und du hast einen flaky Test.
+
+Ein eigener Nutzer für jeden Test beendet das:
+
+```ts
+import { expect, test } from '@playwright/test';
+// ---cut---
+test('shows no orders at first', async ({ page }) => {
+  const user = {
+    email: `${crypto.randomUUID()}@example.com`,
+    password: 'test1234',
+  };
+  await page.request.post('/api/users', { data: user });
+  await page.request.post('/api/login', { data: user });
+
+  await page.goto('/account');
+  await expect(page.getByText('No orders yet')).toBeVisible();
+});
+```
+
+Zufall im Test? Hier ist er in Ordnung. Die Adresse muss nur neu sein, keine Prüfung hängt von ihr ab. Wie du das für viele Tests einrichtest, zeigt [Login, Testdaten und Struktur](/testing/e2e-struktur/).
+
+Umgekehrt gibt es Tests, die einen anderen brauchen, etwa „zeigt die letzte Bestellung“ ohne eigene Bestellung. Auch hier gilt: Jeder Test legt seine Daten selbst an.
+
+## Zeit, Zufall und fremde Dienste
+
+Alles, was sich ohne dein Zutun ändert, legst du im Test fest:
+
+```ts
+import { expect, test } from '@playwright/test';
+test('shows the shop', async ({ page }) => {
+// ---cut---
+await page.clock.setFixedTime('2026-12-01T10:00:00Z');
+await page.route('https://chat.example.com/**',
+  (route) => route.abort());
+await page.goto('/');
+// ---cut-after---
+expect(await page.evaluate(() => Date.now())).toBe(Date.parse('2026-12-01T10:00:00Z'));
+});
+```
+
+`setFixedTime` hält das Datum im Browser an. Der Server behält seine eigene Uhr. Die zweite Anweisung blockt ein fremdes Chat-Fenster, das sich sonst irgendwann über den Kaufknopf legt. Die Playwright-Doku rät, nur zu testen, was du selbst in der Hand hast. Datum, Zeitzone und Zufall in Unit-Tests erklärt [Zeit und Zufall kontrollieren](/testing/zeit-zufall/).
+
+## Wenn der Test recht hat
+
+Auch Unit-Tests flackern, und manchmal liegt es am Produkt. Diese Suche lädt bei jeder Eingabe neue Treffer:
+
+```ts
+export function createSearch(
+  load: (term: string) => Promise<string[]>,
+) {
+  const view = { results: [] as string[] };
+  async function search(term: string) {
+    view.results = await load(term);
+  }
+  return { view, search };
+}
+```
+
+Was passiert, wenn die Antwort auf „m“ später kommt als die auf „mug“? Der Test legt diese Reihenfolge fest. `Promise.withResolvers` gibt ihm ein Promise, das er selbst auslöst:
+
+```ts
+// @fails: to deeply equal [ 'Mug' ]
+import { expect, test } from 'vitest';
+function createSearch(load: (term: string) => Promise<string[]>) {
+  const view = { results: [] as string[] };
+  async function search(term: string) {
+    view.results = await load(term);
+  }
+  return { view, search };
+}
+// ---cut---
+test('shows results for the last term', async () => {
+  const slow = Promise.withResolvers<string[]>();
+  const { view, search } = createSearch((term) =>
+    term === 'm' ? slow.promise : Promise.resolve(['Mug']));
+
+  const first = search('m');
+  await search('mug');
+  slow.resolve(['Magnet', 'Mug']); // kommt zu spät
+  await first;
+
+  expect(view.results).toEqual(['Mug']);
+});
+```
+
+```text
+AssertionError: expected [ 'Magnet', 'Mug' ] to deeply equal [ 'Mug' ]
+```
+
+Der Kunde sucht „mug“ und sieht Treffer für „m“. So ein Wettlauf heißt **Race Condition**. Hier wäre es falsch, den Test zu beruhigen. Der Shop muss veraltete Antworten verwerfen, wie das geht, zeigt [Asynchrone Programmierung in der Praxis](/javascript/async-praxis/).
+
+In Vitest suchst du mit ähnlichen Mitteln: `--repeats=20` wiederholt jeden Test, `--sequence.shuffle` mischt die Reihenfolge. Vitest gibt dabei einen Startwert aus. Mit `--sequence.seed=<Zahl>` bekommst du dieselbe Reihenfolge noch einmal.
+
+<Callout type="interview" title="Im Interview: Wie findest du die Ursache?">
+„Ich wiederhole den Test, starte ihn allein, dann mit einem Worker und dann mit gebremstem Server. Daran sehe ich, ob es an anderen Tests oder am Warten liegt. Ich baue den schlechten Moment fest ein, bis der Test immer rot ist. Danach repariere ich.“
+</Callout>
+
+## Den Trace lesen
+
+In der CI kannst du nicht zusehen. Ein **Trace** ist die Aufzeichnung eines Testlaufs. Du schaltest ihn in der Config ein:
+
+```ts
+import { defineConfig } from '@playwright/test';
+// ---cut---
+// playwright.config.ts
+export default defineConfig({
+  retries: process.env.CI ? 2 : 0,
+  use: { trace: 'on-first-retry' },
+});
+```
+
+`npx playwright show-report` öffnet den Bericht, von dort kommst du zum Trace. Eine heruntergeladene Datei öffnest du mit `npx playwright show-trace trace.zip`. Diese Teile brauchst du am häufigsten:
+
+- **Actions:** alle Schritte, dazu die Seite davor und danach
+- **Network:** jede Anfrage mit Status und Dauer
+- **Console** und **Errors:** Meldungen des Browsers und des Tests
+
+Fang beim roten Schritt an und geh rückwärts. Such die erste Stelle, an der die Seite anders aussieht als erwartet. Genau das übst du hier mit unserem Warenkorb-Test:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TraceDemo />
+</div>
+
+Eine Falle steckt in `on-first-retry`: Aufgezeichnet wird erst die Wiederholung, und die ist bei einem flaky Test oft grün. Den roten ersten Versuch behältst du mit `retain-on-failure`. Dafür zeichnet Playwright jeden Lauf auf und löscht die grünen wieder, das kostet Zeit. Beide zum Vergleichen gibt es mit `retain-on-failure-and-retries`.
+
+Ein Trace enthält Seiteninhalte und Anfragen, auch die Daten darin. Behandle die Datei so vertraulich wie das System, das du testest.
+
+## Warum Wiederholen nur überdeckt
+
+Mit `retries: 2` startet Playwright einen roten Test bis zu zweimal neu. Klappt es dann, steht am Ende:
+
+```text
+  1 flaky
+    cart.spec.ts:3:1 › shows the mug in the cart
+  2 passed
+```
+
+Der Lauf gilt damit als bestanden. Stell dir vor, der Fehler liegt im Shop und trifft jeden fünften Klick. Was ändern Wiederholungen daran?
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <RetriesDemo />
+</div>
+
+Die roten Läufe verschwinden fast, die verärgerten Kunden nicht. `retries` ist trotzdem sinnvoll, wenn ein abgestürzter Browser nicht das ganze Team aufhalten soll. Dann muss aber jemand die Liste der flaky Tests lesen. Strenger ist `failOnFlakyTests: true` in der Config: Der Lauf scheitert, sobald ein Test eine Wiederholung gebraucht hat.
+
+Vitest hat ebenfalls `retry`. Sei dort noch vorsichtiger: In unserem Versuch mit 5.1.2 stand in der normalen Ausgabe nur `1 passed`, ohne Hinweis auf die Wiederholung.
+
+<Callout type="interview" title="Im Interview: Helfen retries?">
+„Sie halten die Pipeline am Laufen, beheben aber nichts. Ich nutze sie für E2E-Tests, wenn das Team die flaky Tests sieht und abarbeitet. Steckt der Fehler im Produkt, bekommt der Nutzer keinen zweiten Versuch.“
+</Callout>
+
+## Quarantäne mit Frist
+
+Nicht jede Ursache findest du am selben Tag. Bis dahin soll der Test niemanden blockieren. Markiere ihn und schreib dazu, wer sich bis wann kümmert:
+
+```ts
+import { expect, test } from '@playwright/test';
+// ---cut---
+test('shows the mug in the cart', {
+  tag: '@flaky',
+  annotation: {
+    type: 'issue',
+    description: 'SHOP-214, Kim, bis 15.01.2027',
+  },
+}, async ({ page }) => {
+  await page.goto('/');
+  // …
+});
+```
+
+```bash
+npx playwright test --grep-invert "@flaky" # Pflicht
+npx playwright test --grep "@flaky" # eigener Job
+```
+
+Der zweite Job darf rot sein. Er läuft weiter und sammelt Traces. `test.fixme` ist dafür kein Ersatz, denn so markierte Tests führt Playwright gar nicht aus.
+
+Ohne Grenze wird aus der Quarantäne ein Friedhof. Martin Fowler nennt zwei Regeln: höchstens eine feste Zahl von Tests, zum Beispiel acht, oder eine Frist, zum Beispiel eine Woche. Ist sie um, wird repariert oder bewusst gelöscht.
+
+## Typische Fehler
+
+- **Die Zeitgrenze erhöhen, ohne die Ursache zu kennen.** Fehlen die Daten, wartest du nur länger auf dasselbe Rot.
+- **Nach einem grünen Lauf aufhören.** Der Test war vorher auch meistens grün. Erst der nachgestellte schlechte Moment zeigt, ob die Reparatur stimmt.
+- **Tests fest hintereinander schalten.** Playwright kann das mit `mode: 'serial'`. Scheitert einer, werden alle folgenden übersprungen.
+- **Vor dem Test alles löschen.** Bei parallelen Tests löschst du damit die Daten der anderen.
+
+## Wie es weitergeht
+
+- [Locators und automatisches Warten](/testing/locators-warten/): welche Prüfungen selbst warten
+- [Login, Testdaten und Struktur](/testing/e2e-struktur/): eigene Nutzer und fremde Dienste sauber einrichten
+- [Tests in der CI](/testing/tests-in-ci/): Berichte, Wiederholungen und Reihenfolge in der Pipeline

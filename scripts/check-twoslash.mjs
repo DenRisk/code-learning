@@ -5,6 +5,7 @@
 // Erwartete Fehler müssen als `// @errors: 2322` im Code stehen, sonst schlägt die Prüfung fehl.
 // Bewusst unvollständiger Code: `// @noErrors` (prüft Syntax, ignoriert Typfehler)
 // oder im MDX ```ts nocheck (gar nicht prüfen, sparsam einsetzen).
+// TEST_LAB=<ordner>: Typen aus diesem Ordner nehmen (Vitest, Testing Library, MSW für den Testing-Kurs, siehe check-tests.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
 import { createTwoslasher } from 'twoslash';
@@ -19,7 +20,7 @@ const files = slug ? [`${slug}.mdx`] : fs.readdirSync(dir).filter((f) => f.endsW
 
 // Eine Instanz pro Lektion: Twoslash teilt sein virtuelles Dateisystem zwischen Aufrufen, sonst stören sich
 // gleichnamige Dateien (`// @filename: cart.ts`) aus verschiedenen Lektionen.
-const newTwoslasher = () => createTwoslasher({ compilerOptions: twoslashCompilerOptions });
+const newTwoslasher = () => createTwoslasher({ compilerOptions: twoslashCompilerOptions, ...(process.env.TEST_LAB && { vfsRoot: process.env.TEST_LAB }) });
 const opts = { handbookOptions: { noStaticSemanticInfo: true } };
 
 const dedent = (s) => {
@@ -66,7 +67,10 @@ for (const f of files) {
     }
     checked++;
     try {
-      const result = twoslasher(b.code, b.lang, opts);
+      const code = b.code.replace(/^\s*\/\/ @(fails|norun|browser|vitest-environment)\b.*$/gm, '');
+      // Code für Node (Config, Server) braucht die Typen von Node, die nur im TEST_LAB liegen
+      const needsNode = process.env.TEST_LAB && /\bprocess\.|\bBuffer\b|from ['"]node:/.test(code);
+      const result = twoslasher(needsNode ? `// @types: node\n${code}` : code, b.lang, opts);
       // Twoslash meldet nur unerwartete Fehler. Angekündigte, aber ausgebliebene Fehler prüfen wir selbst.
       const announced = [...b.code.matchAll(/^\s*\/\/ @errors:\s*([\d\s]+)$/gm)].flatMap((m) => m[1].trim().split(/\s+/).map(Number));
       const actual = new Set(result.errors.map((e) => Number(e.code)));

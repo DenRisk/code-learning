@@ -1,0 +1,887 @@
+---
+title: Barrierefreiheit automatisch prüfen
+navTitle: Barrierefreiheit prüfen
+topic: testing
+group: oberflaeche
+summary: 'Wie du axe in deine Tests einbaust und einen Befund liest, warum null Befunde noch nichts beweisen, wie du Namen, Tastatur und Struktur gezielt prüfst und wie du mit bekannten Befunden umgehst.'
+level: Fortgeschritten
+tags: [axe, Barrierefreiheit, Playwright, ARIA-Snapshot, Tastatur]
+cheatsheet:
+  - 'Interview: axe findet Verstöße gegen feste Regeln, etwa ein Feld ohne Namen. Ob ein Name stimmt, kann es nicht wissen.'
+  - 'axe prüft nur den Zustand, der gerade auf der Seite steht. Stelle ihn vorher her und prüfe, dass er da ist.'
+  - 'Vergleiche Regel und Selektor statt des ganzen Ergebnisses. Dann bleibt die rote Meldung lesbar.'
+  - 'Interview: In jsdom prüft axe keinen Kontrast. Die Regel landet in `incomplete`, und der Test bleibt grün.'
+  - 'Rolle, Name und Tastatur prüfst du mit eigenen Tests: `getByRole` mit `name`, `toHaveAccessibleName`, `toBeFocused`.'
+  - 'Ein ARIA-Snapshot vergleicht Rollen, Namen und Reihenfolge. CSS-Klassen und Farben stehen nicht darin.'
+  - 'Bekannte Befunde: einzeln in einer Liste führen. `disableRules` verdeckt auch neue Fehler derselben Art.'
+notes:
+  - point: 'axe ist eine Sammlung fester Regeln für Barrierefreiheit. Im Test darf die Liste `violations` nicht wachsen.'
+    explain: 'In Playwright bringt das Paket `@axe-core/playwright` axe in die Seite. `analyze()` prüft den aktuellen Zustand und gibt ein Ergebnis zurück. In `violations` stehen die sicheren Verstöße. Ist die Liste leer, ist der Test grün.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        import AxeBuilder from '@axe-core/playwright';
+        test('login has no axe violations', async ({ page }) => {
+        // ---cut---
+        await page.goto('/login');
+
+        const axe = new AxeBuilder({ page });
+        const { violations } = await axe.analyze();
+        expect(violations).toEqual([]);
+        // ---cut-after---
+        });
+  - point: 'Ein Befund nennt die Regel (`id`), die Schwere (`impact`) und in `nodes` jedes betroffene Element.'
+    explain: 'Das ganze Ergebnis ist sehr lang. Für den Test reichen Regel und Selektor. Dann steht in der roten Meldung zum Beispiel nur `label: input`: Die Regel `label` ist verletzt, und zwar am Element `input`.'
+    code:
+      lang: ts
+      code: |
+        import type { Result } from 'axe-core';
+        // ---cut---
+        // Result kommt aus 'axe-core'
+        const findings = (violations: Result[]) =>
+          violations.flatMap((v) =>
+            v.nodes.map((n) => `${v.id}: ${n.target}`),
+          );
+  - point: 'axe prüft nur, was gerade auf der Seite steht. Stelle den Zustand vorher her.'
+    explain: 'Im leeren Warenkorb gibt es kein Gutschein-Feld. Ein Test dort ist grün, auch wenn dem Feld das Label fehlt. Lege also erst einen Artikel hinein. Eine Prüfung wie `toBeVisible` beweist, dass das Formular wirklich da ist.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        import AxeBuilder from '@axe-core/playwright';
+        test('filled cart', async ({ page }) => {
+        await page.goto('/');
+        await page.getByRole('button').first().click();
+        await page.getByText('Added to cart').waitFor();
+        // ---cut---
+        // vorher: einen Artikel in den Warenkorb legen
+        await page.goto('/cart');
+        const field = page.getByLabel('Coupon code');
+        await expect(field).toBeVisible();
+
+        const axe = new AxeBuilder({ page });
+        const { violations } = await axe.analyze();
+        // ---cut-after---
+        expect(violations).toEqual([]);
+        });
+  - point: 'In jsdom kann axe den Farbkontrast nicht prüfen. Der Test bleibt grün, egal wie blass die Schrift ist.'
+    explain: 'jsdom zeichnet nichts. Die Regel `color-contrast` landet deshalb nicht in `violations`, sondern in `incomplete`. Dort sammelt axe alles, was es nicht sicher entscheiden kann. Ein fehlendes Label findet axe auch in jsdom. Für Kontrast brauchst du einen echten Browser.'
+    code:
+      lang: ts
+      code: |
+        // @vitest-environment jsdom
+        import { expect, test } from 'vitest';
+        import axe from 'axe-core';
+        test('misses the contrast', async () => {
+        document.body.innerHTML = '<main><p style="color: #aaa; background: #fff">Valid until Friday</p></main>';
+        // ---cut---
+        // in jsdom, hellgraue Schrift auf Weiß
+        const result = await axe.run(document.body);
+
+        expect(result.violations).toEqual([]);
+        expect(result.incomplete.map((r) => r.id))
+          .toContain('color-contrast');
+        // ---cut-after---
+        });
+  - point: 'axe prüft, ob ein Name da ist. Ob er stimmt, prüfst du selbst.'
+    explain: 'Hat ein Gutschein-Feld aus Versehen `aria-label="Search"`, ist axe zufrieden: Es gibt einen Namen. Ein Screenreader sagt aber „Search“ an. `toHaveAccessibleName` vergleicht den Namen mit dem, den du erwartest.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        test('checks the name', async ({ page }) => {
+        await page.setContent('<label>Coupon code <input name="code"></label>');
+        // ---cut---
+        // Feld mit name="code" im HTML
+        const field = page.locator('[name="code"]');
+
+        await expect(field)
+          .toHaveAccessibleName('Coupon code');
+        // ---cut-after---
+        });
+  - point: 'Ein `div` als Knopf fällt axe nicht auf. Ein Test mit der Tastatur findet es.'
+    explain: 'Für axe ist ein `div` mit Klick-Handler nur Text. Mit der Tab-Taste kommt man aber nicht hin. Drücke im Test Tab und prüfe mit `toBeFocused`, wo der Fokus landet. Danach löst Enter den Knopf aus.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        test('reaches the button', async ({ page }) => {
+        await page.setContent('<label>Coupon code <input name="code"></label><button>Apply</button>');
+        // ---cut---
+        await page.getByLabel('Coupon code').focus();
+        await page.keyboard.press('Tab');
+
+        const apply = page.getByRole('button', {
+          name: 'Apply',
+        });
+        await expect(apply).toBeFocused();
+        // ---cut-after---
+        });
+  - point: 'Ein ARIA-Snapshot beschreibt, was ein Screenreader von der Seite erfährt: Rollen, Namen und Reihenfolge.'
+    explain: 'Jede Zeile ist ein Element. Zuerst steht die Rolle, in Anführungszeichen der Name. Eine neue CSS-Klasse oder ein zusätzliches `div` ändert nichts. Ein fehlendes Label oder eine andere Reihenfolge macht den Test rot.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        test('structure', async ({ page }) => {
+        await page.setContent('<form><label>Coupon code <input name="code"></label><button>Apply</button></form>');
+        // ---cut---
+        await expect(page.locator('form'))
+          .toMatchAriaSnapshot(`
+            - textbox "Coupon code"
+            - button "Apply"
+          `);
+        // ---cut-after---
+        });
+  - point: 'Ein ARIA-Snapshot muss nicht vollständig sein. Was du weglässt, prüft er nicht.'
+    explain: 'Zusätzliche Elemente auf der Seite stören nicht, solange deine Zeilen in dieser Reihenfolge vorkommen. Lässt du den Namen weg, passt jeder Name. Nimm also nur Zeilen auf, die wichtig sind, aber schreib bei ihnen den Namen dazu.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        test('partial', async ({ page }) => {
+        await page.setContent('<form><p>One coupon per order</p><button>Apply</button></form>');
+        const form = page.locator('form');
+        // ---cut---
+        // passt zu jedem Knopf, auch ohne Namen
+        await expect(form).toMatchAriaSnapshot(`
+          - button
+        `);
+        // passt nur zu „Apply“
+        await expect(form).toMatchAriaSnapshot(`
+          - button "Apply"
+        `);
+        // ---cut-after---
+        });
+  - point: 'Führe bekannte Befunde einzeln in einer Liste. Schalte nicht die ganze Regel ab.'
+    explain: '`disableRules` schaltet eine Regel für die ganze Seite ab. Ein neues Feld ohne Namen fällt dann nicht mehr auf. Vergleichst du mit einer festen Liste, wird der Test bei jedem neuen Befund rot. Er wird auch rot, wenn ein alter behoben ist, und du streichst ihn.'
+    code:
+      lang: ts
+      code: |
+        import { expect } from '@playwright/test';
+        const found = ['label: input[name="newsletter"]'];
+        // ---cut---
+        // found: Regel und Selektor jedes Befunds
+        const known = [
+          // Ticket 214
+          'label: input[name="newsletter"]',
+        ];
+
+        expect(found).toEqual(known);
+terms:
+  - term: axe
+    definition: 'Offenes Regelwerk der Firma Deque für Barrierefreiheit. Das Paket `axe-core` prüft damit eine Seite im Browser.'
+  - term: Befund
+    definition: 'Ein Eintrag in `violations`: eine verletzte Regel mit allen Elementen, die gegen sie verstoßen.'
+  - term: incomplete
+    definition: 'Liste im Ergebnis von axe mit Fällen, die es nicht sicher entscheiden kann. Ein Mensch muss sie ansehen.'
+  - term: Zugänglicher Name
+    definition: 'Der Name, den ein Screenreader für ein Element ansagt. Er kommt zum Beispiel aus dem Label oder der Aufschrift.'
+  - term: ARIA-Snapshot
+    definition: 'Beschreibung einer Seite als Text mit Rollen, Namen und Zuständen. Der Test vergleicht die Seite damit.'
+related:
+  - testing/elemente-bedienen
+  - testing/browser-mode
+  - testing/snapshots
+  - testing/playwright-start
+  - accessibility/testen
+  - accessibility/debugging-audits
+  - accessibility/aria
+interview:
+  - question: 'Was findet axe in einem Test, und was findet es nicht?'
+    level: Junior
+    kind: Definition
+    short: |
+      axe findet Verstöße gegen feste Regeln: ein Feld ohne Label, ein Bild ohne `alt`, zu wenig Kontrast. Es findet nicht, ob etwas sinnvoll ist. Ein falscher Name, eine verwirrende Reihenfolge oder ein `div` als Knopf fallen ihm nicht auf. Dafür schreibe ich eigene Tests und prüfe von Hand.
+    detail: |
+      Die Grenze verläuft zwischen „ist etwas da?“ und „stimmt es?“. axe kann messen, ob ein Feld einen Namen hat. Es kennt aber die Aufgabe des Felds nicht und kann den Namen deshalb nicht beurteilen.
+
+      In der Praxis kombiniere ich drei Dinge: axe auf den wichtigen Seiten, Tests mit Rolle, Name und Tastatur für die wichtigen Wege, und vor dem Merge ein kurzer Durchgang von Hand.
+    pitfalls:
+      - 'Zu sagen, ein Test ohne Befunde beweise, dass die Seite barrierefrei ist.'
+    followups:
+      - 'Was ist `incomplete`? Eine Liste mit Fällen, die axe nicht sicher entscheiden kann, etwa Text auf einem Farbverlauf. Sie machen den Test nicht rot, jemand muss sie ansehen.'
+  - question: 'Der Test ist seit Monaten grün, trotzdem fehlt dem Gutschein-Feld im Warenkorb das Label. Warum?'
+    level: Professional
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        import AxeBuilder from '@axe-core/playwright';
+        // ---cut---
+        test('cart has no axe violations', async ({ page }) => {
+          await page.goto('/cart');
+
+          const { violations } = await new AxeBuilder({ page })
+            .analyze();
+          expect(violations).toEqual([]);
+        });
+    short: |
+      Jeder Test startet mit einem leeren Warenkorb. Dort steht nur „Your cart is empty“, das Formular gibt es gar nicht. axe prüft nur, was gerade auf der Seite ist. Ich lege zuerst einen Artikel hinein und prüfe mit `toBeVisible`, dass das Feld da ist. Erst dann lasse ich axe laufen.
+    detail: |
+      Dasselbe gilt für Dialoge, Menüs und Fehlermeldungen. Sie entstehen erst durch eine Aktion. Jeder wichtige Zustand braucht einen eigenen Lauf von axe.
+
+      `include('form')` hilft zusätzlich: Findet axe diesen Bereich nicht, wirft es einen Fehler, statt still nichts zu prüfen.
+    pitfalls:
+      - 'Den Fehler bei axe zu suchen, etwa bei den Tags. Die Regel `label` lief, es gab nur kein Feld.'
+    followups:
+      - 'Reicht nach dem Klick sofort `analyze()`? Nein, erst auf den neuen Zustand warten. Sonst prüft axe die Seite davor.'
+  - question: 'Lässt du axe in jsdom oder im echten Browser laufen?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Lieber im Browser, also mit Playwright oder im Browser Mode von Vitest. In jsdom gibt es kein Layout und keine gezeichneten Farben, deshalb kann axe den Kontrast nicht prüfen. Fehlende Namen findet es dort trotzdem. Hat ein Projekt nur jsdom, ist das besser als nichts, solange das Team die Lücke kennt.
+    detail: |
+      Tückisch ist, dass der Test in jsdom nicht rot wird. Die Regel `color-contrast` steht dann in `incomplete`, und die wenigsten Tests sehen dort nach. Die Doku von axe rät, die Regel in jsdom abzuschalten. Dann ist wenigstens im Code sichtbar, dass sie fehlt.
+    pitfalls:
+      - 'Zu sagen, axe laufe in jsdom gar nicht. Viele Regeln brauchen nur das HTML.'
+    followups:
+      - 'Was fehlt in jsdom noch? Alles, was Layout braucht, zum Beispiel die Größe von Klickflächen.'
+  - question: 'Worin unterscheidet sich ein ARIA-Snapshot von einem Snapshot des HTML?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Der HTML-Snapshot speichert jedes Element und jede Klasse. Der ARIA-Snapshot enthält nur, was ein Screenreader erfährt: Rollen, Namen, Zustände und die Reihenfolge. Ein neues `div` lässt ihn grün, ein verlorenes Label macht ihn rot. Er wird also seltener ohne Grund rot.
+    detail: |
+      Dazu kommt, dass die Vorlage nur ein Ausschnitt sein darf. Zusätzliche Elemente auf der Seite stören nicht. Dafür gilt auch: Was nicht in der Vorlage steht, wird nicht geprüft.
+
+      Beide halten den Ist-Zustand fest. War der Name beim Erzeugen falsch, steht er falsch in der Vorlage. Ich lese sie deshalb, bevor ich sie übernehme.
+    pitfalls:
+      - 'Ihn für einen Ersatz von axe zu halten. Kontrast zum Beispiel kommt darin nicht vor.'
+    followups:
+      - 'Wann nimmst du lieber `toHaveAccessibleName`? Wenn es um ein einzelnes Element geht. Dann sagt der Test genau, was er prüft.'
+  - question: 'Du sollst axe in ein altes Projekt einbauen. Der erste Lauf meldet Dutzende Befunde. Wie gehst du vor?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Ich halte die bekannten Befunde einzeln fest, mit Regel und Selektor, und lasse den Test nur bei Abweichungen rot werden. So kommen ab heute keine neuen dazu. Dann bauen wir die Liste ab, zuerst dort, wo jemand nicht bezahlen oder sich nicht anmelden kann. Ganze Regeln schalte ich nicht ab, sonst verschwinden auch neue Fehler.
+    detail: |
+      Oft stecken hinter vielen Befunden wenige Ursachen. Fehlt der Button-Komponente ein Name, taucht der Befund auf jeder Seite auf. Eine Korrektur räumt dann viele Einträge auf einmal weg.
+
+      Jeder Eintrag in der Liste bekommt ein Ticket. Der Vergleich ist streng in beide Richtungen: Ist ein Befund behoben, wird der Test ebenfalls rot, und der Eintrag fliegt raus.
+    pitfalls:
+      - 'Mit `exclude` ganze Bereiche der eigenen Seite auszunehmen. Darin prüft axe dann gar nichts mehr.'
+      - 'Den Test in der CI nur als Hinweis laufen zu lassen. Rote Hinweise liest nach zwei Wochen niemand mehr.'
+    followups:
+      - 'Wofür ist `exclude` richtig? Für fremde Inhalte, die ihr nicht ändern könnt, etwa ein eingebettetes Chatfenster.'
+exercises:
+  - title: 'Findet axe das?'
+    difficulty: Einfach
+    task: |
+      Vier Fehler in einem Shop. Welche meldet axe im echten Browser, welche nicht?
+
+      - A: Ein Knopf enthält nur ein Symbol und hat keinen Namen.
+      - B: Das Bild einer Tasse hat `alt="IMG_2041"`.
+      - C: „Apply“ ist ein `div` mit Klick-Handler.
+      - D: Ein Hinweis steht in hellgrauer Schrift auf Weiß.
+    goal: |
+      Vier Antworten, jede mit einem Satz Begründung.
+    hint: |
+      Frag dich jedes Mal: Kann eine Maschine das mit einer festen Regel entscheiden, ohne zu wissen, was gemeint ist?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        import AxeBuilder from '@axe-core/playwright';
+        // ---cut---
+        test('finds two of four problems', async ({ page }) => {
+          await page.setContent(`<main>
+            <button><svg width="16" height="16"></svg></button>
+            <img src="mug.jpg" alt="IMG_2041">
+            <div onclick="apply()">Apply</div>
+            <p style="color: #aaa; background: #fff">Sale</p>
+          </main>`);
+
+          const { violations } = await new AxeBuilder({ page })
+            .include('main').analyze();
+          expect(violations.map((v) => v.id).sort())
+            .toEqual(['button-name', 'color-contrast']);
+        });
+    explanation: |
+      **A und D** meldet axe. Ob ein Knopf einen Namen hat und wie stark zwei Farben sich unterscheiden, lässt sich messen.
+
+      **B** meldet es nicht. Ein Alternativtext ist da, nur hilft er niemandem. **C** meldet es auch nicht: Für axe ist das `div` normaler Text.
+
+      C findest du mit einem Test, der nach der Rolle `button` sucht oder die Tab-Taste drückt. B findet nur ein Mensch oder eine Prüfung mit dem erwarteten Text.
+  - title: 'Dreimal derselbe Name'
+    difficulty: Mittel
+    task: |
+      Auf der Produktseite steht neben jedem Artikel ein Knopf „Add to cart“. axe meldet nichts. Wer sich im Screenreader alle Knöpfe auflisten lässt, hört dreimal dasselbe. Die Knöpfe sollen künftig „Add to cart: Mug“, „Add to cart: Poster“ und so weiter heißen, sichtbar bleibt „Add to cart“. Schreibe das HTML für einen Knopf und einen Test, der den Namen prüft.
+    start:
+      lang: html
+      code: |
+        <li>Mug €12.99 <button>Add to cart</button></li>
+        <li>Poster €19.99 <button>Add to cart</button></li>
+    goal: |
+      Ein Test, der rot wird, wenn der Knopf neben „Mug“ wieder nur „Add to cart“ heißt.
+    hint: |
+      Mit `aria-label` legst du den Namen fest. Such im Test zuerst die Zeile mit „Mug“ und darin den Knopf.
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test('names the product on the button', async ({ page }) => {
+          await page.setContent(`<ul>
+            <li>Mug €12.99
+              <button aria-label="Add to cart: Mug">Add to cart</button>
+            </li>
+            <li>Poster €19.99
+              <button aria-label="Add to cart: Poster">Add to cart</button>
+            </li>
+          </ul>`);
+
+          const row = page.getByRole('listitem')
+            .filter({ hasText: 'Mug' });
+          await expect(row.getByRole('button'))
+            .toHaveAccessibleName('Add to cart: Mug');
+        });
+    explanation: |
+      `aria-label` ersetzt den Namen, der sonst aus der Aufschrift kommt. Der sichtbare Text steht weiter am Anfang des Namens. Das ist wichtig für Menschen, die den Knopf per Sprache mit „Add to cart“ auslösen.
+
+      Der Test sucht den Knopf über die Zeile und nicht über seinen Namen. So sagt die rote Meldung genau, welcher Name stattdessen da war.
+
+      Alternative ohne `toHaveAccessibleName`: `page.getByRole('button', { name: 'Add to cart: Mug' })`. Auch das wird rot, meldet aber nur, dass nichts gefunden wurde.
+  - title: 'Die Fehlermeldung beim Anmelden'
+    difficulty: Anspruchsvoll
+    task: |
+      Bei falschem Passwort zeigt der Shop „Wrong email or password“ in einem Absatz mit `role="alert"`. Screenreader sagen so eine Meldung sofort an. Dieser Test soll beweisen, dass die Anmeldung auch im Fehlerfall barrierefrei ist. Was fehlt ihm, und wie sieht er richtig aus?
+    start:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        import AxeBuilder from '@axe-core/playwright';
+        // ---cut---
+        test('login error is accessible', async ({ page }) => {
+          await page.goto('/login');
+
+          const { violations } = await new AxeBuilder({ page })
+            .analyze();
+          expect(violations).toEqual([]);
+        });
+    goal: |
+      Der Test löst den Fehler aus, prüft die Rolle der Meldung und startet axe erst, wenn sie da ist.
+    hint: |
+      axe prüft nur, was gerade auf der Seite steht. Und ob eine Meldung angesagt wird, hängt an ihrer Rolle.
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        import AxeBuilder from '@axe-core/playwright';
+        // ---cut---
+        test('login error is accessible', async ({ page }) => {
+          await page.goto('/login');
+          await page.getByLabel('Email').fill('kim@example.com');
+          await page.getByLabel('Password').fill('wrong');
+          await page.getByRole('button', { name: 'Sign in' }).click();
+
+          await expect(page.getByRole('alert'))
+            .toHaveText('Wrong email or password');
+
+          const { violations } = await new AxeBuilder({ page })
+            .analyze();
+          expect(violations).toEqual([]);
+        });
+    explanation: |
+      Die erste Fassung prüft nur das leere Formular. Ihr Name verspricht mehr, als sie tut.
+
+      Die Prüfung mit `getByRole('alert')` hat zwei Aufgaben. Sie wartet auf die Antwort des Servers, und sie wird rot, wenn jemand die Rolle entfernt. axe würde das nicht melden, denn ein Absatz ohne Rolle verstößt gegen keine Regel.
+
+      Erst danach startet axe. So sieht es auch die Meldung und misst zum Beispiel ihren Kontrast.
+
+      Typischer Fehler: `analyze()` direkt nach dem Klick. Die Antwort braucht einen Moment, und axe prüft wieder die Seite ohne Meldung.
+quiz:
+  - question: 'Ein Entwickler kopiert ein Feld und vergisst, `aria-label="Search"` zu entfernen. Welche Prüfungen werden rot?'
+    kind: Mehrfachauswahl
+    code:
+      lang: html
+      code: |
+        <label>
+          Coupon code
+          <input name="code" aria-label="Search">
+        </label>
+    options:
+      - 'axe mit den Standardregeln'
+      - '`expect(field).toHaveAccessibleName(''Coupon code'')`'
+      - '`page.getByRole(''textbox'', { name: ''Coupon code'' }).fill(''SAVE10'')`'
+      - 'ARIA-Snapshot mit der Zeile `- textbox "Coupon code"`'
+    answer: [1, 2, 3]
+    explanation: |
+      `aria-label` geht vor, das Feld heißt also „Search“. Die drei gezielten Prüfungen erwarten „Coupon code“ und werden rot. axe sieht nur: Es gibt einen Namen.
+  - question: 'Derselbe Test mit axe läuft einmal in jsdom und einmal im echten Browser. Die Seite hat hellgraue Schrift auf Weiß. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Beide sind rot.'
+      - 'In jsdom grün, im Browser rot.'
+      - 'In jsdom rot, im Browser grün.'
+      - 'In jsdom bricht der Test mit einem Fehler ab.'
+    answer: 1
+    explanation: |
+      jsdom zeichnet keine Farben. axe legt `color-contrast` dort in `incomplete` ab, und `violations` bleibt leer. Im Browser misst axe den Kontrast und meldet ihn.
+  - question: 'Die Vorlage hat zwei Zeilen: `- textbox "Coupon code"` und darunter `- button "Apply"`. Welche Änderung am Formular macht den Test rot?'
+    kind: Codeverständnis
+    options:
+      - 'Ein `div` um Label und Feld'
+      - 'Ein Absatz „One coupon per order“ zwischen Feld und Knopf'
+      - 'Der Knopf steht im HTML vor dem Feld'
+      - 'Der Knopf bekommt eine andere Farbe'
+    answer: 2
+    explanation: |
+      Die Reihenfolge gehört zum Vergleich. Zusätzliche Elemente sind erlaubt, solange beide Zeilen in dieser Reihenfolge vorkommen. Ein `div` ohne Rolle und die Farbe tauchen im ARIA-Snapshot nicht auf.
+  - question: 'Der Knopf enthält nur ein Symbol und hat keinen Namen. Warum ist der Test trotzdem grün?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from '@playwright/test';
+        // ---cut---
+        test('has a search button', async ({ page }) => {
+          await page.setContent(`<form>
+            <button><svg width="16" height="16"></svg></button>
+          </form>`);
+
+          await expect(page.locator('form')).toMatchAriaSnapshot(`
+            - button
+          `);
+        });
+    options:
+      - 'ARIA-Snapshots prüfen nur Rollen, nie Namen.'
+      - 'In der Vorlage steht kein Name, also vergleicht der Test auch keinen.'
+      - 'Playwright nimmt das Symbol als Namen.'
+      - '`toMatchAriaSnapshot` ist beim ersten Lauf immer grün.'
+    answer: 1
+    explanation: |
+      Was in der Vorlage fehlt, wird nicht geprüft. Mit `- button "Search"` wäre der Test rot. axe hätte den Knopf mit der Regel `button-name` gemeldet. Eine leere Vorlage ist beim ersten Lauf übrigens rot, nicht grün.
+  - question: 'Im Footer gibt es einen bekannten Befund der Regel `label`. Welche Lösung lässt am wenigsten andere Fehler durch?'
+    options:
+      - '`disableRules([''label''])`'
+      - '`exclude(''footer'')`'
+      - 'Den gefundenen Eintrag mit einer Liste bekannter Befunde vergleichen'
+      - '`expect(violations.length).toBeLessThan(5)`'
+    answer: 2
+    explanation: |
+      Die Liste erlaubt genau diesen einen Befund. `disableRules` übersieht jedes weitere Feld ohne Namen, `exclude` alle Fehler im Footer. Die Obergrenze lässt sogar drei neue, beliebige Befunde zu.
+  - question: 'Ein Test drückt Tab und prüft mit `toBeFocused`, dass der Knopf „Apply“ den Fokus hat. Damit ist auch bewiesen, dass man den Fokus sehen kann.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      `toBeFocused` fragt nur, welches Element den Fokus hat. Hat jemand den Rahmen mit `outline: none` entfernt, bleibt der Test grün. Das siehst du nur beim Hinsehen oder mit einem Bildvergleich.
+sources:
+  - title: 'Playwright: Accessibility testing'
+    url: https://playwright.dev/docs/accessibility-testing
+  - title: 'Playwright: Snapshot testing (Aria snapshots)'
+    url: https://playwright.dev/docs/aria-snapshots
+  - title: 'Playwright: LocatorAssertions'
+    url: https://playwright.dev/docs/api/class-locatorassertions
+  - title: 'Vitest: ARIA Snapshots'
+    url: https://vitest.dev/guide/browser/aria-snapshots
+  - title: 'axe-core: README (JSDOM)'
+    url: https://github.com/dequelabs/axe-core
+  - title: 'axe-core: API'
+    url: https://github.com/dequelabs/axe-core/blob/develop/doc/API.md
+---
+
+import Callout from '@/components/site/Callout';
+import { AriaSnapshotDemo, WerMerktEsDemo } from '@/components/react/demos/testing/A11yAutomatischDemos';
+
+## Kurz gesagt
+
+Manche Barrieren kann ein Programm erkennen, zum Beispiel ein Eingabefeld ohne Namen. **axe** ist ein Regelwerk dafür. Im Test lässt du es über eine Seite laufen und erwartest, dass es nichts findet:
+
+```ts
+import { expect, test } from '@playwright/test';
+// ---cut---
+import AxeBuilder from '@axe-core/playwright';
+
+test('login has no axe violations', async ({ page }) => {
+  await page.goto('/login');
+
+  const { violations } = await new AxeBuilder({ page })
+    .analyze();
+  expect(violations).toEqual([]);
+});
+```
+
+axe weiß aber nicht, was ein Feld bedeuten **soll**. Deshalb kommen gezielte Tests für Namen, Tastatur und Struktur dazu.
+
+Nach dieser Lektion kannst du:
+
+- axe in Playwright und Vitest einbauen und einen Befund lesen
+- erklären, was axe übersieht, und dafür eigene Tests schreiben
+- die Struktur einer Seite mit einem ARIA-Snapshot festhalten
+- mit bekannten Befunden umgehen, ohne neue zu verstecken
+
+Wie viel Automatik insgesamt findet und wie du von Hand prüfst, steht in [Barrierefreiheit testen](/accessibility/testen/).
+
+## Ein Feld verliert seinen Namen
+
+Jemand gestaltet das Gutschein-Formular um. Aus dem Label wird ein Absatz. Auf dem Bildschirm sieht alles aus wie vorher. Ein Screenreader sagt beim Feld aber nicht mehr „Coupon code“, denn ein Absatz gehört zu keinem Feld.
+
+Sucht dein Test das Feld über eine CSS-Klasse oder eine Test-ID, bleibt er grün. axe bemerkt den Fehler. Du installierst es zusätzlich zu [Playwright](/testing/playwright-start/):
+
+```bash
+npm install -D @axe-core/playwright
+```
+
+Hier bekommt die Seite das kaputte Formular direkt als HTML, damit du alles auf einen Blick siehst:
+
+```ts
+// @fails: label: input
+import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+// ---cut---
+test('coupon form has no axe violations', async ({ page }) => {
+  await page.setContent(`<form>
+    <p>Coupon code</p>
+    <input name="code">
+    <button>Apply</button>
+  </form>`);
+
+  const { violations } = await new AxeBuilder({ page })
+    .include('form') // nur diesen Bereich prüfen
+    .analyze();
+  const found = violations.flatMap((v) =>
+    v.nodes.map((n) => `${v.id}: ${n.target}`),
+  );
+  expect(found).toEqual([]);
+});
+```
+
+`analyze()` lädt axe in die Seite, prüft sie und gibt ein Ergebnis zurück. In `violations` stehen die sicheren Verstöße. Aus jedem machen wir eine kurze Zeile. Der Test ist rot:
+
+```text
+- Array []
++ Array [
++   "label: input",
++ ]
+```
+
+### Einen Befund lesen
+
+Ohne die Umwandlung druckt Playwright das ganze Ergebnis, und das füllt schnell mehrere Bildschirme. Diese Felder brauchst du:
+
+| Feld | Inhalt in unserem Beispiel |
+|---|---|
+| `id` | die Regel: `label` |
+| `impact` | die Schwere: `critical` |
+| `help` | die Regel als Satz: `Form elements must have labels` |
+| `helpUrl` | Link zu einer Seite mit Erklärung und Lösung |
+| `nodes` | alle betroffenen Elemente, je mit Selektor (`target`) und HTML |
+
+Du reparierst das HTML, nicht den Test: Aus dem Absatz wird wieder ein Label um das Feld. Danach ist `violations` leer.
+
+Welche Regeln laufen, steuerst du mit `withTags`. Ohne Angabe sind auch Empfehlungen dabei, die nicht aus der Norm WCAG stammen. Die passenden Tags stehen in [Barrierefreiheit testen](/accessibility/testen/#axe-im-browser-und-in-end-to-end-tests).
+
+### Grün, weil nichts da war
+
+Prüfen wir jetzt den Warenkorb im Shop. Der naheliegende Test ruft `/cart` auf und startet axe. Er ist grün, beweist aber fast nichts: Der Warenkorb ist leer, und das Gutschein-Formular erscheint erst mit einem Artikel.
+
+axe prüft immer nur den Zustand, der gerade auf der Seite steht. Stell ihn also zuerst her:
+
+```ts
+import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+// ---cut---
+test('filled cart has no axe violations', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add to cart' })
+    .first().click();
+  await expect(page.getByText('Added to cart')).toBeVisible();
+
+  await page.goto('/cart');
+  await expect(page.getByLabel('Coupon code')).toBeVisible();
+
+  const { violations } = await new AxeBuilder({ page })
+    .analyze();
+  expect(violations).toEqual([]);
+});
+```
+
+Die Zeile vor axe ist die Absicherung. Fehlt das Formular, wird der Test dort rot. Genauso gehst du bei Dialogen, Menüs und Fehlermeldungen vor: öffnen, auf den neuen Zustand warten, dann `analyze()`.
+
+<Callout type="interview" title="Im Interview: Wie prüfst du Barrierefreiheit in der CI?">
+„Mit axe auf den wichtigen Seiten, und zwar in jedem wichtigen Zustand, also auch mit offenem Dialog. Dazu Tests, die Elemente über Rolle und Name suchen und den Weg mit der Tastatur gehen. Den Rest prüfen wir von Hand.“
+</Callout>
+
+## axe in Vitest
+
+Du brauchst dafür keine ganze Anwendung. Das Paket `axe-core` läuft auch in einem Test, der nur ein Formular aufbaut. Hier im [Browser Mode](/testing/browser-mode/) mit `mountCoupon`, dem Gutschein-Formular aus den letzten Lektionen:
+
+```ts
+// @browser
+import { expect, test } from 'vitest';
+function mountCoupon(root: HTMLElement, check: (code: string) => Promise<number>) {
+  root.innerHTML = `
+    <form>
+      <label>Coupon code <input name="code" required></label>
+      <button>Apply</button>
+      <p role="status"></p>
+    </form>`;
+}
+// ---cut---
+import axe from 'axe-core';
+
+test('coupon form has no axe violations', async () => {
+  mountCoupon(document.body, async () => 10);
+  const form = document.querySelector('form')!;
+
+  const { violations } = await axe.run(form);
+  expect(violations.map((v) => v.id)).toEqual([]);
+});
+```
+
+`axe.run` bekommt das Element, das geprüft werden soll. Nimm das Formular und nicht `document.body`. Sonst meldet axe die Regel `region`, weil der Inhalt in keinem Seitenbereich wie `<main>` steht. In einem Test für ein einzelnes Formular ist das kein Fehler.
+
+### In jsdom fehlt der Kontrast
+
+Derselbe Code läuft auch in jsdom. Eine Lücke solltest du kennen. Die Schrift ist hier hellgrau auf Weiß und kaum lesbar:
+
+```ts
+// @vitest-environment jsdom
+import { expect, test } from 'vitest';
+import axe from 'axe-core';
+// ---cut---
+test('does not see the poor contrast', async () => {
+  document.body.innerHTML = `<main>
+    <p style="color: #aaa; background: #fff">Free returns</p>
+  </main>`;
+
+  const result = await axe.run(document.body);
+
+  expect(result.violations).toEqual([]);
+  expect(result.incomplete.map((rule) => rule.id))
+    .toContain('color-contrast');
+});
+```
+
+Der Test ist grün: `violations` ist leer. jsdom zeichnet nichts, also kann axe die Farben nicht vergleichen. Solche offenen Fälle landen in `incomplete`, und dort sieht kaum ein Test nach. Im Browser meldet derselbe Aufruf `color-contrast` als Verstoß.
+
+Fehlende Namen von Feldern, Knöpfen und Bildern findet axe auch in jsdom. Wir haben 18 kleine Beispiele in jsdom und in Chromium verglichen: Der Kontrast war der einzige Unterschied. Die Doku von axe rät, diese Regel in jsdom abzuschalten. Dann sieht jeder im Code, dass sie fehlt.
+
+## Was axe nicht sieht
+
+axe beantwortet Fragen wie „Hat das Feld einen Namen?“. Ob es der richtige ist, weiß es nicht. Vier Beispiele, bei denen axe nichts meldet:
+
+- Das Gutschein-Feld heißt aus Versehen „Search“.
+- Das Bild hat den Alternativtext `IMG_2041`.
+- „Apply“ ist ein `div`, das nur auf Klicks reagiert.
+- Der Knopf steht durch CSS vor dem Feld, die Tab-Taste geht aber zuerst zum Feld.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 236" role="img" aria-labelledby="tax-layers-title">
+    <title id="tax-layers-title">Drei Ebenen der Prüfung. axe fragt: Ist ein Name da, reicht der Kontrast? Eigene Tests fragen: Ist es der richtige Name, geht es mit der Tastatur? Ein Mensch fragt: Ist es verständlich, passt die Reihenfolge?</title>
+    <g strokeWidth="1.5">
+      <rect x="8" y="8" width="324" height="66" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="8" y="84" width="324" height="66" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="8" y="160" width="324" height="66" rx="8" fill="#fdf0d2" stroke="#8a5a00" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="14">
+      <g fontWeight="700">
+        <text x="20" y="46">axe</text>
+        <text x="20" y="114">Eigene</text>
+        <text x="20" y="132">Tests</text>
+        <text x="20" y="198">Mensch</text>
+      </g>
+      <text x="92" y="36">Ist ein Name da?</text>
+      <text x="92" y="58">Reicht der Kontrast?</text>
+      <text x="92" y="112">Ist es der richtige Name?</text>
+      <text x="92" y="134">Geht es mit der Tastatur?</text>
+      <text x="92" y="188">Ist der Text verständlich?</text>
+      <text x="92" y="210">Ist die Reihenfolge logisch?</text>
+    </g>
+  </svg>
+  <figcaption>Jede Ebene beantwortet Fragen, die die Ebene darüber nicht stellen kann.</figcaption>
+</figure>
+
+Baue in der Demo Fehler in das Formular ein. Welcher der drei Tests merkt es? Bei einem Fehler merkt es keiner.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <WerMerktEsDemo />
+</div>
+
+## Gezielt prüfen: Name und Tastatur
+
+### Der richtige Name
+
+Die beste Prüfung hast du oft schon. `page.getByRole('textbox', { name: 'Coupon code' })` findet das Feld nur, wenn Rolle und Name stimmen. Wer [so sucht](/testing/elemente-bedienen/), prüft beides nebenbei mit.
+
+Findest du ein Element anders, etwa über seine Zeile oder ein Attribut, dann prüf den Namen ausdrücklich:
+
+```ts
+// @fails: Search
+import { expect, test } from '@playwright/test';
+// ---cut---
+test('coupon field has the right name', async ({ page }) => {
+  await page.setContent(`<label>
+    Coupon code
+    <input name="code" aria-label="Search">
+  </label>`);
+
+  await expect(page.locator('[name="code"]'))
+    .toHaveAccessibleName('Coupon code');
+});
+```
+
+```text
+Error: expect(locator).toHaveAccessibleName(expected) failed
+
+Locator:  locator('[name="code"]')
+Expected: "Coupon code"
+Received: "Search"
+```
+
+Das `aria-label` stammt aus einem kopierten Suchfeld. Es geht vor, das sichtbare Label zählt nicht mehr. Die Meldung zeigt sofort, was ein Screenreader sagen würde.
+
+### Der Weg mit der Tastatur
+
+Ein Knopf muss ohne Maus erreichbar sein und auf Enter reagieren. Beides zeigt ein Test, der die Anmeldung nur mit Tasten bedient:
+
+```ts
+import { expect, test } from '@playwright/test';
+// ---cut---
+test('can sign in with the keyboard', async ({ page }) => {
+  await page.goto('/login');
+  await page.getByLabel('Email').focus();
+  await page.keyboard.type('kim@example.com');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('test1234');
+
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Sign in' }))
+    .toBeFocused();
+  await page.keyboard.press('Enter');
+
+  await expect(page.getByRole('heading', { name: 'Your orders' }))
+    .toBeVisible();
+});
+```
+
+Der Test startet im ersten Feld und springt mit Tab weiter. `toBeFocused` beweist, dass der Knopf als Nächstes drankommt. Wäre er ein `div`, bekäme er keinen Fokus, und der Test wäre an dieser Stelle rot. axe hätte nichts gemeldet.
+
+Du brauchst so einen Test nicht für jede Seite. Nimm die wichtigsten Wege: anmelden, bezahlen, Dialog öffnen und schließen. Ein Beispiel für einen Dialog steht in [Barrierefreiheit testen](/accessibility/testen/#mit-der-tastatur-testen).
+
+## Die Struktur mit einem ARIA-Snapshot
+
+Ein Formular hat oft zehn Elemente. Willst du bei allen Rolle und Name prüfen, wird der Test lang. Ein **ARIA-Snapshot** beschreibt alles auf einmal, und zwar so, wie ein Screenreader die Seite kennt:
+
+```ts
+import { expect, test } from '@playwright/test';
+// ---cut---
+test('coupon form keeps its structure', async ({ page }) => {
+  await page.setContent(`<form>
+    <label>Coupon code <input name="code"></label>
+    <button>Apply</button>
+  </form>`);
+
+  await expect(page.locator('form')).toMatchAriaSnapshot(`
+    - textbox "Coupon code"
+    - button "Apply"
+  `);
+});
+```
+
+Jede Zeile ist ein Element: erst die Rolle, dann in Anführungszeichen der Name. Eingerückte Zeilen liegen innerhalb des Elements darüber. CSS-Klassen und `div`-Elemente ohne Rolle kommen nicht vor. Wird aus dem Label wieder ein Absatz, zeigt die Meldung den Unterschied:
+
+```text
+- - textbox "Coupon code"
++ - paragraph: Coupon code
++ - textbox
+  - button "Apply"
+```
+
+Das erste Zeichen gehört zum Vergleich: `-` steht für die Erwartung, `+` für die Seite. Das Feld ist noch da, hat aber keinen Namen mehr.
+
+Drei Regeln solltest du kennen:
+
+- **Lücken sind erlaubt.** Weitere Elemente auf der Seite stören nicht.
+- **Die Reihenfolge zählt.** Steht der Knopf im HTML vor dem Feld, ist der Test rot.
+- **Was fehlt, wird nicht geprüft.** `- button` ohne Namen passt zu jedem Knopf.
+
+Ändere das Formular und sage vorher, ob der Snapshot rot wird.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AriaSnapshotDemo />
+</div>
+
+Die Vorlage musst du nicht tippen. Übergib einen leeren Text, dann erzeugt Playwright sie beim ersten Lauf und legt die Änderung als Patch-Datei ab. Der Test ist dabei noch rot. Lies die Vorlage, bevor du sie übernimmst: Wie jeder [Snapshot](/testing/snapshots/) hält sie fest, was ist, und nicht, was sein soll.
+
+Im Browser Mode von Vitest heißen die Matcher `toMatchAriaSnapshot` (eigene Datei) und `toMatchAriaInlineSnapshot` (im Test). Das Format ist dasselbe.
+
+<Callout type="interview" title="Im Interview: HTML-Snapshot oder ARIA-Snapshot?">
+„Der ARIA-Snapshot enthält nur Rollen, Namen, Zustände und Reihenfolge. Ein neues `div` oder eine Klasse macht ihn nicht rot, ein verlorenes Label schon. Ich nehme ihn für überschaubare Bereiche, nicht für ganze Seiten.“
+</Callout>
+
+## Bekannte Befunde nicht verstecken
+
+In einem alten Projekt meldet axe am ersten Tag oft viele Befunde. Nicht alle kannst du sofort beheben. Der schnelle Ausweg ist, die Regel abzuschalten. Im Fuß dieser Seite fehlt seit Langem ein Label für den Newsletter. Seit heute fehlt es auch beim Gutschein:
+
+```ts
+import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+// ---cut---
+test('page has no axe violations', async ({ page }) => {
+  await page.setContent(`
+    <main><p>Coupon code</p><input name="code"></main>
+    <footer><input name="newsletter"></footer>`);
+
+  const { violations } = await new AxeBuilder({ page })
+    .include('main').include('footer')
+    .disableRules(['label'])
+    .analyze();
+  expect(violations).toEqual([]);
+});
+```
+
+Der Test ist grün, obwohl ein neuer Fehler dazugekommen ist. `disableRules` gilt für die ganze Seite. `exclude('footer')` ist ähnlich grob: Es nimmt einen Bereich von **allen** Regeln aus. Das passt für fremde Inhalte, die du nicht ändern kannst.
+
+Für eigene Fehler ist eine Liste besser, in der jeder bekannte Befund einzeln steht:
+
+```ts
+// @fails: input[name=
+import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+// ---cut---
+const known = [
+  'label: input[name="newsletter"]', // Ticket 214
+];
+
+test('page has no new axe violations', async ({ page }) => {
+  await page.setContent(`
+    <main><p>Coupon code</p><input name="code"></main>
+    <footer><input name="newsletter"></footer>`);
+
+  const { violations } = await new AxeBuilder({ page })
+    .include('main').include('footer').analyze();
+  const found = violations.flatMap((v) =>
+    v.nodes.map((n) => `${v.id}: ${n.target}`),
+  );
+  expect(found).toEqual(known);
+});
+```
+
+```text
+  Array [
++   "label: input[name=\"code\"]",
+    "label: input[name=\"newsletter\"]",
+  ]
+```
+
+Jetzt ist der Test rot und nennt genau das neue Feld. Er wird auch rot, wenn der Newsletter ein Label bekommt. Dann streichst du den Eintrag, und die Liste wird mit der Zeit kürzer. Bei vielen Befunden legst du sie als Snapshot ab, das zeigt [DevTools, Audits und Tests in CI](/accessibility/debugging-audits/#bekannte-fehler-und-lesbare-ergebnisse).
+
+## Typische Fehler
+
+- **Nur die Startseite prüfen.** Die meisten Fehler stecken in Formularen, Dialogen und Meldungen, also in Zuständen nach einem Klick.
+- **`await` vor `analyze()` vergessen.** Dann hast du ein Promise und kein Ergebnis. TypeScript meldet, dass es `violations` dort nicht gibt.
+- **`incomplete` nie ansehen.** Text auf einem Farbverlauf landet dort, auch im echten Browser. Sieh die Liste durch, wenn du eine Seite neu baust.
+- **ARIA ergänzen, bis axe schweigt.** Ein `aria-label="input"` macht den Test grün und hilft niemandem. Nimm ein echtes Label.
+
+## Wie es weitergeht
+
+- [Der erste End-to-End-Test](/testing/playwright-start/): Playwright einrichten und einen Kaufweg testen
+- [Barrierefreiheit testen](/accessibility/testen/): Tastatur, Screenreader und Zoom von Hand prüfen
+- [Der zugängliche Name](/accessibility/aria/#der-zugängliche-name): woher der Name eines Elements kommt

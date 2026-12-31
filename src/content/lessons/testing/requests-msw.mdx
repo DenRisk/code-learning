@@ -1,0 +1,1045 @@
+---
+title: Requests ersetzen mit MSW
+navTitle: Requests mit MSW
+topic: testing
+group: doubles
+summary: 'Warum ein nachgebautes fetch falsche Adressen durchlässt, wie Mock Service Worker den Server im Test spielt und wie du Fehler, leere und langsame Antworten durchspielst.'
+level: Fortgeschritten
+tags: [MSW, fetch, Mock Service Worker, Handler, Vitest]
+cheatsheet:
+  - 'Interview: MSW ersetzt den Server, nicht `fetch`. Adresse, Methode, Status und JSON laufen im Test wirklich mit.'
+  - 'Drei Hooks: `server.listen()` vor allen Tests, `server.resetHandlers()` nach jedem Test, `server.close()` am Ende.'
+  - '`onUnhandledFrame: ''error''` stoppt jeden Request, für den es keinen Handler gibt. Der Standard warnt nur und schickt ihn ins echte Netz.'
+  - 'Sonderfall in einem Test: `server.use(…)`. Der neue Handler gilt zuerst, bis `resetHandlers` ihn entfernt.'
+  - 'Interview: Bei Status 500 kommt eine Antwort, `response.ok` ist `false`. Bei einem Netzwerkfehler kommt keine, `fetch` scheitert mit `TypeError`.'
+  - 'Nenne im Fehlertest die erwartete Meldung. Sonst ist er auch grün, wenn die Adresse falsch ist.'
+  - 'Interview: MSW beweist nicht, dass der echte Server so antwortet. Der Handler ist deine Annahme.'
+notes:
+  - point: 'MSW ersetzt im Test den Server. Dein Code ruft weiter das echte `fetch` auf.'
+    explain: 'MSW steht für **Mock Service Worker**. Ein **Handler** legt fest, was auf eine Methode und eine Adresse geantwortet wird. Passt eines von beiden nicht, antwortet der Handler nicht. So fällt eine falsche Adresse im Test auf.'
+    code:
+      lang: ts
+      code: |
+        import { http, HttpResponse } from 'msw/http';
+        import { setupServer } from 'msw/node';
+        // ---cut---
+        const url = 'https://shop.test/api/cart';
+
+        const server = setupServer(
+          http.get(url, () => {
+            return HttpResponse.json([{ id: 7 }]);
+          }),
+        );
+  - point: 'Ein mit `vi.fn` ersetztes `fetch` antwortet auf jede Adresse und jede Methode.'
+    explain: 'Der Mock schaut seine Argumente nicht an. Steht im Code eine falsche Adresse, bleibt der Test grün. Außerdem hat das nachgebaute Objekt nur die Felder, an die du gedacht hast. Eine echte `Response` hat mehr, zum Beispiel `text()`.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test, vi } from 'vitest';
+        test('answers every address', async () => {
+        // ---cut---
+        const fetchMock = vi.fn().mockResolvedValue({
+          ok: true,
+          json: async () => [{ id: 7 }],
+        });
+
+        // Tippfehler in der Adresse, trotzdem ok
+        const response = await fetchMock('/api/card');
+        expect(response.ok).toBe(true);
+        // ---cut-after---
+        });
+  - point: 'MSW braucht drei Hooks: einschalten, nach jedem Test zurücksetzen, am Ende ausschalten.'
+    explain: '`listen` fängt ab jetzt Requests ab. `resetHandlers` entfernt, was ein einzelner Test mit `server.use` ergänzt hat. `close` stellt den normalen Zustand wieder her. Die Hooks gehören in eine Setup-Datei, die vor jeder Testdatei läuft.'
+    code:
+      lang: ts
+      code: |
+        // @norun
+        import { afterAll, afterEach, beforeAll } from 'vitest';
+        import { setupServer } from 'msw/node';
+        const server = setupServer();
+        // ---cut---
+        beforeAll(() => {
+          server.listen({ onUnhandledFrame: 'error' });
+        });
+        afterEach(() => server.resetHandlers());
+        afterAll(() => server.close());
+  - point: 'Mit `onUnhandledFrame: ''error''` scheitert jeder Request, für den es keinen Handler gibt.'
+    explain: 'Im Standard warnt MSW nur und schickt den Request ins echte Netz. Mit `''error''` scheitert `fetch` stattdessen mit einem `TypeError`. In der Konsole steht, welche Methode und welche Adresse keinen Handler hatte. In MSW 2 hieß die Option `onUnhandledRequest`.'
+    code:
+      lang: text
+      code: |
+        [MSW] Error: intercepted a request
+        without a matching request handler:
+
+          • GET https://shop.test/api/card
+  - point: '`server.use` überschreibt eine Antwort für einen einzelnen Test.'
+    explain: 'Der neue Handler kommt an den Anfang der Liste, und der erste passende antwortet. Er bleibt aktiv, bis `server.resetHandlers()` ihn entfernt. Ohne das Zurücksetzen bekommt auch der nächste Test den Fehler 500.'
+    code:
+      lang: ts
+      code: |
+        import { http, HttpResponse } from 'msw/http';
+        import { setupServer } from 'msw/node';
+        const url = 'https://shop.test/api/cart';
+        const server = setupServer();
+        // ---cut---
+        server.use(
+          http.get(url, () => {
+            return new HttpResponse(null, {
+              status: 500,
+            });
+          }),
+        );
+  - point: 'Status 500 und Netzwerkfehler sind zwei verschiedene Fälle und brauchen zwei Tests.'
+    explain: 'Bei Status 500 kommt eine Antwort an, nur `response.ok` ist `false`. Bei einem Netzwerkfehler kommt keine Antwort, und das Promise von `fetch` scheitert mit einem `TypeError`. `HttpResponse.error()` spielt den zweiten Fall durch.'
+    code:
+      lang: ts
+      code: |
+        import { http, HttpResponse } from 'msw/http';
+        import { setupServer } from 'msw/node';
+        const url = 'https://shop.test/api/cart';
+        const handlers = [
+        // ---cut---
+        // Der Server antwortet mit einem Fehler
+        http.get(url, () => {
+          const status = 500;
+          return new HttpResponse(null, { status });
+        }),
+
+        // Es kommt gar keine Antwort
+        http.get(url, () => HttpResponse.error()),
+        // ---cut-after---
+        ];
+  - point: 'Eine leere Liste ist gültiges JSON, ein leerer Body nicht.'
+    explain: 'Bei `[]` liefert `response.json()` ein leeres Array. Bei Status 204 ist der Body leer, und `json()` scheitert mit `Unexpected end of JSON input`, obwohl `response.ok` `true` ist. Kann der Server 204 schicken, prüfst du den Status vorher.'
+    code:
+      lang: ts
+      code: |
+        async function readItems(response: Response): Promise<unknown[]> {
+        // ---cut---
+        // response ist die Antwort von fetch
+        if (response.status === 204) return [];
+        return response.json();
+        // ---cut-after---
+        }
+  - point: 'Mit `delay` antwortet ein Handler verzögert oder nie.'
+    explain: '`delay(200)` wartet 200 ms, `delay(''infinite'')` für immer. Damit prüfst du, ob dein Code nach einer Frist aufgibt. Gib deiner Funktion die Frist als Parameter, dann reichen im Test wenige Millisekunden.'
+    code:
+      lang: ts
+      code: |
+        import { http, HttpResponse } from 'msw/http';
+        import { setupServer } from 'msw/node';
+        import { delay } from 'msw/utils/delay';
+        const url = 'https://shop.test/api/cart';
+        const handlers = [
+        // ---cut---
+        http.get(url, async () => {
+          await delay('infinite');
+          return HttpResponse.json([]);
+        }),
+        // ---cut-after---
+        ];
+  - point: 'Prüfe Requests nicht im Test, sondern lass den Handler wie der Server reagieren.'
+    explain: 'Die MSW-Doku rät davon ab, im Test zu prüfen, ob und wie ein Request verschickt wurde. Besser antwortet der Handler auf falsche Daten mit 400, so wie der echte Server. Dein Code bekommt dann einen Fehler, und der Test wird rot.'
+    code:
+      lang: ts
+      code: |
+        import { http, HttpResponse } from 'msw/http';
+        import { setupServer } from 'msw/node';
+        const url = 'https://shop.test/api/cart';
+        const handlers = [
+        // ---cut---
+        http.post(url, async ({ request }) => {
+          const item = Object(await request.json());
+          if (!item.quantity) {
+            const status = 400;
+            return new HttpResponse(null, { status });
+          }
+          return HttpResponse.json(item);
+        }),
+        // ---cut-after---
+        ];
+  - point: 'Gib im Fehlertest an, welchen Fehler du erwartest. Sonst ist er aus dem falschen Grund grün.'
+    explain: 'Auch ein Request ohne Handler lässt `fetch` scheitern. Ein `toThrow()` mit leeren Klammern nimmt diesen Fehler an, und eine falsche Adresse bleibt unbemerkt. Mit der Meldung samt Status ist klar, dass wirklich die Antwort 500 ankam.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        test('names the error', async () => {
+        const loadCart = async () => { throw new Error('cart failed: 500'); };
+        // ---cut---
+        // zu locker: nimmt jeden Fehler
+        await expect(loadCart()).rejects.toThrow();
+
+        // besser: nur der erwartete Fehler
+        await expect(loadCart())
+          .rejects.toThrow('cart failed: 500');
+        // ---cut-after---
+        });
+  - point: 'MSW beweist nicht, dass der echte Server so antwortet, wie dein Handler es tut.'
+    explain: 'Den Handler hast du geschrieben. Benennt das Backend ein Feld um, antwortet er weiter mit dem alten Namen, und deine Tests bleiben grün. Diese Lücke schließen Vertragstests oder einige Tests gegen das echte Backend.'
+    code:
+      lang: text
+      code: |
+        Handler im Test:  { "quantity": 2 }
+        Echter Server:    { "amount": 2 }
+
+        Test: grün, App: kaputt
+terms:
+  - term: MSW
+    definition: 'Mock Service Worker. Bibliothek, die Requests abfängt und mit Daten beantwortet, die du festlegst. Läuft in Node und im Browser.'
+  - term: Handler
+    definition: 'Regel für MSW: Methode und Adresse, dazu eine Funktion, die die Antwort liefert.'
+  - term: Netzwerkfehler
+    definition: 'Es kommt keine Antwort an, zum Beispiel ohne Verbindung. `fetch` scheitert dann mit einem `TypeError`.'
+  - term: Body
+    definition: 'Der Inhalt eines Requests oder einer Antwort, oft JSON.'
+related:
+  - testing/mocks-vitest
+  - testing/testbarer-code
+  - testing/async-testen
+  - testing/contract-tests
+  - testing/zeit-zufall
+  - javascript/fetch-http
+  - react/react-testen
+interview:
+  - question: 'Wie testest du eine Funktion, die Daten mit fetch lädt?'
+    level: Junior
+    kind: Zusammenhang
+    short: |
+      Ich ersetze den Server mit Mock Service Worker und lasse `fetch` echt. Ein Handler beantwortet die Adresse mit festen Daten. Dann rufe ich meine Funktion auf und prüfe ihr Ergebnis. Dazu kommen Tests für Fehlerstatus, Netzwerkfehler und eine leere Antwort.
+    detail: |
+      Die Hooks `listen`, `resetHandlers` und `close` stehen in der Setup-Datei. Mit `onUnhandledFrame: 'error'` fällt jeder Request auf, den kein Handler kennt. So spricht kein Test aus Versehen mit einem echten Server.
+    example:
+      lang: ts
+      code: |
+        import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
+        import { http, HttpResponse } from 'msw/http';
+        import { setupServer } from 'msw/node';
+        const cartUrl = 'https://shop.test/api/cart';
+        const mug = {id:7, name:'Mug', price:1299, quantity:2};
+        const server = setupServer(http.get(cartUrl, ()=>HttpResponse.json([mug])));
+        beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
+        afterEach(()=>server.resetHandlers());
+        afterAll(()=>server.close());
+        async function loadCart() {
+          const response = await fetch(cartUrl);
+          if (!response.ok) throw Error('cart failed: '+response.status);
+          return response.json();
+        }
+        // ---cut---
+        test('loads the cart', async () => {
+          expect(await loadCart()).toEqual([mug]);
+        });
+    pitfalls:
+      - 'Nur den Erfolgsfall zu testen. Gerade die Fehler lassen sich von Hand schlecht nachstellen.'
+    followups:
+      - 'Was, wenn die Funktion axios benutzt? Der Test bleibt gleich. MSW fängt den Request ab, egal welche Bibliothek ihn schickt.'
+  - question: 'Was ist schwach daran, fetch mit vi.fn zu ersetzen?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Der Mock prüft nichts am Request. Falsche Adresse oder falsche Methode, der Test bleibt grün. Außerdem baue ich die Antwort von Hand nach und vergesse leicht etwas, zum Beispiel `ok`. Und bei einem Umbau, etwa von `json()` auf `text()`, wird der Test rot, obwohl alles funktioniert.
+    detail: |
+      Man kann mit `toHaveBeenCalledWith` nachbessern. Dann hängt der Test aber an der genauen Schreibweise des Aufrufs. Mit MSW entsteht aus dem Aufruf ein echter Request, und die Antwort ist eine echte `Response` mit Status und JSON.
+    pitfalls:
+      - 'Zu sagen, `vi.fn` sei immer falsch. Bekommt die Funktion ihren Lader als Parameter übergeben, ist ein kleiner Stub oft genau richtig.'
+    followups:
+      - 'Wann reicht ein Stub? Wenn der geprüfte Code gar nichts von HTTP weiß, sondern nur Daten bekommt.'
+  - question: 'Fangfrage: Der Fehlertest ist grün. Was könnte trotzdem faul sein?'
+    level: Professional
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
+        import { http, HttpResponse } from 'msw/http';
+        import { setupServer } from 'msw/node';
+        const cartUrl = 'https://shop.test/api/cart';
+        const mug = {id:7, name:'Mug', price:1299, quantity:2};
+        const server = setupServer(http.get(cartUrl, ()=>HttpResponse.json([mug])));
+        beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
+        afterEach(()=>server.resetHandlers());
+        afterAll(()=>server.close());
+        async function loadCart() {
+          const response = await fetch('https://shop.test/api/card');
+          if (!response.ok) throw Error('cart failed: '+response.status);
+          return response.json();
+        }
+        // ---cut---
+        test('rejects when the server fails', async () => {
+          server.use(
+            http.get(cartUrl, () => {
+              return new HttpResponse(null, { status: 500 });
+            }),
+          );
+          await expect(loadCart()).rejects.toThrow();
+        });
+    short: |
+      `toThrow()` nimmt jeden Fehler an. Ruft `loadCart` eine falsche Adresse auf, gibt es dafür keinen Handler, und `fetch` scheitert ebenfalls. Der Test ist grün, ohne dass je ein Status 500 ankam. Ich gebe die erwartete Meldung mit, also `toThrow('cart failed: 500')`.
+    detail: |
+      Der Hinweis steht oft in der Konsole: MSW meldet dort den Request ohne Handler. Der Test selbst bleibt aber grün. Fehlertests brauchen deshalb eine genaue Erwartung, und ein Erfolgstest für dieselbe Funktion gehört dazu.
+    pitfalls:
+      - 'Sich darauf zu verlassen, dass `onUnhandledFrame: ''error''` jeden Test rot macht. Es lässt nur `fetch` scheitern. Fängt der Code oder der Test den Fehler, bleibt es grün.'
+  - question: 'Ein Test ist allein grün, nach einem anderen aber rot: „cart failed: 500“. Wo suchst du?'
+    level: Professional
+    kind: Debugging
+    short: |
+      Beim Zurücksetzen. Vermutlich überschreibt ein früherer Test die Antwort mit `server.use`, und `server.resetHandlers()` fehlt im `afterEach`. Der Handler mit Status 500 bleibt vorne in der Liste und antwortet auch im nächsten Test.
+    detail: |
+      Zuerst lasse ich den Test allein laufen, dann zusammen mit dem vorigen. Ist nur die zweite Kombination rot, teilen sich die Tests einen Zustand. Das Zurücksetzen gehört in die Setup-Datei, damit es niemand pro Datei vergisst.
+    followups:
+      - 'Und bei gleichzeitig laufenden Tests? Bei `test.concurrent` hilft `resetHandlers` nicht. Dafür gibt es `server.boundary()`.'
+  - question: 'Alle Tests mit MSW sind grün, und trotzdem ist der Warenkorb in Produktion kaputt. Wie kann das sein?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Die Handler sind unsere Annahmen über das Backend. Hat das Backend ein Feld umbenannt, antworten unsere Handler weiter mit dem alten Namen. MSW prüft unseren Code gegen unsere Annahme, nicht gegen den echten Server.
+    detail: |
+      Gegen veraltete Handler helfen Typen oder Handler, die aus der API-Beschreibung entstehen, dazu Vertragstests zwischen Frontend und Backend. Für die wichtigsten Wege kommen wenige End-to-End-Tests mit echtem Backend hinzu.
+
+      Auch CORS, Anmeldung und echte Ladezeiten deckt ein Test in Node mit MSW nicht ab.
+    pitfalls:
+      - 'Deshalb MSW wegzulassen. Fehlerfälle sind gegen ein echtes Backend schwer herzustellen.'
+    followups:
+      - 'Wer pflegt die Handler? Am besten liegen sie an einer Stelle im Projekt, statt in jedem Test neu.'
+exercises:
+  - title: 'Welcher Request bekommt eine Antwort?'
+    difficulty: Einfach
+    task: |
+      Es gibt genau einen Handler, und `onUnhandledFrame` steht auf `'error'`. Welche der vier Requests werden beantwortet?
+    start:
+      lang: ts
+      code: |
+        import { http, HttpResponse } from 'msw/http';
+        import { setupServer } from 'msw/node';
+        // ---cut---
+        const cartUrl = 'https://shop.test/api/cart';
+
+        setupServer(
+          http.get(cartUrl, () => HttpResponse.json([])),
+        );
+
+        // A
+        fetch(cartUrl);
+        // B
+        fetch(`${cartUrl}?page=2`);
+        // C
+        fetch(cartUrl, { method: 'DELETE' });
+        // D
+        fetch(`${cartUrl}/7`);
+    goal: |
+      Für jeden Buchstaben „beantwortet“ oder „scheitert“, mit Grund.
+    hint: |
+      Ein Handler vergleicht Methode und Pfad. Gehört `?page=2` zum Pfad?
+    solution:
+      lang: ts
+      code: |
+        import { http, HttpResponse } from 'msw/http';
+        import { setupServer } from 'msw/node';
+        import { afterAll, beforeAll, expect, test } from 'vitest';
+        const cartUrl = 'https://shop.test/api/cart';
+        const server = setupServer(http.get(cartUrl, () => HttpResponse.json([])));
+        beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+        afterAll(() => server.close());
+        // ---cut---
+        test('answers GET on the cart only', async () => {
+          const a = await fetch(cartUrl);
+          const b = await fetch(`${cartUrl}?page=2`);
+          expect([a.status, b.status]).toEqual([200, 200]);
+
+          const c = fetch(cartUrl, { method: 'DELETE' });
+          await expect(c).rejects.toThrow(TypeError);
+
+          const d = fetch(`${cartUrl}/7`);
+          await expect(d).rejects.toThrow(TypeError);
+        });
+    explanation: |
+      **A und B** werden beantwortet. Alles ab dem Fragezeichen sind Suchparameter, und die zählen beim Vergleich nicht mit. Kommt es auf `page` an, liest du es im Handler aus `request.url`.
+
+      **C** scheitert, denn der Handler gilt nur für GET. **D** scheitert, denn `/api/cart/7` ist ein anderer Pfad. Dafür bräuchtest du einen Handler mit Platzhalter: `` `${cartUrl}/:id` ``.
+  - title: 'Vom fetch-Mock zu MSW'
+    difficulty: Mittel
+    task: |
+      `removeItem` soll einen Artikel mit DELETE löschen. Der Test ist grün, der Artikel bleibt aber im Warenkorb. Finde den Fehler und schreib den Test mit MSW, sodass er ihn meldet.
+    start:
+      lang: ts
+      code: |
+        import { expect, test, vi } from 'vitest';
+        // ---cut---
+        const cartUrl = 'https://shop.test/api/cart';
+
+        async function removeItem(id: number) {
+          const response = await fetch(`${cartUrl}/${id}`);
+          return response.ok;
+        }
+
+        test('removes an item', async () => {
+          vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true,
+          }));
+          expect(await removeItem(7)).toBe(true);
+        });
+    goal: |
+      Der neue Test ist rot, solange der Fehler im Code steckt, und danach grün.
+    hint: |
+      Welche Methode benutzt `fetch`, wenn du keine angibst? Für Handler gibt es neben `http.get` auch `http.delete`.
+    solution:
+      lang: ts
+      code: |
+        import { http, HttpResponse } from 'msw/http';
+        import { setupServer } from 'msw/node';
+        import { afterAll, beforeAll, expect, test } from 'vitest';
+        const cartUrl = 'https://shop.test/api/cart';
+        const server = setupServer();
+        beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+        afterAll(() => server.close());
+        // ---cut---
+        async function removeItem(id: number) {
+          const response = await fetch(`${cartUrl}/${id}`, {
+            method: 'DELETE',
+          });
+          return response.ok;
+        }
+
+        test('removes an item', async () => {
+          server.use(
+            http.delete(`${cartUrl}/:id`, () => {
+              return new HttpResponse(null, { status: 204 });
+            }),
+          );
+          expect(await removeItem(7)).toBe(true);
+        });
+    explanation: |
+      Ohne Angabe schickt `fetch` ein **GET**. Der Mock aus `vi.fn` schaut nicht hin und antwortet immer mit `ok: true`.
+
+      Der Handler gilt nur für DELETE. Mit dem alten Code gibt es für den Request keinen Handler, `fetch` scheitert, und der Test ist rot. `:id` ist ein Platzhalter für einen Teil des Pfads.
+
+      `vi.stubGlobal` brauchst du nicht mehr. Damit fällt auch das Aufräumen weg, das im alten Test fehlte.
+  - title: 'Beim zweiten Versuch klappt es'
+    difficulty: Anspruchsvoll
+    task: |
+      `loadCartTwice` versucht es nach einem Fehler noch einmal. Wie prüfst du, dass ein kurzer Ausfall des Servers den Nutzer nicht stört?
+    start:
+      lang: ts
+      code: |
+        type CartItem = { id: number; name: string; price: number; quantity: number };
+        declare function loadCart(): Promise<CartItem[]>;
+        // ---cut---
+        async function loadCartTwice() {
+          try {
+            return await loadCart();
+          } catch {
+            return loadCart(); // zweiter Versuch
+          }
+        }
+    goal: |
+      Zwei Tests: Der Server fällt einmal aus, und der Server fällt dauerhaft aus.
+    hint: |
+      `http.get` nimmt als drittes Argument `{ once: true }`. Der Handler antwortet dann nur einmal.
+    solution:
+      lang: ts
+      code: |
+        import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
+        import { http, HttpResponse } from 'msw/http';
+        import { setupServer } from 'msw/node';
+        const cartUrl = 'https://shop.test/api/cart';
+        const mug = {id:7, name:'Mug', price:1299, quantity:2};
+        const server = setupServer(http.get(cartUrl, ()=>HttpResponse.json([mug])));
+        beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
+        afterEach(()=>server.resetHandlers());
+        afterAll(()=>server.close());
+        async function loadCart() {
+          const response = await fetch(cartUrl);
+          if (!response.ok) throw Error('cart failed: '+response.status);
+          return response.json();
+        }
+        async function loadCartTwice() {
+          try { return await loadCart(); } catch { return loadCart(); }
+        }
+        // ---cut---
+        const fail = () => new HttpResponse(null, { status: 500 });
+
+        test('recovers from a short outage', async () => {
+          server.use(http.get(cartUrl, fail, { once: true }));
+
+          expect(await loadCartTwice()).toEqual([mug]);
+        });
+
+        test('gives up after the second failure', async () => {
+          server.use(http.get(cartUrl, fail));
+
+          await expect(loadCartTwice())
+            .rejects.toThrow('cart failed: 500');
+        });
+    explanation: |
+      Im ersten Test ist der Handler mit `once` nach einer Antwort verbraucht. Der zweite Request landet beim normalen Handler aus `setupServer` und bekommt den Warenkorb.
+
+      Im zweiten Test antwortet der Server immer mit 500, also scheitert auch der zweite Versuch.
+
+      Wir prüfen nur das Ergebnis und zählen keine Requests. Wie oft der Code es versucht, darf sich ändern, solange der Nutzer seinen Warenkorb bekommt.
+quiz:
+  - question: 'In loadCart steht aus Versehen die Adresse /api/card. Der Test ersetzt fetch durch vi.fn().mockResolvedValue(…) und prüft die geladenen Artikel. Was passiert?'
+    kind: Vorhersage
+    options:
+      - 'Der Test ist rot, weil fetch 404 liefert'
+      - 'Der Test ist grün, weil der Mock auf jede Adresse antwortet'
+      - 'Der Test ist rot, weil vi.fn unbekannte Adressen ablehnt'
+      - 'Der Test bleibt hängen, bis der Timeout kommt'
+    answer: 1
+    explanation: 'Der Mock schaut seine Argumente nicht an. Ein 404 käme nur vom echten Server, und der ist gar nicht beteiligt. Mit MSW gäbe es für diese Adresse keinen Handler, und der Test wäre rot.'
+  - question: 'Der Handler antwortet mit new HttpResponse(null, { status: 500 }). Was macht fetch in deinem Code?'
+    options:
+      - 'Das Promise scheitert mit einem TypeError'
+      - 'Das Promise scheitert mit der Meldung 500'
+      - 'Das Promise wird erfüllt, und response.ok ist false'
+      - 'Das Promise wird erfüllt, und response ist null'
+    answer: 2
+    explanation: 'Eine Antwort ist angekommen, also wird das Promise erfüllt. Ob ein Status ein Fehler ist, muss dein Code selbst prüfen. Ein TypeError kommt nur, wenn gar keine Antwort da ist, zum Beispiel mit `HttpResponse.error()`.'
+  - question: 'Es gibt ein afterEach mit server.resetHandlers(). Was bleibt danach übrig?'
+    options:
+      - 'Die Handler, die du setupServer übergeben hast'
+      - 'Die Handler aus dem letzten server.use'
+      - 'Alle Handler, nur ihre Aufrufe sind vergessen'
+      - 'Gar keine Handler'
+    answer: 0
+    explanation: 'Entfernt wird nur, was mit `server.use` dazukam. Die Handler aus `setupServer` sind der Grundzustand für jeden Test.'
+  - question: 'Der Handler antwortet mit Status 204 und ohne Body. Dein Code prüft response.ok und gibt dann response.json() zurück. Was kommt heraus?'
+    kind: Vorhersage
+    options:
+      - 'Eine leere Liste'
+      - 'null'
+      - 'Ein TypeError von fetch'
+      - 'Ein SyntaxError beim Lesen des JSON'
+    answer: 3
+    explanation: '204 zählt als Erfolg, `response.ok` ist also `true`. Danach soll `json()` einen leeren Text lesen, und das ist kein gültiges JSON. Eine leere Liste bekämst du nur, wenn der Body `[]` enthält.'
+  - question: 'Welche Fehler im Code kann ein Test mit MSW finden, ein Test mit fetch aus vi.fn() und fester Antwort aber nicht?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Der Code schickt GET statt POST'
+      - 'Der Code rechnet die Summe falsch aus'
+      - 'Der Code ruft eine falsche Adresse auf'
+      - 'Das Backend hat ein Feld umbenannt'
+    answer: [0, 2]
+    explanation: 'Methode und Adresse vergleicht nur MSW mit dem Handler. Eine falsche Summe finden beide Tests. Das umbenannte Feld findet keiner von beiden, denn die Antwort im Test hast du selbst geschrieben.'
+  - question: 'Im Standard, also ohne onUnhandledFrame, lässt MSW einen Request ohne Handler trotzdem ins echte Netz.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 0
+    explanation: 'Der Standard ist `warn`: MSW schreibt eine Warnung und führt den Request aus. Erst mit `error` wird er gestoppt. Deshalb gehört die Option in jede Setup-Datei.'
+sources:
+  - { title: 'Mock Service Worker: Quick start', url: 'https://mswjs.io/docs/quick-start' }
+  - { title: 'Mock Service Worker: setupServer', url: 'https://mswjs.io/docs/api/setup-server' }
+  - { title: 'Mock Service Worker: listen und onUnhandledFrame', url: 'https://mswjs.io/docs/api/setup-server/listen' }
+  - { title: 'Mock Service Worker: Network behavior overrides', url: 'https://mswjs.io/docs/best-practices/network-behavior-overrides' }
+  - { title: 'Mock Service Worker: Avoid request assertions', url: 'https://mswjs.io/docs/best-practices/avoid-request-assertions' }
+  - { title: 'Mock Service Worker: Network errors', url: 'https://mswjs.io/docs/http/mocking-responses/network-errors' }
+  - { title: 'Mock Service Worker: delay', url: 'https://mswjs.io/docs/api/delay' }
+  - { title: 'Mock Service Worker: Release 3.0.0', url: 'https://github.com/mswjs/msw/releases/tag/v3.0.0' }
+  - { title: 'MDN: Window.fetch()', url: 'https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch' }
+---
+
+import Callout from '@/components/site/Callout';
+import { AntwortDemo, FetchErsatzDemo, ZuruecksetzenMswDemo } from '@/components/react/demos/testing/RequestsMswDemos';
+
+## Kurz gesagt
+
+Dein Code holt Daten von einem Server. Im Test willst du diesen Server nicht brauchen, aber möglichst viel vom Weg dorthin mitprüfen. **Mock Service Worker**, kurz MSW, fängt den Request ab und antwortet selbst:
+
+```ts
+import { http, HttpResponse } from 'msw/http';
+const mug = { id: 7, name: 'Mug', price: 1299, quantity: 2 };
+// ---cut---
+http.get('https://shop.test/api/cart', () => {
+  return HttpResponse.json([mug]);
+});
+```
+
+Fragt dein Code diese Adresse ab, bekommt er eine Liste mit einer Tasse. `fetch` bleibt dabei echt.
+
+Nach dieser Lektion kannst du:
+
+- erklären, warum ein nachgebautes `fetch` wenig beweist
+- MSW in Vitest einrichten und Antworten für GET und POST festlegen
+- Fehler, leere und langsame Antworten durchspielen
+- sagen, was so ein Test nicht beweist
+
+## Warum nicht fetch selbst ersetzen?
+
+`loadCart` lädt den Warenkorb unseres Shops:
+
+```ts
+type CartItem = { id: number; name: string; price: number; quantity: number };
+// ---cut---
+const cartUrl = 'https://shop.test/api/cart';
+
+async function loadCart(): Promise<CartItem[]> {
+  const response = await fetch(cartUrl);
+  if (!response.ok) {
+    throw new Error(`cart failed: ${response.status}`);
+  }
+  return response.json();
+}
+```
+
+`response.ok` ist `true` bei einem Status von 200 bis 299. Bei allem anderen wirft `loadCart` einen Fehler mit dem Status.
+
+Der naheliegende Weg ist ein [Mock mit Vitest](/testing/mocks-vitest/). `vi.fn` erzeugt eine Ersatzfunktion mit fester Antwort, und `vi.stubGlobal` setzt sie an die Stelle von `fetch`:
+
+```ts
+import { afterEach, expect, test, vi } from 'vitest';
+const mug = { id: 7, name: 'Mug', price: 1299, quantity: 2 };
+async function loadCart() {
+  const response = await fetch('https://shop.test/api/card');
+  if (!response.ok) throw new Error(`cart failed: ${response.status}`);
+  return response.json();
+}
+afterEach(() => vi.unstubAllGlobals());
+// ---cut---
+test('loads the cart', async () => {
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => [mug],
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  expect(await loadCart()).toEqual([mug]);
+});
+```
+
+Der Test ist grün. Er bleibt es auch, wenn in `loadCart` die Adresse `/api/card` steht. Der Mock schaut sich die Adresse nicht an und antwortet auf alles gleich. Dasselbe gilt für eine falsche Methode.
+
+Dazu kommt: Die Antwort ist von Hand nachgebaut. Vergisst du `ok`, meldet `loadCart` einen Fehler, den es in echt nicht gibt. Und `{ ok: true, status: 500 }` würde der Mock ebenso annehmen, obwohl keine echte Antwort so aussieht.
+
+Besser ersetzt du nicht `fetch`, sondern das, was dahinter liegt:
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 236" role="img" aria-labelledby="tmsw-cut-title">
+    <title id="tmsw-cut-title">Zwei Wege. Oben mit vi.fn: Nur loadCart ist echt, direkt dahinter kommt der Ersatz für fetch. Unten mit MSW: loadCart und fetch sind echt. Es entsteht ein Request GET /api/cart, den der Handler mit Status 200 und JSON beantwortet.</title>
+    <defs>
+      <marker id="tmsw-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="6" y="26" width="84" height="46" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="120" y="26" width="72" height="46" rx="8" fill="#fde2d4" stroke="#a8380b" strokeDasharray="5 3" />
+      <rect x="6" y="122" width="84" height="66" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="120" y="122" width="72" height="66" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="262" y="122" width="72" height="66" rx="8" fill="#fde2d4" stroke="#a8380b" strokeDasharray="5 3" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tmsw-arrow)">
+      <line x1="90" y1="49" x2="117" y2="49" />
+      <line x1="90" y1="155" x2="117" y2="155" />
+      <line x1="192" y1="144" x2="259" y2="144" />
+      <line x1="262" y1="168" x2="195" y2="168" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="13">
+      <text x="6" y="16" fontWeight="700" fontSize="14">Mit vi.fn</text>
+      <text x="6" y="112" fontWeight="700" fontSize="14">Mit MSW</text>
+      <g textAnchor="middle">
+        <text x="48" y="54">loadCart</text>
+        <text x="156" y="54">vi.fn</text>
+        <text x="48" y="160">loadCart</text>
+        <text x="156" y="160">fetch</text>
+        <text x="298" y="160">Handler</text>
+        <text x="226" y="136" fontSize="12">GET …/cart</text>
+        <text x="226" y="184" fontSize="12">200, JSON</text>
+      </g>
+      <rect x="6" y="212" width="16" height="16" rx="4" fill="#d9efe8" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="28" y="225">echt</text>
+      <rect x="76" y="212" width="16" height="16" rx="4" fill="#fde2d4" stroke="#a8380b" strokeWidth="1.5" strokeDasharray="4 2" />
+      <text x="98" y="225">ersetzt</text>
+    </g>
+  </svg>
+  <figcaption>Mit MSW entsteht ein echter Request. Der Handler antwortet nur, wenn Methode und Adresse stimmen.</figcaption>
+</figure>
+
+Baue in der Demo Fehler in `loadCart` ein und vergleiche beide Tests. Die letzte Änderung ist kein Fehler, sondern ein Umbau.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <FetchErsatzDemo />
+</div>
+
+<Callout type="interview" title="Im Interview: Warum nicht fetch mocken?">
+„Ein Mock für `fetch` nimmt jede Adresse und jede Methode an, und die Antwort baue ich von Hand nach. Ich ersetze lieber den Server. Dann läuft `fetch` wirklich, und ein falscher Request fällt auf.“
+</Callout>
+
+## MSW einrichten
+
+### Handler anlegen
+
+Ein **Handler** ist eine Regel: Kommt diese Methode mit dieser Adresse, dann antworte so. `setupServer` sammelt die Handler, die für alle Tests gelten:
+
+```ts
+const cartUrl = 'https://shop.test/api/cart';
+const mug = { id: 7, name: 'Mug', price: 1299, quantity: 2 };
+// ---cut---
+import { http, HttpResponse } from 'msw/http';
+import { setupServer } from 'msw/node';
+
+const server = setupServer(
+  http.get(cartUrl, () => HttpResponse.json([mug])),
+);
+```
+
+`HttpResponse.json` macht aus der Liste JSON und setzt den Status 200. Trotz des Namens startet `setupServer` keinen Server. MSW klinkt sich im selben Prozess dort ein, wo Node Requests verschickt.
+
+In älteren Artikeln kommt `http` aus `msw`. Die Doku zu MSW 3 importiert es aus `msw/http`.
+
+### Ein- und ausschalten
+
+Noch fängt MSW nichts ab. Das erledigen drei [Hooks](/testing/setup-testdaten/):
+
+```ts
+// @norun
+import { setupServer } from 'msw/node';
+const server = setupServer();
+// ---cut---
+import { afterAll, afterEach, beforeAll } from 'vitest';
+
+beforeAll(() => {
+  server.listen({ onUnhandledFrame: 'error' });
+});
+afterEach(() => server.resetHandlers());
+afterAll(() => server.close());
+```
+
+`listen` schaltet das Abfangen ein, `close` wieder aus. `resetHandlers` räumt nach jedem Test auf. Was `onUnhandledFrame` macht, sehen wir weiter unten.
+
+In einem Projekt stehen die Hooks in einer Datei wie `vitest.setup.ts`. Trag sie in der Vitest-Config unter `test.setupFiles` ein, dann gelten sie für alle Testdateien.
+
+### Der erste Test
+
+Im Test selbst ist von MSW nichts mehr zu sehen:
+
+```ts
+import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
+import { http, HttpResponse } from 'msw/http';
+import { setupServer } from 'msw/node';
+const cartUrl = 'https://shop.test/api/cart';
+const mug = {id:7, name:'Mug', price:1299, quantity:2};
+const server = setupServer(http.get(cartUrl, ()=>HttpResponse.json([mug])));
+beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
+afterEach(()=>server.resetHandlers());
+afterAll(()=>server.close());
+async function loadCart() {
+  const response = await fetch(cartUrl);
+  if (!response.ok) throw Error('cart failed: '+response.status);
+  return response.json();
+}
+// ---cut---
+test('loads the cart', async () => {
+  expect(await loadCart()).toEqual([mug]);
+});
+```
+
+`loadCart` ruft das echte `fetch` auf. MSW fängt den Request ab, findet den Handler und schickt die Antwort zurück. Steht in `loadCart` jetzt `/api/card`, ist der Test rot, weil kein Handler passt.
+
+## Daten senden mit POST
+
+`addToCart` schickt einen Artikel an dieselbe Adresse, aber mit POST und einem Inhalt, dem **Body**:
+
+```ts
+const cartUrl = 'https://shop.test/api/cart';
+// ---cut---
+async function addToCart(id: number, quantity: number) {
+  const response = await fetch(cartUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, quantity }),
+  });
+  if (!response.ok) {
+    throw new Error(`add failed: ${response.status}`);
+  }
+  return response.json();
+}
+```
+
+Der Handler bekommt den Request und liest daraus den Body. Fehlt die Menge, lehnt er ab, so wie es der echte Server tun würde:
+
+```ts
+import { afterAll, beforeAll, expect, test } from 'vitest';
+import { http, HttpResponse } from 'msw/http';
+import { setupServer } from 'msw/node';
+const cartUrl = 'https://shop.test/api/cart';
+const server = setupServer();
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+afterAll(() => server.close());
+async function addToCart(id: number, quantity: number) {
+  const response = await fetch(cartUrl, { method: 'POST', body: JSON.stringify({ id, quantity }) });
+  if (!response.ok) throw new Error(`add failed: ${response.status}`);
+  return response.json();
+}
+// ---cut---
+type NewItem = { id: number; quantity?: number };
+
+test('adds an item to the cart', async () => {
+  server.use(
+    http.post<never, NewItem>(cartUrl, async ({ request }) => {
+      const item = await request.json();
+      if (!item.quantity) {
+        return new HttpResponse(null, { status: 400 });
+      }
+      return HttpResponse.json(item, { status: 201 });
+    }),
+  );
+
+  expect(await addToCart(7, 2)).toEqual({ id: 7, quantity: 2 });
+});
+```
+
+`server.use` ergänzt einen Handler für diesen einen Test. Die Angabe in spitzen Klammern sagt TypeScript, wie der Body aussieht. Das `never` davor steht für Platzhalter in der Adresse, hier gibt es keine.
+
+Warum prüft der Handler die Menge und nicht der Test? Der typische Fehler ist, den Request im Test festzuhalten und mit `expect` Feld für Feld zu vergleichen. Die MSW-Doku rät davon ab: So prüfst du, wie dein Code fragt, und nicht, was er mit der Antwort macht. Schickt `addToCart` das Feld unter dem Namen `amount`, kommt aus dem Handler ein 400, und der Test ist auch so rot: `add failed: 400`.
+
+## Fehler und Sonderfälle durchspielen
+
+Hier zahlt sich MSW am meisten aus. Einen echten Server bringst du schwer dazu, genau jetzt auszufallen. Im Test reicht ein anderer Handler.
+
+### Der Server meldet einen Fehler
+
+```ts
+import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
+import { http, HttpResponse } from 'msw/http';
+import { setupServer } from 'msw/node';
+const cartUrl = 'https://shop.test/api/cart';
+const mug = {id:7, name:'Mug', price:1299, quantity:2};
+const server = setupServer(http.get(cartUrl, ()=>HttpResponse.json([mug])));
+beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
+afterEach(()=>server.resetHandlers());
+afterAll(()=>server.close());
+async function loadCart() {
+  const response = await fetch(cartUrl);
+  if (!response.ok) throw Error('cart failed: '+response.status);
+  return response.json();
+}
+// ---cut---
+test('rejects when the server fails', async () => {
+  server.use(
+    http.get(cartUrl, () => {
+      return new HttpResponse(null, { status: 500 });
+    }),
+  );
+
+  await expect(loadCart())
+    .rejects.toThrow('cart failed: 500');
+});
+```
+
+`null` heißt: kein Body. Für GET auf diese Adresse gibt es jetzt zwei Handler. Der aus `server.use` steht vorne, und der erste passende antwortet.
+
+### Es kommt gar keine Antwort
+
+Kein Netz ist etwas anderes als Status 500. Es gibt dann keine Antwort und keinen Status, und `fetch` selbst scheitert mit einem `TypeError`. Das spielst du mit `HttpResponse.error()` durch:
+
+```ts
+import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
+import { http, HttpResponse } from 'msw/http';
+import { setupServer } from 'msw/node';
+const cartUrl = 'https://shop.test/api/cart';
+const mug = {id:7, name:'Mug', price:1299, quantity:2};
+const server = setupServer(http.get(cartUrl, ()=>HttpResponse.json([mug])));
+beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
+afterEach(()=>server.resetHandlers());
+afterAll(()=>server.close());
+async function loadCart() {
+  const response = await fetch(cartUrl);
+  if (!response.ok) throw Error('cart failed: '+response.status);
+  return response.json();
+}
+// ---cut---
+test('rejects without a connection', async () => {
+  server.use(
+    http.get(cartUrl, () => HttpResponse.error()),
+  );
+
+  await expect(loadCart()).rejects.toThrow(TypeError);
+});
+```
+
+Prüfe hier die Klasse, nicht den Text. In Node heißt die Meldung `fetch failed`, laut MSW-Doku im Browser `Failed to fetch`.
+
+### Die Antwort ist leer
+
+„Leer“ kann zweierlei heißen. Ein leerer Warenkorb ist `HttpResponse.json([])`, und `loadCart` liefert `[]`. Manche Server schicken aber Status 204, „kein Inhalt“. Dann ist der Body leer:
+
+```ts
+// @fails: Unexpected end of JSON input
+import { afterAll, afterEach, beforeAll, expect, test } from 'vitest';
+import { http, HttpResponse } from 'msw/http';
+import { setupServer } from 'msw/node';
+const cartUrl = 'https://shop.test/api/cart';
+const mug = {id:7, name:'Mug', price:1299, quantity:2};
+const server = setupServer(http.get(cartUrl, ()=>HttpResponse.json([mug])));
+beforeAll(()=>server.listen({onUnhandledFrame:'error'}));
+afterEach(()=>server.resetHandlers());
+afterAll(()=>server.close());
+async function loadCart() {
+  const response = await fetch(cartUrl);
+  if (!response.ok) throw Error('cart failed: '+response.status);
+  return response.json();
+}
+// ---cut---
+test('treats 204 as an empty cart', async () => {
+  server.use(
+    http.get(cartUrl, () => {
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+
+  expect(await loadCart()).toEqual([]);
+});
+```
+
+```text
+SyntaxError: Unexpected end of JSON input
+```
+
+204 zählt als Erfolg, also ist `response.ok` `true`. Danach soll `response.json()` einen leeren Text lesen, und das ist kein gültiges JSON. Der Test hat einen echten Fehler gefunden. Vor `response.json()` fehlt `if (response.status === 204) return [];`.
+
+### Der Server ist langsam
+
+Ohne weitere Angabe antwortet MSW fast sofort. Was passiert aber, wenn der Server hängt? `loadCart` bekommt dafür eine Frist. `AbortSignal.timeout` bricht den Request ab, wenn sie vorbei ist:
+
+```ts
+type CartItem = { id: number; name: string; price: number; quantity: number };
+const cartUrl = 'https://shop.test/api/cart';
+// ---cut---
+async function loadCart(limit = 5000): Promise<CartItem[]> {
+  const response = await fetch(cartUrl, {
+    signal: AbortSignal.timeout(limit),
+  });
+  // … weiter wie bisher
+  // ---cut-after---
+  return response.json();
+}
+```
+
+Der Handler wartet mit `delay`, bevor er antwortet. `'infinite'` heißt: für immer.
+
+```ts
+import { afterAll, beforeAll, expect, test } from 'vitest';
+import { http, HttpResponse } from 'msw/http';
+import { setupServer } from 'msw/node';
+const cartUrl = 'https://shop.test/api/cart';
+const server = setupServer();
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+afterAll(() => server.close());
+async function loadCart(limit = 5000) {
+  const response = await fetch(cartUrl, { signal: AbortSignal.timeout(limit) });
+  return response.json();
+}
+// ---cut---
+import { delay } from 'msw/utils/delay';
+
+test('gives up when the server is too slow', async () => {
+  server.use(
+    http.get(cartUrl, async () => {
+      await delay('infinite');
+      return HttpResponse.json([]);
+    }),
+  );
+
+  await expect(loadCart(50)).rejects.toThrow('timeout');
+});
+```
+
+Weil die Frist ein Parameter ist, dauert der Test nur etwa 50 ms statt 5 Sekunden. Mit einer Zahl, etwa `delay(200)`, kommt die Antwort verspätet.
+
+Für eine Anzeige wie „Lädt …“ brauchst du kein `delay`. Auch eine schnelle Antwort kommt erst nach dem laufenden Code an. Du prüfst also sofort nach dem Start den Ladezustand und wartest dann auf das Ergebnis, wie in [Asynchronen Code testen](/testing/async-testen/) gezeigt.
+
+Schalte die Antwort um. Überlege vorher, ob `fetch` scheitert oder erst `loadCart`.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AntwortDemo />
+</div>
+
+Wie `fetch` mit Status und Fehlern umgeht, steht ausführlich in [Fetch und HTTP-Kommunikation](/javascript/fetch-http/).
+
+## Zurücksetzen zwischen Tests
+
+Ein Handler aus `server.use` bleibt aktiv, bis du ihn entfernst. Das Ende eines Tests ändert daran nichts. Deshalb steht `server.resetHandlers()` im `afterEach`: Es entfernt alles aus `server.use` und lässt die Handler aus `setupServer` stehen.
+
+Fehlt die Zeile, bekommt auch der nächste Test den Fehler 500. Ob das auffällt, hängt von der Reihenfolge ab:
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ZuruecksetzenMswDemo />
+</div>
+
+## Unbekannte Requests melden
+
+Was macht MSW mit einem Request, für den es keinen Handler gibt? Im Standard schreibt es eine Warnung und schickt ihn ins echte Netz. Deine Tests hängen dann doch an einem Server, und das merkst du erst, wenn er ausfällt.
+
+Mit `onUnhandledFrame: 'error'` stoppt MSW den Request. „Frame“ ist hier der Oberbegriff für Requests und WebSocket-Verbindungen. Hier fragt `loadCart` nach `/api/card`:
+
+```ts
+// @fails: fetch failed
+import { afterAll, beforeAll, expect, test } from 'vitest';
+import { http, HttpResponse } from 'msw/http';
+import { setupServer } from 'msw/node';
+const mug = { id: 7, name: 'Mug', price: 1299, quantity: 2 };
+const server = setupServer(http.get('https://shop.test/api/cart', () => HttpResponse.json([mug])));
+beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
+afterAll(() => server.close());
+const loadCart = async () => (await fetch('https://shop.test/api/card')).json();
+// ---cut---
+test('loads the cart', async () => {
+  expect(await loadCart()).toEqual([mug]);
+});
+```
+
+Der Test ist rot. Der Fehler `TypeError: fetch failed` sagt wenig, aber darüber steht, welcher Request schuld war (gekürzt):
+
+```text
+[MSW] Error: intercepted a request without a matching request handler:
+
+  • GET https://shop.test/api/card
+```
+
+Eine Falle bleibt: MSW macht nicht den Test rot, es lässt `fetch` scheitern. Erwartet dein Test ohnehin einen Fehler, passt das zufällig. Ein Fehlertest mit `rejects.toThrow()` ist auch dann grün, wenn die Adresse falsch ist und der Status 500 nie ankam. Mit `rejects.toThrow('cart failed: 500')` ist er rot. Nenne also immer, welchen Fehler du erwartest. Beim Test ohne Verbindung reicht das nicht, denn auch die falsche Adresse ergibt einen `TypeError`. Dort fällt sie nur im Erfolgstest auf.
+
+## Was MSW nicht beweist
+
+Den Handler hast du selbst geschrieben. Er enthält, was du über den Server **annimmst**. Benennt das Backend `quantity` in `amount` um, antwortet dein Handler weiter wie früher. Alle Tests sind grün, und die App ist kaputt.
+
+Ein kleiner Schutz ist, die Antwort an den Typ zu binden, den auch dein Code benutzt:
+
+```ts
+import { http, HttpResponse } from 'msw/http';
+type CartItem = { id: number; name: string; price: number; quantity: number };
+const cartUrl = 'https://shop.test/api/cart';
+const mug: CartItem = { id: 7, name: 'Mug', price: 1299, quantity: 2 };
+// ---cut---
+http.get(cartUrl, () => {
+  return HttpResponse.json<CartItem[]>([mug]);
+});
+```
+
+TypeScript meldet dann Tippfehler und fehlende Felder im Handler. Ob der echte Server sich an `CartItem` hält, weiß es nicht. Wie du das prüfst, zeigt [Verträge zwischen Frontend und Backend](/testing/contract-tests/).
+
+<Callout type="interview" title="Im Interview: Was beweist der Test?">
+„Er beweist, dass mein Code mit dieser Antwort richtig umgeht. Dass der echte Server so antwortet, beweist er nicht. Dafür brauche ich Vertragstests oder ein paar Tests mit dem echten Backend.“
+</Callout>
+
+MSW läuft auch im Browser, dort über einen Service Worker, also ein Skript, das zwischen Seite und Netz sitzt. Mit denselben Handlern kannst du so an der Oberfläche arbeiten, bevor das Backend fertig ist.
+
+## Typische Fehler
+
+- **Nur den Erfolgsfall testen.** Prüfe mindestens auch einen Fehlerstatus, keine Verbindung und eine leere Antwort.
+- **`resetHandlers` vergessen.** Tests werden dann je nach Reihenfolge rot oder grün.
+- **Suchparameter in die Adresse des Handlers schreiben.** MSW entfernt `?page=2` dort und vergleicht nur den Rest. Lies den Wert im Handler: `new URL(request.url).searchParams`.
+- **MSW nehmen, wo kein Request ist.** Eine Funktion, die nur rechnet, braucht nur ihre Daten. Wie du beides trennst, zeigt [Testbaren Code schreiben](/testing/testbarer-code/).
+
+## Für Fortgeschrittene
+
+- **Nur einmal antworten:** `http.get(url, antwort, { once: true })` gilt für einen Request, danach antwortet wieder der normale Handler. So prüfst du einen zweiten Versuch.
+- **Mit [Fake Timern](/testing/zeit-zufall/):** Seit MSW 3 musst du die Zeit bei `delay(3000)` selbst vorspulen, zum Beispiel mit `await vi.advanceTimersByTimeAsync(3000)`.
+- **Mit `test.concurrent`:** Gleichzeitige Tests teilen sich die Handler. `server.boundary()` trennt sie voneinander.
+
+## Wie es weitergeht
+
+- [Den DOM testen](/testing/dom-testen/): prüfen, was der Nutzer von den Daten sieht
+- [Integrationstests für APIs](/testing/integrationstests/): die Seite des Servers testen
+- [React-Komponenten testen](/react/react-testen/): MSW zusammen mit Komponenten

@@ -1,0 +1,1252 @@
+---
+title: Integrationstests für APIs
+navTitle: Integrationstests
+topic: testing
+group: integration
+summary: 'Wie du eine API zusammen mit ihrer Datenbank testest, warum ein Fake falsche Abfragen nicht bemerkt, wann PGlite oder Testcontainers passen und wie jeder Test seine eigenen Daten bekommt.'
+level: Fortgeschritten
+tags: [Integrationstest, API, Datenbank, PGlite, Testcontainers]
+cheatsheet:
+  - 'Ein Integrationstest für eine API schickt einen Request hinein und prüft drei Dinge: Status, Antwort und Datenbank.'
+  - 'Interview: Ein Fake führt kein SQL aus. Falsche Spalten, Typen und doppelte Schlüssel findet nur eine echte Datenbank.'
+  - 'PGlite ist Postgres als npm-Paket mit einer Verbindung. Testcontainers startet den echten Server in Docker.'
+  - 'Teste auch die Fehlerwege: 400 und nichts gespeichert, 409 bei doppelter Nummer.'
+  - 'Interview: Daten je Test trennen durch Leeren, Zurückrollen einer Transaktion oder eigene IDs.'
+  - 'Eindeutigkeit sichert der Schlüssel in der Tabelle, nicht ein `find` vor dem Speichern.'
+  - 'Rechenfälle gehören in Unit-Tests, fremde Dienste bleiben ersetzt.'
+notes:
+  - point: 'Ein Integrationstest für eine API prüft Status, Antwort und den Inhalt der Datenbank.'
+    explain: 'Der Request geht hinein, der Code und die Datenbank laufen echt. `api` ist hier die Schnittstelle des Shops, `post` baut den Request, `db` ist die Datenbank des Tests. Nur der Status wäre zu wenig: Er bleibt 201, auch wenn das Speichern fehlt.'
+    code:
+      lang: ts
+      code: |
+        import { PGlite } from '@electric-sql/pglite';
+        import { expect, test } from 'vitest';
+        type Order={id:string;email:string;total:number};
+        const order={id:'A1',email:'mia@shop.test',total:3900};
+        const db=new PGlite();
+        await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+        const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+        const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+        const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+        const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+        test('stores a new order', async () => {
+        // ---cut---
+        const response = await api(post(order));
+        expect(response.status).toBe(201);
+        expect(await response.json()).toEqual(order);
+
+        const { rows } =
+          await db.query('SELECT * FROM orders');
+        expect(rows).toEqual([order]);
+        // ---cut-after---
+        });
+  - point: 'Eine API, die ihren Speicher übergeben bekommt, läuft im Test mit einem Fake oder mit einer Datenbank.'
+    explain: '`createApi` nimmt einen `OrderStore` und liefert eine Funktion, die aus einem Request eine Response macht. Im Test übergibst du `fakeOrders()` mit einer `Map` oder `sqlOrders(db)` mit echtem SQL. Am Code der API ändert sich nichts.'
+    code:
+      lang: ts
+      code: |
+        import { PGlite } from '@electric-sql/pglite';
+        type Order = {id:string; email:string; total:number};
+        interface OrderStore { save(order:Order): Promise<void>; find(id:string): Promise<Order|undefined> }
+        const isOrder = (v: Order|null): v is Order => typeof v?.id==='string' && typeof v.email==='string' && Number.isInteger(v.total);
+        function fakeOrders(): OrderStore {
+          const byId = new Map<string,Order>();
+          return { save: async (o) => { byId.set(o.id,{...o}); }, find: async (id) => byId.get(id) };
+        }
+        const sqlOrders = (db: PGlite): OrderStore => ({
+          save: async (o) => { await db.query('INSERT INTO orders (id,email,total) VALUES ($1,$2,$3)', [o.id,o.email,o.total]); },
+          find: async (id) => (await db.query<Order>('SELECT * FROM orders WHERE id=$1', [id])).rows[0],
+        });
+        const createApi = (orders: OrderStore) => async (request: Request) => {
+          const order = await request.json();
+          if (!isOrder(order)) return Response.json({error:'invalid order'}, {status:400});
+          try { await orders.save(order); } catch (error) {
+            if ((error as {code?:string}).code !== '23505') throw error;
+            return Response.json({error:'order exists'}, {status:409});
+          }
+          return Response.json(order, {status:201});
+        };
+        const db = new PGlite();
+        // ---cut---
+        // schnell, prüft nur die API
+        const withFake = createApi(fakeOrders());
+
+        // prüft API, SQL und Tabelle
+        const withDatabase = createApi(sqlOrders(db));
+  - point: 'Ein Fake bleibt grün, obwohl die Abfrage falsch ist, denn er führt kein SQL aus.'
+    explain: 'Hier heißt die Spalte in der Tabelle `email`, im SQL steht `mail`. TypeScript sieht nur einen Text und meldet nichts. Erst Postgres antwortet: `column "mail" of relation "orders" does not exist`.'
+    code:
+      lang: ts
+      code: |
+        // ---cut---
+        // Spalten: id, email, total
+        const sql = `
+          INSERT INTO orders (id, mail, total)
+          VALUES ($1, $2, $3)`;
+  - point: 'PGlite ist Postgres als npm-Paket. Es läuft im Prozess des Tests, ohne Docker.'
+    explain: 'Ohne Angabe liegt die Datenbank nur im Speicher und ist nach dem Lauf weg. `exec` führt SQL aus, `query` nimmt zusätzlich Werte für Platzhalter wie `$1`. PGlite erlaubt nur eine Verbindung.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        // ---cut---
+        import { PGlite } from '@electric-sql/pglite';
+
+        const db = new PGlite();
+        await db.exec('CREATE TABLE orders (id text)');
+
+        const sql = 'INSERT INTO orders VALUES ($1)';
+        await db.query(sql, ['A1']);
+        // ---cut-after---
+        test('runs postgres', async () => {
+          expect((await db.query('SELECT * FROM orders')).rows).toEqual([{ id: 'A1' }]);
+        });
+  - point: 'Testcontainers startet für den Test einen echten Datenbankserver in einem Docker-Container.'
+    explain: 'Das passt, wenn du mehrere Verbindungen, eine bestimmte Version oder eine andere Datenbank als Postgres brauchst. Der Start gehört in `beforeAll`, `stop` in `afterAll`. Docker oder etwas Vergleichbares muss laufen, auch in der CI.'
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        // ---cut---
+        // Paket: @testcontainers/postgresql
+        const container =
+          await new PostgreSqlContainer('postgres:18')
+            .start();
+
+        const url = container.getConnectionUri();
+        // … testen …
+        await container.stop();
+  - point: 'Bei einer ungültigen Eingabe prüfst du den Status 400 und dass nichts gespeichert wurde.'
+    explain: 'Ein Fall reicht im Integrationstest. Er zeigt, dass die Prüfung angeschlossen ist. Welche Eingaben genau ungültig sind, klären Unit-Tests für die Prüffunktion. `api`, `post` und `db` gehören zum Testaufbau.'
+    code:
+      lang: ts
+      code: |
+        import { PGlite } from '@electric-sql/pglite';
+        import { expect, test } from 'vitest';
+        type Order={id:string;email:string;total:number};
+        const order={id:'A1',email:'mia@shop.test',total:3900};
+        const db=new PGlite();
+        await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+        const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+        const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+        const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+        const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+        test('rejects an order without an email', async () => {
+        // ---cut---
+        // die Mailadresse fehlt
+        const body = { id: 'A1', total: 3900 };
+        const response = await api(post(body));
+        expect(response.status).toBe(400);
+
+        const { rows } =
+          await db.query('SELECT * FROM orders');
+        expect(rows).toEqual([]);
+        // ---cut-after---
+        });
+  - point: 'Eine doppelte Nummer erkennt die Datenbank am Primärschlüssel. Die API macht daraus den Status 409.'
+    explain: 'Postgres meldet den Verstoß mit dem Code `23505`. Nur diesen Fehler übersetzt die API, alle anderen wirft sie weiter. Vorher mit `find` nachzusehen, reicht nicht: Bei zwei gleichzeitigen Requests findet keiner etwas.'
+    code:
+      lang: ts
+      code: |
+        type Order = {id:string; email:string; total:number};
+        interface OrderStore { save(order:Order): Promise<void>; find(id:string): Promise<Order|undefined> }
+        async function createOrder(order: Order, orders: OrderStore) {
+        // ---cut---
+        try {
+          await orders.save(order);
+        } catch (error) {
+          const { code } = error as { code?: string };
+          if (code !== '23505') throw error;
+          return new Response(null, { status: 409 });
+        }
+        // ---cut-after---
+        }
+  - point: 'Mit `TRUNCATE` in `beforeEach` beginnt jeder Test mit einer leeren Tabelle.'
+    explain: 'Vor dem Test zu leeren ist besser als danach. Auch nach einem abgebrochenen Lauf startest du dann sauber. Benutzen mehrere Testdateien gleichzeitig dieselbe Datenbank, passt dieser Weg nicht, weil er den Nachbarn die Daten wegnimmt.'
+    code:
+      lang: ts
+      code: |
+        // @norun
+        import { PGlite } from '@electric-sql/pglite';
+        import { beforeEach } from 'vitest';
+        const db = new PGlite();
+        // ---cut---
+        beforeEach(async () => {
+          await db.exec('TRUNCATE orders');
+        });
+  - point: 'Eine Transaktion um jeden Test nimmt mit `ROLLBACK` alles zurück, was der Test geschrieben hat.'
+    explain: 'Test und Code müssen dafür dieselbe Verbindung benutzen, und der Code darf nicht selbst Transaktionen abschließen. Scheitert im Test ein SQL-Befehl, lehnt Postgres bis zum `ROLLBACK` alle weiteren ab.'
+    code:
+      lang: ts
+      code: |
+        // @norun
+        import { PGlite } from '@electric-sql/pglite';
+        import { afterEach, beforeEach } from 'vitest';
+        const db = new PGlite();
+        // ---cut---
+        beforeEach(async () => {
+          await db.exec('BEGIN');
+        });
+        afterEach(async () => {
+          await db.exec('ROLLBACK');
+        });
+  - point: 'Mit eigenen IDs stören sich Tests auch dann nicht, wenn sie gleichzeitig dieselbe Datenbank benutzen.'
+    explain: '`crypto.randomUUID()` liefert jedes Mal eine neue Nummer. Die Tabelle wächst dabei. Der Test sucht deshalb gezielt nach seiner Bestellung und zählt nie alle Zeilen.'
+    code:
+      lang: ts
+      code: |
+        import { PGlite } from '@electric-sql/pglite';
+        import { expect, test } from 'vitest';
+        type Order={id:string;email:string;total:number};
+        const order={id:'A1',email:'mia@shop.test',total:3900};
+        const db=new PGlite();
+        await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+        const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+        const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+        const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+        const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+        test('stores its own order', async () => {
+        // ---cut---
+        const id = crypto.randomUUID();
+        await api(post({ ...order, id }));
+
+        const { rows } = await db.query(
+          'SELECT * FROM orders WHERE id = $1',
+          [id],
+        );
+        expect(rows).toEqual([{ ...order, id }]);
+        // ---cut-after---
+        });
+  - point: 'supertest testet einen Server mit `node:http` oder Express über echtes HTTP.'
+    explain: 'Läuft der Server noch nicht, startet supertest ihn auf einem freien Port. `send` macht aus dem Objekt JSON, in `response.body` steht die gelesene Antwort. So laufen auch das Lesen des Bodys und Middleware mit.'
+    code:
+      lang: ts
+      code: |
+        import { createServer } from 'node:http';
+        import { PGlite } from '@electric-sql/pglite';
+        import { expect, test } from 'vitest';
+        type Order={id:string;email:string;total:number};
+        const order={id:'A1',email:'mia@shop.test',total:3900};
+        const db=new PGlite();
+        await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+        const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+        const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+        const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+        const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+        const app=createServer(async(req,res)=>{let body='';for await(const part of req)body+=part;const r=await api(new Request('http://shop.test'+req.url,{method:'POST',body}));res.writeHead(r.status,{'Content-Type':'application/json'}).end(await r.text())});
+        import request from 'supertest';
+        test('creates an order over HTTP', async () => {
+        // ---cut---
+        // request kommt aus dem Paket supertest
+        const response = await request(app)
+          .post('/orders')
+          .send(order);
+
+        expect(response.status).toBe(201);
+        expect(response.body).toEqual(order);
+        // ---cut-after---
+        });
+terms:
+  - term: Integrationstest
+    definition: 'Test, der prüft, ob mehrere Teile richtig zusammenarbeiten, hier HTTP-Schnittstelle, Code und Datenbank.'
+  - term: PGlite
+    definition: 'Postgres, übersetzt nach WebAssembly. Es läuft als npm-Paket im Prozess des Tests und erlaubt eine Verbindung.'
+  - term: Testcontainers
+    definition: 'Bibliothek, die Datenbanken und andere Dienste für einen Test in Containern startet und wieder stoppt.'
+  - term: Migration
+    definition: 'Skript, das Tabellen anlegt oder ändert. Im Test sollten dieselben Migrationen laufen wie in Produktion.'
+  - term: Transaktion
+    definition: 'Mehrere Datenbankbefehle, die zusammengehören. `ROLLBACK` nimmt alle zurück, `COMMIT` macht sie dauerhaft.'
+related:
+  - testing/testarten
+  - testing/test-doubles
+  - testing/setup-testdaten
+  - testing/requests-msw
+  - testing/contract-tests
+  - testing/testbarer-code
+interview:
+  - question: 'Was prüfst du mit einem Integrationstest für eine API, und was nicht?'
+    level: Junior
+    kind: Definition
+    short: |
+      Ich schicke einen Request an die API und prüfe Status, Antwort und was in der Datenbank steht. Dazu die wichtigsten Fehlerwege, etwa 400 und 409. Alle Rechenfälle prüfe ich mit Unit-Tests, und fremde Dienste wie die Zahlung ersetze ich.
+    detail: |
+      Der Test soll zeigen, dass die Teile zusammenpassen: Der Body wird gelesen, die Prüfung ist angeschlossen, das SQL passt zur Tabelle, und Fehler werden zum richtigen Status.
+
+      Würde ich hier zehn Rabatte durchspielen, bräuchte jeder Fall eine Datenbank, ohne mehr zu beweisen als ein Unit-Test.
+    pitfalls:
+      - 'Nur den Status zu prüfen. Fehlt das Speichern, meldet die API trotzdem 201.'
+    followups:
+      - 'Was meinst du genau mit Integrationstest? Das Wort ist unscharf. Fowler trennt narrow, mit ersetzten fremden Diensten, und broad, bei dem alle Dienste laufen.'
+  - question: 'Reicht für den Test ein Fake, oder braucht es eine echte Datenbank?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Für Logik reicht ein Fake, er ist schnell und bequem. Meine Abfragen teste ich gegen eine echte Datenbank, und zwar gegen dieselbe wie in Produktion. Ein Fake führt kein SQL aus und bemerkt deshalb weder falsche Spalten noch falsche Typen oder doppelte Schlüssel.
+    detail: |
+      Bei Postgres habe ich zwei gute Möglichkeiten. PGlite läuft als npm-Paket im Testprozess und braucht kein Docker, erlaubt aber nur eine Verbindung. Testcontainers startet den echten Server in einem Container.
+
+      Von einer anderen Datenbank als Ersatz halte ich wenig. SQLite nimmt zum Beispiel im Normalfall Text in einer `INTEGER`-Spalte an, Postgres lehnt ihn ab.
+    example:
+      lang: ts
+      code: |
+        // @fails: does not exist
+        import { PGlite } from '@electric-sql/pglite';
+        import { expect, test } from 'vitest';
+        type Order={id:string;email:string;total:number};
+        const order={id:'A1',email:'mia@shop.test',total:3900};
+        const db=new PGlite();
+        await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+        const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+        const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+        const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+        const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+        // ---cut---
+        // Ein Fake würde diesen Fehler nie bemerken
+        test('finds the order by email', async () => {
+          await api(post(order));
+          const { rows } = await db.query(
+            'SELECT * FROM orders WHERE mail = $1',
+            ['mia@shop.test'],
+          );
+          expect(rows).toEqual([order]);
+        });
+    pitfalls:
+      - 'Stattdessen `db.query` zu mocken und den SQL-Text zu vergleichen. Das prüft die Schreibweise, nicht die Wirkung.'
+    followups:
+      - 'Sind echte Datenbanken nicht zu langsam? Der Start kostet Zeit, deshalb einmal je Datei. Danach trenne ich nur die Daten.'
+  - question: 'Jeder dieser Tests ist allein grün. Zusammen ist der zweite rot. Was ist los?'
+    level: Professional
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        // @fails: expected 409 to be 201
+        import { PGlite } from '@electric-sql/pglite';
+        import { expect, test } from 'vitest';
+        type Order={id:string;email:string;total:number};
+        const order={id:'A1',email:'mia@shop.test',total:3900};
+        const db=new PGlite();
+        await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+        const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+        const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+        const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+        const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+        // ---cut---
+        // order hat die Nummer A1
+        test('stores a new order', async () => {
+          const response = await api(post(order));
+          expect(response.status).toBe(201);
+        });
+
+        test('returns the stored order', async () => {
+          const response = await api(post(order));
+          expect(response.status).toBe(201);
+          expect(await response.json()).toEqual(order);
+        });
+    short: |
+      Beide Tests speichern dieselbe Nummer in derselben Tabelle. Der zweite findet die Zeile des ersten vor und bekommt 409. Ich leere die Tabelle in `beforeEach` oder gebe jedem Test eine eigene Nummer.
+    detail: |
+      Das ist geteilter Zustand, nur liegt er in der Datenbank statt in einer Variable. Deshalb hilft es auch nicht, im Test ein neues Objekt anzulegen.
+
+      Bei einer Datenbank, die weiterläuft, wäre beim nächsten Lauf sogar der erste Test rot. Deshalb räume ich vor dem Test auf und nicht erst danach.
+    pitfalls:
+      - 'Die Reihenfolge festzulegen oder im zweiten Test 409 zu erwarten. Dann hängen die Tests voneinander ab.'
+    followups:
+      - 'Welche Möglichkeiten gibt es noch? Eine Transaktion um jeden Test, die am Ende zurückgerollt wird.'
+  - question: 'Deine Testdateien laufen parallel gegen eine Datenbank. Wie trennst du die Daten?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Leeren in `beforeEach` geht dann nicht, weil eine Datei der anderen die Daten wegnimmt. Am saubersten ist eine eigene Datenbank je Prozess, in Vitest zum Beispiel mit `VITEST_POOL_ID` im Namen. Alternativ arbeitet jeder Test nur mit eigenen IDs.
+    detail: |
+      Eigene IDs sind leicht einzuführen, verlangen aber Disziplin: Kein Test darf alle Zeilen zählen oder „die neueste Bestellung“ abfragen.
+
+      Transaktionen trennen ebenfalls gut, solange Test und Code dieselbe Verbindung benutzen. Mit einem Pool aus mehreren Verbindungen ist das nicht von selbst so.
+
+      Mit PGlite stellt sich die Frage kaum: Legt jede Testdatei ihr eigenes `new PGlite()` an, hat sie ihre eigene Datenbank.
+    pitfalls:
+      - 'Die Dateien nacheinander laufen zu lassen und es dabei zu belassen. Das hilft sofort, macht den Lauf aber mit jeder Datei länger.'
+    followups:
+      - 'Woher kommen die Tabellen? Aus denselben Migrationen wie in Produktion.'
+  - question: 'Fangfrage: Die API sieht vor dem Speichern mit find nach, ob es die Nummer gibt. Ist sie damit gegen doppelte Bestellungen sicher?'
+    level: Senior
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        type Order = {id:string; email:string; total:number};
+        interface OrderStore { save(order:Order): Promise<void>; find(id:string): Promise<Order|undefined> }
+        async function createOrder(order: Order, orders: OrderStore) {
+        // ---cut---
+        if (await orders.find(order.id)) {
+          return new Response(null, { status: 409 });
+        }
+        await orders.save(order);
+        return new Response(null, { status: 201 });
+        // ---cut-after---
+        }
+    short: |
+      Nein. Kommen zwei Requests gleichzeitig, suchen beide, finden nichts und speichern dann. Sicher ist nur ein eindeutiger Schlüssel in der Tabelle. Die API fängt dessen Fehler und antwortet mit 409.
+    detail: |
+      Zwischen `find` und `save` liegt ein `await`, und in dieser Lücke läuft der andere Request. Ein Test, der die Requests nacheinander schickt, ist trotzdem grün.
+
+      Mit `Promise.all` schickt der Test beide zugleich. Mit dem Schlüssel und dem abgefangenen Fehler `23505` kommt genau einmal 201 und einmal 409 heraus.
+    example:
+      lang: ts
+      code: |
+        import { PGlite } from '@electric-sql/pglite';
+        import { expect, test } from 'vitest';
+        type Order={id:string;email:string;total:number};
+        const order={id:'A1',email:'mia@shop.test',total:3900};
+        const db=new PGlite();
+        await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+        const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+        const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+        const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+        const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+        // ---cut---
+        // api fängt den Fehler 23505 und antwortet mit 409
+        test('accepts only one of two orders', async () => {
+          const responses = await Promise.all([
+            api(post(order)),
+            api(post(order)),
+          ]);
+          const codes = responses.map((r) => r.status);
+
+          expect(codes.sort()).toEqual([201, 409]);
+        });
+    pitfalls:
+      - 'Zu antworten, das sei nur Theorie. Ein Doppelklick auf „Bestellen“ reicht dafür.'
+    followups:
+      - 'Würde ein Fake das zeigen? Nein, eine `Map` überschreibt den Eintrag, beide bekämen 201.'
+exercises:
+  - title: 'Merkt es der Fake?'
+    difficulty: Einfach
+    task: |
+      Dieselben Tests laufen einmal mit `fakeOrders()` und einmal mit Postgres. Welcher Lauf findet welchen Fehler?
+
+      - A: Im `INSERT` ist ein Komma zu viel.
+      - B: Die API antwortet mit 200 statt 201.
+      - C: Die Spalte `total` fehlt in der Tabelle.
+      - D: Das `await` vor `response.json()` fehlt im Test.
+    goal: |
+      Zu jedem Buchstaben eine Antwort: Fake, Datenbank, beide oder keiner.
+    hint: |
+      Frag dich bei jedem Fehler, ob die Stelle mit einer `Map` überhaupt ausgeführt wird.
+    solution:
+      lang: text
+      code: |
+        A: nur die Datenbank
+        B: beide
+        C: nur die Datenbank
+        D: beide
+    explanation: |
+      **A und C** stecken im SQL und in der Tabelle. Beides gibt es im Lauf mit dem Fake nicht.
+
+      **B** steckt in der API, und die läuft in beiden Fällen echt. Die Prüfung des Status wird also immer rot.
+
+      **D** ist ein Fehler im Test. Verglichen wird ein Promise statt der Antwort, auch das ist in beiden Läufen rot.
+
+      Merkhilfe: Ein Test findet nur Fehler in Code, den er ausführt.
+  - title: 'Ein Test, der nur einmal klappt'
+    difficulty: Mittel
+    task: |
+      Der zweite Test ist rot. Finde zwei verschiedene Wege, ihn zu reparieren, ohne den ersten zu löschen.
+    start:
+      lang: ts
+      code: |
+        // @fails: expected 409 to be 201
+        import { PGlite } from '@electric-sql/pglite';
+        import { expect, test } from 'vitest';
+        type Order={id:string;email:string;total:number};
+        const order={id:'A1',email:'mia@shop.test',total:3900};
+        const db=new PGlite();
+        await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+        const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+        const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+        const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+        const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+        // ---cut---
+        // order hat die Nummer A1
+        test('stores a new order', async () => {
+          expect((await api(post(order))).status).toBe(201);
+        });
+
+        test('stores a cheap order', async () => {
+          const cheap = { ...order, total: 100 };
+          expect((await api(post(cheap))).status).toBe(201);
+        });
+    goal: |
+      Beide Tests sind grün, auch in umgekehrter Reihenfolge.
+    hint: |
+      `cheap` ist ein neues Objekt. Was hat es trotzdem mit `order` gemeinsam?
+    solution:
+      lang: ts
+      code: |
+        import { PGlite } from '@electric-sql/pglite';
+        import { beforeEach, expect, test } from 'vitest';
+        type Order={id:string;email:string;total:number};
+        const order={id:'A1',email:'mia@shop.test',total:3900};
+        const db=new PGlite();
+        await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+        const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+        const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+        const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+        const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+        // ---cut---
+        // Weg 1: vor jedem Test leeren
+        beforeEach(async () => {
+          await db.exec('TRUNCATE orders');
+        });
+
+        test('stores a new order', async () => {
+          expect((await api(post(order))).status).toBe(201);
+        });
+
+        // Weg 2: eigene Nummer
+        test('stores a cheap order', async () => {
+          const id = crypto.randomUUID();
+          const cheap = { ...order, id, total: 100 };
+          expect((await api(post(cheap))).status).toBe(201);
+        });
+    explanation: |
+      Beide Bestellungen haben die Nummer `A1`. Die Tabelle erlaubt sie nur einmal, also antwortet die API mit 409.
+
+      **Weg 1** entfernt die Zeile des ersten Tests. **Weg 2** vermeidet den Zusammenstoß. Einer von beiden reicht.
+
+      Welcher passt? Hat die Testdatei ihre Datenbank für sich, ist das Leeren einfacher. Teilen sich mehrere Dateien eine Datenbank, brauchst du eigene Nummern.
+
+      Typischer Fehler: hinten im ersten Test aufräumen. Wird er vorher rot, läuft das Aufräumen nicht mehr.
+  - title: 'Kaputtes JSON'
+    difficulty: Anspruchsvoll
+    task: |
+      Jemand schickt einen Body, der kein gültiges JSON ist. Der Test erwartet 400, ist aber rot. Woran liegt es, und was änderst du in der API?
+    start:
+      lang: ts
+      code: |
+        // @fails: JSON
+        import { expect, test } from 'vitest';
+        type Order = {id:string; email:string; total:number};
+        interface OrderStore { save(order:Order): Promise<void>; find(id:string): Promise<Order|undefined> }
+        const isOrder = (v: Order|null): v is Order => typeof v?.id==='string' && typeof v.email==='string' && Number.isInteger(v.total);
+        function fakeOrders(): OrderStore {
+          const byId = new Map<string,Order>();
+          return { save: async (o) => { byId.set(o.id,{...o}); }, find: async (id) => byId.get(id) };
+        }
+        // ---cut---
+        function createApi(orders: OrderStore) {
+          return async (request: Request) => {
+            const order = await request.json();
+            if (!isOrder(order)) {
+              return new Response(null, { status: 400 });
+            }
+            await orders.save(order);
+            return Response.json(order, { status: 201 });
+          };
+        }
+
+        test('rejects broken JSON', async () => {
+          const response = await createApi(fakeOrders())(
+            new Request('http://shop.test/orders', {
+              method: 'POST',
+              body: '{ "id": ',
+            }),
+          );
+          expect(response.status).toBe(400);
+        });
+    goal: |
+      Die API antwortet mit 400, statt einen Fehler zu werfen.
+    hint: |
+      Welche Zeile wirft? Läuft `isOrder` überhaupt noch?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        type Order = {id:string; email:string; total:number};
+        interface OrderStore { save(order:Order): Promise<void>; find(id:string): Promise<Order|undefined> }
+        const isOrder = (v: Order|null): v is Order => typeof v?.id==='string' && typeof v.email==='string' && Number.isInteger(v.total);
+        function fakeOrders(): OrderStore {
+          const byId = new Map<string,Order>();
+          return { save: async (o) => { byId.set(o.id,{...o}); }, find: async (id) => byId.get(id) };
+        }
+        // ---cut---
+        function createApi(orders: OrderStore) {
+          return async (request: Request) => {
+            const order = await request.json().catch(() => null);
+            if (!isOrder(order)) {
+              return new Response(null, { status: 400 });
+            }
+            await orders.save(order);
+            return Response.json(order, { status: 201 });
+          };
+        }
+
+        test('rejects broken JSON', async () => {
+          const response = await createApi(fakeOrders())(
+            new Request('http://shop.test/orders', {
+              method: 'POST',
+              body: '{ "id": ',
+            }),
+          );
+          expect(response.status).toBe(400);
+        });
+    explanation: |
+      `request.json()` scheitert mit einem `SyntaxError`, bevor `isOrder` läuft. Ein Server würde daraus meist 500 machen, also „unser Fehler“. Schuld ist aber die Anfrage.
+
+      Mit `.catch(() => null)` wird aus kaputtem JSON der Wert `null`. Den lehnt `isOrder` ab, und es gibt nur einen Weg zu 400.
+
+      Hier reicht der Fake, denn der Fehler liegt vor dem Speichern. Eine Datenbank würde nichts Neues beweisen.
+
+      Alternative: ein `try`/`catch` um `request.json()` mit einer eigenen Meldung wie `invalid JSON`.
+quiz:
+  - question: '`fakeOrders()` speichert in einer `Map`. Im echten Shop steht `WHERE email = $1`, obwohl die Nummer gesucht wird. Wie endet der Test?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        type Order = {id:string; email:string; total:number};
+        interface OrderStore { save(order:Order): Promise<void>; find(id:string): Promise<Order|undefined> }
+        const isOrder = (v: Order|null): v is Order => typeof v?.id==='string' && typeof v.email==='string' && Number.isInteger(v.total);
+        function fakeOrders(): OrderStore {
+          const byId = new Map<string,Order>();
+          return { save: async (o) => { byId.set(o.id,{...o}); }, find: async (id) => byId.get(id) };
+        }
+        const createApi = (orders: OrderStore) => async (request: Request) => {
+          const order = await request.json();
+          if (!isOrder(order)) return Response.json({error:'invalid order'}, {status:400});
+          try { await orders.save(order); } catch (error) {
+            if ((error as {code?:string}).code !== '23505') throw error;
+            return Response.json({error:'order exists'}, {status:409});
+          }
+          return Response.json(order, {status:201});
+        };
+        const order = {id:'A1', email:'mia@shop.test', total:3900};
+        const post = (body: unknown) => new Request('http://shop.test/orders', {method:'POST', body:JSON.stringify(body)});
+        // ---cut---
+        test('stores a new order', async () => {
+          const orders = fakeOrders();
+          await createApi(orders)(post(order));
+
+          expect(await orders.find('A1')).toEqual(order);
+        });
+    options:
+      - 'Rot, weil `find` nichts findet.'
+      - 'Rot, weil Postgres den falschen Typ ablehnt.'
+      - 'Grün, weil das SQL in diesem Test nicht läuft.'
+      - 'Grün, weil `email` und `id` beide Texte sind.'
+    answer: 2
+    explanation: |
+      Der Test benutzt `find` des Fakes, und das sucht in der `Map`. Die falsche Abfrage wird nie ausgeführt. Mit Postgres käme `undefined` zurück, denn das SQL ist gültig und findet nur nichts. Dass beide Spalten Texte sind, erklärt, warum Postgres sich nicht beschwert, aber nicht, warum dieser Test grün ist.
+  - question: 'Welche Fehler findet ein Test mit echter Datenbank, aber keiner mit einem Fake?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Ein Tippfehler in einem Spaltennamen im SQL.'
+      - 'Die API antwortet bei fehlender Mailadresse mit 201.'
+      - 'Die Tabelle erlaubt eine Bestellnummer mehrfach.'
+      - 'Die Antwort enthält die falsche Summe, weil die API falsch rechnet.'
+    answer: [0, 2]
+    explanation: |
+      Spaltennamen und eindeutige Schlüssel gibt es nur in der Datenbank. Die Prüfung der Eingabe und die Rechnung stecken im Code der API. Der läuft auch mit einem Fake, also finden beide Tests diese Fehler.
+  - question: 'Der Test ist rot, obwohl die API richtig speichert. Woran liegt es?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        // @fails: to have a length of 1 but got 2
+        import { PGlite } from '@electric-sql/pglite';
+        import { expect, test } from 'vitest';
+        type Order={id:string;email:string;total:number};
+        const order={id:'A1',email:'mia@shop.test',total:3900};
+        const db=new PGlite();
+        await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+        const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+        const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+        const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+        const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+        await api(post({ ...order, id: 'other' }));
+        // ---cut---
+        // Mehrere Testdateien benutzen diese Datenbank
+        test('stores one order', async () => {
+          const id = crypto.randomUUID();
+          await api(post({ ...order, id }));
+
+          const { rows } =
+            await db.query('SELECT * FROM orders');
+          expect(rows).toHaveLength(1);
+        });
+    options:
+      - '`crypto.randomUUID()` kann zweimal dieselbe Nummer liefern.'
+      - 'Der Test zählt auch die Zeilen anderer Tests.'
+      - '`SELECT` braucht einen Platzhalter, sonst ist das Ergebnis leer.'
+      - 'Die Bestellung ist noch nicht gespeichert, wenn `SELECT` läuft.'
+    answer: 1
+    explanation: |
+      Eigene Nummern verhindern Zusammenstöße, die Tabelle ist aber nicht leer. Der Test muss gezielt nach seiner Nummer suchen, mit `WHERE id = $1`. Gespeichert ist die Bestellung schon, denn auf `api` wurde gewartet. `TRUNCATE` wäre hier gefährlich, weil es den anderen Dateien die Daten wegnimmt.
+  - question: 'Wie viele Zeilen hat die Tabelle `orders`, nachdem beide Tests gelaufen sind?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        import { PGlite } from '@electric-sql/pglite';
+        import { afterAll, afterEach, beforeEach, expect, test } from 'vitest';
+        type Order={id:string;email:string;total:number};
+        const order={id:'A1',email:'mia@shop.test',total:3900};
+        const db=new PGlite();
+        await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+        const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+        const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+        const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+        const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+        afterAll(async () => {
+          expect((await db.query('SELECT * FROM orders')).rows).toEqual([]);
+        });
+        // ---cut---
+        beforeEach(async () => { await db.exec('BEGIN'); });
+        afterEach(async () => { await db.exec('ROLLBACK'); });
+
+        test('stores A1', async () => {
+          const response = await api(post(order));
+          expect(response.status).toBe(201);
+        });
+
+        test('rejects a second A1', async () => {
+          await api(post(order));
+          const response = await api(post(order));
+          expect(response.status).toBe(409);
+        });
+    options:
+      - 'Keine'
+      - 'Eine, weil `A1` nur einmal vorkommen darf'
+      - 'Zwei, eine je Test'
+      - 'Drei, eine je Aufruf von `api`'
+    answer: 0
+    explanation: |
+      `ROLLBACK` nimmt nach jedem Test alles zurück, was seit `BEGIN` geschrieben wurde. Deshalb kann auch der zweite Test wieder mit `A1` anfangen. „Eine“ wäre richtig, wenn vor jedem Test mit `TRUNCATE` geleert würde: Dann bliebe die Zeile des letzten Tests liegen.
+  - question: 'Du willst zeigen, dass der Rabatt bei 0, 10, 50 und 100 Prozent und bei ungültigen Werten stimmt. Was ist der beste Weg?'
+    options:
+      - 'Für jeden Wert ein Request an die API, dann ist auch die Datenbank geprüft.'
+      - 'Unit-Tests für `applyDiscount`, dazu ein Integrationstest mit einem Rabatt.'
+      - 'Nur Integrationstests, denn sie finden mehr als Unit-Tests.'
+      - 'Ein Integrationstest mit einem Fake für `applyDiscount`.'
+    answer: 1
+    explanation: |
+      Die Rechenregel steckt in einer Funktion, dort sind viele Fälle billig. Der Integrationstest zeigt danach einmal, dass die API den Rabatt wirklich anwendet. Fünf Requests würden denselben Weg durch die Datenbank fünfmal prüfen. Und `applyDiscount` zu ersetzen, würde gerade die Rechnung ausblenden.
+  - question: 'Testcontainers ersetzt Postgres im Test durch eine vereinfachte Nachbildung.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Im Container läuft der echte Server, in der Version, die du angibst. Eine vereinfachte Nachbildung wäre ein Fake, etwa eine `Map`. Auch PGlite ist keine Nachbildung, sondern Postgres, übersetzt nach WebAssembly. Es erlaubt aber nur eine Verbindung.
+sources:
+  - title: 'Martin Fowler: Integration Test'
+    url: https://martinfowler.com/bliki/IntegrationTest.html
+  - title: 'PGlite: Getting Started'
+    url: https://pglite.dev/docs/
+  - title: 'PGlite: API'
+    url: https://pglite.dev/docs/api
+  - title: 'Testcontainers für Node.js: PostgreSQL'
+    url: https://node.testcontainers.org/modules/postgresql/
+  - title: 'PostgreSQL: Error Codes'
+    url: https://www.postgresql.org/docs/current/errcodes-appendix.html
+  - title: 'SQLite: Flexible Typing'
+    url: https://www.sqlite.org/flextypegood.html
+  - title: 'supertest'
+    url: https://github.com/forwardemail/supertest
+  - title: 'Vitest: Hooks'
+    url: https://vitest.dev/api/hooks
+  - title: 'Vitest: Migration (VITEST_POOL_ID)'
+    url: https://vitest.dev/guide/migration
+  - title: 'MDN: 409 Conflict'
+    url: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/409
+---
+
+import Callout from '@/components/site/Callout';
+import { FakeOderDatenbankDemo, TestdatenTrennenDemo } from '@/components/react/demos/testing/IntegrationstestsDemos';
+
+## Kurz gesagt
+
+Ein Integrationstest für eine API schickt einen Request hinein und prüft, was danach passiert ist. Der Code und die Datenbank dahinter laufen dabei wirklich:
+
+```ts
+import { PGlite } from '@electric-sql/pglite';
+import { expect, test } from 'vitest';
+type Order={id:string;email:string;total:number};
+const order={id:'A1',email:'mia@shop.test',total:3900};
+const db=new PGlite();
+await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+// ---cut---
+test('stores a new order', async () => {
+  const response = await api(post(order));
+  expect(response.status).toBe(201);
+
+  const { rows } = await db.query('SELECT * FROM orders');
+  expect(rows).toEqual([order]);
+});
+```
+
+`post` baut den Request, `api` ist die Schnittstelle unseres Shops, und `db` ist ein Postgres, das nur für diesen Test da ist. Alle drei bauen wir gleich.
+
+Nach dieser Lektion kannst du:
+
+- eine API testen und dabei Status, Antwort und Datenbank prüfen
+- erklären, welche Fehler ein Fake nicht findet
+- zwischen PGlite, Testcontainers und einem Fake wählen
+- Testdaten so trennen, dass sich Tests nicht stören
+
+## Eine Bestell-API und ein Fake
+
+Unser Shop nimmt Bestellungen über `POST /orders` an. `createApi` bekommt den Speicher übergeben und liefert eine Funktion, die aus einem Request eine Response macht:
+
+```ts
+type Order = {id:string; email:string; total:number};
+interface OrderStore { save(order:Order): Promise<void>; find(id:string): Promise<Order|undefined> }
+const isOrder = (v: Order|null): v is Order => typeof v?.id==='string' && typeof v.email==='string' && Number.isInteger(v.total);
+// ---cut---
+function createApi(orders: OrderStore) {
+  return async (request: Request) => {
+    const order = await request.json();
+    if (!isOrder(order)) {
+      const body = { error: 'invalid order' };
+      return Response.json(body, { status: 400 });
+    }
+
+    await orders.save(order);
+    return Response.json(order, { status: 201 });
+  };
+}
+```
+
+`isOrder` prüft, ob Nummer und Mailadresse Texte sind und die Summe eine ganze Zahl in Cent. Passt etwas nicht, antwortet die API mit 400, also „fehlerhafte Anfrage“. Sonst speichert sie und meldet 201, „angelegt“. Das Verteilen auf mehrere Adressen lassen wir hier weg.
+
+`OrderStore` hat zwei Methoden, `save` und `find`. Für den Test gibt es schon einen [Fake](/testing/test-doubles/#fake-funktioniert-wirklich): `fakeOrders()` legt die Bestellungen in eine `Map`.
+
+```ts
+import { expect, test } from 'vitest';
+type Order = {id:string; email:string; total:number};
+interface OrderStore { save(order:Order): Promise<void>; find(id:string): Promise<Order|undefined> }
+const isOrder = (v: Order|null): v is Order => typeof v?.id==='string' && typeof v.email==='string' && Number.isInteger(v.total);
+function fakeOrders(): OrderStore {
+  const byId = new Map<string,Order>();
+  return { save: async (o) => { byId.set(o.id,{...o}); }, find: async (id) => byId.get(id) };
+}
+const createApi = (orders: OrderStore) => async (request: Request) => {
+  const order = await request.json();
+  if (!isOrder(order)) return Response.json({error:'invalid order'}, {status:400});
+  await orders.save(order);
+  return Response.json(order, {status:201});
+};
+// ---cut---
+const order = { id: 'A1', email: 'mia@shop.test', total: 3900 };
+
+const post = (body: unknown) =>
+  new Request('http://shop.test/orders', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+
+test('stores a new order', async () => {
+  const orders = fakeOrders();
+  const response = await createApi(orders)(post(order));
+
+  expect(response.status).toBe(201);
+  expect(await orders.find('A1')).toEqual(order);
+});
+```
+
+Grün. Die Adresse `shop.test` muss es nicht geben, denn wir rufen die Funktion direkt auf. Der Test beweist, dass die API richtig antwortet und die Bestellung weitergibt.
+
+## Der Fake bleibt grün, die Bestellung fehlt
+
+Im echten Shop liegt keine `Map` hinter der API, sondern Postgres. Diese Fassung von `OrderStore` spricht SQL:
+
+```ts
+import type { PGlite } from '@electric-sql/pglite';
+type Order = {id:string; email:string; total:number};
+interface OrderStore { save(order:Order): Promise<void>; find(id:string): Promise<Order|undefined> }
+// ---cut---
+const sqlOrders = (db: PGlite): OrderStore => ({
+  async save({ id, email, total }) {
+    await db.query(
+      `INSERT INTO orders (id, mail, total)
+       VALUES ($1, $2, $3)`,
+      [id, email, total],
+    );
+  },
+  async find(id) {
+    const sql = 'SELECT * FROM orders WHERE id = $1';
+    const { rows } = await db.query<Order>(sql, [id]);
+    return rows[0];
+  },
+});
+```
+
+`$1`, `$2` und `$3` sind Platzhalter für die Werte aus der Liste. Hast du den Fehler gesehen? Die Spalte heißt `email`, im SQL steht `mail`. TypeScript hilft nicht, für den Compiler ist SQL nur ein Text. Und der Test mit dem Fake bleibt grün, weil er dieses SQL nie ausführt. Mit einer echten Datenbank ist derselbe Test rot:
+
+```text
+error: column "mail" of relation "orders" does not exist
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 232" role="img" aria-labelledby="tint-path-title">
+    <title id="tint-path-title">Zwei Wege einer Bestellung. Mit dem Fake: Der Test ruft die API auf, dahinter liegt eine Map. Das SQL läuft nicht. Mit der Datenbank: Der Test ruft die API auf, sie führt das SQL aus, und Postgres antwortet. API, SQL und Postgres sind echt.</title>
+    <defs>
+      <marker id="tint-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="66" y="26" width="64" height="46" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="254" y="26" width="80" height="46" rx="8" fill="#fde2d4" stroke="#a8380b" strokeDasharray="5 3" />
+      <rect x="66" y="122" width="64" height="46" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="160" y="122" width="64" height="46" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="254" y="122" width="80" height="46" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tint-arrow)">
+      <line x1="38" y1="49" x2="63" y2="49" />
+      <line x1="130" y1="49" x2="251" y2="49" />
+      <line x1="38" y1="145" x2="63" y2="145" />
+      <line x1="130" y1="145" x2="157" y2="145" />
+      <line x1="224" y1="145" x2="251" y2="145" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="13">
+      <text x="6" y="16" fontWeight="700" fontSize="14">Mit dem Fake</text>
+      <text x="6" y="112" fontWeight="700" fontSize="14">Mit einer echten Datenbank</text>
+      <text x="6" y="54">Test</text>
+      <text x="6" y="150">Test</text>
+      <g textAnchor="middle">
+        <text x="98" y="54">API</text>
+        <text x="191" y="42">ohne SQL</text>
+        <text x="294" y="54">Map</text>
+        <text x="98" y="150">API</text>
+        <text x="192" y="150">SQL</text>
+        <text x="294" y="150">Postgres</text>
+      </g>
+      <rect x="6" y="202" width="16" height="16" rx="4" fill="#d9efe8" stroke="#0e5c4b" strokeWidth="1.5" />
+      <text x="28" y="215">echt</text>
+      <rect x="76" y="202" width="16" height="16" rx="4" fill="#fde2d4" stroke="#a8380b" strokeWidth="1.5" strokeDasharray="4 2" />
+      <text x="98" y="215">ersetzt</text>
+    </g>
+  </svg>
+  <figcaption>Der Fake sitzt genau an der Stelle, an der die Fehler im SQL stecken.</figcaption>
+</figure>
+
+Baue in der Demo weitere Fehler ein. Nur einen davon findet auch der Fake.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <FakeOderDatenbankDemo />
+</div>
+
+Der Fake ist deshalb nicht nutzlos. Für die Logik drumherum ist er schnell und bequem. Dass SQL und Tabelle zusammenpassen, zeigt nur eine Datenbank.
+
+<Callout type="interview" title="Im Interview: Fake oder echte Datenbank?">
+„Für die Logik nehme ich einen Fake. Meine Abfragen teste ich gegen dieselbe Datenbank wie in Produktion, denn SQL, Spaltentypen und eindeutige Schlüssel prüft ein Fake nicht.“
+</Callout>
+
+## Eine Datenbank nur für den Test
+
+### PGlite: Postgres als npm-Paket
+
+Eine gemeinsame Testdatenbank im Team ist unpraktisch: Jemand muss sie pflegen, und alle ändern dieselben Daten. Besser startet der Test seine eigene. **PGlite** ist Postgres, übersetzt nach WebAssembly. Es läuft im selben Prozess wie dein Test. In `sqlOrders` steht ab jetzt richtig `email`:
+
+```ts
+import { beforeAll, expect, test } from 'vitest';
+type Order = {id:string; email:string; total:number};
+interface OrderStore { save(order:Order): Promise<void>; find(id:string): Promise<Order|undefined> }
+const isOrder = (v: Order|null): v is Order => typeof v?.id==='string' && typeof v.email==='string' && Number.isInteger(v.total);
+const createApi = (orders: OrderStore) => async (request: Request) => {
+  const order = await request.json();
+  if (!isOrder(order)) return Response.json({error:'invalid order'}, {status:400});
+  await orders.save(order);
+  return Response.json(order, {status:201});
+};
+const sqlOrders = (db: PGlite): OrderStore => ({
+  save: async (o) => { await db.query('INSERT INTO orders (id,email,total) VALUES ($1,$2,$3)', [o.id,o.email,o.total]); },
+  find: async (id) => (await db.query<Order>('SELECT * FROM orders WHERE id=$1', [id])).rows[0],
+});
+// ---cut---
+import { PGlite } from '@electric-sql/pglite';
+
+const db = new PGlite(); // liegt nur im Speicher
+const api = createApi(sqlOrders(db));
+
+beforeAll(async () => {
+  await db.exec(`CREATE TABLE orders (
+    id text PRIMARY KEY,
+    email text NOT NULL,
+    total integer NOT NULL
+  )`);
+});
+// ---cut-after---
+test('is empty', async () => {
+  expect((await db.query('SELECT * FROM orders')).rows).toEqual([]);
+  expect(api).toBeTypeOf('function');
+});
+```
+
+`exec` führt SQL ohne Platzhalter aus. `PRIMARY KEY` heißt: Jede Nummer darf nur einmal vorkommen. In einem echten Projekt schreibst du die Tabelle nicht im Test ab. Lass dort dieselben **Migrationen** laufen wie in Produktion, also die Skripte, die deine Tabellen anlegen. Sonst passt der Test zu einer Tabelle, die es so nicht gibt.
+
+### Testcontainers: der echte Server
+
+PGlite erlaubt nur eine Verbindung zur Datenbank. Brauchst du mehrere, eine bestimmte Version oder etwas anderes als Postgres, hilft **Testcontainers**. Die Bibliothek startet einen Docker-Container für deine Tests:
+
+```ts nocheck
+import { PostgreSqlContainer } from '@testcontainers/postgresql';
+import { Client } from 'pg';
+
+beforeAll(async () => {
+  container = await new PostgreSqlContainer('postgres:18')
+    .start();
+  const connectionString = container.getConnectionUri();
+  client = new Client({ connectionString });
+  await client.connect();
+}, 60_000);
+
+afterAll(async () => {
+  await client.end();
+  await container.stop();
+});
+```
+
+`container` und `client` sind vorher mit `let` angelegt. `getConnectionUri` liefert Adresse und Zugangsdaten, damit verbindet sich der normale Treiber `pg`. Danach legst du wie oben die Tabellen an. Nimm die Version, die auch in Produktion läuft. Die `60_000` geben dem Start bis zu 60 Sekunden, Vitest erlaubt einem Hook sonst nur 10. Auf deinem Rechner und in der CI muss dafür Docker oder etwas Vergleichbares laufen.
+
+| Speicher im Test | Findet Fehler im SQL | Nimm ihn, wenn |
+|---|---|---|
+| Fake mit `Map` | nein | es um Logik geht |
+| PGlite | ja | du Postgres nutzt und eine Verbindung reicht |
+| Testcontainers | ja | du genau den Server aus Produktion brauchst |
+
+SQLite statt Postgres klingt nach einem Mittelweg, ist aber eine andere Datenbank. SQLite nimmt zum Beispiel im Normalfall den Text `'abc'` in einer `INTEGER`-Spalte an, Postgres lehnt ihn ab.
+
+## Status, Antwort und Datenbank prüfen
+
+Nur `expect(response.status).toBe(201)` ist zu wenig. Jemand löscht aus Versehen `await orders.save(order)`, und die API meldet weiter 201. Jede Prüfung findet etwas anderes:
+
+| Prüfung | Findet |
+|---|---|
+| Status | falscher Weg, etwa 400 statt 201 |
+| Antwort | falsche oder fehlende Felder |
+| Datenbank | nicht oder falsch gespeichert |
+
+Im Test vom Anfang fehlt also noch die Antwort: `expect(await response.json()).toEqual(order)`. Genauso wichtig sind die Wege, auf denen etwas schiefgeht.
+
+### Ungültige Bestellung
+
+Hier fehlt die Mailadresse. Der Test prüft auch, dass **nichts** gespeichert wurde:
+
+```ts
+import { PGlite } from '@electric-sql/pglite';
+import { expect, test } from 'vitest';
+type Order={id:string;email:string;total:number};
+const order={id:'A1',email:'mia@shop.test',total:3900};
+const db=new PGlite();
+await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+// ---cut---
+test('rejects an order without an email', async () => {
+  const response = await api(post({ id: 'A1', total: 3900 }));
+
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({
+    error: 'invalid order',
+  });
+
+  const { rows } = await db.query('SELECT * FROM orders');
+  expect(rows).toEqual([]);
+});
+```
+
+Ein Fall für 400 reicht hier. Welche Eingaben genau ungültig sind, prüfst du mit Unit-Tests für `isOrder`.
+
+### Doppelte Nummer
+
+Was passiert, wenn dieselbe Bestellung zweimal ankommt, etwa nach einem Doppelklick? Wir erwarten 409, „Konflikt mit dem, was schon da ist“:
+
+```ts
+// @fails: duplicate key value violates unique constraint
+import { PGlite } from '@electric-sql/pglite';
+import { expect, test } from 'vitest';
+type Order={id:string;email:string;total:number};
+const order={id:'A1',email:'mia@shop.test',total:3900};
+const db=new PGlite();
+await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});await save(o);return Response.json(o,{status:201})};
+// ---cut---
+test('rejects a duplicate order number', async () => {
+  await api(post(order));
+  const response = await api(post(order));
+
+  expect(response.status).toBe(409);
+});
+```
+
+```text
+error: duplicate key value violates unique constraint "orders_pkey"
+```
+
+Die Datenbank passt auf, aber die API kümmert sich nicht um den Fehler. Ein Server würde daraus meist einen Status 500 machen. Postgres gibt dem Fehler den Code `23505` mit, daran erkennen wir ihn:
+
+```ts
+type Order = {id:string; email:string; total:number};
+interface OrderStore { save(order:Order): Promise<void>; find(id:string): Promise<Order|undefined> }
+async function createOrder(order: Order, orders: OrderStore) {
+// ---cut---
+try {
+  await orders.save(order);
+} catch (error) {
+  const { code } = error as { code?: string };
+  if (code !== '23505') throw error;
+  const body = { error: 'order exists' };
+  return Response.json(body, { status: 409 });
+}
+// ---cut-after---
+}
+```
+
+Jetzt ist der Test grün. Alle anderen Fehler gibt die API weiter, sonst würde sie einen Ausfall als doppelte Nummer melden. Mit dem Fake bliebe dieser Test rot: `expected 201 to be 409`. Eine `Map` überschreibt den alten Eintrag stillschweigend.
+
+## Jeder Test braucht eigene Daten
+
+Speichern zwei Tests die Bestellung `A1` in derselben Tabelle, bekommt der zweite 409. Das ist [geteilter Zustand](/testing/setup-testdaten/#wenn-tests-sich-stören), nur liegt er jetzt in der Datenbank. Die Datenbank startest du einmal je Testdatei, weil das dauert. Die Daten trennst du je Test, und dafür gibt es drei Wege.
+
+**Vorher leeren.** Das ist der einfachste Weg und ein guter Standard:
+
+```ts
+import { PGlite } from '@electric-sql/pglite';
+import { beforeEach, expect, test } from 'vitest';
+type Order={id:string;email:string;total:number};
+const order={id:'A1',email:'mia@shop.test',total:3900};
+const db=new PGlite();
+await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+// ---cut---
+beforeEach(async () => {
+  await db.exec('TRUNCATE orders');
+});
+// ---cut-after---
+test('first', async () => {
+  expect((await api(post(order))).status).toBe(201);
+});
+test('second', async () => {
+  expect((await api(post(order))).status).toBe(201);
+});
+```
+
+`TRUNCATE` leert die ganze Tabelle. Vor dem Test ist besser als danach: Auch wenn der letzte Lauf abgebrochen wurde, beginnst du sauber.
+
+**Transaktion zurückrollen.** Eine Transaktion fasst mehrere Befehle zusammen. Mit `ROLLBACK` nimmt die Datenbank alle zurück:
+
+```ts
+import { PGlite } from '@electric-sql/pglite';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+type Order={id:string;email:string;total:number};
+const order={id:'A1',email:'mia@shop.test',total:3900};
+const db=new PGlite();
+await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+// ---cut---
+beforeEach(async () => { await db.exec('BEGIN'); });
+afterEach(async () => { await db.exec('ROLLBACK'); });
+// ---cut-after---
+test('first', async () => {
+  expect((await api(post(order))).status).toBe(201);
+});
+test('second', async () => {
+  expect((await api(post(order))).status).toBe(201);
+});
+```
+
+Das klappt nur, wenn Test und API dieselbe Verbindung benutzen und der Code nicht selbst Transaktionen abschließt.
+
+**Eigene Nummern.** Jeder Test erzeugt mit `crypto.randomUUID()` eine Nummer, die sonst niemand hat. Das passt, wenn mehrere Testdateien gleichzeitig dieselbe Datenbank benutzen. `TRUNCATE` würde dort den Nachbarn die Daten wegnehmen.
+
+Vergleiche die Wege und starte jeweils einen zweiten Lauf.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <TestdatenTrennenDemo />
+</div>
+
+Mit eigenen Nummern darf ein Test also nie die ganze Tabelle prüfen. Such gezielt nach deiner Bestellung, mit `WHERE id = $1`.
+
+<Callout type="interview" title="Im Interview: Wie trennst du Testdaten?">
+„Meist leere ich die Tabellen vor jedem Test. Laufen Dateien parallel gegen eine Datenbank, bekommt jeder Prozess seine eigene, oder jeder Test benutzt eigene IDs. Kein Test verlässt sich auf Daten eines anderen.“
+</Callout>
+
+## Über echtes HTTP testen
+
+Bisher haben wir die Funktion direkt aufgerufen. Das geht zum Beispiel auch mit Route Handlern in Next.js. Läuft deine API mit `node:http` oder Express, brauchst du einen Server. **supertest** startet ihn auf einem freien Port und schickt den Request:
+
+```ts
+import { createServer } from 'node:http';
+import { PGlite } from '@electric-sql/pglite';
+import { expect, test } from 'vitest';
+type Order={id:string;email:string;total:number};
+const order={id:'A1',email:'mia@shop.test',total:3900};
+const db=new PGlite();
+await db.exec('CREATE TABLE orders(id text PRIMARY KEY,email text NOT NULL,total integer NOT NULL)');
+const save=(o:Order)=>db.query('INSERT INTO orders VALUES($1,$2,$3)',[o.id,o.email,o.total]);
+const isOrder=(v:Order|null)=>typeof v?.id==='string'&&typeof v.email==='string'&&Number.isInteger(v.total);
+const post=(body:unknown)=>new Request('http://shop.test/orders',{method:'POST',body:JSON.stringify(body)});
+const api=async(request:Request)=>{const o=await request.json();if(!isOrder(o))return Response.json({error:'invalid order'},{status:400});try{await save(o)}catch(e){if((e as{code?:string}).code!=='23505')throw e;return Response.json({error:'order exists'},{status:409})}return Response.json(o,{status:201})};
+const app=createServer(async(req,res)=>{let body='';for await(const part of req)body+=part;const r=await api(new Request('http://shop.test'+req.url,{method:'POST',body}));res.writeHead(r.status,{'Content-Type':'application/json'}).end(await r.text())});
+// ---cut---
+import request from 'supertest';
+
+test('creates an order over HTTP', async () => {
+  const response = await request(app)
+    .post('/orders')
+    .send(order);
+
+  expect(response.status).toBe(201);
+  expect(response.body).toEqual(order);
+});
+```
+
+`app` ist der Server oder die Express-App. `send` macht aus dem Objekt JSON, und `response.body` ist die schon gelesene Antwort. Ohne Paket geht es auch: Mit `server.listen(0)` bekommst du einen freien Port und rufst ihn mit `fetch` auf.
+
+Über HTTP läuft mehr mit, etwa das Lesen des Bodys und Middleware für die Anmeldung.
+
+## Was nicht hierher gehört
+
+- **Alle Rechenfälle.** Zehn Rabatte prüfst du mit Unit-Tests für `applyDiscount`. Im Integrationstest reicht einer.
+- **Fremde Dienste.** Zahlung und Mail ersetzt du weiter durch einen Stub oder mit [MSW](/testing/requests-msw/). Echt laufen die Teile, die dir gehören.
+- **Die Oberfläche.** Ob der Knopf die API richtig aufruft, zeigt ein [End-to-End-Test](/testing/playwright-start/). Ob Frontend und Backend dieselben Felder meinen, prüfen [Vertragstests](/testing/contract-tests/).
+
+Im Gespräch lohnt eine Nachfrage, denn „Integrationstest“ ist unscharf. Martin Fowler unterscheidet **narrow** (fremde Dienste sind ersetzt) und **broad** (alle Dienste laufen echt). Unsere Tests gehören eher zur ersten Art, mit echter Datenbank.
+
+## Typische Fehler
+
+- **Die Datenbank mocken.** Ein Mock für `db.query` prüft nur, ob dein SQL-Text so aussieht wie im Test. Ob er funktioniert, weiß danach niemand.
+- **Gegen Daten testen, die „immer da“ sind.** Lege im Test an, was er braucht. Sonst wird er rot, sobald jemand die Beispieldaten ändert.
+- **Vor dem Speichern mit `find` nachsehen und das für sicher halten.** Bei zwei gleichzeitigen Requests findet keiner von beiden etwas. Nur der eindeutige Schlüssel in der Tabelle schützt.
+
+## Für Fortgeschrittene
+
+- **Fehler in der Transaktion:** Scheitert ein Befehl, lehnt Postgres bis zum `ROLLBACK` alle weiteren ab. Nach einer doppelten Nummer kannst du im selben Test also nichts mehr abfragen.
+- **Eine Datenbank je Prozess:** Vitest führt Testdateien parallel aus. `process.env.VITEST_POOL_ID` ist eine Zahl ab 1 und eignet sich für den Namen, etwa `shop_test_1`. Mit PGlite ist das unnötig, wenn jede Datei ihr eigenes `new PGlite()` anlegt.
+
+## Wie es weitergeht
+
+- [Verträge zwischen Frontend und Backend](/testing/contract-tests/): damit beide Seiten dieselben Felder meinen
+- [Aufräumen und Testdaten](/testing/setup-testdaten/): Factory-Funktionen und Fixtures für deine Bestellungen
+- [Der erste End-to-End-Test](/testing/playwright-start/): der ganze Weg im Browser

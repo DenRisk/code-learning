@@ -1,0 +1,917 @@
+---
+title: Alten Code absichern
+navTitle: Alter Code
+topic: testing
+group: alltag
+summary: 'Du musst Code ändern, zu dem es keine Tests gibt. So hältst du fest, was er heute tut, machst ihn an Datum und Datenbank vorbei testbar, baust in kleinen Schritten um und änderst Fehler erst danach und mit Absicht.'
+level: Fortgeschritten
+tags: [Legacy Code, Characterization Test, Refactoring, Seam, Vitest]
+cheatsheet:
+  - 'Reihenfolge: Ist-Verhalten festhalten, in kleinen Schritten umbauen, erst danach das Verhalten ändern.'
+  - 'Interview: Ein Characterization Test hält fest, was der Code tut. Ob das richtig ist, sagt er nicht. Der Begriff stammt von Michael Feathers.'
+  - 'Werte ausprobieren statt raten: falsche Erwartung hinschreiben, Test laufen lassen, echten Wert übernehmen.'
+  - 'Viele Fälle: eine kleine Tabelle mit `toMatchInlineSnapshot` oder ein Vergleich alt gegen neu über viele Eingaben.'
+  - 'Interview: Eine Nahtstelle (Seam) ist ein Ort, an dem du das Verhalten änderst, ohne den Code dort zu bearbeiten.'
+  - 'Uhr, Datenbank und globale Variablen kommen als Parameter mit Vorgabe herein. Bestehende Aufrufe bleiben gleich.'
+  - 'Fehler gefunden? Erst festhalten, dann nachfragen, dann in einem eigenen Commit ändern.'
+notes:
+  - point: 'Ein Characterization Test hält fest, was der Code heute tut, nicht was er tun soll.'
+    explain: 'Der Begriff stammt von Michael Feathers. Die Funktion `refund` berechnet hier die Erstattung in Cent und zieht für geöffnete Ware 500 ab. Nach 31 Tagen kommt −500 heraus. Das sieht nach einem Fehler aus, der Test hält es trotzdem fest.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        function refund(t: number, d: number, o?: boolean) {
+          let r = t;
+          if (d > 14) r = r / 2;
+          if (d > 30) r = 0;
+          if (o) r = r - 500;
+          return r;
+        }
+        // ---cut---
+        test('charges 5 euros after 31 days', () => {
+          // 2000 Cent, 31 Tage, geöffnet
+          expect(refund(2000, 31, true)).toBe(-500);
+        });
+  - point: 'Den Wert für den Test liefert der Code selbst: Schreib eine falsche Erwartung hin und lies die Meldung.'
+    explain: 'Du weißt noch nicht, was `refund` zurückgibt, also erwartest du `null`. Der Test wird rot und meldet `expected 1000 to be null`. Die 1000 trägst du ein und gibst dem Test einen passenden Namen.'
+    code:
+      lang: ts
+      code: |
+        // @fails: expected 1000 to be null
+        import { expect, test } from 'vitest';
+        function refund(t: number, d: number, o?: boolean) {
+          let r = t;
+          if (d > 14) r = r / 2;
+          if (d > 30) r = 0;
+          if (o) r = r - 500;
+          return r;
+        }
+        // ---cut---
+        test('x', () => {
+          expect(refund(2000, 20)).toBe(null);
+        });
+  - point: 'Viele Fälle hältst du als kleine Tabelle in einem Inline-Snapshot fest.'
+    explain: 'Der Code erzeugt eine Zeile je Eingabe, Vitest trägt die Ausgabe beim ersten Lauf ein. Nimm Werte auf beiden Seiten jeder Grenze. `refund` halbiert die Erstattung ab Tag 15 und streicht sie ab Tag 31.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        const refund = (total: number, days: number) => (days > 30 ? 0 : days > 14 ? total / 2 : total);
+        // ---cut---
+        test('pins refunds by day', () => {
+          const rows = [14, 15, 30, 31].map(
+            (days) => `${days}: ${refund(2000, days)}`,
+          );
+          expect(rows.join(', ')).toMatchInlineSnapshot(
+            `"14: 2000, 15: 1000, 30: 1000, 31: 0"`,
+          );
+        });
+  - point: 'Beim Umbau bleibt die alte Fassung eine Weile liegen und liefert die Erwartung.'
+    explain: 'Der Test ruft beide Fassungen mit denselben Eingaben auf. Der Text im zweiten Argument von `expect` nennt bei Rot den Tag, an dem sie sich unterscheiden. Ist der Umbau fertig, löschst du `legacyRefund` und diesen Test.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        function legacyRefund(total: number, days: number) {
+          let r = total;
+          if (days > 14) r = r / 2;
+          if (days > 30) r = 0;
+          return r;
+        }
+        const refund = (total: number, days: number) => (days > 30 ? 0 : days > 14 ? total / 2 : total);
+        // ---cut---
+        test('refunds the same as before', () => {
+          for (let days = 0; days <= 40; days++) {
+            expect(refund(1299, days), `day ${days}`)
+              .toBe(legacyRefund(1299, days));
+          }
+        });
+  - point: 'Eine Nahtstelle ist ein Ort, an dem du das Verhalten änderst, ohne den Code dort zu bearbeiten.'
+    explain: 'Englisch heißt sie **Seam**, der Begriff stammt von Michael Feathers. Ein Import ist so ein Ort: `vi.mock` tauscht das Modul `./db` aus, und die Datei `returns.ts` bleibt, wie sie ist.'
+    code:
+      lang: ts
+      code: |
+        // @filename: db.ts
+        export async function findOrder(id: string): Promise<{ total: number }> {
+          throw new Error('no database');
+        }
+        // @filename: returns.ts
+        import { findOrder } from './db';
+        export const orderTotal = async (id: string) => (await findOrder(id)).total;
+        // @filename: returns.test.ts
+        import { expect, test, vi } from 'vitest';
+        // ---cut---
+        import { findOrder } from './db';
+        import { orderTotal } from './returns';
+
+        vi.mock('./db');
+
+        test('reads the total', async () => {
+          vi.mocked(findOrder)
+            .mockResolvedValue({ total: 2000 });
+          expect(await orderTotal('A1')).toBe(2000);
+        });
+  - point: 'Ein Parameter mit Vorgabe schafft eine Nahtstelle, ohne dass du einen Aufruf ändern musst.'
+    explain: 'Der Shop ruft weiter `daysSince(deliveredAt)` auf und bekommt die echte Uhrzeit. Der Test übergibt einen festen Zeitpunkt. So eine kleine Änderung ist auch ohne Tests vertretbar.'
+    code:
+      lang: ts
+      code: |
+        const DAY = 86_400_000;
+
+        function daysSince(
+          deliveredAt: number,
+          now = Date.now(),
+        ) {
+          return Math.floor((now - deliveredAt) / DAY);
+        }
+  - point: 'Umbauen und Verhalten ändern sind zwei Schritte und gehören in zwei Commits.'
+    explain: 'Beim Umbauen bleiben alle Tests grün, und kein Test ändert sich. Bei einer gewollten Änderung ändert sich genau die Erwartung, um die es geht. Mischst du beides, weißt du bei Rot nicht, ob es Absicht war.'
+    code:
+      lang: text
+      code: |
+        1. Pin current refund behavior
+        2. Refactor refund, no behavior change
+        3. Never refund less than 0
+  - point: 'Einen Fehler im alten Code hältst du erst fest und änderst ihn später mit Absicht.'
+    explain: 'Vielleicht verlässt sich jemand auf das Verhalten. Frag nach, und ändere dann Test und Code zusammen. Der Vergleich mit der alten Fassung zeigt, dass sich **nur** die negativen Beträge ändern.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        const legacyRefund = (total: number, days: number) => (days > 30 ? 0 : total) - 500;
+        const refund = (total: number, days: number) => Math.max(0, (days > 30 ? 0 : total) - 500);
+        // ---cut---
+        test('changes only negative refunds', () => {
+          for (const days of [0, 30, 31, 40]) {
+            const before = legacyRefund(2000, days);
+            expect(refund(2000, days))
+              .toBe(Math.max(0, before));
+          }
+        });
+  - point: 'Alter Code, den niemand anfasst, braucht jetzt keine Tests.'
+    explain: 'Sichere die Stelle ab, die du gleich ändern musst, und nicht das ganze Projekt. Läuft ein Modul seit Jahren still oder wird es bald gelöscht, ist die Zeit an anderer Stelle besser angelegt.'
+terms:
+  - term: Legacy Code
+    definition: 'Alter Code, den man ungern anfasst. Michael Feathers nennt so jeden Code ohne Tests, egal wie alt er ist.'
+  - term: Characterization Test
+    definition: 'Test, der das heutige Verhalten festhält, auch wenn es falsch sein sollte. Er meldet, wenn ein Umbau etwas ändert.'
+  - term: Golden Master
+    definition: 'Gespeicherte Ausgabe des alten Codes, mit der jede neue Ausgabe verglichen wird. Ein Snapshot ist eine Form davon.'
+  - term: Nahtstelle (Seam)
+    definition: 'Ort im Programm, an dem sich das Verhalten ändern lässt, ohne den Code an dieser Stelle zu bearbeiten.'
+  - term: Refactoring
+    definition: 'Umbau in kleinen Schritten, bei dem das Verhalten nach außen gleich bleibt.'
+related:
+  - testing/testbarer-code
+  - testing/snapshots
+  - testing/testfaelle
+  - testing/mocks-vitest
+  - testing/warum-testen
+  - testing/teststrategie
+interview:
+  - question: 'Du sollst eine lange Funktion ohne Tests ändern. Wie gehst du vor?'
+    level: Professional
+    kind: Architektur
+    short: |
+      Ich halte zuerst fest, was die Stelle heute tut, die ich ändern muss. Lässt sie sich nicht aufrufen, schaffe ich mit einer möglichst kleinen Änderung eine Nahtstelle, etwa für Uhr oder Datenbank. Dann baue ich in kleinen Schritten um, nach jedem laufen die Tests. Die eigentliche Änderung kommt zuletzt.
+    detail: |
+      Das Problem ist ein Kreis: Für eine sichere Änderung brauche ich Tests, und für die Tests muss ich oft den Code ändern. Deshalb sind die ersten Eingriffe so klein, dass man sie im Review ganz überblickt: ein Parameter mit Vorgabe oder eine Funktion, die der Editor herauszieht.
+
+      Ich sichere nur den Teil ab, den die Aufgabe berührt. Geht es gar nicht von innen, schreibe ich einen Test von außen, über die Schnittstelle oder im Browser. Er ist langsamer, meldet aber auch, wenn etwas kaputtgeht.
+    pitfalls:
+      - 'Mit dem Aufräumen zu beginnen, weil man den Code sonst nicht versteht. Ohne Test fällt dabei kein Fehler auf.'
+    followups:
+      - 'Woher weißt du, ob du genug Fälle hast? Ich baue testweise einen Fehler ein oder schaue in der Coverage, welche Zeile nie lief.'
+  - question: 'Was ist ein Characterization Test?'
+    level: Junior
+    kind: Definition
+    short: |
+      Ein Test, der festhält, was vorhandener Code heute tut. Ein normaler Test kommt aus der Anforderung und fragt, ob das Ergebnis richtig ist. Der Characterization Test kommt aus dem Code und meldet nur, dass sich etwas geändert hat.
+    detail: |
+      Der Begriff stammt von Michael Feathers. Man ruft den Code mit einer Eingabe auf, liest das Ergebnis ab und schreibt es als Erwartung hin.
+
+      Grün heißt hier „wie vorher“. Auch ein falsches Ergebnis wird so festgehalten. Das ist gewollt, denn beim Umbau soll sich zunächst nichts ändern.
+    example:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        const refund = (total: number, days: number) => (days > 14 ? total / 2 : total);
+        // ---cut---
+        test('refunds half a cent for odd totals', () => {
+          // abgelesen, nicht gewünscht
+          expect(refund(1299, 20)).toBe(649.5);
+        });
+    pitfalls:
+      - 'Die Erwartung so hinzuschreiben, wie es sein sollte. Dann ist der Test rot, und der Umbau beginnt ohne Schutz.'
+  - question: 'Was ist eine Nahtstelle (Seam), und wo findest du eine?'
+    level: Professional
+    kind: Zusammenhang
+    short: |
+      Ein Ort, an dem ich das Verhalten ändern kann, ohne den Code dort zu bearbeiten. In JavaScript sind das zum Beispiel Parameter, übergebene Objekte und Importe. Über eine Nahtstelle setze ich im Test feste Werte statt Uhr oder Datenbank ein.
+    detail: |
+      Ein `Date.now()` mitten in der Funktion ist fest verbaut. Wird daraus ein Parameter `now = Date.now()`, entscheidet der Aufrufer. Bestehende Aufrufe bleiben unverändert.
+
+      Importe lassen sich mit `vi.mock` austauschen, globale Variablen mit `vi.stubGlobal`. Das geht ohne Änderung am Code und eignet sich für den allerersten Test. Auf Dauer sind Parameter besser, weil man von außen sieht, was die Funktion braucht.
+    followups:
+      - 'Woher kommt der Begriff? Von Michael Feathers, aus „Working Effectively with Legacy Code“.'
+  - question: 'Beim Absichern findest du einen Fehler im alten Code. Behebst du ihn gleich?'
+    level: Senior
+    kind: Debugging
+    short: |
+      Nicht im selben Schritt. Ich halte das heutige Verhalten fest, markiere es und frage nach, ob sich jemand darauf verlässt. Nach dem Umbau ändere ich es in einem eigenen Commit mit einem Test, der das neue Verhalten verlangt.
+    detail: |
+      Was wie ein Fehler aussieht, kann eine Regel sein, die niemand aufgeschrieben hat. Oder ein anderes System gleicht den Fehler längst aus.
+
+      Außerdem bleibt der Umbau so überprüfbar: Alles gleich, also grün. Die Korrektur ist danach ein kleiner Commit, den man einzeln besprechen und zurücknehmen kann. Richtet der Fehler gerade Schaden an, drehe ich die Reihenfolge um: erst eine kleine Korrektur mit Test, dann der Umbau.
+    pitfalls:
+      - '„Ich räume dabei gleich mit auf.“ Dann steckt im Review eine Verhaltensänderung zwischen hundert umbenannten Zeilen.'
+  - question: 'Wann lässt du alten Code ohne Tests, wie er ist?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Wenn ihn niemand ändern muss oder wenn er bald wegfällt. Tests für alten Code schützen eine Änderung. Ohne Änderung bringen sie wenig.
+    detail: |
+      Ich richte mich danach, wo ohnehin gearbeitet wird. Jede Aufgabe hinterlässt dort ein paar Tests, wo sie etwas anfasst. So wächst der Schutz an den Stellen, die sich wirklich bewegen.
+
+      Eine Ausnahme sind Stellen mit hohem Schaden, etwa Zahlungen. Dort lohnt sich ein Test von außen auch ohne geplante Änderung, denn ein Update einer Bibliothek kann sie ebenfalls treffen.
+    followups:
+      - 'Und komplett neu schreiben? Auch dafür brauche ich das Ist-Verhalten, sonst fehlen im neuen Code Regeln, die nur im alten standen.'
+exercises:
+  - title: 'Vier Werte für eine unbekannte Funktion'
+    difficulty: Einfach
+    task: |
+      `pts` berechnet Bonuspunkte aus einem Betrag in Cent. `m` heißt vermutlich „Mitglied“. Du darfst vier Aufrufe festhalten. Welche nimmst du, und was kommt heraus?
+    start:
+      lang: ts
+      code: |
+        function pts(t: number, m: boolean) {
+          let p = Math.floor(t / 100);
+          if (m) p = p * 2;
+          if (p > 100) p = 100;
+          return p;
+        }
+    goal: |
+      Vier Aufrufe, die jede Zeile mindestens einmal wirken lassen, dazu die echten Ergebnisse.
+    hint: |
+      Jede Zeile mit `if` braucht einen Aufruf, bei dem sie etwas ändert, und einen, bei dem sie nichts ändert. Was macht `Math.floor`?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        function pts(t: number, m: boolean) {
+          let p = Math.floor(t / 100);
+          if (m) p = p * 2;
+          if (p > 100) p = 100;
+          return p;
+        }
+        // ---cut---
+        test.for([
+          [1299, false, 12], // abgerundet
+          [1299, true, 24], // verdoppelt
+          [5000, true, 100], // genau die Grenze
+          [5100, true, 100], // gedeckelt
+        ] as const)('gives points for %i, member: %s', ([t, m, points]) => {
+          expect(pts(t, m)).toBe(points);
+        });
+    explanation: |
+      1299 zeigt, dass abgerundet wird, und zwar **vor** dem Verdoppeln: 24 und nicht 25. Mit 1200 hättest du das nicht gesehen.
+
+      5000 und 5100 liegen auf und über der Grenze. Mehr als 100 Punkte gibt es nie, auch nicht für Mitglieder. Ob das so gewollt ist, weiß nur jemand aus dem Fachbereich. Für den Umbau reicht: So ist es heute.
+  - title: 'Zwei Nahtstellen schaffen'
+    difficulty: Mittel
+    task: |
+      Dieser Hinweis steht über dem Warenkorb. Im Test hängt das Ergebnis von der Uhr des Rechners und von einer globalen Variable ab. Schaffe zwei Nahtstellen, ohne dass sich der Aufruf `shippingHint()` im Shop ändert.
+    start:
+      lang: ts
+      code: |
+        declare const shop: { closed: boolean };
+        // ---cut---
+        // shop ist eine globale Variable
+        function shippingHint() {
+          if (shop.closed) return 'Closed today';
+          return new Date().getHours() < 12
+            ? 'Ships today'
+            : 'Ships tomorrow';
+        }
+    goal: |
+      Ein Test legt Stunde und Öffnung selbst fest und braucht keinen Mock.
+    hint: |
+      Die Funktion braucht kein ganzes Datum. Welche zwei Werte reichen ihr?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        declare const shop: { closed: boolean };
+        // ---cut---
+        function shippingHint(
+          hour = new Date().getHours(),
+          closed = shop.closed,
+        ) {
+          if (closed) return 'Closed today';
+          return hour < 12 ? 'Ships today' : 'Ships tomorrow';
+        }
+
+        test('ships today before noon', () => {
+          expect(shippingHint(11, false)).toBe('Ships today');
+          expect(shippingHint(12, false)).toBe('Ships tomorrow');
+        });
+
+        test('shows when the shop is closed', () => {
+          expect(shippingHint(11, true)).toBe('Closed today');
+        });
+    explanation: |
+      Beide Werte werden Parameter mit Vorgabe. Ruft der Shop `shippingHint()` auf, liest JavaScript bei jedem Aufruf Uhr und globale Variable, genau wie vorher.
+
+      Weil der Test die Stunde übergibt, spielt auch die Zeitzone des Rechners keine Rolle. Mit einem ganzen Datum müsstest du sie zusätzlich festlegen.
+  - title: 'Der Umbau war grün und trotzdem falsch'
+    difficulty: Anspruchsvoll
+    task: |
+      Ein Kollege hat `==` durch `===` ersetzt. Der Test ist grün. Seitdem steht bei ausverkauften Artikeln „Only a few left“. Die Menge kommt aus einer alten Schnittstelle. Welche Eingabe fehlt, und wie hätte ein Vergleich alt gegen neu sie gefunden?
+    start:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        // ---cut---
+        type Quantity = number | string | null;
+
+        function stockLabel(n: Quantity) {
+          if (n === 0) return 'Sold out'; // vorher: n == 0
+          return Number(n) < 5 ? 'Only a few left' : 'In stock';
+        }
+
+        test('labels the stock', () => {
+          expect(stockLabel(0)).toBe('Sold out');
+          expect(stockLabel(3)).toBe('Only a few left');
+          expect(stockLabel(5)).toBe('In stock');
+        });
+    goal: |
+      Ein Test, der alte und neue Fassung vergleicht und bei der fehlenden Eingabe rot wird.
+    hint: |
+      Der Typ verrät, was die Schnittstelle alles schickt. Was ergibt `'0' == 0`, und was `'0' === 0`?
+    solution:
+      lang: ts
+      code: |
+        // @fails: expected 'Only a few left' to be 'Sold out'
+        import { expect, test } from 'vitest';
+        type Quantity = number | string | null;
+        function stockLabel(n: Quantity) {
+          if (n === 0) return 'Sold out';
+          return Number(n) < 5 ? 'Only a few left' : 'In stock';
+        }
+        // ---cut---
+        function legacyLabel(n: Quantity) {
+          if (n == 0) return 'Sold out';
+          return Number(n) < 5 ? 'Only a few left' : 'In stock';
+        }
+
+        test.for([0, 3, 5, '0', '3', '5', '', null])(
+          'labels %j as before',
+          (n) => {
+            expect(stockLabel(n)).toBe(legacyLabel(n));
+          },
+        );
+        // rot bei "0" und ""
+    explanation: |
+      Die Schnittstelle schickt Mengen auch als String. `'0' == 0` ist wahr, weil `==` den String umwandelt. `'0' === 0` ist falsch, und so rutscht der Artikel in den nächsten Fall.
+
+      Der alte Test kannte nur Zahlen. Beim Vergleich brauchst du die Ergebnisse nicht zu wissen, deshalb kosten zusätzliche Eingaben fast nichts. Gute Quellen sind der Typ und echte Daten.
+
+      Repariert ist die Funktion, sobald `==` wieder dasteht. `Number(n) === 0` wäre die nächste Falle: Damit gälte auch `null` als ausverkauft, und bisher war das nicht so.
+quiz:
+  - question: 'Ein Characterization Test ist grün. Damit ist gezeigt, dass das Ergebnis fachlich richtig ist.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: 'Grün heißt nur: Der Code tut noch dasselbe wie beim Festhalten. War das Ergebnis damals falsch, hält der Test den Fehler fest.'
+  - question: 'Was gibt `refund(1299, 20, true)` zurück?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        function refund(t: number, d: number, o?: boolean) {
+          let r = t;
+          if (d > 14) r = r / 2;
+          if (d > 30) r = 0;
+          if (o) r = r - 500;
+          return r;
+        }
+    options:
+      - '`150`'
+      - '`149.5`'
+      - '`399.5`'
+      - '`-500`'
+    answer: 1
+    explanation: 'Nach 20 Tagen wird halbiert: 649,5. Danach gehen 500 ab, es bleiben 149,5 Cent. Gerundet wird nirgends. Wer beim Umbau `Math.round` ergänzt, ändert also das Verhalten.'
+  - question: 'In welcher Reihenfolge änderst du eine Regel in altem Code ohne Tests?'
+    kind: Reihenfolge
+    options:
+      - 'Umbauen, Regel ändern, Tests schreiben'
+      - 'Regel ändern, Tests schreiben, umbauen'
+      - 'Ist-Verhalten festhalten, umbauen, Regel ändern'
+      - 'Tests für die neue Regel schreiben, umbauen, Regel ändern'
+    answer: 2
+    explanation: 'Erst das Netz, dann der Umbau ohne Verhaltensänderung, zuletzt die neue Regel mit ihrem Test. Beginnst du mit dem Umbau, merkst du nicht, wenn dabei etwas kaputtgeht.'
+  - question: 'Der Test ist grün, egal was du an `refund` änderst. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        // @filename: refund.ts
+        export const refund = (total: number, days: number) => (days > 14 ? total / 2 : total);
+        // @filename: refund.test.ts
+        import { expect, test } from 'vitest';
+        // ---cut---
+        import { refund } from './refund';
+        import { refund as legacyRefund } from './refund';
+
+        test('refunds the same as before', () => {
+          for (const days of [0, 14, 15, 30, 31]) {
+            expect(refund(1299, days))
+              .toBe(legacyRefund(1299, days));
+          }
+        });
+    options:
+      - 'Es sind zu wenige Tage in der Liste'
+      - '`toBe` vergleicht Kommazahlen nicht genau'
+      - 'Eine Schleife ist in einem Test nicht erlaubt'
+      - 'Beide Namen zeigen auf dieselbe Funktion'
+    answer: 3
+    explanation: 'Der Test vergleicht `refund` mit sich selbst. Die alte Fassung muss eine eigene Kopie sein, etwa in `refund.legacy.ts`. Bau zur Kontrolle einmal einen Fehler ein: Dann muss der Test rot werden.'
+  - question: 'Nach einem Umbauschritt ist ein festgehaltener Test rot. Du wolltest das Verhalten nicht ändern. Was ist sinnvoll?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Den letzten Schritt zurücknehmen und in kleineren Schritten wiederholen'
+      - 'Den Snapshot mit `-u` aktualisieren'
+      - 'Den Unterschied in der Meldung lesen und den Code anpassen'
+      - 'Den Test löschen, weil er zum alten Code gehört'
+    answer: [0, 2]
+    explanation: 'Rot zeigt eine ungewollte Änderung, genau dafür gibt es den Test. Mit `-u` oder Löschen würdest du sie übernehmen, ohne sie zu verstehen.'
+  - question: 'Die Funktion wird an 40 Stellen aufgerufen und liest innen `Date.now()`. Welche Änderung macht sie mit dem kleinsten Risiko testbar?'
+    options:
+      - 'Einen Pflicht-Parameter `now` ergänzen und alle Aufrufe anpassen'
+      - 'Die Funktion in eine Klasse mit einer Uhr im Konstruktor umbauen'
+      - 'Bei `NODE_ENV === ''test''` ein festes Datum verwenden'
+      - 'Am Ende einen Parameter `now = Date.now()` ergänzen'
+    answer: 3
+    explanation: 'Mit der Vorgabe bleiben die 40 Aufrufe, wie sie sind. Pflicht-Parameter und Klasse verlangen viele Änderungen ohne Schutz. Mit der Abfrage auf `NODE_ENV` prüft der Test einen anderen Weg als den im Shop. Eine Ausnahme: Steht die Funktion direkt in `map` oder `filter`, landet der Index im neuen Parameter.'
+sources:
+  - { title: 'Michael Feathers: Characterization Testing', url: 'https://michaelfeathers.silvrback.com/characterization-testing' }
+  - { title: 'Michael Feathers: Testing Effectively With Legacy Code (Seams)', url: 'https://www.informit.com/articles/article.aspx?p=359417&seqNum=2' }
+  - { title: 'Martin Fowler: Legacy Seam', url: 'https://martinfowler.com/bliki/LegacySeam.html' }
+  - { title: 'Understand Legacy Code: What is Legacy Code?', url: 'https://understandlegacycode.com/blog/what-is-legacy-code-is-it-code-without-tests/' }
+  - { title: 'Wikipedia: Characterization test', url: 'https://en.wikipedia.org/wiki/Characterization_test' }
+  - { title: 'Vitest: Snapshot', url: 'https://vitest.dev/guide/snapshot' }
+  - { title: 'Vitest: Vi', url: 'https://vitest.dev/api/vi' }
+---
+
+import Callout from '@/components/site/Callout';
+import { AltGegenNeuDemo, ErkundenDemo } from '@/components/react/demos/testing/LegacyCodeDemos';
+
+## Kurz gesagt
+
+Du musst alten Code ändern, und es gibt keine Tests. Dann schreibst du zuerst welche, die festhalten, was er **heute** tut. Erst mit diesem Netz baust du um.
+
+```ts
+import { expect, test } from 'vitest';
+const refund = (total: number, days: number) => (days > 14 ? total / 2 : total);
+// ---cut---
+test('refunds half after 20 days', () => {
+  // 1000 ist abgelesen, nicht ausgedacht
+  expect(refund(2000, 20)).toBe(1000);
+});
+```
+
+Nach dieser Lektion kannst du:
+
+- das Verhalten von unbekanntem Code in Tests festhalten
+- alte und neue Fassung mit vielen Eingaben vergleichen
+- Code testen, der sich Datum und Datenbank selbst holt
+- mit Fehlern umgehen, die du dabei findest
+- entscheiden, wann sich das alles nicht lohnt
+
+## Ändern ohne Netz
+
+Im Shop berechnet eine alte Funktion, wie viel Geld jemand für eine Rückgabe bekommt:
+
+```ts
+function refund(t: number, d: number, o?: boolean) {
+  let r = t;
+  if (d > 14) r = r / 2;
+  if (d > 30) r = 0;
+  if (o) r = r - 500;
+  return r;
+}
+```
+
+Dein Auftrag: Für geöffnete Ware sollen nur noch 3 € statt 5 € abgezogen werden. Vermutlich ist das die `500` vor dem `return`. Ein Blick auf die Aufrufe verrät: `t` ist der Betrag in Cent, `d` sind die Tage seit der Lieferung, `o` steht für geöffnet. Aber darf das Ergebnis krumm sein? Oder negativ? Eine Beschreibung fehlt, und wer das geschrieben hat, ist nicht mehr da.
+
+Michael Feathers hat ein bekanntes Buch über solche Fälle geschrieben. Für ihn ist **Legacy Code** schlicht Code ohne Tests, egal wie alt. Das Problem ist ein Kreis: Für eine sichere Änderung brauchst du Tests. Damit du testen kannst, musst du oft erst den Code ändern.
+
+Heraus kommst du mit dieser Reihenfolge:
+
+1. Festhalten, was der Code heute tut.
+2. In kleinen Schritten umbauen. Das Ergebnis bleibt gleich.
+3. Das Verhalten ändern, mit Absicht.
+
+## Festhalten, was ist
+
+Was ergibt `refund(2000, 20)`? Du könntest den Code lesen und im Kopf rechnen. Sicherer ist es, ihn zu fragen. Schreib dafür eine Erwartung hin, die bestimmt falsch ist:
+
+```ts
+// @fails: expected 1000 to be null
+import { expect, test } from 'vitest';
+function refund(t: number, d: number, o?: boolean) {
+  let r = t;
+  if (d > 14) r = r / 2;
+  if (d > 30) r = 0;
+  if (o) r = r - 500;
+  return r;
+}
+// ---cut---
+test('x', () => {
+  expect(refund(2000, 20)).toBe(null);
+});
+```
+
+```text
+AssertionError: expected 1000 to be null // Object.is equality
+```
+
+Der Test ist rot, und die Meldung verrät das Ergebnis: 1000. Das trägst du ein. Jetzt weißt du auch, wie der Test heißen kann:
+
+```ts
+import { expect, test } from 'vitest';
+function refund(t: number, d: number, o?: boolean) {
+  let r = t;
+  if (d > 14) r = r / 2;
+  if (d > 30) r = 0;
+  if (o) r = r - 500;
+  return r;
+}
+// ---cut---
+test('refunds half after 20 days', () => {
+  expect(refund(2000, 20)).toBe(1000);
+});
+```
+
+So einen Test nennt Feathers **Characterization Test**. Er beschreibt, was der Code tut. Ob das richtig ist, sagt er nicht. Grün bedeutet hier „wie vorher“.
+
+### Ist statt Soll
+
+Probieren wir eine geöffnete Ware nach 40 Tagen. Der Code antwortet mit `-500`. Der Kunde müsste also 5 € zahlen, um etwas zurückzugeben. Verlockend ist dann dieser Test:
+
+```ts
+// @fails: expected -500 to be +0
+import { expect, test } from 'vitest';
+function refund(t: number, d: number, o?: boolean) {
+  let r = t;
+  if (d > 14) r = r / 2;
+  if (d > 30) r = 0;
+  if (o) r = r - 500;
+  return r;
+}
+// ---cut---
+test('refunds nothing after 40 days', () => {
+  expect(refund(2000, 40, true)).toBe(0); // so sollte es sein
+});
+```
+
+Er ist rot, und du müsstest den Code ändern, bevor das Netz fertig ist. Halte stattdessen `-500` fest und notier dir die Stelle. Um den Fehler kümmern wir uns [später](#fehler-im-alten-code).
+
+Jetzt du: Erkunde `refund` und halte bis zu drei Ergebnisse fest. Schalte danach den Umbau ein. Er hat zwei Fehler. Finden deine Tests beide?
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <ErkundenDemo />
+</div>
+
+Am meisten verraten Werte auf beiden Seiten einer Grenze, hier 14 und 15 Tage. Warum das so ist, steht in [Die richtigen Testfälle finden](/testing/testfaelle/).
+
+<Callout type="interview" title="Im Interview: Was ist ein Characterization Test?">
+„Er hält fest, was vorhandener Code heute tut, auch wenn es falsch ist. Damit merke ich beim Umbau, ob sich etwas ändert. Die Erwartung lese ich am Code ab, nicht an der Anforderung.“
+</Callout>
+
+## Viele Fälle auf einmal
+
+Jeden Wert einzeln abzuschreiben dauert. Lass den Code eine kleine Tabelle erzeugen und Vitest das Ergebnis eintragen:
+
+```ts
+import { expect, test } from 'vitest';
+function refund(t: number, d: number, o?: boolean) {
+  let r = t;
+  if (d > 14) r = r / 2;
+  if (d > 30) r = 0;
+  if (o) r = r - 500;
+  return r;
+}
+// ---cut---
+test('pins the current refunds', () => {
+  const rows = [14, 15, 30, 31].map((days) => {
+    const closed = refund(2000, days);
+    const opened = refund(2000, days, true);
+    return `${days} days: ${closed}, opened: ${opened}`;
+  });
+
+  expect(rows.join('\n')).toMatchInlineSnapshot(`
+    "14 days: 2000, opened: 1500
+    15 days: 1000, opened: 500
+    30 days: 1000, opened: 500
+    31 days: 0, opened: -500"
+  `);
+});
+```
+
+Du schreibst nur `toMatchInlineSnapshot()` mit leeren Klammern. Beim ersten Lauf trägt Vitest den Text ein, siehe [Snapshots](/testing/snapshots/#snapshots-direkt-im-test). Acht Fälle stehen nun in vier Zeilen, und man sieht sogar die Regel: voll, halb, nichts.
+
+Hast du eine Regel verstanden, gib ihr einen eigenen Test. `test.for` macht aus jeder Zeile einen:
+
+```ts
+import { expect, test } from 'vitest';
+function refund(t: number, d: number, o?: boolean) {
+  let r = t;
+  if (d > 14) r = r / 2;
+  if (d > 30) r = 0;
+  if (o) r = r - 500;
+  return r;
+}
+// ---cut---
+test.for([
+  [14, 2000],
+  [15, 1000],
+  [31, 0],
+])('after %i days refunds %i', ([days, amount]) => {
+  expect(refund(2000, days)).toBe(amount);
+});
+```
+
+Wird einer rot, nennt schon der Name den Tag. Beim Snapshot musst du dafür den Unterschied lesen. Zum schnellen Festhalten ist er trotzdem gut.
+
+## In kleinen Schritten umbauen
+
+Mit dem Netz darfst du aufräumen. Ein Schritt ist zum Beispiel: einen Namen verbessern, eine Zeile verschieben, eine Funktion herausziehen. Nach jedem Schritt laufen die Tests, und bei Grün folgt ein Commit. Wird etwas rot, nimmst du nur diesen einen Schritt zurück.
+
+Nach ein paar Schritten sieht `refund` so aus:
+
+```ts
+function refund(total: number, days: number, opened = false) {
+  const share = days > 30 ? 0 : days > 14 ? 0.5 : 1;
+  const fee = opened ? 500 : 0;
+  return Math.round(total * share) - fee;
+}
+```
+
+Das liest sich besser, und alle Tests von oben sind grün. Trotzdem hat sich etwas geändert.
+
+### Alt gegen neu vergleichen
+
+Beim Umbauen haben wir einen Vorteil: Die alte Fassung kennt alle richtigen Antworten, denn richtig heißt hier „wie vorher“. Leg eine Kopie als `legacyRefund` daneben und vergleiche beide mit vielen Eingaben:
+
+```ts
+// @fails: 1299, 15, false: expected 650 to be 649.5
+import { expect, test } from 'vitest';
+function legacyRefund(t: number, d: number, o?: boolean) {
+  let r = t;
+  if (d > 14) r = r / 2;
+  if (d > 30) r = 0;
+  if (o) r = r - 500;
+  return r;
+}
+function refund(total: number, days: number, opened = false) {
+  const share = days > 30 ? 0 : days > 14 ? 0.5 : 1;
+  const fee = opened ? 500 : 0;
+  return Math.round(total * share) - fee;
+}
+// ---cut---
+test('refunds the same as before', () => {
+  for (const total of [300, 1299, 2000])
+    for (let days = 0; days <= 40; days++)
+      for (const opened of [false, true]) {
+        const input = `${total}, ${days}, ${opened}`;
+        expect(refund(total, days, opened), input)
+          .toBe(legacyRefund(total, days, opened));
+      }
+});
+```
+
+```text
+AssertionError: 1299, 15, false: expected 650 to be 649.5 // Object.is equality
+```
+
+Drei Beträge, 41 Tage, geöffnet oder nicht: Das sind 246 Vergleiche, und keine Erwartung musste jemand abschreiben. Der Text im zweiten Argument von `expect` nennt die Eingabe. Bei 12,99 € kam vorher ein halber Cent heraus, das neue `Math.round` rundet ihn auf.
+
+Das ist vielleicht sogar besser. Aber es ist eine Änderung, und beim Umbau war keine geplant. Also kommt `Math.round` vorerst wieder heraus.
+
+Probiere vier Fassungen durch. Wechsle jeweils von wenigen zu vielen Eingaben.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <AltGegenNeuDemo />
+</div>
+
+Der Vergleich gehört nur zum Umbau. Bist du fertig, löschst du `legacyRefund` und diesen Test. Die benannten Fälle bleiben.
+
+## Nahtstellen finden
+
+`refund` ließ sich sofort aufrufen. Der Code drumherum macht es dir schwerer:
+
+```ts
+// @filename: db.ts
+export async function findOrder(id: string): Promise<{ total: number; deliveredAt: number }> { throw new Error('no database'); }
+export async function saveRefund(id: string, amount: number, by: string): Promise<void> {}
+// @filename: returns.ts
+declare const currentUser: { name: string };
+declare function refund(total: number, days: number, opened?: boolean): number;
+const DAY = 86_400_000;
+// ---cut---
+import { findOrder, saveRefund } from './db';
+
+export async function processReturn(id: string, opened: boolean) {
+  const order = await findOrder(id);
+  const age = Date.now() - order.deliveredAt;
+  const days = Math.floor(age / DAY);
+  const amount = refund(order.total, days, opened);
+  await saveRefund(id, amount, currentUser.name);
+  return amount;
+}
+```
+
+Drei Dinge stören im Test: die Datenbank, die Uhr und die globale Variable `currentUser`. Du suchst deshalb eine **Nahtstelle**, englisch **Seam**. So nennt Feathers einen Ort, an dem du das Verhalten ändern kannst, ohne den Code dort zu bearbeiten.
+
+### Der erste Test ohne Eingriff
+
+Nahtstellen gibt es hier schon. Einen Import kann Vitest austauschen, eine globale Variable und das Datum ebenso:
+
+```ts
+// @filename: db.ts
+export async function findOrder(id: string): Promise<{ total: number; deliveredAt: number }> { throw new Error('no database'); }
+export async function saveRefund(id: string, amount: number, by: string): Promise<void> { throw new Error('no database'); }
+// @filename: returns.ts
+import { findOrder, saveRefund } from './db';
+declare const currentUser: { name: string };
+const refund = (total: number, days: number, opened = false) => (days > 30 ? 0 : days > 14 ? total / 2 : total) - (opened ? 500 : 0);
+export async function processReturn(id: string, opened: boolean) {
+  const order = await findOrder(id);
+  const days = Math.floor((Date.now() - order.deliveredAt) / 86_400_000);
+  const amount = refund(order.total, days, opened);
+  await saveRefund(id, amount, currentUser.name);
+  return amount;
+}
+// @filename: returns.test.ts
+import { expect, test, vi } from 'vitest';
+import { findOrder, saveRefund } from './db';
+import { processReturn } from './returns';
+// ---cut---
+vi.mock('./db');
+
+test('stores half after 20 days', async () => {
+  vi.setSystemTime('2027-01-30T12:00:00Z');
+  vi.stubGlobal('currentUser', { name: 'Kim' });
+  vi.mocked(findOrder).mockResolvedValue({
+    total: 2000,
+    deliveredAt: Date.parse('2027-01-10T12:00:00Z'),
+  });
+
+  expect(await processReturn('A1', false)).toBe(1000);
+  expect(saveRefund).toHaveBeenCalledWith('A1', 1000, 'Kim');
+});
+```
+
+`vi.mock('./db')` ersetzt beide Funktionen durch Mocks, die `undefined` liefern. `findOrder` bekommt eine Antwort, `saveRefund` merkt sich nur den Aufruf. Am alten Code hast du nichts geändert. Uhr und globale Variable stellst du in `afterEach` mit `vi.useRealTimers()` und `vi.unstubAllGlobals()` zurück. Mehr dazu steht in [Mocks mit Vitest](/testing/mocks-vitest/).
+
+### Die kleinste Änderung am Code
+
+Für weitere Tests ist diese Vorbereitung mühsam. Unter dem Schutz des ersten Tests holst du die drei Dinge nach außen:
+
+```ts
+// @filename: db.ts
+export async function findOrder(id: string): Promise<{ total: number; deliveredAt: number }> { throw new Error('no database'); }
+export async function saveRefund(id: string, amount: number, by: string): Promise<void> {}
+// @filename: returns.ts
+import { findOrder, saveRefund } from './db';
+declare const currentUser: { name: string };
+declare function refund(total: number, days: number, opened?: boolean): number;
+const DAY = 86_400_000;
+// ---cut---
+const live = {
+  findOrder,
+  saveRefund,
+  now: () => Date.now(),
+  userName: () => currentUser.name,
+};
+
+export async function processReturn(
+  id: string, opened: boolean, env = live,
+) {
+  const order = await env.findOrder(id);
+  const days = Math.floor((env.now() - order.deliveredAt) / DAY);
+  const amount = refund(order.total, days, opened);
+  await env.saveRefund(id, amount, env.userName());
+  return amount;
+}
+```
+
+Der Shop ruft weiter `processReturn('A1', false)` auf. Dann gilt die Vorgabe `live` mit den echten Funktionen. Ein Test übergibt als drittes Argument sein eigenes Objekt.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 232" role="img" aria-labelledby="tleg-seam-title">
+    <title id="tleg-seam-title">Oben steht processReturn und ruft env auf. Der Parameter env ist die Nahtstelle. Darunter lassen sich zwei Dinge anschließen: im Shop das Objekt live mit Datenbank, echter Uhr und currentUser, im Test ein eigenes Objekt mit fester Bestellung, festem Datum und dem Namen Kim.</title>
+    <defs>
+      <marker id="tleg-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="60" y="8" width="220" height="38" rx="8" fill="#f3eefa" stroke="#8f7ab8" />
+      <rect x="8" y="124" width="156" height="100" rx="8" fill="#ffffff" stroke="#5b4a63" />
+      <rect x="176" y="124" width="156" height="100" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+    </g>
+    <line x1="8" y1="78" x2="332" y2="78" stroke="#a8380b" strokeWidth="2" strokeDasharray="7 5" />
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tleg-arrow)">
+      <line x1="110" y1="46" x2="86" y2="121" />
+      <line x1="230" y1="46" x2="254" y2="121" />
+    </g>
+    <rect x="98" y="65" width="144" height="26" rx="6" fill="#fde2d4" stroke="#a8380b" strokeWidth="1.5" />
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="14">
+      <text x="170" y="32" textAnchor="middle" fontWeight="700">processReturn</text>
+      <text x="170" y="83" textAnchor="middle" fontWeight="700" fontSize="13">Nahtstelle: env</text>
+      <text x="20" y="147" fontWeight="700">Im Shop: live</text>
+      <text x="20" y="169">Datenbank</text>
+      <text x="20" y="190">echte Uhr</text>
+      <text x="20" y="211">currentUser</text>
+      <text x="188" y="147" fontWeight="700">Im Test: Objekt</text>
+      <text x="188" y="169">feste Bestellung</text>
+      <text x="188" y="190">festes Datum</text>
+      <text x="188" y="211">Name „Kim“</text>
+    </g>
+  </svg>
+  <figcaption>Über der Linie läuft immer derselbe Code. Was darunter hängt, bestimmt der Aufrufer.</figcaption>
+</figure>
+
+Eine Falle steckt in `live`. Schreibst du kurz `now: Date.now`, wird die echte Uhr schon beim Laden der Datei gemerkt. `vi.setSystemTime` wirkt dann nicht mehr, und der erste Test hängt am echten Datum. Bei `() => Date.now()` wird sie erst beim Aufruf gelesen, so wie vorher.
+
+Weiter aufteilen kannst du später, siehe [Testbaren Code schreiben](/testing/testbarer-code/). Findest du gar keine Nahtstelle, teste von außen: über die [HTTP-Schnittstelle](/testing/integrationstests/) oder [im Browser](/testing/playwright-start/). Das ist langsamer, schützt den Umbau aber auch.
+
+<Callout type="interview" title="Im Interview: Wie testest du Code mit fester Datenbank?">
+„Ich suche eine Nahtstelle. Für den ersten Test ersetze ich das Modul mit `vi.mock` und lasse den Code in Ruhe. Danach mache ich daraus einen Parameter mit Vorgabe, dann bleiben alle Aufrufe gleich.“
+</Callout>
+
+## Fehler im alten Code
+
+Zurück zu den `-500`. Warum nicht gleich beheben? Weil du nicht weißt, wer sich darauf verlässt. Vielleicht setzt die Buchhaltung negative Beträge schon von Hand auf 0. Frag also nach. Lautet die Antwort „Das ist ein Fehler“, bekommt die Korrektur einen eigenen Commit nach dem Umbau.
+
+Dabei änderst du Code und Erwartung zusammen. Der Vergleich mit der alten Fassung hilft noch einmal, jetzt mit einer Ausnahme:
+
+```ts
+import { expect, test } from 'vitest';
+function legacyRefund(t: number, d: number, o?: boolean) {
+  let r = t;
+  if (d > 14) r = r / 2;
+  if (d > 30) r = 0;
+  if (o) r = r - 500;
+  return r;
+}
+// ---cut---
+function refund(total: number, days: number, opened = false) {
+  const share = days > 30 ? 0 : days > 14 ? 0.5 : 1;
+  const fee = opened ? 500 : 0;
+  return Math.max(0, total * share - fee);
+}
+
+test('changes only negative refunds', () => {
+  for (const total of [300, 1299, 2000])
+    for (let days = 0; days <= 40; days++) {
+      const before = legacyRefund(total, days, true);
+      expect(refund(total, days, true))
+        .toBe(Math.max(0, before));
+    }
+});
+```
+
+Der Test sagt: Alles wie vorher, nur unter 0 geht es nicht mehr. Er prüft geöffnete Ware, denn nur dort wurde es negativ. Im Snapshot von oben ändert sich genau eine Zeile, aus `-500` wird `0`.
+
+Und der Auftrag vom Anfang? Der ist jetzt eine einzige Zahl: `300` statt `500`. Im Snapshot dürfen sich dabei nur Werte hinter `opened` ändern.
+
+## Wann du es lässt
+
+Tests für alten Code schützen eine Änderung. Ohne Änderung haben sie wenig zu tun. Meine Empfehlung:
+
+- **Absichern**, was du gleich ändern musst, und dort nur den Teil, den die Aufgabe berührt.
+- **Liegen lassen**, was seit Jahren still läuft oder bald gelöscht wird.
+- **Von außen testen**, was großen Schaden anrichten kann, etwa die Zahlung. Das lohnt sich auch ohne geplanten Umbau.
+
+Auch wer neu schreiben will, braucht das Ist-Verhalten. Sonst fehlen im neuen Code Regeln, die nur im alten standen. Wie man für ein ganzes Projekt entscheidet, steht in [Teststrategie für ein Projekt](/testing/teststrategie/).
+
+## Typische Fehler
+
+- **Umbau und Änderung in einem Commit.** Ist danach ein Test rot, weißt du nicht, ob das Absicht war. Im Review sieht es auch niemand.
+- **Rot mit `vitest -u` wegräumen.** Beim Umbau ist jede Abweichung ein Fund. Lies sie, bevor du etwas aktualisierst.
+- **Nur bequeme Werte.** Mit 2000 Cent geht jede Hälfte auf. Nimm ungerade Beträge, leere Eingaben und echte Daten dazu.
+- **Das Netz nie prüfen.** Bau einmal absichtlich einen Fehler ein. Bleibt alles grün, fehlt ein Fall.
+- **Festgehaltenes für eine Anforderung halten.** Schreib an seltsame Werte einen Kommentar, sonst verteidigt in einem Jahr jemand die `-500`.
+
+## Wie es weitergeht
+
+- [Testbaren Code schreiben](/testing/testbarer-code/): Rechnen und Nebenwirkungen sauber trennen
+- [Coverage richtig lesen](/testing/coverage/): sehen, welche Zeilen dein Netz noch nicht berührt
+- [Mutation und Property-based Testing](/testing/mutation-property/): Fehler einbauen lassen und prüfen, ob die Tests sie finden

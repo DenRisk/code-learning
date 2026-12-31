@@ -1,0 +1,876 @@
+---
+title: Verträge zwischen Frontend und Backend
+navTitle: Contract Tests
+topic: testing
+group: integration
+summary: 'Warum Tests mit Mocks grün bleiben, wenn das Backend ein Feld umbenennt, wie du Mock und echte Antwort mit demselben Schema prüfst und was OpenAPI und Pact dazu beitragen.'
+level: Fortgeschritten
+tags: [Contract Testing, zod, Schema, OpenAPI, Pact]
+cheatsheet:
+  - 'Interview: Ein Mock beweist nur, dass dein Code mit deiner Annahme umgehen kann. Ein Vertragstest prüft, ob die Annahme noch stimmt.'
+  - 'Ein Schema beschreibt die Form der Antwort: Felder und Typen. Die Bedeutung eines Werts sieht es nicht.'
+  - 'Nimm nur Felder ins Schema, die dein Code liest, und verbiete unbekannte nicht. Sonst ist jedes neue Feld ein Fehlalarm.'
+  - 'Prüfe in `loadCart` mit dem Schema. Dann läuft jeder Mock durch dieselbe Prüfung wie die echte Antwort.'
+  - 'Interview: Umbenennen in drei Schritten: Das Backend schickt beide Namen, das Frontend stellt um, dann fällt der alte Name weg.'
+  - 'Interview: OpenAPI beschreibt eine API. Daraus erzeugte Typen helfen beim Bauen, zur Laufzeit prüfen sie nichts.'
+  - 'Pact: Der Test im Frontend schreibt den Vertrag, das Backend spielt ihn gegen sich selbst ab.'
+notes:
+  - point: 'Ein Mock hält fest, wie du dir die Antwort vorstellst. Ändert sich das Backend, merkt er es nicht.'
+    explain: 'Benennt das Backend `price` in `priceCents` um, antwortet dein Mock weiter mit `price`. Alle Tests im Frontend bleiben grün. In der App ist `item.price` dann `undefined`, und die Summe wird `NaN`.'
+    code:
+      lang: ts
+      code: |
+        // Mock im Test
+        const mocked = { price: 1299, quantity: 2 };
+        // echte Antwort nach der Änderung
+        const real = { priceCents: 1299, quantity: 2 };
+
+        console.log(mocked.price * 2); // 2598
+        console.log('price' in real); // false
+  - point: 'Ein Vertragstest prüft, ob das Backend noch so antwortet, wie dein Code es erwartet.'
+    explain: 'Er holt eine echte Antwort und vergleicht sie mit dem **Vertrag**, also der Absprache über Felder und Typen. Er ergänzt die schnellen Tests mit Mocks und ersetzt sie nicht. Auf Englisch heißt er Contract Test.'
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        test('the real cart matches', async () => {
+          const response = await fetch(apiUrl);
+          const body = await response.json();
+
+          expect(body).toEqual(
+            expect.schemaMatching(CartSchema),
+          );
+        });
+  - point: 'Ein zod-Schema beschreibt die Form der Daten und prüft sie zur Laufzeit.'
+    explain: '`safeParse` nimmt beliebige Daten und meldet in `success`, ob sie passen. Bei einem Fehler steht in `error`, welches Feld nicht stimmt. Anders als `parse` wirft es keinen Fehler.'
+    code:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        const Item = z.object({ price: z.int() });
+
+        const good = Item.safeParse({ price: 1299 });
+        console.log(good.success); // true
+
+        const bad = Item.safeParse({ priceCents: 1299 });
+        console.log(bad.success); // false
+  - point: 'Ins Schema gehören nur Felder, die dein Code wirklich liest.'
+    explain: '`z.object` stört sich nicht an weiteren Feldern und lässt sie im Ergebnis weg. `z.strictObject` lehnt sie ab. Damit wird der Test bei jedem neuen Feld rot, obwohl in der App nichts kaputt ist.'
+    code:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        const data = { price: 1299, currency: 'EUR' };
+
+        const open = z.object({ price: z.int() });
+        open.safeParse(data).success; // true
+
+        const strict = z.strictObject({ price: z.int() });
+        strict.safeParse(data).success; // false
+  - point: 'Prüft dein Code jede Antwort mit dem Schema, dann prüft er im Test auch jeden Mock.'
+    explain: '`loadCart` ruft hier `parse` auf. Passt die Antwort nicht, wirft es sofort einen Fehler, der das Feld nennt. Änderst du das Schema, werden alle Tests rot, deren Mock noch die alte Form hat.'
+    code:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        const CartSchema = z.array(z.object({ price: z.int() }));
+        const cartUrl = 'https://shop.test/api/cart';
+        // ---cut---
+        // CartSchema ist das zod-Schema der Antwort
+        async function loadCart() {
+          const response = await fetch(cartUrl);
+          return CartSchema.parse(await response.json());
+        }
+  - point: 'Eine leere Liste passt zu jedem Listen-Schema. Verlange im Vertragstest mindestens einen Eintrag.'
+    explain: 'Hat das Testkonto keinen Artikel im Warenkorb, kommt `[]` zurück. Das Schema hat dann nichts zu prüfen, und der Test ist grün. Mit `min(1)` wird er rot, und du merkst, dass die Testdaten fehlen.'
+    code:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        const Cart = z.array(z.object({ price: z.int() }));
+
+        Cart.safeParse([]).success; // true
+        Cart.min(1).safeParse([]).success; // false
+  - point: 'In der Antwort darf etwas dazukommen. Fehlt ein Feld oder ändert es seinen Typ, bricht das Frontend.'
+    explain: 'Auch ein Feld, das plötzlich `null` sein kann, bricht Code, der eine Zahl erwartet. Beim Request ist es umgekehrt: Ein neues Pflichtfeld bricht alte Frontends, ein neues freiwilliges nicht.'
+  - point: 'Ein Feld benennst du in drei Schritten um: beide Namen schicken, Frontend umstellen, alten Namen entfernen.'
+    explain: 'So passt zu jedem Zeitpunkt, was das Backend schickt und was das Frontend liest. Das Muster heißt **Parallel Change**, auch „expand and contract“. Warte mit dem letzten Schritt, bis kein altes Frontend mehr läuft, etwa in einem offenen Tab.'
+    code:
+      lang: ts
+      code: |
+        // 1. Das Backend schickt beide Namen
+        const step1 = { price: 1299, priceCents: 1299 };
+        // 2. Das Frontend liest nur noch priceCents
+        // 3. Das Backend lässt price weg
+        const step3 = { priceCents: 1299 };
+  - point: 'OpenAPI beschreibt eine HTTP-API in einer Datei. Typen daraus prüfen beim Bauen, nicht zur Laufzeit.'
+    explain: 'Werkzeuge wie `openapi-typescript` erzeugen aus der Beschreibung TypeScript-Typen. Ändert sich die Beschreibung und du erzeugst neu, zeigt der Compiler die betroffenen Stellen. Hält sich das Backend nicht an die Beschreibung, merken die Typen nichts.'
+    code:
+      lang: bash
+      code: 'npx openapi-typescript openapi.yaml -o shop-api.d.ts'
+  - point: 'Bei Pact schreibt der Test des Frontends den Vertrag, und das Backend prüft sich dagegen.'
+    explain: 'Das Frontend heißt hier **Consumer**, das Backend **Provider**. Der Test im Frontend läuft gegen einen Ersatzserver von Pact und erzeugt eine JSON-Datei. Pact schickt die Requests daraus an das echte Backend und vergleicht die Antworten.'
+terms:
+  - term: Vertrag (Contract)
+    definition: 'Absprache zwischen zwei Programmen, die sich Daten schicken: Adresse, Methode, Status, Felder und Typen.'
+  - term: Vertragstest (Contract Test)
+    definition: 'Test, der prüft, ob sich eine Seite an die Absprache hält, zum Beispiel ob die echte Antwort zum Schema passt.'
+  - term: Schema
+    definition: 'Beschreibung von Daten als Code oder Datei. Mit zod prüft sie zur Laufzeit und liefert gleichzeitig den TypeScript-Typ.'
+  - term: OpenAPI
+    definition: 'Standard, um eine HTTP-API in einer YAML- oder JSON-Datei zu beschreiben, unabhängig von der Programmiersprache.'
+  - term: Consumer und Provider
+    definition: 'Consumer ist die Seite, die Daten abruft, etwa das Frontend. Provider ist die Seite, die sie liefert, etwa das Backend.'
+  - term: Parallel Change
+    definition: 'Eine Schnittstelle in drei Schritten ändern: Neues ergänzen, alle umstellen, Altes entfernen. Auch „expand and contract“ genannt.'
+related:
+  - testing/requests-msw
+  - testing/test-doubles
+  - testing/integrationstests
+  - testing/testarten
+  - typescript/runtime-safety
+  - typescript/api-kommunikation
+interview:
+  - question: 'Was ist ein Contract Test, und wofür brauchst du ihn?'
+    level: Junior
+    kind: Definition
+    short: |
+      Frontend und Backend haben eine Absprache: welche Adresse, welche Felder, welche Typen. Ein Contract Test prüft, ob sich eine Seite noch daran hält. Ich brauche ihn, weil meine übrigen Tests mit Mocks arbeiten. Die bleiben grün, auch wenn das Backend längst anders antwortet.
+    detail: |
+      Am einfachsten geht es mit einem Schema: Ich hole eine Antwort aus der Testumgebung und prüfe sie gegen dasselbe Schema, das auch meine App benutzt. Geprüft wird die Form, nicht der genaue Inhalt.
+
+      Werkzeuge wie Pact drehen das um: Der Test im Frontend erzeugt den Vertrag, und das Backend prüft sich dagegen, bevor es veröffentlicht wird.
+    pitfalls:
+      - 'Zu sagen, damit sei bewiesen, dass die App funktioniert. Er beweist nur, dass die Form der Daten passt.'
+    followups:
+      - 'Ersetzt er die Tests mit Mocks? Nein. Die prüfen schnell, was mein Code mit der Antwort macht, auch bei Fehlern.'
+  - question: 'Alle Tests sind grün, aber in der App steht als Summe „NaN €“. Was ist passiert, und was änderst du?'
+    level: Professional
+    kind: Debugging
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        // im Test
+        http.get(cartUrl, () => {
+          return HttpResponse.json([
+            { id: 7, name: 'Mug', price: 1299, quantity: 2 },
+          ]);
+        });
+
+        // in der App
+        const items = await loadCart();
+        const total = cartTotal(items);
+    short: |
+      `NaN` entsteht, wenn mit `undefined` gerechnet wird. Vermutlich schickt das Backend `price` nicht mehr oder unter einem anderen Namen. Der Mock im Test hat noch die alte Form. Ich vergleiche beide im Netzwerk-Tab und prüfe die Antwort danach in `loadCart` mit einem Schema. Dazu kommt ein Test, der dasselbe Schema gegen das echte Backend hält.
+    detail: |
+      Nur den Mock anzupassen behebt diesen einen Fall. Beim nächsten Mal passiert dasselbe wieder.
+
+      Mit dem Schema in `loadCart` bekomme ich an der Grenze eine klare Meldung mit dem Namen des Felds statt einer falschen Zahl drei Funktionen später. TypeScript hilft hier nicht: `response.json()` liefert `any`, der Typ dahinter ist eine Behauptung.
+    pitfalls:
+      - '`item.price ?? 0` als Lösung. Dann steht dort „0,00 €“, und der Fehler ist schwerer zu finden.'
+    followups:
+      - 'Wann soll der Vertragstest laufen? Nicht nur bei meinen Änderungen, sondern regelmäßig, weil sich die andere Seite ändert. Am besten auch in der Pipeline des Backends.'
+  - question: 'Was ist der Unterschied zwischen einem Contract Test und einem End-to-End-Test?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Ein End-to-End-Test geht einen ganzen Weg durch die laufende App, mit Oberfläche, Backend und Datenbank. Ein Contract Test schaut nur auf die Stelle dazwischen: Passt diese Antwort zu dem, was ich erwarte? Er ist schneller und sagt genau, welches Feld nicht stimmt. Dass der Kauf insgesamt klappt, zeigt nur der End-to-End-Test.
+    detail: |
+      Ein End-to-End-Test findet ein umbenanntes Feld oft auch, aber spät und nur auf den Wegen, die er geht. Die Meldung heißt dann vielleicht „Knopf nicht gefunden“, und ich suche die Ursache.
+
+      Deshalb nehme ich beides: Verträge für die Form der Antworten, wenige End-to-End-Tests für die wichtigsten Wege.
+    pitfalls:
+      - 'Contract Tests für Geschäftsregeln zu benutzen, etwa ob der Rabatt richtig berechnet wird. Das gehört in die Tests des Backends.'
+    followups:
+      - 'Und ein Integrationstest der API? Er prüft, ob das Backend richtig arbeitet, einschließlich Datenbank. Der Contract Test prüft, ob das zu seinen Abnehmern passt.'
+  - question: 'Das Backend soll ein Feld umbenennen, das drei Frontends benutzen. Wie gehst du vor?'
+    level: Professional
+    kind: Architektur
+    short: |
+      In drei Schritten. Zuerst schickt das Backend das alte und das neue Feld. Dann stellen die Frontends um, jedes in seinem Tempo. Erst wenn niemand das alte Feld mehr liest, entferne ich es. So müssen nie zwei Seiten im selben Moment veröffentlicht werden.
+    detail: |
+      Das Muster heißt Parallel Change oder „expand and contract“. Wichtig ist der letzte Schritt: Ich brauche eine Antwort auf die Frage, wer das Feld noch liest. Verträge mit Pact helfen dabei, weil jedes Frontend darin festhält, was es braucht.
+
+      Alte Versionen laufen länger als gedacht, zum Beispiel in offenen Tabs oder in Apps auf dem Handy.
+    pitfalls:
+      - 'Beide Seiten gleichzeitig zu veröffentlichen. Dazwischen liegt immer ein Moment, in dem alt auf neu trifft.'
+    followups:
+      - 'Warum nicht gleich `/api/v2`? Bei einem großen Umbau kann das sinnvoll sein. Für ein Feld heißt es, zwei Fassungen zu pflegen.'
+  - question: 'Fangfrage: Eure Typen werden aus OpenAPI erzeugt. Kann das Frontend dann noch an einer geänderten Antwort scheitern?'
+    level: Senior
+    kind: Zusammenhang
+    short: |
+      Ja. Die Typen gelten nur beim Bauen, und sie sind so richtig wie die Beschreibung. Hält sich das Backend nicht daran, merkt es im Frontend niemand. Außerdem läuft vielleicht ein Frontend, das vor der Änderung gebaut wurde. Es muss also jemand prüfen, ob die echte Antwort zur Beschreibung passt.
+    detail: |
+      Am meisten bringt es, wenn Beschreibung und Code des Backends nicht auseinanderlaufen können: Entweder entsteht die Beschreibung aus dem Code, oder die Tests des Backends prüfen ihre Antworten dagegen.
+
+      Im Frontend kann zusätzlich ein Schema an der Grenze prüfen. Das lohnt sich vor allem bei Daten, mit denen gerechnet wird, und bei fremden APIs.
+    pitfalls:
+      - 'Zu glauben, ein Typ könne zur Laufzeit etwas verhindern. Im fertigen JavaScript gibt es ihn nicht mehr.'
+    followups:
+      - 'Bemerkt man eine Änderung der Beschreibung automatisch? Ja, wenn die Typen in der CI neu erzeugt werden und danach `tsc` läuft.'
+exercises:
+  - title: 'Bricht das Frontend?'
+    difficulty: Einfach
+    task: |
+      Das Frontend liest aus jedem Artikel `name`, `price` und `quantity` und rechnet damit die Summe aus. Das Backend plant vier Änderungen an der Antwort. Welche brechen das Frontend?
+    start:
+      lang: ts
+      code: |
+        // vorher
+        const before = {
+          id: 7, name: 'Mug', price: 1299, quantity: 2,
+        };
+        // A: ein Feld kommt dazu
+        const a = { ...before, imageUrl: '/mug.webp' };
+        // B: price wird ein Objekt
+        const b = { ...before, price: { cents: 1299 } };
+        // C: id fällt weg
+        const c = { name: 'Mug', price: 1299, quantity: 2 };
+        // D: quantity ist manchmal null
+        const d = { ...before, quantity: null };
+    goal: |
+      Vier Antworten, jede mit einem Grund.
+    hint: |
+      Frag bei jeder Änderung: Liest das Frontend dieses Feld, und bekommt es noch, was es erwartet?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        import { z } from 'zod';
+        const before = { id: 7, name: 'Mug', price: 1299, quantity: 2 };
+        const a = { ...before, imageUrl: '/mug.webp' };
+        const b = { ...before, price: { cents: 1299 } };
+        const c = { name: 'Mug', price: 1299, quantity: 2 };
+        const d = { ...before, quantity: null };
+        // ---cut---
+        const Item = z.object({
+          name: z.string(),
+          price: z.int(),
+          quantity: z.int(),
+        });
+
+        test('accepts or rejects the changes', () => {
+          expect(Item.safeParse(a).success).toBe(true);
+          expect(Item.safeParse(b).success).toBe(false);
+          expect(Item.safeParse(c).success).toBe(true);
+          expect(Item.safeParse(d).success).toBe(false);
+        });
+    explanation: |
+      **A bricht nicht.** Niemand liest `imageUrl`.
+
+      **B bricht.** Der Name ist gleich, aber ein Objekt mal zwei ergibt `NaN`.
+
+      **C bricht nicht**, weil dieses Frontend `id` nicht liest. Deshalb steht `id` auch nicht im Schema. Ein anderes Frontend kann das Feld aber brauchen. Wer es entfernt, muss alle kennen.
+
+      **D bricht.** `null * 1299` ergibt in JavaScript 0. Die App stürzt nicht ab, sondern zeigt eine zu kleine Summe. Solche Fehler fallen am spätesten auf.
+  - title: 'Der Test, der nie rot wird'
+    difficulty: Mittel
+    task: |
+      Dieser Vertragstest war seit Monaten grün. Trotzdem hat niemand bemerkt, dass das Backend `price` umbenannt hat. Finde zwei Gründe und behebe sie.
+    start:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        import { z } from 'zod';
+        const CartSchema = z.array(z.object({ price: z.int(), quantity: z.int() }));
+        const fetchCart = async () => ({ status: 200, body: [] as unknown });
+        // ---cut---
+        // fetchCart fragt das echte Backend.
+        // Das Testkonto hat nie etwas in den Warenkorb gelegt.
+        test('matches the contract', async () => {
+          const { status, body } = await fetchCart();
+
+          expect(status).toBe(200);
+          CartSchema.safeParse(body);
+        });
+    goal: |
+      Der Test wird rot, wenn ein Feld fehlt und wenn es gar nichts zu prüfen gibt.
+    hint: |
+      Was macht `safeParse`, wenn die Daten nicht passen? Und was prüft ein Listen-Schema bei `[]`?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        import { z } from 'zod';
+        const CartSchema = z.array(z.object({ price: z.int(), quantity: z.int() }));
+        const fetchCart = async () => ({ status: 200, body: [{ price: 1299, quantity: 2 }] as unknown });
+        // ---cut---
+        // Das Testkonto hat jetzt eine Tasse im Warenkorb.
+        test('matches the contract', async () => {
+          const { status, body } = await fetchCart();
+
+          expect(status).toBe(200);
+          expect(body).toEqual(
+            expect.schemaMatching(CartSchema.min(1)),
+          );
+        });
+    explanation: |
+      **Grund 1:** `safeParse` wirft nicht. Es gibt ein Ergebnis zurück, und das hat niemand angesehen. Der Test hat also nur den Status geprüft.
+
+      **Grund 2:** Die Liste war leer. Zu `[]` passt jedes Listen-Schema. Mit `min(1)` wird der Test rot, sobald die Testdaten fehlen. Dazu braucht das Testkonto einen Artikel.
+
+      Alternative zu `schemaMatching`: `CartSchema.min(1).parse(body)`. `parse` wirft bei falschen Daten, und damit ist der Test rot.
+  - title: 'Zu streng und zu locker'
+    difficulty: Anspruchsvoll
+    task: |
+      Die Bestellseite zeigt die Nummer, die Summe und je nach Status einen anderen Text. Der Vertragstest nervt: Er wird oft ohne Grund rot. Als die Summe einmal als Text kam, blieb er grün. Verbessere das Schema.
+    start:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        const OrderSchema = z.strictObject({
+          id: z.literal('1001'),
+          total: z.any(),
+          status: z.string(),
+          createdAt: z.literal('2026-12-29T10:15:00Z'),
+        });
+        // Es gibt die Status 'paid' und 'declined'.
+        // createdAt wird nirgends angezeigt.
+    goal: |
+      Das Schema wird genau dann rot, wenn die Bestellseite nicht mehr funktionieren würde.
+    hint: |
+      Geh jedes Feld durch: Liest die Seite es? Muss der Wert genau so sein, oder reicht der Typ?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        import { z } from 'zod';
+        // ---cut---
+        const OrderSchema = z.object({
+          id: z.string(),
+          total: z.int(),
+          status: z.enum(['paid', 'declined']),
+        });
+
+        test('checks the form, not the data', () => {
+          const order = { id: '1002', total: 2598, status: 'paid' };
+          expect(OrderSchema.safeParse(order).success).toBe(true);
+
+          const text = { ...order, total: '25.98' };
+          expect(OrderSchema.safeParse(text).success).toBe(false);
+        });
+    explanation: |
+      **Zu streng** waren `strictObject` und die beiden `literal`. Ein neues Feld, eine andere Bestellung oder ein anderer Tag reichten für Rot. `createdAt` fällt ganz weg, weil die Seite es nicht liest.
+
+      **Zu locker** war `z.any()`, es nimmt alles an. Auch `z.string()` beim Status lässt zu viel durch: Schickt das Backend plötzlich `'refunded'`, hat die Seite dafür keinen Text. Mit `z.enum` wird der Test rot, und ihr könnt darüber sprechen.
+
+      Alternative: Die Seite zeigt für unbekannte Status einen allgemeinen Text. Dann passt `z.string()` wieder, denn der Code kommt mit jedem Wert zurecht.
+quiz:
+  - question: 'Das Backend benennt `price` in `priceCents` um. Am Frontend ändert sich nichts. Wie endet dieser Test?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        // @noErrors
+        const mug = {
+          id: 7, name: 'Mug', price: 1299, quantity: 2,
+        };
+        const server = setupServer(
+          http.get(cartUrl, () => HttpResponse.json([mug])),
+        );
+
+        test('sums the cart', async () => {
+          expect(cartTotal(await loadCart())).toBe(2598);
+        });
+    options:
+      - 'Rot, weil MSW die Antwort mit dem Backend vergleicht.'
+      - 'Grün, weil die Antwort aus dem Test selbst kommt.'
+      - 'Rot, weil `cartTotal` jetzt `NaN` liefert.'
+      - 'Er wird übersprungen, weil der Handler veraltet ist.'
+    answer: 1
+    explanation: |
+      Der Handler antwortet mit dem, was im Test steht, also mit `price`. MSW fragt das Backend nie. `NaN` erscheint erst in der App.
+  - question: 'Ein Frontend liest aus der Antwort nur `id` und `price`. Welche Änderungen im Backend brechen es?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Das Feld `currency` kommt dazu.'
+      - '`price` kann jetzt `null` sein.'
+      - 'Das Feld `name` fällt weg.'
+      - '`price` heißt jetzt `priceCents`.'
+    answer: [1, 3]
+    explanation: |
+      Es zählt, was dieses Frontend liest. `currency` kennt es nicht, `name` benutzt es nicht. Bei `null` und bei einem neuen Namen bekommt es für `price` keine Zahl mehr.
+  - question: 'Dieser Vertragstest wird rot, seit das Backend zusätzlich `imageUrl` schickt. Die App läuft einwandfrei. Was ist die beste Lösung?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        import { z } from 'zod';
+        // ---cut---
+        const Item = z.strictObject({
+          id: z.int(),
+          price: z.int(),
+        });
+    options:
+      - 'Das Backend bitten, `imageUrl` wieder zu entfernen'
+      - '`imageUrl: z.any()` ergänzen'
+      - '`z.object` statt `z.strictObject` nehmen'
+      - 'Den Test überspringen, bis das Frontend das Feld benutzt'
+    answer: 2
+    explanation: |
+      Das Frontend kommt mit zusätzlichen Feldern zurecht, also soll das Schema es auch. `z.any()` hilft nur bis zum nächsten neuen Feld. Ein übersprungener Test findet auch echte Brüche nicht mehr.
+  - question: 'In welcher Reihenfolge benennst du ein Feld um, ohne dass die App ausfällt? A: Frontend liest den neuen Namen. B: Backend entfernt den alten Namen. C: Backend schickt beide Namen.'
+    kind: Reihenfolge
+    options:
+      - 'A, C, B'
+      - 'C, B, A'
+      - 'B, A, C'
+      - 'C, A, B'
+    answer: 3
+    explanation: |
+      Erst muss es den neuen Namen geben (C), dann kann das Frontend umstellen (A), dann braucht den alten niemand mehr (B). Beginnt A, sucht das Frontend ein Feld, das noch fehlt.
+  - question: 'Ein Team erzeugt seine Typen aus der OpenAPI-Datei. Das Backend antwortet durch einen Fehler anders, als die Datei sagt. Wer merkt es?'
+    kind: Codeverständnis
+    options:
+      - 'Ein Test, der die echte Antwort prüft'
+      - 'Der TypeScript-Compiler beim nächsten Bauen'
+      - 'Der Browser, wenn er das JSON liest'
+      - '`openapi-typescript` beim Erzeugen der Typen'
+    answer: 0
+    explanation: |
+      Der Compiler und das Werkzeug sehen nur die Datei, und die ist unverändert. Für den Browser ist es gültiges JSON, auch mit falschen Feldern. Nur wer die echte Antwort ansieht, findet den Unterschied.
+  - question: 'Bei Pact braucht das Frontend laut Vertrag `id` und `price`. Das Backend antwortet mit `id`, `price` und `stock`. Die Prüfung des Backends schlägt deshalb fehl.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: |
+      Der Vertrag beschreibt, was das Frontend mindestens braucht. Zusätzliche Felder in der Antwort sind erlaubt. So kann sich das Backend weiterentwickeln, ohne jedes Mal alle Verträge zu ändern.
+sources:
+  - title: 'Martin Fowler: Contract Test'
+    url: https://martinfowler.com/bliki/ContractTest.html
+  - title: 'Danilo Sato: Parallel Change'
+    url: https://martinfowler.com/bliki/ParallelChange.html
+  - title: 'zod: Defining schemas'
+    url: https://zod.dev/api
+  - title: 'Vitest: expect.schemaMatching'
+    url: https://vitest.dev/api/expect#expect-schemamatching
+  - title: 'OpenAPI Specification'
+    url: https://spec.openapis.org/oas/latest.html
+  - title: 'openapi-typescript'
+    url: https://openapi-ts.dev/introduction
+  - title: 'Pact: How Pact works'
+    url: https://docs.pact.io/getting_started/how_pact_works
+  - title: 'Pact: When to use Pact'
+    url: https://docs.pact.io/getting_started/what_is_pact_good_for
+---
+
+import Callout from '@/components/site/Callout';
+import { SchemaPruefungDemo, UmbenennungDemo } from '@/components/react/demos/testing/ContractTestsDemos';
+
+## Kurz gesagt
+
+Frontend und Backend haben eine Absprache: welche Adresse, welche Felder, welche Typen. Diese Absprache heißt **Vertrag**, auf Englisch Contract. Ein **Vertragstest** prüft, ob sich beide Seiten noch daran halten, zum Beispiel mit einem Schema:
+
+```ts
+import { z } from 'zod';
+// ---cut---
+const Item = z.object({ price: z.int() });
+
+Item.safeParse({ price: 1299 }).success; // true
+Item.safeParse({ priceCents: 1299 }).success; // false
+```
+
+Das Schema verlangt ein Feld `price` mit einer ganzen Zahl. Die zweite Antwort hat keins, also passt sie nicht.
+
+Nach dieser Lektion kannst du:
+
+- erklären, warum Tests mit Mocks grün bleiben, obwohl die App kaputt ist
+- Mocks und echte Antworten mit demselben Schema prüfen
+- ein Feld umbenennen, ohne das Frontend zu brechen
+- sagen, was OpenAPI und Pact leisten und wo ihre Grenzen sind
+
+## Warum Mocks veralten
+
+Dieser Test lädt den Warenkorb und rechnet die Summe aus. Den Server spielt [MSW](/testing/requests-msw/):
+
+```ts
+import { afterAll, beforeAll, expect, test } from 'vitest';
+import { http, HttpResponse } from 'msw/http';
+import { setupServer } from 'msw/node';
+type CartItem = { price: number; quantity: number };
+const cartUrl = 'https://shop.test/api/cart';
+const server = setupServer();
+beforeAll(() => server.listen());
+afterAll(() => server.close());
+const loadCart = async (): Promise<CartItem[]> => (await fetch(cartUrl)).json();
+const cartTotal = (items: CartItem[]) => items.reduce((s, i) => s + i.price * i.quantity, 0);
+// ---cut---
+const mug = { id: 7, name: 'Mug', price: 1299, quantity: 2 };
+
+test('sums the cart', async () => {
+  server.use(
+    http.get(cartUrl, () => HttpResponse.json([mug])),
+  );
+
+  expect(cartTotal(await loadCart())).toBe(2598);
+});
+```
+
+Der Test ist grün. Nun benennt das Backend `price` in `priceCents` um, damit die Einheit klar ist. Die echte Antwort sieht jetzt so aus:
+
+```json
+[{ "id": 7, "name": "Mug", "priceCents": 1299, "quantity": 2 }]
+```
+
+Der Test bleibt grün, denn `mug` steht im Test und hat noch das alte Feld. In der App ist `item.price` dagegen `undefined`. `undefined * 2` ergibt `NaN`, und an der Kasse steht „NaN €“.
+
+TypeScript hilft nicht. `response.json()` liefert `any`, und `CartItem` ist nur eine Behauptung über die Daten. Warum das so ist, steht in [Compile-Time und Runtime Safety](/typescript/runtime-safety/).
+
+Der Mock ist also eine Kopie der Absprache, und niemand hält sie aktuell. Du brauchst einen zweiten Test, der die echte Antwort ansieht.
+
+<Callout type="interview" title="Im Interview: Alle Tests grün, App kaputt?">
+„Mein Mock zeigt, wie ich mir die Antwort vorstelle. Er beweist nicht, dass das Backend so antwortet. Deshalb prüfe ich zusätzlich, ob die echte Antwort noch zu derselben Beschreibung passt.“
+</Callout>
+
+## Die Antwort mit einem Schema beschreiben
+
+Zuerst muss die Absprache irgendwo stehen, und zwar so, dass ein Programm sie prüfen kann. Das leistet ein **Schema**, hier mit der Bibliothek zod:
+
+```ts
+import { z } from 'zod';
+
+const CartSchema = z.array(
+  z.object({
+    id: z.int(),
+    name: z.string(),
+    price: z.int(),
+    quantity: z.int(),
+  }),
+);
+
+type CartItem = z.infer<typeof CartSchema>[number];
+```
+
+`z.int()` verlangt eine ganze Zahl. Das passt zu Preisen in Cent: Käme plötzlich `12.99`, wäre das ein Fehler. `CartItem` entsteht aus dem Schema, du schreibst den Typ also nicht doppelt.
+
+`safeParse` prüft Daten gegen das Schema:
+
+```ts
+import { z } from 'zod';
+const CartSchema = z.array(z.object({ id: z.int(), name: z.string(), price: z.int(), quantity: z.int() }));
+const body: unknown = [{ id: 7, name: 'Mug', priceCents: 1299, quantity: 2 }];
+// ---cut---
+// body ist die neue Antwort mit priceCents
+const result = CartSchema.safeParse(body);
+
+if (!result.success) {
+  console.log(z.prettifyError(result.error));
+}
+```
+
+```text
+✖ Invalid input: expected number, received undefined
+  → at [0].price
+```
+
+Die Meldung nennt die Stelle: Im ersten Eintrag fehlt `price`. Mehr zu zod findest du in [Schema Validation mit Zod](/typescript/runtime-safety/#schema-validation-mit-zod).
+
+### Nur prüfen, was du brauchst
+
+Was passiert, wenn das Backend ein Feld `currency` ergänzt? `z.object` akzeptiert das und lässt das Feld im Ergebnis weg. Das ist richtig so, denn deine App liest es nicht.
+
+Mit `z.strictObject` wären unbekannte Felder verboten. Das klingt gründlich, macht den Test aber bei jedem neuen Feld rot. Nimm deshalb nur auf, was dein Code liest.
+
+Probiere verschiedene Änderungen aus. Achte auf die Änderung, bei der beide Tests grün bleiben und die Summe trotzdem falsch ist.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <SchemaPruefungDemo />
+</div>
+
+Ein Schema prüft die Form, nicht die Bedeutung. Ob `price` mit oder ohne Steuer gemeint ist, muss im Gespräch oder in der Dokumentation geklärt werden.
+
+## Dasselbe Schema für Mock und echte Antwort
+
+Das Schema nützt am meisten, wenn beide Seiten hindurchmüssen: der Mock im Test und die echte Antwort.
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 178" role="img" aria-labelledby="tcon-both-title">
+    <title id="tcon-both-title">Links zwei Quellen: oben der Mock im Test, unten die Antwort des echten Backends. Von beiden führt ein Pfeil in dasselbe Schema in der Mitte. Vom Schema führt ein Pfeil nach rechts zu cartTotal.</title>
+    <defs>
+      <marker id="tcon-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="6" y="14" width="104" height="50" rx="8" fill="#fde2d4" stroke="#a8380b" strokeDasharray="5 3" />
+      <rect x="6" y="114" width="104" height="50" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="146" y="60" width="88" height="58" rx="8" fill="#ece4f5" stroke="#5b2a86" strokeWidth="2.5" />
+      <rect x="264" y="64" width="70" height="50" rx="8" fill="#fff" stroke="#5b4a63" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tcon-arrow)">
+      <line x1="110" y1="42" x2="144" y2="74" />
+      <line x1="110" y1="136" x2="144" y2="104" />
+      <line x1="234" y1="89" x2="261" y2="89" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="13" textAnchor="middle">
+      <text x="58" y="36" fontWeight="700">Mock</text>
+      <text x="58" y="53" fontSize="12">im Test</text>
+      <text x="58" y="136" fontWeight="700">Backend</text>
+      <text x="58" y="153" fontSize="12">echte Antwort</text>
+      <text x="190" y="86" fontWeight="700">Schema</text>
+      <text x="190" y="103" fontSize="12">CartSchema</text>
+      <text x="299" y="94" fontSize="12">cartTotal</text>
+    </g>
+  </svg>
+  <figcaption>Ein Schema für beide. Passt Mock oder Antwort nicht dazu, siehst du es an der Grenze.</figcaption>
+</figure>
+
+### Der Mock: Prüfung in loadCart
+
+Der beste Platz für die Prüfung ist dort, wo die Daten ins Programm kommen:
+
+```ts
+import { z } from 'zod';
+const CartSchema = z.array(z.object({ price: z.int(), quantity: z.int() }));
+type CartItem = z.infer<typeof CartSchema>[number];
+const cartUrl = 'https://shop.test/api/cart';
+// ---cut---
+async function loadCart(): Promise<CartItem[]> {
+  const response = await fetch(cartUrl);
+  if (!response.ok) {
+    throw new Error(`cart failed: ${response.status}`);
+  }
+  return CartSchema.parse(await response.json());
+}
+```
+
+`parse` gibt die geprüften Daten zurück oder wirft einen Fehler. Das hat zwei Vorteile. In der App bekommst du eine klare Meldung statt „NaN €“. Und im Test läuft jeder Mock durch dieselbe Prüfung.
+
+Stellst du das Schema auf `priceCents` um und vergisst den Mock, fällt das sofort auf:
+
+```ts
+// @fails: expected number, received undefined
+import { afterAll, beforeAll, expect, test } from 'vitest';
+import { http, HttpResponse } from 'msw/http';
+import { setupServer } from 'msw/node';
+import { z } from 'zod';
+const cartUrl = 'https://shop.test/api/cart';
+const server = setupServer();
+beforeAll(() => server.listen());
+afterAll(() => server.close());
+const CartSchema = z.array(z.object({ priceCents: z.int(), quantity: z.int() }));
+const loadCart = async () => CartSchema.parse(await (await fetch(cartUrl)).json());
+// ---cut---
+const oldMug = { id: 7, name: 'Mug', price: 1299, quantity: 2 };
+
+test('loads the cart', async () => {
+  server.use(
+    http.get(cartUrl, () => HttpResponse.json([oldMug])),
+  );
+
+  expect(await loadCart()).toHaveLength(1);
+});
+```
+
+Der Test ist rot, weil `parse` in `loadCart` wirft. Jeder Mock, der durch `loadCart` läuft, muss also zum Schema passen.
+
+### Die echte Antwort: der Vertragstest
+
+Jetzt fehlt noch die andere Seite. Dieser Test benutzt kein MSW, sondern fragt ein laufendes Backend. Die Adresse kommt von außen, etwa aus der CI:
+
+```ts
+import { createServer } from 'node:http';
+import { afterAll, expect, test } from 'vitest';
+import { z } from 'zod';
+const CartSchema = z.array(z.object({ id: z.int(), name: z.string(), price: z.int(), quantity: z.int() }));
+const api = createServer((_, res) => res.end('[{"id":7,"name":"Mug","price":1299,"quantity":2}]'));
+await new Promise<void>((done) => api.listen(4121, done));
+afterAll(() => void api.close());
+process.env.API_URL = 'http://localhost:4121';
+// ---cut---
+// cart.contract.test.ts
+test('real cart matches the schema', async () => {
+  const url = `${process.env.API_URL}/api/cart`;
+  const response = await fetch(url);
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(
+    expect.schemaMatching(CartSchema.min(1)),
+  );
+});
+```
+
+`expect.schemaMatching` ist ein Platzhalter von Vitest: Der Wert muss zum Schema passen. Er versteht Schemas nach dem gemeinsamen Standard „Standard Schema“, den auch zod unterstützt. Schickt das Backend `priceCents`, ist der Test rot, und in der Meldung stehen das fehlende Feld und die erhaltene Antwort.
+
+`min(1)` verlangt mindestens einen Artikel. Ohne diese Angabe wäre auch `[]` in Ordnung, und der Test hätte nichts geprüft. Das Testkonto braucht also etwas im Warenkorb.
+
+Vergleiche hier keine festen Werte wie `price: 1299`. Preise ändern sich, der Vertrag nicht. Und nimm eine Testumgebung, nicht die echte Produktion.
+
+### Wann der Vertragstest läuft
+
+Deine übrigen Tests laufen, wenn sich **dein** Code ändert. Der Vertrag bricht aber, wenn sich die **andere Seite** ändert. Martin Fowler rät deshalb, solche Tests im Takt des anderen Dienstes auszuführen, oft reicht einmal am Tag. Ein eigener Dateiname trennt sie von den schnellen Tests:
+
+```bash
+npx vitest run --exclude '**/*.contract.test.ts'
+npx vitest run contract.test
+```
+
+Der erste Befehl lässt die Vertragstests weg, der zweite führt nur sie aus. Wird einer rot, ist das vor allem ein Anlass, mit dem anderen Team zu sprechen.
+
+Noch besser prüft das Backend selbst, bevor es veröffentlicht. Liegen beide Seiten in einem Repository, teilen sie sich die Datei mit dem Schema, und die [Integrationstests der API](/testing/integrationstests/) prüfen ihre Antworten damit. Dann ist das Umbenennen schon im Pull Request rot.
+
+## Was sich ändern darf und was bricht
+
+Ein Vertrag soll Änderungen nicht verhindern. Er soll zeigen, welche gefährlich sind. In der **Antwort** liest das Frontend, im **Request** liest das Backend. Deshalb gelten umgekehrte Regeln:
+
+| Änderung im Backend | In der Antwort | Im Request |
+|---|---|---|
+| Neues freiwilliges Feld | bricht nicht | bricht nicht |
+| Neues Pflichtfeld | bricht nicht | bricht |
+| Feld entfernt | bricht, wenn es jemand liest | bricht nicht, wenn das Backend Unbekanntes ignoriert |
+| Feld umbenannt | bricht, wenn es jemand liest | bricht, wenn es Pflicht ist |
+| Feld darf jetzt `null` sein | bricht, wenn es jemand liest | bricht nicht |
+| Neuer Wert, etwa Status `refunded` | bricht, wenn der Code ihn nicht kennt | bricht nicht |
+
+Umbenennen ist also in beide Richtungen riskant. Es geht trotzdem, wenn du es in drei Schritte teilst:
+
+1. Das Backend schickt `price` und `priceCents`.
+2. Die Frontends lesen nur noch `priceCents`.
+3. Das Backend entfernt `price`.
+
+Das Muster heißt **Parallel Change**, auch „expand and contract“. Warte vor Schritt 3, bis kein altes Frontend mehr läuft. In einem offenen Tab kann noch die Version von gestern stecken.
+
+Probiere es aus. Schaffst du es ohne einen roten Test?
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <UmbenennungDemo />
+</div>
+
+<Callout type="interview" title="Im Interview: Wie benennst du ein Feld um?">
+„In drei Schritten, denn Frontend und Backend gehen selten im selben Moment live. Erst schickt das Backend beide Namen, dann stellen die Frontends um, dann entferne ich den alten.“
+</Callout>
+
+## OpenAPI: eine Beschreibung für alle
+
+Dein zod-Schema steht nur im Frontend. Oft gibt es schon eine Beschreibung der ganzen API, die nicht an TypeScript hängt: eine **OpenAPI**-Datei. OpenAPI ist ein Standard für HTTP-APIs, geschrieben in YAML oder JSON. Der Ausschnitt für einen Artikel:
+
+```text
+components:
+  schemas:
+    CartItem:
+      type: object
+      required: [id, name, priceCents, quantity]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        priceCents: { type: integer }
+        quantity: { type: integer }
+```
+
+Daraus lassen sich TypeScript-Typen erzeugen, zum Beispiel mit `openapi-typescript`:
+
+```bash
+npx openapi-typescript openapi.yaml -o shop-api.d.ts
+```
+
+Hat das Backend `price` in der Datei umbenannt und du erzeugst die Typen neu, zeigt der Compiler jede betroffene Stelle:
+
+```ts twoslash
+// @errors: 2339
+interface components { schemas: { CartItem: { id: number; name: string; priceCents: number; quantity: number } } }
+// ---cut---
+type CartItem = components['schemas']['CartItem'];
+
+const lineTotal = (item: CartItem) =>
+  item.price * item.quantity;
+```
+
+Das ist viel wert, hat aber zwei Lücken. Die Typen gelten nur beim Bauen, zur Laufzeit prüfen sie nichts. Und sie sind nur so richtig wie die Datei. Antwortet das Backend anders, als dort steht, bleibt alles grün.
+
+Deshalb muss das Backend die Datei ernst nehmen: Entweder entsteht sie aus seinem Code, oder seine Tests prüfen die Antworten dagegen.
+
+## Pact: Das Frontend schreibt den Vertrag
+
+Stell dir vor, fünf Frontends benutzen dieselbe API. Woher weiß das Backend, ob noch jemand `price` liest? Hier setzt **Pact** an. Das Frontend heißt dort **Consumer** (es holt Daten), das Backend **Provider** (es liefert sie).
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 150" role="img" aria-labelledby="tcon-pact-title">
+    <title id="tcon-pact-title">Ablauf mit Pact in drei Stationen: Der Test im Frontend schreibt den Vertrag, eine JSON-Datei. Danach spielt Pact die Requests aus dem Vertrag gegen das Backend ab und vergleicht die Antworten.</title>
+    <defs>
+      <marker id="tcon-pact-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <g strokeWidth="1.5">
+      <rect x="6" y="30" width="88" height="54" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="134" y="30" width="72" height="54" rx="8" fill="#ece4f5" stroke="#5b2a86" strokeWidth="2.5" />
+      <rect x="246" y="30" width="88" height="54" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tcon-pact-arrow)">
+      <line x1="94" y1="57" x2="131" y2="57" />
+      <line x1="206" y1="57" x2="243" y2="57" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="13" textAnchor="middle">
+      <text x="50" y="18" fontSize="12">Consumer</text>
+      <text x="290" y="18" fontSize="12">Provider</text>
+      <text x="50" y="62" fontWeight="700">Frontend</text>
+      <text x="170" y="54" fontWeight="700">Vertrag</text>
+      <text x="170" y="71" fontSize="12">JSON</text>
+      <text x="290" y="62" fontWeight="700">Backend</text>
+      <text x="62" y="108" fontSize="12">1. Test schreibt</text>
+      <text x="62" y="124" fontSize="12">den Vertrag</text>
+      <text x="272" y="108" fontSize="12">2. Pact schickt die</text>
+      <text x="272" y="124" fontSize="12">Requests und vergleicht</text>
+    </g>
+  </svg>
+  <figcaption>Beide Seiten werden getrennt geprüft. Sie müssen nie gleichzeitig laufen.</figcaption>
+</figure>
+
+So sieht der Test im Frontend aus, gekürzt nach der Pact-Doku. `loadCart` bekommt hier die Adresse als Parameter:
+
+```ts nocheck
+await provider
+  .addInteraction()
+  .given('a cart with one mug')
+  .uponReceiving('a request for the cart')
+  .withRequest('GET', '/api/cart')
+  .willRespondWith(200, (builder) => {
+    builder.jsonBody(eachLike(mug));
+  })
+  .executeTest(async (mockServer) => {
+    const items = await loadCart(mockServer.url);
+    expect(items).toHaveLength(1);
+  });
+```
+
+Der Test legt fest, welcher Request kommt und was `loadCart` mindestens zurückbraucht. `eachLike` heißt: eine Liste, deren Einträge dieselben Felder und Typen haben wie `mug`. Pact startet dafür einen eigenen Ersatzserver. Ist der Test grün, schreibt es den Vertrag als JSON-Datei.
+
+Danach ist das Backend dran. Pact schickt ihm die Requests aus der Datei und vergleicht die Antworten. `given` sagt, welche Daten es dafür vorbereiten muss. Zusätzliche Felder sind erlaubt, fehlende nicht. Entfernt das Backend `price`, obwohl ein Vertrag es nennt, ist seine Prüfung rot, noch vor der Veröffentlichung.
+
+Pact passt laut Doku, wenn beide Teams mitmachen und die Consumer bekannt sind. Für öffentliche APIs passt es nicht.
+
+### Was nimmst du wann?
+
+| Weg | Merkt den Bruch | Passt, wenn |
+|---|---|---|
+| Schema und Vertragstest | wenn der Test das Backend fragt | du wenig Einfluss auf das Backend hast oder klein anfängst |
+| OpenAPI mit erzeugten Typen | beim Bauen, sofern die Datei stimmt | das Backend eine gepflegte Beschreibung hat |
+| Pact | bevor das Backend veröffentlicht | mehrere bekannte Frontends eine API teilen und beide Teams mitmachen |
+
+Für einen kleinen Shop mit einem Frontend reicht die erste Zeile.
+
+## Typische Fehler
+
+- **Das Ergebnis von `safeParse` nicht ansehen.** Es wirft nie. Ohne Prüfung von `success` bleibt der Test immer grün.
+- **Geschäftsregeln im Vertrag prüfen.** Ob 10 % Rabatt richtig gerechnet sind, testet das Backend selbst. Der Vertrag klärt nur die Form.
+- **Nur den Erfolgsfall festhalten.** Auch Fehler gehören zur Absprache: Welcher Status kommt, und wie sieht der Body dann aus?
+- **Den Mock anpassen und fertig.** Wird ein Vertragstest rot, müssen Schema, Code und Mock zusammen geändert werden. Oder das Backend macht die Änderung rückgängig.
+
+## Für Fortgeschrittene
+
+- **Vom Schema zur Beschreibung:** `z.toJSONSchema(CartSchema, { target: 'openapi-3.0' })` erzeugt aus einem zod-Schema das passende Stück für OpenAPI. So muss ein TypeScript-Backend nichts doppelt schreiben.
+- **Darf ich veröffentlichen?** Pact kann Verträge und Ergebnisse in einem Pact Broker sammeln. Das Werkzeug `can-i-deploy` sagt dann, ob deine Version zu denen passt, die schon in Produktion laufen.
+
+## Wie es weitergeht
+
+- [Integrationstests für APIs](/testing/integrationstests/): die Seite des Backends prüfen
+- [Typsichere API-Kommunikation](/typescript/api-kommunikation/): ein API-Client, der jede Antwort mit einem Schema prüft
+- [Der erste End-to-End-Test](/testing/playwright-start/): beide Seiten zusammen im Browser

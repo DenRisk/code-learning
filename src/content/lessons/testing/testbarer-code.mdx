@@ -1,0 +1,1044 @@
+---
+title: Testbaren Code schreiben
+navTitle: Testbarer Code
+topic: testing
+group: doubles
+summary: 'Eine Funktion holt sich Uhr, Warenkorb und Speicher selbst und lässt sich kaum testen. Du baust sie Schritt für Schritt um: Abhängigkeiten übergeben, Rechnen von Nebenwirkungen trennen und erkennen, wann der Umbau zu weit geht.'
+level: Fortgeschritten
+tags: [Testbarkeit, Dependency Injection, Nebenwirkung, reine Funktion, Mocks]
+cheatsheet:
+  - 'Schwer zu testen ist Code, der sich Uhr, Netzwerk oder Speicher selbst holt und dazwischen rechnet.'
+  - 'Eine einzelne Abhängigkeit wird ein Parameter mit Vorgabe: `saleDiscount(now = Date.now())`. Der Aufruf im Shop bleibt gleich.'
+  - 'Mehrere Abhängigkeiten kommen als ein Objekt. Im Shop stehen darin die echten Funktionen, im Test kleine Ersatzfunktionen.'
+  - 'Interview: Reiner Kern, dünne Hülle. Der Kern rechnet nur mit Werten, die Hülle lädt, ruft den Kern auf und speichert.'
+  - 'Für den Kern schreibst du viele kleine Tests ohne Ersatz. Die Hülle braucht wenige: Stimmt die Verbindung, und was passiert bei einem Fehler?'
+  - 'Interview: Viele Mocks in einem Test sind ein Warnzeichen. Meist macht die Funktion zu viel oder bekommt zu große Objekte.'
+  - 'Übergib nur, was im Test stört. Reine Funktionen wie `shippingCost` bleiben fest eingebaut.'
+notes:
+  - point: 'Code ist schwer zu testen, wenn er sich Uhr, Netzwerk oder Speicher selbst holt.'
+    explain: 'Diese Funktion liest die Uhr selbst. Ihr Ergebnis hängt also davon ab, wann der Test läuft. Von außen siehst du das nicht, denn die Klammern sind leer. Was eine Funktion von außerhalb braucht, heißt **Abhängigkeit**.'
+    code:
+      lang: ts
+      code: |
+        const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+        // ---cut---
+        function saleDiscount(): number {
+          return Date.now() < SALE_ENDS ? 10 : 0;
+        }
+  - point: 'Ein Parameter mit Vorgabe macht die Uhr steuerbar, ohne dass sich der Aufruf im Shop ändert.'
+    explain: 'Ohne Argument nimmt die Funktion die aktuelle Zeit. Der Test übergibt einen festen Zeitpunkt und kann so genau die Grenze prüfen. JavaScript rechnet die Vorgabe bei jedem Aufruf neu aus.'
+    code:
+      lang: ts
+      code: |
+        const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+        // ---cut---
+        function saleDiscount(now = Date.now()) {
+          return now < SALE_ENDS ? 10 : 0;
+        }
+
+        saleDiscount(); // im Shop
+        saleDiscount(SALE_ENDS); // im Test: 0
+  - point: 'Gib eine Funktion mit Vorgabewert nicht direkt an `map` oder `filter` weiter.'
+    explain: 'Beide übergeben als zweites Argument den Index. Er landet in `now`, und die Vorgabe wird nie benutzt. TypeScript meldet nichts, denn Index und Zeit sind beide Zahlen. Eine Pfeilfunktion mit genau einem Argument löst das Problem.'
+    code:
+      lang: ts
+      code: |
+        type Coupon = { code: string; validUntil: string };
+        const coupons: Coupon[] = [];
+        // ---cut---
+        const isValid = (c: Coupon, now = Date.now()) =>
+          now < Date.parse(c.validUntil);
+
+        coupons.filter(isValid); // falsch: now = Index
+        coupons.filter((c) => isValid(c)); // richtig
+  - point: 'Mehrere Abhängigkeiten übergibst du als ein Objekt mit Namen.'
+    explain: 'Der Typ zählt auf, was die Funktion von außen braucht: laden, speichern, Uhrzeit. Im Shop stecken darin die echten Funktionen, im Test kleine Ersatzfunktionen. Das Übergeben von außen nennt man **Dependency Injection**. Ein Framework brauchst du dafür nicht.'
+    code:
+      lang: ts
+      code: |
+        type CartItem = { id: number; name: string; price: number; quantity: number };
+        // ---cut---
+        type CheckoutDeps = {
+          loadCart: () => Promise<CartItem[]>;
+          saveTotal: (sum: number) => void;
+          now: () => number;
+        };
+  - point: 'Der reine Kern rechnet nur mit Werten: gleiche Eingabe, gleiches Ergebnis, keine Nebenwirkung.'
+    explain: 'Hier kommen Warenkorb und Rabatt fertig herein, der Betrag geht hinaus. Es gibt kein `await`, keine Uhr und keinen Speicher. Der Test braucht deshalb keinen Ersatz und keine Vorbereitung.'
+    code:
+      lang: ts
+      code: |
+        type CartItem = {id:number; name:string; price:number; quantity:number};
+        const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+        const shippingCost = (total: number) => (total>=5000?0:499);
+        const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+        // ---cut---
+        function amountDue(
+          items: CartItem[],
+          percent: number,
+        ): number {
+          const total = applyDiscount(cartTotal(items), percent);
+          return total + shippingCost(total);
+        }
+  - point: 'Die dünne Hülle erledigt die Nebenwirkungen und überlässt das Rechnen dem Kern.'
+    explain: 'Sie lädt den Warenkorb, ruft `amountDue` auf und speichert das Ergebnis. In ihr steht kaum etwas, das falsch sein kann: keine Verzweigung, keine Formel. Bekannt ist die Aufteilung als „Functional Core, Imperative Shell“.'
+    code:
+      lang: ts
+      code: |
+        type CartItem = {id:number; name:string; price:number; quantity:number};
+        const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+        const shippingCost = (total: number) => (total>=5000?0:499);
+        const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+        const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+        function saleDiscount(now = Date.now()): number { return now < SALE_ENDS ? 10 : 0; }
+        function amountDue(items: CartItem[], percent: number): number { const total = applyDiscount(cartTotal(items), percent); return total + shippingCost(total); }
+        type CheckoutDeps = { loadCart: () => Promise<CartItem[]>; saveTotal: (sum: number) => void; now: () => number };
+        // ---cut---
+        async function checkoutTotal(deps: CheckoutDeps) {
+          const items = await deps.loadCart();
+          const percent = saleDiscount(deps.now());
+          const sum = amountDue(items, percent);
+          deps.saveTotal(sum);
+          return sum;
+        }
+  - point: 'Die Hülle braucht wenige Tests: einen für die Verbindung und einen je Fehlerfall.'
+    explain: 'Der Kern kann nicht beweisen, dass sein Ergebnis auch gespeichert wird. Hier scheitert das Laden, und `checkoutTotal` darf dann nichts speichern. Die Fälle zum Rechnen wiederholst du an dieser Stelle nicht.'
+    code:
+      lang: ts
+      code: |
+        import { expect, test, vi } from 'vitest';
+        type CartItem = {id:number; name:string; price:number; quantity:number};
+        const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+        const shippingCost = (total: number) => (total>=5000?0:499);
+        const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+        const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+        function saleDiscount(now = Date.now()): number { return now < SALE_ENDS ? 10 : 0; }
+        function amountDue(items: CartItem[], percent: number): number { const total = applyDiscount(cartTotal(items), percent); return total + shippingCost(total); }
+        type CheckoutDeps = { loadCart: () => Promise<CartItem[]>; saveTotal: (sum: number) => void; now: () => number };
+        async function checkoutTotal(deps: CheckoutDeps) {
+          const items = await deps.loadCart();
+          const sum = amountDue(items, saleDiscount(deps.now()));
+          deps.saveTotal(sum);
+          return sum;
+        }
+        // ---cut---
+        test('stores nothing when offline', async () => {
+          const saveTotal = vi.fn();
+          const loadCart = vi.fn()
+            .mockRejectedValue(new Error('offline'));
+          const deps = { loadCart, saveTotal, now: () => 0 };
+
+          await expect(checkoutTotal(deps)).rejects.toThrow();
+          expect(saveTotal).not.toHaveBeenCalled();
+        });
+  - point: 'Viele Mocks in einem Test sind ein Hinweis auf den Code, nicht auf den Test.'
+    explain: 'Oft steckt in einer Funktion zu viel auf einmal, oder sie bekommt ein großes Objekt und braucht nur einen Wert daraus. Die erste Fassung verlangt im Test einen Mock, der einen Mock liefert. Der zweiten reicht ein String.'
+    code:
+      lang: ts
+      code: |
+        type Session = {
+          getUser(): { getProfile(): { name: string } };
+        };
+        // ---cut---
+        // braucht im Test verschachtelte Mocks
+        const greet = (session: Session) =>
+          `Hi ${session.getUser().getProfile().name}`;
+
+        // braucht einen String
+        const hello = (name: string) => `Hi ${name}`;
+  - point: 'Übergib nur, was im Test stört. Reine Rechenfunktionen bleiben fest eingebaut.'
+    explain: 'Übergibst du auch `shippingCost`, ersetzt der Test sie durch eine feste Antwort. Ein Fehler in der echten Funktion fällt dann nicht mehr auf. Zum Übergeben taugen Uhr, Zufall, Netzwerk, Speicher, Mail und Zahlung.'
+    code:
+      lang: ts
+      code: |
+        type CartItem = { id: number; name: string; price: number; quantity: number };
+        // ---cut---
+        // zu viel: rechnen darf der Test echt
+        type TooManyDeps = {
+          loadCart: () => Promise<CartItem[]>;
+          shippingCost: (total: number) => number;
+        };
+  - point: 'Code, den nur die Tests brauchen, gehört nicht in den Shop.'
+    explain: 'Eine Abfrage wie `NODE_ENV === ''test''` führt dazu, dass der Test einen anderen Weg prüft, als die Kunden ihn gehen. Übergib die Abhängigkeit stattdessen. Dann läuft überall derselbe Code.'
+    code:
+      lang: ts
+      code: |
+        declare const process: { env: Record<string, string | undefined> };
+        declare function charge(amount: number): Promise<{ ok: boolean }>;
+        // ---cut---
+        // nicht nachmachen
+        async function pay(amount: number) {
+          if (process.env.NODE_ENV === 'test') {
+            return { ok: true };
+          }
+          return charge(amount);
+        }
+terms:
+  - term: Abhängigkeit
+    definition: 'Etwas, das eine Funktion von außerhalb braucht, zum Beispiel die Uhr, einen Request, den Speicher oder eine andere Funktion.'
+  - term: Dependency Injection
+    definition: 'Abhängigkeiten von außen übergeben, statt sie in der Funktion selbst zu holen. Ein Parameter reicht dafür.'
+  - term: Nebenwirkung
+    definition: 'Alles, was eine Funktion außer ihrem Rückgabewert bewirkt: speichern, eine Mail schicken, eine Variable außerhalb ändern.'
+  - term: Reine Funktion
+    definition: 'Funktion ohne Nebenwirkung, die bei gleicher Eingabe immer dasselbe Ergebnis liefert. Englisch „pure function“.'
+  - term: 'Functional Core, Imperative Shell'
+    definition: 'Aufteilung in einen reinen Kern, der rechnet, und eine dünne Hülle, die lädt, speichert und verschickt.'
+  - term: Humble Object
+    definition: 'Ein schwer testbarer Teil, aus dem alle Logik herausgezogen ist. Übrig bleibt so wenig, dass kaum ein Fehler darin Platz hat.'
+related:
+  - testing/test-doubles
+  - testing/mocks-vitest
+  - testing/requests-msw
+  - testing/zeit-zufall
+  - testing/legacy-code
+  - javascript/funktionale-programmierung
+  - angular/di-grundlagen
+interview:
+  - question: 'Was macht eine Funktion leicht testbar?'
+    level: Junior
+    kind: Definition
+    short: |
+      Alles, was sie braucht, kommt über die Parameter herein, und das Ergebnis kommt als Rückgabewert heraus. Dann brauche ich im Test keinen Ersatz und keine Vorbereitung. Schwierig wird es, wenn sie sich die Uhrzeit oder Daten vom Server selbst holt.
+    detail: |
+      Der einfachste Fall ist eine reine Funktion: gleiche Eingabe, gleiches Ergebnis, keine Nebenwirkung. `shippingCost(4999)` prüfe ich in einer Zeile.
+
+      Nicht jede Funktion kann so sein, irgendwer muss laden und speichern. Dort übergebe ich die Helfer als Argument, damit der Test andere einsetzen kann.
+    example:
+      lang: ts
+      code: |
+        const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+        // ---cut---
+        // schwer: das Ergebnis hängt vom Tag des Testlaufs ab
+        const hard = () => (Date.now() < SALE_ENDS ? 10 : 0);
+
+        // leicht: der Test bestimmt den Zeitpunkt
+        const easy = (now: number) => (now < SALE_ENDS ? 10 : 0);
+    pitfalls:
+      - 'Kurz mit testbar gleichzusetzen. Auch ein Einzeiler mit `Date.now()` liefert jeden Tag etwas anderes.'
+    followups:
+      - 'Und wenn du den Code nicht ändern darfst? Dann ersetze ich im Test die Uhr mit Fake Timern oder das Modul mit `vi.mock`.'
+  - question: 'Diese Funktion soll einen Test bekommen. Was änderst du?'
+    level: Professional
+    kind: Codeanalyse
+    code:
+      lang: ts
+      code: |
+        type Order = { id: string; email: string; total: number };
+        // ---cut---
+        async function bonusPoints(orderId: string) {
+          const res = await fetch(`/api/orders/${orderId}`);
+          const order: Order = await res.json();
+          const isWeekend = [0, 6].includes(new Date().getDay());
+          return Math.floor(order.total / 100) * (isWeekend ? 2 : 1);
+        }
+    short: |
+      Hier stecken Laden, Uhrzeit und Rechnen in einer Funktion. Ich ziehe das Rechnen heraus, zum Beispiel als `points(total, isWeekend)`. Die teste ich ohne Ersatz mit mehreren Beträgen. Übrig bleibt eine kleine Funktion, die lädt und `points` aufruft.
+    detail: |
+      Für das Wochenende reicht dem Kern ein Boolean. Ob gerade Wochenende ist, bestimmt eine zweite kleine Funktion, die das Datum als Parameter bekommt.
+
+      Die äußere Funktion prüfe ich danach mit einem oder zwei Tests, bei denen ich den Request ersetze. Die vielen Rechenfälle stehen da schon beim Kern.
+    example:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        // ---cut---
+        function points(total: number, isWeekend: boolean): number {
+          return Math.floor(total / 100) * (isWeekend ? 2 : 1);
+        }
+
+        test('doubles the points on weekends', () => {
+          expect(points(2599, false)).toBe(25);
+          expect(points(2599, true)).toBe(50);
+        });
+    pitfalls:
+      - 'Sofort `fetch` und die Uhr zu ersetzen. Das geht, aber dann braucht jeder Rechenfall diese Vorbereitung.'
+    followups:
+      - 'Was fällt dir sonst auf? `getDay()` rechnet in der Zeitzone des Rechners. Steht der Server in einer anderen Zone, ist dort vielleicht schon Montag.'
+  - question: 'Was bedeutet „Functional Core, Imperative Shell“?'
+    level: Professional
+    kind: Zusammenhang
+    short: |
+      Ich teile den Code in zwei Teile. Der Kern enthält die Regeln und rechnet nur mit Werten. Die Hülle darum lädt Daten, ruft den Kern auf und speichert das Ergebnis. Den Kern teste ich mit vielen schnellen Tests, die Hülle mit wenigen.
+    detail: |
+      Der Vorteil zeigt sich bei der Vorbereitung. Zehn Rechenfälle brauchen im Kern zehn Aufrufe. Ohne Trennung bräuchten sie zehnmal einen ersetzten Server, eine Uhr und einen Speicher.
+
+      Die Hülle kann der Kern nicht mitprüfen. Dass gespeichert wird und was bei einem Fehler beim Laden passiert, braucht eigene Tests.
+    pitfalls:
+      - 'Zu glauben, damit gäbe es keine Nebenwirkungen mehr. Sie stehen nur an einem Ort.'
+    followups:
+      - 'Was gehört in die Hülle? So wenig wie möglich, am besten keine Verzweigung, die eine Geschäftsregel ausdrückt.'
+      - 'Wie testest du `fetch` selbst? Mit einem ersetzten Netzwerk, zum Beispiel mit MSW, oder in einem Integrationstest.'
+  - question: 'Fangfrage: Brauchst du für Dependency Injection ein Framework?'
+    level: Professional
+    kind: Vergleich
+    short: |
+      Nein. Dependency Injection heißt nur, dass eine Funktion oder Klasse ihre Helfer von außen bekommt. Ein Parameter reicht. Ein Container, wie ihn Angular mitbringt, nimmt mir das Zusammenbauen ab. Das lohnt sich, wenn sehr viele Teile voneinander abhängen.
+    detail: |
+      Bei Funktionen übergebe ich die Helfer als Argument, bei Klassen meist im Konstruktor. An einer Stelle im Programm wird alles zusammengesetzt, zum Beispiel beim Start.
+
+      Für einen einzelnen Wert wie die Uhrzeit genügt ein Parameter mit Vorgabe.
+    example:
+      lang: ts
+      code: |
+        const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+        // ---cut---
+        // Dependency Injection in einer Zeile
+        const saleDiscount = (now = Date.now()) =>
+          now < SALE_ENDS ? 10 : 0;
+    pitfalls:
+      - '`vi.mock` für Dependency Injection zu halten. Es tauscht ein Modul aus, das der Code sich weiter selbst holt.'
+    followups:
+      - 'Was ist der Nachteil? Mehr Parameter, und man muss nachsehen, wo die echten Funktionen eingesetzt werden.'
+  - question: 'Wann geht der Umbau für bessere Tests zu weit?'
+    level: Senior
+    kind: Architektur
+    short: |
+      Wenn der Code danach nur für den Test besser ist. Beispiele sind eine Schnittstelle mit einer einzigen Umsetzung ohne echten Grund, übergebene Rechenfunktionen oder Abfragen auf die Testumgebung. Ich übergebe, was im Test wirklich stört. Den Rest teste ich eine Ebene höher.
+    detail: |
+      David Heinemeier Hansson nennt das „Test-induced design damage“: Der Code wird durch zusätzliche Umwege schwerer zu verstehen, nur damit ein Unit-Test möglich ist.
+
+      Eine gute Kontrollfrage ist, ob der Umbau auch ohne Tests sinnvoll wäre. Rechnen vom Speichern zu trennen, hilft meist auch beim Lesen. Fünf Schichten um eine Datenbankabfrage helfen selten. Für die ist ein Integrationstest mit echter Datenbank ehrlicher.
+    pitfalls:
+      - 'Daraus zu schließen, schwer testbarer Code sei in Ordnung. Oft zeigt er wirklich, dass zu viel in einer Funktion steckt.'
+    followups:
+      - 'Wie entscheidest du im Review? Ich lese erst den Code ohne die Tests. Verstehe ich die Schicht nicht, frage ich nach ihrem Zweck.'
+exercises:
+  - title: 'Was muss von außen kommen?'
+    difficulty: Einfach
+    task: |
+      Die Funktion erzeugt einen Gutschein für neue Kunden. Der Code soll zufällig sein, der Gutschein 14 Tage gelten. Was davon stört im Test, und was darf bleiben?
+    start:
+      lang: ts
+      code: |
+        const DAY = 24 * 60 * 60 * 1000;
+
+        function welcomeCoupon(name: string) {
+          const digits = Math.floor(Math.random() * 1000);
+          return {
+            code: `${name.toUpperCase()}${digits}`,
+            validUntil: Date.now() + 14 * DAY,
+          };
+        }
+    goal: |
+      Eine Fassung, deren Ergebnis der Test ganz bestimmen kann. Der Aufruf im Shop bleibt `welcomeCoupon('Kim')`.
+    hint: |
+      Ruf die Funktion in Gedanken zweimal mit demselben Namen auf. Welche Teile des Ergebnisses unterscheiden sich?
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        const DAY = 24 * 60 * 60 * 1000;
+        // ---cut---
+        function welcomeCoupon(
+          name: string,
+          now = Date.now(),
+          random = Math.random,
+        ) {
+          const digits = Math.floor(random() * 1000);
+          return {
+            code: `${name.toUpperCase()}${digits}`,
+            validUntil: now + 14 * DAY,
+          };
+        }
+
+        test('is valid for 14 days', () => {
+          const coupon = welcomeCoupon('Kim', 0, () => 0.5);
+          expect(coupon).toEqual({
+            code: 'KIM500',
+            validUntil: 14 * DAY,
+          });
+        });
+    explanation: |
+      **Uhr** und **Zufall** liefern bei jedem Aufruf etwas anderes. Beide werden Parameter mit Vorgabe, der Shop merkt davon nichts.
+
+      `toUpperCase` und `Math.floor` bleiben. Sie rechnen nur und geben bei gleicher Eingabe immer dasselbe zurück. Sie zu übergeben würde den Code nur komplizierter machen.
+  - title: 'Grün, aber der Versand ist falsch'
+    difficulty: Mittel
+    task: |
+      Im Shop kostet der Versand seit gestern immer 4,99 €, auch bei großen Bestellungen. Der Test ist trotzdem grün. Woran liegt das, und wie änderst du die Funktion?
+    start:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        // ---cut---
+        // Fehler: die Grenze von 50 € fehlt
+        const shippingCost = (total: number) => 499;
+
+        function sumWithShipping(
+          total: number,
+          getShipping: (total: number) => number = shippingCost,
+        ) {
+          return total + getShipping(total);
+        }
+
+        test('ships for free from 50 euros', () => {
+          expect(sumWithShipping(5000, () => 0)).toBe(5000);
+        });
+    goal: |
+      Ein Test, der den Fehler in `shippingCost` findet.
+    hint: |
+      Welche Funktion rechnet im Test den Versand aus?
+    solution:
+      lang: ts
+      code: |
+        // @fails: expected 5499 to be 5000
+        import { expect, test } from 'vitest';
+        const shippingCost = (total: number) => 499;
+        // ---cut---
+        function sumWithShipping(total: number) {
+          return total + shippingCost(total);
+        }
+
+        test('ships for free from 50 euros', () => {
+          expect(sumWithShipping(5000)).toBe(5000);
+        });
+        // rot: expected 5499 to be 5000
+    explanation: |
+      Der Test übergibt `() => 0` und bekommt seine eigene Antwort zurück. Das echte `shippingCost` läuft **nie**.
+
+      Der Parameter ist hier überflüssig. `shippingCost` ist schnell, hat keine Nebenwirkung und liefert immer dasselbe. Fest eingebaut wird es mitgeprüft, und der Test wird zu Recht rot. Mit der richtigen Grenze (`total >= 5000 ? 0 : 499`) ist er grün.
+  - title: 'Den Kern herausziehen'
+    difficulty: Anspruchsvoll
+    task: |
+      Wer nach 14 Tagen noch nicht bezahlt hat, bekommt eine Erinnerung. Trenne das Auswählen vom Verschicken. Welche Tests brauchst du danach für welchen Teil?
+    start:
+      lang: ts
+      code: |
+        type Invoice = { email: string; sentAt: number; paid: boolean };
+        declare const db: { invoices(): Promise<Invoice[]> };
+        declare const mailer: { send(to: string, text: string): Promise<void> };
+        // ---cut---
+        const DAY = 24 * 60 * 60 * 1000;
+
+        async function sendReminders() {
+          for (const invoice of await db.invoices()) {
+            const age = Date.now() - invoice.sentAt;
+            if (invoice.paid || age < 14 * DAY) continue;
+            await mailer.send(invoice.email, 'Please pay');
+          }
+        }
+    goal: |
+      Eine reine Funktion, die entscheidet, wer erinnert wird, und eine Hülle ohne eigene Regel.
+    hint: |
+      Der Kern bekommt alle Rechnungen und den Zeitpunkt. Er gibt die Rechnungen zurück, die fällig sind.
+    solution:
+      lang: ts
+      code: |
+        import { expect, test } from 'vitest';
+        type Invoice = { email: string; sentAt: number; paid: boolean };
+        type Deps = {
+          loadInvoices: () => Promise<Invoice[]>;
+          send: (to: string, text: string) => Promise<void>;
+          now: () => number;
+        };
+        const DAY = 24 * 60 * 60 * 1000;
+        // ---cut---
+        // Kern: entscheidet
+        function dueInvoices(invoices: Invoice[], now: number) {
+          return invoices.filter(
+            (i) => !i.paid && now - i.sentAt >= 14 * DAY,
+          );
+        }
+
+        // Hülle: lädt und verschickt
+        async function sendReminders(deps: Deps) {
+          const invoices = await deps.loadInvoices();
+          for (const { email } of dueInvoices(invoices, deps.now())) {
+            await deps.send(email, 'Please pay');
+          }
+        }
+
+        test('reminds after exactly 14 days', () => {
+          const open = { email: 'kim@example.com', sentAt: 0, paid: false };
+          expect(dueInvoices([open], 14 * DAY)).toEqual([open]);
+          expect(dueInvoices([open], 14 * DAY - 1)).toEqual([]);
+        });
+
+        test('sends one mail per due invoice', async () => {
+          const sent: string[] = [];
+          await sendReminders({
+            loadInvoices: async () => [
+              { email: 'kim@example.com', sentAt: 0, paid: false },
+              { email: 'ali@example.com', sentAt: 0, paid: true },
+            ],
+            send: async (to) => { sent.push(to); },
+            now: () => 20 * DAY,
+          });
+          expect(sent).toEqual(['kim@example.com']);
+        });
+    explanation: |
+      **Kern:** Hier gehören die Grenzfälle hin: genau 14 Tage, eine Millisekunde weniger, schon bezahlt. Jeder Fall ist ein Aufruf mit zwei Werten.
+
+      **Hülle:** Ein Test zeigt, dass geladen, ausgewählt und verschickt wird. Dazu passt ein zweiter für die Frage, was bei einer gescheiterten Mail geschehen soll. Im Moment bricht die Schleife ab, und alle weiteren Kunden bekommen nichts.
+quiz:
+  - question: 'Was steht in `prices`?'
+    kind: Vorhersage
+    code:
+      lang: ts
+      code: |
+        function withTax(price: number, percent = 19) {
+          return (price * (100 + percent)) / 100;
+        }
+
+        const prices = [1000, 1000].map(withTax);
+    options:
+      - '`[1190, 1190]`'
+      - '`[1000, 1010]`'
+      - '`[1000, 1000]`'
+      - 'TypeScript meldet einen Fehler'
+    answer: 1
+    explanation: '`map` übergibt als zweites Argument den Index. `percent` ist also erst 0 und dann 1, die Vorgabe 19 kommt nie zum Einsatz. TypeScript hat nichts dagegen, denn der Index ist eine Zahl. Richtig wäre `map((price) => withTax(price))`.'
+  - question: 'Eine Funktion berechnet den Preis an der Kasse. Was würdest du ihr von außen übergeben?'
+    kind: Mehrfachauswahl
+    options:
+      - 'Die Funktion, die den Warenkorb vom Server lädt'
+      - '`Math.round`'
+      - 'Die Uhrzeit'
+      - '`shippingCost`'
+    answer: [0, 2]
+    explanation: 'Server und Uhr kann der Test sonst nicht bestimmen. `Math.round` und `shippingCost` rechnen nur und liefern immer dasselbe. Ersetzt der Test sie, entgehen ihm Fehler darin.'
+  - question: 'Die Aktion ist seit einer Woche vorbei, der Server läuft seit einem Monat. Trotzdem gibt es noch Rabatt. Die Tests sind grün. Warum?'
+    kind: Fehlersuche
+    code:
+      lang: ts
+      code: |
+        const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+        // ---cut---
+        const START = Date.now();
+
+        function saleDiscount(now = START): number {
+          return now < SALE_ENDS ? 10 : 0;
+        }
+    options:
+      - 'Eine Vorgabe wird nur beim ersten Aufruf ausgerechnet'
+      - '`START` wird einmal beim Laden der Datei gesetzt und bleibt danach stehen'
+      - '`Date.now()` liefert auf dem Server eine andere Einheit'
+      - 'Der Vergleich müsste `<=` heißen'
+    answer: 1
+    explanation: 'Die Zeile mit `START` läuft einmal, wenn das Modul geladen wird. Die Vorgabe selbst wird zwar bei jedem Aufruf ausgewertet, liest aber immer denselben alten Wert. Mit `now = Date.now()` stimmt es. Die Tests merken nichts, weil sie `now` immer übergeben.'
+  - question: 'Alle Regeln stecken in einem reinen Kern und sind gründlich getestet. Die Hülle braucht dann keinen Test mehr.'
+    kind: Richtig oder falsch
+    options:
+      - 'Richtig'
+      - 'Falsch'
+    answer: 1
+    explanation: 'Der Kern weiß nicht, ob sein Ergebnis gespeichert wird und ob er die richtigen Werte bekommt. Dafür reichen wenige Tests, aber ganz ohne bleibt zum Beispiel ein vergessenes `saveTotal` unbemerkt.'
+  - question: 'Für diesen Test brauchst du einen Mock, der einen Mock liefert. Was ist der beste erste Schritt?'
+    kind: Codeverständnis
+    code:
+      lang: ts
+      code: |
+        type Shop = {
+          getCart(): { getOwner(): { email: string } };
+        };
+        // ---cut---
+        function reminderText(shop: Shop): string {
+          const { email } = shop.getCart().getOwner();
+          return `Hi ${email}, your cart is waiting`;
+        }
+    options:
+      - 'Die verschachtelten Mocks in eine Hilfsfunktion auslagern'
+      - 'Das Modul mit `vi.mock` ersetzen'
+      - '`reminderText` nur die E-Mail-Adresse übergeben'
+      - 'Eine Schnittstelle für `Shop` anlegen'
+    answer: 2
+    explanation: 'Die Funktion braucht einen String und bekommt den ganzen Shop. Mit `reminderText(email)` fällt der Ersatz weg. Die anderen Wege verstecken das Problem oder bauen eine weitere Schicht darum.'
+  - question: 'Du willst Code testbarer machen. Welche dieser Änderungen lässt du besser?'
+    options:
+      - 'Den Zeitpunkt als Parameter mit Vorgabe aufnehmen'
+      - 'Den Betrag in einer eigenen Funktion ausrechnen'
+      - 'Bei `NODE_ENV === ''test''` die Zahlung überspringen'
+      - 'Den Mailversand als Argument übergeben'
+    answer: 2
+    explanation: 'Mit der Abfrage läuft im Test ein anderer Weg als im Shop. Der echte Weg bleibt ungeprüft. Bei den anderen drei läuft im Test derselbe Code, nur mit anderen Werten oder Helfern.'
+sources:
+  - { title: 'Google Testing Blog: Functional Core, Imperative Shell', url: 'https://testing.googleblog.com/2025/10/simplify-your-code-functional-core.html' }
+  - { title: 'Gary Bernhardt: Functional Core, Imperative Shell', url: 'https://www.destroyallsoftware.com/screencasts/catalog/functional-core-imperative-shell' }
+  - { title: 'Martin Fowler: Humble Object', url: 'https://martinfowler.com/bliki/HumbleObject.html' }
+  - { title: 'Martin Fowler: Dependency Injection', url: 'https://martinfowler.com/articles/injection.html' }
+  - { title: 'Google Testing Blog: Don’t Overuse Mocks', url: 'https://testing.googleblog.com/2013/05/testing-on-toilet-dont-overuse-mocks.html' }
+  - { title: 'David Heinemeier Hansson: Test-induced design damage', url: 'https://dhh.dk/2014/test-induced-design-damage.html' }
+  - { title: 'MDN: Default parameters', url: 'https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Functions/Default_parameters' }
+  - { title: 'Vitest: Vi', url: 'https://vitest.dev/api/vi' }
+---
+
+import Callout from '@/components/site/Callout';
+import { KernHuelleDemo, VorherNachherDemo } from '@/components/react/demos/testing/TestbarerCodeDemos';
+
+## Kurz gesagt
+
+Manche Funktionen prüfst du in einer Zeile. Andere brauchen erst eine falsche Uhr, einen falschen Server und einen falschen Speicher. Das liegt meist daran, wie der Code geschnitten ist.
+
+```ts
+const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+// ---cut---
+// schwer: holt sich die Uhrzeit selbst
+const hard = () => (Date.now() < SALE_ENDS ? 10 : 0);
+
+// leicht: bekommt die Uhrzeit übergeben
+const easy = (now: number) => (now < SALE_ENDS ? 10 : 0);
+```
+
+Beide geben während der Aktion 10 Prozent Rabatt. Bei der zweiten bestimmt der Test, wie spät es ist.
+
+Nach dieser Lektion kannst du:
+
+- erkennen, was eine Funktion schwer testbar macht
+- Uhr, Laden und Speichern von außen übergeben
+- Rechnen und Nebenwirkungen trennen und beides passend testen
+- viele Mocks als Warnzeichen lesen
+- sagen, wann ein Umbau nur für die Tests zu weit geht
+
+## Eine Funktion, die alles selbst macht
+
+An der Kasse lädt unser Shop den Warenkorb, zieht bis zum 9. Januar 10 Prozent Rabatt ab, rechnet den Versand dazu und merkt sich die Summe:
+
+```ts
+type CartItem = {id:number; name:string; price:number; quantity:number};
+const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+const shippingCost = (total: number) => (total>=5000?0:499);
+const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+// ---cut---
+const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+
+async function checkoutTotal(): Promise<number> {
+  const res = await fetch('https://shop.test/api/cart');
+  const items: CartItem[] = await res.json();
+
+  const percent = Date.now() < SALE_ENDS ? 10 : 0;
+  const total = applyDiscount(cartTotal(items), percent);
+  const sum = total + shippingCost(total);
+
+  localStorage.setItem('lastTotal', String(sum));
+  return sum;
+}
+```
+
+`cartTotal`, `applyDiscount` und `shippingCost` sind die Rechenfunktionen aus dem Kurs. Ab 50 € ist der Versand kostenlos, sonst kostet er 4,99 €.
+
+Im Warenkorb auf dem Testserver liegen zwei Tassen für zusammen 52 €. Mit Rabatt sind das 46,80 €, dazu kommt der Versand. Wir erwarten also 51,79 €:
+
+```ts
+// @fails: expected 5200 to be 5179
+import { beforeEach, expect, test, vi } from 'vitest';
+type CartItem = {id:number; name:string; price:number; quantity:number};
+const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+const shippingCost = (total: number) => (total>=5000?0:499);
+const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+async function checkoutTotal(): Promise<number> {
+  const res = await fetch('https://shop.test/api/cart');
+  const items: CartItem[] = await res.json();
+  const percent = Date.now() < SALE_ENDS ? 10 : 0;
+  const total = applyDiscount(cartTotal(items), percent);
+  const sum = total + shippingCost(total);
+  localStorage.setItem('lastTotal', String(sum));
+  return sum;
+}
+beforeEach(() => {
+  vi.setSystemTime('2027-01-15T12:00:00Z');
+  vi.stubGlobal('localStorage', { setItem: () => {} });
+  vi.stubGlobal('fetch', async () => ({ json: async () => [{ id: 1, name: 'Mug', price: 2600, quantity: 2 }] }));
+});
+// ---cut---
+test('adds shipping after the discount', async () => {
+  expect(await checkoutTotal()).toBe(5179);
+});
+```
+
+Am 9. Januar ist der Test grün. Am 10. ist er rot, obwohl niemand den Code geändert hat:
+
+```text
+AssertionError: expected 5200 to be 5179 // Object.is equality
+```
+
+Was eine Funktion von außerhalb braucht, heißt **Abhängigkeit**. Drei davon stören hier: der Server, die Uhr und der Speicher des Browsers. Von außen siehst du keine, denn die Klammern bei `checkoutTotal()` sind leer.
+
+In der Demo laufen zwei Tests. Der erste ruft `checkoutTotal()` auf, der zweite nur den Teil, der rechnet. Ändere etwas und schau, welcher Test sich zu Unrecht beschwert.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <VorherNachherDemo />
+</div>
+
+### Alles von außen ersetzen
+
+Vitest kann die Umgebung austauschen, ohne dass du den Code anfasst:
+
+```ts
+import { afterEach, expect, test, vi } from 'vitest';
+type CartItem = {id:number; name:string; price:number; quantity:number};
+const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+const shippingCost = (total: number) => (total>=5000?0:499);
+const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+async function checkoutTotal(): Promise<number> {
+  const res = await fetch('https://shop.test/api/cart');
+  const items: CartItem[] = await res.json();
+  const percent = Date.now() < SALE_ENDS ? 10 : 0;
+  const total = applyDiscount(cartTotal(items), percent);
+  const sum = total + shippingCost(total);
+  localStorage.setItem('lastTotal', String(sum));
+  return sum;
+}
+const mug: CartItem = { id: 1, name: 'Mug', price: 2600, quantity: 2 };
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+// ---cut---
+test('adds shipping after the discount', async () => {
+  vi.setSystemTime('2027-01-09T12:00:00Z');
+  vi.stubGlobal('localStorage', { setItem: vi.fn() });
+  vi.stubGlobal('fetch', async () => ({
+    json: async () => [mug],
+  }));
+
+  expect(await checkoutTotal()).toBe(5179);
+});
+```
+
+`vi.setSystemTime` stellt das Datum, `vi.stubGlobal` ersetzt eine globale Variable. `mug` ist die Zeile mit den zwei Tassen. Der Test ist jetzt an jedem Tag grün.
+
+Er hat aber einen Preis. Fünf Zeilen Vorbereitung stehen vor einer Zeile Prüfung. Danach musst du Uhr und globale Variablen wieder zurückstellen, sonst gelten sie im nächsten Test weiter. Und du musst wissen, wie `checkoutTotal` innen arbeitet. Nimmt jemand statt `localStorage` einen Cookie, passt die Vorbereitung nicht mehr.
+
+In altem Code ist das oft der richtige Anfang. Darfst du ihn ändern, geht es besser.
+
+## Schritt 1: Abhängigkeiten übergeben
+
+### Ein Parameter mit Vorgabe
+
+Fangen wir mit der Uhr an. Sie bekommt eine eigene kleine Funktion und einen Parameter:
+
+```ts
+import { expect, test } from 'vitest';
+const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+// ---cut---
+function saleDiscount(now = Date.now()): number {
+  return now < SALE_ENDS ? 10 : 0;
+}
+
+test('ends the sale at midnight', () => {
+  expect(saleDiscount(SALE_ENDS - 1)).toBe(10);
+  expect(saleDiscount(SALE_ENDS)).toBe(0);
+});
+```
+
+Der Shop ruft weiter `saleDiscount()` auf. Dann gilt die Vorgabe, und JavaScript liest bei jedem Aufruf die aktuelle Uhrzeit. Der Test übergibt einen festen Zeitpunkt und trifft damit sogar die letzte Millisekunde vor Mitternacht.
+
+Der Weg hat eine Falle. Diese Funktion prüft, ob ein Gutschein noch gilt, und beide Gutscheine sind längst abgelaufen:
+
+```ts
+import { expect, test } from 'vitest';
+type Coupon = { code: string; validUntil: string };
+// ---cut---
+const isValid = (coupon: Coupon, now = Date.now()) =>
+  now < Date.parse(coupon.validUntil);
+
+test('shows what filter passes as now', () => {
+  const old = [
+    { code: 'FALL20', validUntil: '2020-12-01T00:00:00Z' },
+    { code: 'FALL21', validUntil: '2021-12-01T00:00:00Z' },
+  ];
+  expect(old.filter(isValid)).toHaveLength(2); // falsch!
+  expect(old.filter((c) => isValid(c))).toHaveLength(0);
+});
+```
+
+`filter` ruft seine Funktion mit dem Element **und dem Index** auf. In `now` steht deshalb 0 oder 1, also der 1. Januar 1970. Damals galt jeder dieser Gutscheine. TypeScript meldet nichts, denn beides sind Zahlen. Schreib bei solchen Funktionen immer `(c) => isValid(c)`.
+
+### Mehrere Abhängigkeiten als Objekt
+
+Für Laden und Speichern nehmen wir ein Objekt, so wie `placeOrder` in [Stub, Spy, Mock und Fake](/testing/test-doubles/) seine Helfer bekommt. Der Typ zählt auf, was die Funktion braucht:
+
+```ts
+type CartItem = {id:number; name:string; price:number; quantity:number};
+const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+const shippingCost = (total: number) => (total>=5000?0:499);
+const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+function saleDiscount(now = Date.now()): number { return now < SALE_ENDS ? 10 : 0; }
+// ---cut---
+type CheckoutDeps = {
+  loadCart: () => Promise<CartItem[]>;
+  saveTotal: (sum: number) => void;
+  now: () => number;
+};
+
+async function checkoutTotal(deps: CheckoutDeps) {
+  const items = await deps.loadCart();
+  const percent = saleDiscount(deps.now());
+  const total = applyDiscount(cartTotal(items), percent);
+  const sum = total + shippingCost(total);
+  deps.saveTotal(sum);
+  return sum;
+}
+```
+
+`fetch` und `localStorage` sind verschwunden. Sie stehen jetzt in zwei kleinen Funktionen, die der Shop an einer Stelle einsetzt:
+
+```ts
+type CartItem = {id:number; name:string; price:number; quantity:number};
+const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+const shippingCost = (total: number) => (total>=5000?0:499);
+const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+function saleDiscount(now = Date.now()): number { return now < SALE_ENDS ? 10 : 0; }
+function amountDue(items: CartItem[], percent: number): number { const total = applyDiscount(cartTotal(items), percent); return total + shippingCost(total); }
+type CheckoutDeps = { loadCart: () => Promise<CartItem[]>; saveTotal: (sum: number) => void; now: () => number };
+async function checkoutTotal(deps: CheckoutDeps) {
+  const items = await deps.loadCart();
+  const sum = amountDue(items, saleDiscount(deps.now()));
+  deps.saveTotal(sum);
+  return sum;
+}
+declare function loadCart(): Promise<CartItem[]>;
+// ---cut---
+const saveTotal = (sum: number) =>
+  localStorage.setItem('lastTotal', String(sum));
+
+// loadCart holt den Warenkorb mit fetch
+await checkoutTotal({ loadCart, saveTotal, now: Date.now });
+```
+
+Der Test setzt an denselben drei Stellen eigene Funktionen ein. Zurückstellen muss er danach nichts.
+
+Abhängigkeiten von außen zu übergeben, heißt **Dependency Injection**. Bei Klassen kommen sie meist in den Konstruktor, und manche Frameworks bauen alles mit einem Container zusammen, zum Beispiel [Angular](/angular/di-grundlagen/).
+
+<Callout type="interview" title="Im Interview: Was ist Dependency Injection?">
+„Eine Funktion holt sich ihre Helfer nicht selbst, sondern bekommt sie übergeben. Im Programm sind das die echten, im Test ein Ersatz. Dafür brauche ich kein Framework, ein Parameter reicht.“
+</Callout>
+
+## Schritt 2: Rechnen und Nebenwirkungen trennen
+
+Eins stört noch. Du willst den Betrag mit zehn verschiedenen Warenkörben prüfen. Jeder dieser Tests braucht weiter drei Ersatzfunktionen, obwohl es nur ums Rechnen geht.
+
+Speichern verändert etwas außerhalb der Funktion. Das nennt man **Nebenwirkung**. Laden hängt vom Server ab. Das Rechnen dazwischen braucht beides nicht und bekommt eine eigene Funktion:
+
+```ts
+import { expect, test } from 'vitest';
+type CartItem = {id:number; name:string; price:number; quantity:number};
+const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+const shippingCost = (total: number) => (total>=5000?0:499);
+const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+const mug: CartItem = { id: 1, name: 'Mug', price: 2600, quantity: 2 };
+// ---cut---
+function amountDue(items: CartItem[], percent: number): number {
+  const total = applyDiscount(cartTotal(items), percent);
+  return total + shippingCost(total);
+}
+
+test('adds shipping after the discount', () => {
+  expect(amountDue([mug], 10)).toBe(5179);
+});
+
+test('ships for free from 50 euros', () => {
+  expect(amountDue([mug], 0)).toBe(5200);
+});
+```
+
+`amountDue` ist eine **reine Funktion**: Gleiche Eingabe, gleiches Ergebnis, und sonst passiert nichts. Kein `await`, kein Ersatz, keine Vorbereitung. Mehr dazu steht in [Funktionale Programmierung](/javascript/funktionale-programmierung/).
+
+Von `checkoutTotal` bleibt eine kurze Liste von Schritten:
+
+```ts
+type CartItem = {id:number; name:string; price:number; quantity:number};
+const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+const shippingCost = (total: number) => (total>=5000?0:499);
+const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+function saleDiscount(now = Date.now()): number { return now < SALE_ENDS ? 10 : 0; }
+function amountDue(items: CartItem[], percent: number): number { const total = applyDiscount(cartTotal(items), percent); return total + shippingCost(total); }
+type CheckoutDeps = { loadCart: () => Promise<CartItem[]>; saveTotal: (sum: number) => void; now: () => number };
+// ---cut---
+async function checkoutTotal(deps: CheckoutDeps) {
+  const items = await deps.loadCart();
+  const sum = amountDue(items, saleDiscount(deps.now()));
+  deps.saveTotal(sum);
+  return sum;
+}
+```
+
+<figure className="not-prose box-figure">
+  <svg viewBox="0 0 340 236" role="img" aria-labelledby="tbar-core-title">
+    <title id="tbar-core-title">Eine Hülle umschließt drei Schritte von oben nach unten: loadCart lädt den Warenkorb, amountDue rechnet, saveTotal speichert die Summe. Nur amountDue in der Mitte gehört zum reinen Kern. Laden und Speichern gehören zur Hülle.</title>
+    <defs>
+      <marker id="tbar-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0 L10 5 L0 10 z" fill="#5b4a63" />
+      </marker>
+    </defs>
+    <rect x="6" y="6" width="328" height="224" rx="12" fill="#f3eefa" stroke="#8f7ab8" strokeWidth="1.5" />
+    <g strokeWidth="1.5">
+      <rect x="20" y="40" width="300" height="40" rx="8" fill="#ffffff" stroke="#5b4a63" />
+      <rect x="20" y="108" width="300" height="46" rx="8" fill="#d9efe8" stroke="#0e5c4b" />
+      <rect x="20" y="182" width="300" height="38" rx="8" fill="#ffffff" stroke="#5b4a63" />
+    </g>
+    <g stroke="#5b4a63" strokeWidth="1.5" markerEnd="url(#tbar-arrow)">
+      <line x1="60" y1="80" x2="60" y2="105" />
+      <line x1="60" y1="154" x2="60" y2="179" />
+    </g>
+    <g fontFamily="system-ui, sans-serif" fill="#1e1226" fontSize="14">
+      <text x="20" y="28" fontWeight="700">Hülle: checkoutTotal</text>
+      <text x="32" y="65"><tspan fontWeight="700">loadCart</tspan> fragt den Server</text>
+      <text x="72" y="99">Artikel</text>
+      <text x="32" y="136"><tspan fontWeight="700">Kern: amountDue</tspan> rechnet nur</text>
+      <text x="72" y="173">Summe</text>
+      <text x="32" y="206"><tspan fontWeight="700">saveTotal</tspan> merkt sich die Summe</text>
+    </g>
+  </svg>
+  <figcaption>In den Kern gehen Werte hinein und Werte heraus. Die Außenwelt kennt nur die Hülle.</figcaption>
+</figure>
+
+Diese Aufteilung heißt **Functional Core, Imperative Shell**: ein Kern, der rechnet, und eine dünne Hülle, die lädt, speichert und verschickt. Der Name ist durch Gary Bernhardt bekannt geworden.
+
+## Was die Hülle noch an Tests braucht
+
+Sind die Rechenfälle beim Kern abgedeckt, bleiben für die Hülle zwei Fragen: Sind die Teile richtig verbunden? Und was passiert, wenn etwas scheitert?
+
+```ts
+import { expect, test } from 'vitest';
+type CartItem = {id:number; name:string; price:number; quantity:number};
+const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+const shippingCost = (total: number) => (total>=5000?0:499);
+const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+function saleDiscount(now = Date.now()): number { return now < SALE_ENDS ? 10 : 0; }
+function amountDue(items: CartItem[], percent: number): number { const total = applyDiscount(cartTotal(items), percent); return total + shippingCost(total); }
+type CheckoutDeps = { loadCart: () => Promise<CartItem[]>; saveTotal: (sum: number) => void; now: () => number };
+async function checkoutTotal(deps: CheckoutDeps) {
+  const items = await deps.loadCart();
+  const sum = amountDue(items, saleDiscount(deps.now()));
+  deps.saveTotal(sum);
+  return sum;
+}
+const mug: CartItem = { id: 1, name: 'Mug', price: 2600, quantity: 2 };
+// ---cut---
+test('stores the amount it returns', async () => {
+  let saved = 0;
+  const sum = await checkoutTotal({
+    loadCart: async () => [mug],
+    saveTotal: (value) => { saved = value; },
+    now: () => Date.parse('2027-01-09T12:00:00Z'),
+  });
+
+  expect(sum).toBe(5179);
+  expect(saved).toBe(5179);
+});
+```
+
+Der Ersatz besteht aus drei Pfeilfunktionen. Dieser eine Test zeigt, dass Warenkorb, Rabatt und Speicher zusammenfinden. Der zweite lässt das Laden scheitern:
+
+```ts
+import { expect, test, vi } from 'vitest';
+type CartItem = {id:number; name:string; price:number; quantity:number};
+const cartTotal = (items: CartItem[]) => items.reduce((sum, i) => sum+i.price*i.quantity, 0);
+const shippingCost = (total: number) => (total>=5000?0:499);
+const applyDiscount = (total: number, percent: number) => Math.round((total*(100-percent))/100);
+const SALE_ENDS = Date.parse('2027-01-10T00:00:00Z');
+function saleDiscount(now = Date.now()): number { return now < SALE_ENDS ? 10 : 0; }
+function amountDue(items: CartItem[], percent: number): number { const total = applyDiscount(cartTotal(items), percent); return total + shippingCost(total); }
+type CheckoutDeps = { loadCart: () => Promise<CartItem[]>; saveTotal: (sum: number) => void; now: () => number };
+async function checkoutTotal(deps: CheckoutDeps) {
+  const items = await deps.loadCart();
+  const sum = amountDue(items, saleDiscount(deps.now()));
+  deps.saveTotal(sum);
+  return sum;
+}
+// ---cut---
+test('stores nothing when offline', async () => {
+  const saveTotal = vi.fn();
+  const loadCart = async () => { throw new Error('offline'); };
+
+  await expect(
+    checkoutTotal({ loadCart, saveTotal, now: () => 0 }),
+  ).rejects.toThrow('offline');
+  expect(saveTotal).not.toHaveBeenCalled();
+});
+```
+
+Der Fehler kommt beim Aufrufer an, und gespeichert wird nichts. Bau in der Demo Fehler ein und lass die Tests der Hülle dann auch einmal weg.
+
+<div className="not-prose demo-island" data-pagefind-ignore>
+  <KernHuelleDemo />
+</div>
+
+Offen ist noch `loadCart` selbst: Stimmt die Adresse, kommt JSON zurück? Das prüfst du mit einem ersetzten Netzwerk, siehe [Requests ersetzen mit MSW](/testing/requests-msw/). Und ob der Shop die echten Funktionen richtig einsetzt, zeigt erst ein größerer Test, etwa im Browser.
+
+<Callout type="interview" title="Im Interview: Wie machst du das testbar?">
+„Ich ziehe zuerst das Rechnen heraus und teste es ohne Mocks. Übrig bleibt eine dünne Hülle, die lädt und speichert. Ihre Helfer übergebe ich, dann reichen ein, zwei Tests.“
+</Callout>
+
+## Viele Mocks sind ein Warnzeichen
+
+Ein Artikel aus dem Google Testing Blog nennt als Anzeichen: Du ersetzt mehr als eine oder zwei Klassen, oder du musst den Code im Kopf mitlaufen lassen, um den Test zu verstehen. Dann liegt es oft am Code. Zwei Ursachen sind häufig:
+
+- **Die Funktion macht zu viel.** Dann hilft die Trennung von oben.
+- **Sie bekommt zu viel.** Dann hilft ein kleinerer Parameter.
+
+Ein Beispiel für die zweite Ursache. Diese Funktion braucht einen Namen und bekommt die ganze Sitzung:
+
+```ts
+import { expect, test } from 'vitest';
+type Session = { getUser(): { getProfile(): { name: string } } };
+// ---cut---
+function greet(session: Session): string {
+  return `Hi ${session.getUser().getProfile().name}`;
+}
+
+test('greets by name', () => {
+  const session = {
+    getUser: () => ({ getProfile: () => ({ name: 'Kim' }) }),
+  };
+  expect(greet(session)).toBe('Hi Kim');
+});
+```
+
+Der Ersatz ist verschachtelt, weil die Funktion sich durch zwei Objekte hangelt. Übergib den Namen, und der Ersatz fällt weg:
+
+```ts
+import { expect, test } from 'vitest';
+// ---cut---
+const greet = (name: string) => `Hi ${name}`;
+
+test('greets by name', () => {
+  expect(greet('Kim')).toBe('Hi Kim');
+});
+```
+
+Den Namen holt jetzt der Aufrufer aus der Sitzung.
+
+## Wo man es übertreibt
+
+Man kann auch zu viel umbauen. David Heinemeier Hansson, der Erfinder von Ruby on Rails, nennt das „Test-induced design damage“: Der Code wird unklarer, nur damit ein Test leichter wird.
+
+So kannst du entscheiden:
+
+| Was der Code braucht | So kommt es hinein |
+|---|---|
+| Uhrzeit, Zufall | Parameter mit Vorgabe |
+| Server, Datenbank, Mail, Zahlung | Objekt mit Funktionen |
+| `shippingCost`, `Math.round` | fest eingebaut |
+| ein Wert aus einem großen Objekt | nur der Wert |
+
+Drei Dinge lässt du besser:
+
+- **Eine Schnittstelle für alles.** Ein `interface` mit einer einzigen Umsetzung ist oft nur eine Datei mehr. Leg es an, wenn das Echte im Test stört.
+- **Rechenfunktionen übergeben.** Der Test ersetzt sie dann durch feste Antworten, und Fehler darin fallen nicht mehr auf.
+- **Code nur für Tests.** Mit `if (process.env.NODE_ENV === 'test')` prüfst du einen Weg, den kein Kunde geht.
+
+Frag dich: Wäre der Umbau auch ohne Tests eine Verbesserung? Bei der Trennung von Rechnen und Speichern ist die Antwort fast immer ja.
+
+## Typische Fehler
+
+- **Die Vorgabe außerhalb ausrechnen.** Mit `const START = Date.now()` und `now = START` bleibt die Uhr beim Laden der Datei stehen. Schreib `Date.now()` direkt in die Vorgabe.
+- **Im Kern doch wieder die Uhr lesen.** Ein einziges `Date.now()` in `amountDue`, und das Ergebnis hängt wieder vom Tag ab.
+- **Alle Rechenfälle in der Hülle wiederholen.** Das kostet Vorbereitung und beweist nichts Neues.
+- **Alles auf einmal umbauen.** Ohne Test weißt du nicht, ob es danach noch stimmt. Sichere zuerst das heutige Verhalten ab, siehe [Alten Code absichern](/testing/legacy-code/).
+
+## Für Fortgeschrittene
+
+- **Humble Object** heißt dieselbe Idee bei Teilen, die sich kaum testen lassen, zum Beispiel in der Oberfläche. Man zieht alle Logik heraus, bis im schwer testbaren Teil fast nichts mehr schiefgehen kann.
+- **Lädt der Code mitten im Rechnen nach**, teile den Kern: Der erste Teil entscheidet, was geladen wird, der zweite rechnet damit.
+
+## Wie es weitergeht
+
+- [Requests ersetzen mit MSW](/testing/requests-msw/): `loadCart` mit nachgestellten Antworten prüfen
+- [Mocks mit Vitest](/testing/mocks-vitest/): wenn du den Code nicht umbauen kannst
+- [Integrationstests für APIs](/testing/integrationstests/): die Hülle mit echten Nachbarn testen

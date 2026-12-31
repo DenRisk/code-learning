@@ -76,7 +76,7 @@ export function TextMeasure({ run, label = 'in deinem Browser gemessen' }: { run
   );
 }
 
-export function FinalTest({ name, areas }: { name: string; areas: FinalArea[] }) {
+export function FinalTest({ name, areas, measureName = 'Messung' }: { name: string; areas: FinalArea[]; /** Name der dritten Ansicht */ measureName?: string }) {
   const baseId = useId();
   const [index, setIndex] = useState(0);
   const [picked, setPicked] = useState<Record<string, number[]>>({});
@@ -129,7 +129,7 @@ export function FinalTest({ name, areas }: { name: string; areas: FinalArea[] })
   const views: [View, string][] = [
     ['task', 'Aufgabe'],
     ['explain', 'Erklärung'],
-    ...(current?.measure ? [['measure', 'Messung'] as [View, string]] : []),
+    ...(current?.measure ? [['measure', measureName] as [View, string]] : []),
   ];
   const selectId = `${baseId}-area`;
 
